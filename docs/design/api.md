@@ -31,7 +31,7 @@ Definitions of words are not in this document.
 
 §3 through §13 describe the finished API in the present tense.
 §14 records the decisions and deferred items behind it.
-§15 records what is implemented, and which statements in other design documents still describe a replaced contract.
+§15 records what is implemented and the work that replaced the earlier contract.
 If you want to know what works now, read §15 first.
 
 ## 2. Responsibility and Boundary
