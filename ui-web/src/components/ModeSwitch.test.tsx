@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { LAST_FOLDER_KEY } from "../library/folderReturn";
 import { librariesQuery } from "../library/queries";
-import { rememberSearch } from "../library/searchReturn";
+import { rememberUnsavedShelf } from "../library/searchReturn";
 import { ModeSwitch } from "./ModeSwitch";
 
 const navigate = vi.hoisted(() => vi.fn());
@@ -66,20 +66,27 @@ it("狭い画面ではアイコンだけにし、名前を aria-label に持つ"
     ]);
 });
 
-it("検索は、最初は条件のない検索へ、使った後は最後の条件へ移る", async () => {
+it("検索は、最初は条件のない Unsaved Shelf へ、使った後は最後の Unsaved Shelf へ移る", async () => {
     await render("folder");
     const search = () => links().find((link) => link.title === "Search")!;
-    rememberSearch({ path: "/", tags: [] });
+    rememberUnsavedShelf({ tags: [] });
     await render("timeline");
     expect(search().getAttribute("href")).toBe("/search");
-    rememberSearch({ libraryIds: ["photos"], path: "/a", query: "cat", flat: true, rating: "good", tags: ["x", "y"] });
+    rememberUnsavedShelf({
+        starts: [{ libraryId: "photos", path: "/a" }],
+        query: "cat",
+        flat: true,
+        rating: "good",
+        tags: ["x", "y"],
+        view: "photos/a/b.jpg",
+    });
     await render("folder");
-    expect(search().getAttribute("href")).toBe("/search?lib=photos&path=%2Fa&flat=1&q=cat&rating=good&tag=x&tag=y");
+    expect(search().getAttribute("href")).toBe("/search?start=photos%2Fa&flat=1&q=cat&rating=good&tag=x&tag=y");
     await act(async () =>
         search().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })),
     );
     expect(navigate).toHaveBeenCalledWith({
-        href: "/search?lib=photos&path=%2Fa&flat=1&q=cat&rating=good&tag=x&tag=y",
+        href: "/search?start=photos%2Fa&flat=1&q=cat&rating=good&tag=x&tag=y",
     });
 });
 

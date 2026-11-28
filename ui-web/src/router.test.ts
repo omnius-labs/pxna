@@ -128,9 +128,56 @@ describe("/ の復元", () => {
     });
 });
 
-it("検索モードの値を文字列として検証し、flat は 1 だけを通し、繰り返したキーは配列にする", async () => {
-    const leaf = await leafAt("/search?q=1e3&lib=a&lib=b&tag=x&tag=y&flat=1&view=a%2Fb.png");
+it("Unsaved Shelf の値を文字列として検証し、繰り返したキーは配列にする", async () => {
+    const leaf = await leafAt(
+        "/search?q=1e3&start=a&start=b%2Fc&tag=x&tag=y&flat=1&kind=image&layout=list&view=a%2Fb.png",
+    );
     expect(leaf?.fullPath).toBe("/search");
-    expect(leaf?.search).toEqual({ q: "1e3", lib: ["a", "b"], tag: ["x", "y"], flat: "1", view: "a/b.png" });
-    expect((await leafAt("/search?q=a&flat=true"))?._strictSearch).toEqual({ q: "a" });
+    expect(leaf?.search).toEqual({
+        q: "1e3",
+        start: ["a", "b/c"],
+        tag: ["x", "y"],
+        flat: "1",
+        kind: "image",
+        layout: "list",
+        view: "a/b.png",
+    });
+});
+
+it("保存した Shelf は id と view だけを URL に持つ", async () => {
+    const leaf = await leafAt("/shelves/s1?view=a%2Fb.png&q=ignored");
+    expect(leaf?.fullPath).toBe("/shelves/$id");
+    expect(leaf?.params).toMatchObject({ id: "s1" });
+    expect(leaf?._strictSearch).toEqual({ view: "a/b.png" });
+});
+
+describe("古い検索の URL の置き換え", () => {
+    const at = async (href: string) => {
+        const router = await loadRouterAt(href);
+        return router.state.location.href;
+    };
+
+    it("lib と path は、その Library のその場所を起点にする", async () => {
+        expect(await at("/search?lib=a&path=%2Fx&q=cat&view=a%2Fx%2Fb.png")).toBe(
+            "/search?start=a%2Fx&q=cat&view=a%2Fx%2Fb.png",
+        );
+    });
+
+    it("複数の lib は、それぞれのルートを起点にし、path を使わない", async () => {
+        expect(await at("/search?lib=a&lib=b&path=%2Fx&rating=good")).toBe("/search?start=a&start=b&rating=good");
+    });
+
+    it("/search/{libraryId} は、その Library の path を起点にし、起点からの view を鍵へ直す", async () => {
+        expect(await at("/search/photos?q=cat&path=%2Fa&flat=1&tag=x&view=b.png")).toBe(
+            "/search?start=photos%2Fa&flat=1&q=cat&tag=x&view=photos%2Fa%2Fb.png",
+        );
+        expect(await at("/search/photos?q=cat")).toBe("/search?start=photos&q=cat");
+    });
+
+    it("q を持つフォルダ表示は、そのフォルダを起点にし、deep=1 がなければ直下だけを探す", async () => {
+        expect(await at("/browse/photos/a?q=cat&view=b.png")).toBe(
+            "/search?start=photos%2Fa&flat=1&q=cat&view=photos%2Fa%2Fb.png",
+        );
+        expect(await at("/browse/photos/a?q=cat&deep=1")).toBe("/search?start=photos%2Fa&q=cat");
+    });
 });

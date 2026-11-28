@@ -28,7 +28,9 @@ beforeEach(() => {
         data:
             path === "/libraries"
                 ? { libraries: [{ id: "photos", name: "Photos", readonly: false }] }
-                : { entries: [], totalCount: 0, snapshot: "s", truncated: false },
+                : path === "/shelves"
+                  ? { shelves: [] }
+                  : { entries: [], totalCount: 0, snapshot: "s", truncated: false },
         response: { ok: true },
     }));
     host = document.createElement("div");
@@ -60,7 +62,7 @@ async function render(narrow: boolean, href = "/") {
 }
 
 const trees = () => document.querySelectorAll("[role=tree]").length;
-const menuButton = () => document.querySelector<HTMLButtonElement>("button[aria-label=Folder]");
+const menuButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Library and Shelf"]');
 
 it("puts the toolbar, the tree and the content side by side on a wide screen", async () => {
     await render(false);
@@ -79,6 +81,7 @@ it("folds the tree into a drawer on a narrow screen, opened by the menu button a
 
     await act(async () => menuButton()!.click());
     expect(document.querySelector("[role=dialog] [role=tree]")).not.toBeNull();
+    expect(document.querySelector("[role=dialog] section[aria-label=Shelves]")).not.toBeNull();
 
     await act(async () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -107,47 +110,49 @@ it("広い画面の切り替えは、フォルダ、タイムライン、検索�
     }
 });
 
-it("広い画面の検索モードは、ツリーの代わりに左の領域へ検索の条件を置く", async () => {
-    const router = await render(false, "/search?lib=photos&path=%2Fsub");
+it("広い画面の Shelf は、左の領域にツリーと Shelf の一覧を残し、条件を一覧の上のバーに置く", async () => {
+    const router = await render(false, "/search?start=photos%2Fsub");
     try {
         expect(modeIs("Search")).toBe(true);
-        expect(host.querySelector("[role=tree]")).toBeNull();
-        const conditions = host.querySelector("nav[aria-label='Search conditions']");
-        expect(conditions?.querySelector('input[type="search"]')).not.toBeNull();
-        expect(conditions?.textContent).toContain("Photos");
-        expect(conditions?.textContent).toContain("Do not include subfolders");
-        expect(conditions?.textContent).toContain("Unrated");
-        expect(host.querySelector("header")?.textContent).toContain("Search");
+        expect(host.querySelector("nav[aria-label=Library] [role=tree]")).not.toBeNull();
+        expect(host.querySelector("nav[aria-label=Library] section[aria-label=Shelves]")).not.toBeNull();
+        const bar = host.querySelector("main section[aria-label=Conditions]");
+        expect(bar?.querySelector('input[type="search"]')).not.toBeNull();
+        expect(bar?.textContent).toContain("Photos/sub");
+        expect(bar?.textContent).toContain("Do not include subfolders");
+        expect(bar?.textContent).toContain("Also look inside archives");
+        expect(bar?.textContent).toContain("Unrated");
+        expect(bar?.textContent).toContain("Kinds");
     } finally {
         router.history.destroy();
     }
 });
 
-it("狭い画面の検索モードは、検索語の欄を常に出し、ほかの条件をドロワーへ置いて、絞り込んでいる数をボタンに出す", async () => {
-    const router = await render(true, "/search?lib=photos&flat=1&tag=x&tag=y");
+it("狭い画面の Shelf は、検索語の欄を常に出し、ほかの条件をシートへ置いて、絞り込んでいる数をボタンに出す", async () => {
+    const router = await render(true, "/search?start=photos&flat=1&tag=x&tag=y");
     try {
         expect(host.querySelector('header input[type="search"]')).toBeNull();
         expect(host.querySelector('input[type="search"]')).not.toBeNull();
-        const button = host.querySelector<HTMLButtonElement>('button[aria-label^="Search conditions"]');
-        expect(button?.getAttribute("aria-label")).toBe("Search conditions (3)");
-        expect(button?.textContent).toBe("3");
+        const button = host.querySelector<HTMLButtonElement>('button[aria-label^="Conditions"]');
+        expect(button?.getAttribute("aria-label")).toBe("Conditions (4)");
+        expect(button?.textContent).toBe("4");
         expect(document.querySelector("[role=dialog]")).toBeNull();
         await act(async () => button!.click());
-        const drawer = document.querySelector("[role=dialog]");
-        expect(drawer?.textContent).toContain("Do not include subfolders");
-        expect(drawer?.querySelector('input[type="search"]')).toBeNull();
+        const sheet = document.querySelector("[role=dialog]");
+        expect(sheet?.textContent).toContain("Do not include subfolders");
+        expect(sheet?.querySelector('input[type="search"]')).toBeNull();
     } finally {
         router.history.destroy();
     }
 });
 
-it("タイムラインからも「検索」で、最後に使った検索の条件を開く", async () => {
+it("タイムラインからも「検索」で、最後に使った Unsaved Shelf を開く", async () => {
     (await render(false, "/browse/photos/sub")).history.destroy();
-    (await render(false, "/search?lib=photos&q=cat&rating=good")).history.destroy();
+    (await render(false, "/search?start=photos&q=cat&rating=good")).history.destroy();
     const router = await render(false, "/timeline");
     try {
         expect(modeIs("Timeline")).toBe(true);
-        expect(switchLink("Search")?.getAttribute("href")).toBe("/search?lib=photos&q=cat&rating=good");
+        expect(switchLink("Search")?.getAttribute("href")).toBe("/search?start=photos&q=cat&rating=good");
         const folder = switchLink("Folder");
         // 前の検索の画面の前に開いていたフォルダへ戻る。
         expect(folder?.getAttribute("href")).toBe("/browse/photos/sub");
@@ -261,9 +266,10 @@ it("タイムラインの左の領域は、端のドラッグで幅を変え、�
     expect(window.localStorage.getItem("pxna.treeWidth")).toBeNull();
 });
 
-it("検索の条件の領域には、幅のつまみを出さない", async () => {
-    await render(false, "/search?lib=photos");
+it("Shelf の左の領域も、ツリーと同じ幅のつまみを持つ", async () => {
+    await render(false, "/search?start=photos");
     expect([...host.querySelectorAll("[role=separator]")].map((item) => item.getAttribute("aria-label"))).toEqual([
+        "Tree width",
         "Info panel width",
     ]);
 });

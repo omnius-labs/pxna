@@ -7,7 +7,7 @@ import { beginEntryDrag, endEntryDrag, useEntryDrop } from "../library/dnd";
 import type { Entry } from "../library/entries";
 import { selectionItem, selectionValue } from "../library/selection";
 import { useTransfer } from "../library/transfer";
-import { searchHref } from "../location";
+import { unsavedShelfHref } from "../location";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
 export function EntryMenu({
@@ -156,9 +156,8 @@ export function EntryMenu({
                     <ContextMenuItem
                         onSelect={() =>
                             void navigate({
-                                href: searchHref({
-                                    libraryIds: [actions.libraryId],
-                                    path: actions.folderPath ?? "/",
+                                href: unsavedShelfHref({
+                                    starts: [{ libraryId: actions.libraryId, path: actions.folderPath ?? "/" }],
                                     tags: [],
                                 }),
                             })

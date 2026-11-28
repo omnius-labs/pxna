@@ -268,7 +268,7 @@ it("フォルダ表示の空き領域のメニューは、そのフォルダを�
     try {
         expect(menu.items()).toContain("Search in this folder");
         await menu.select("Search in this folder");
-        expect(navigate).toHaveBeenCalledWith({ href: "/search?lib=ops&path=%2Fa%2Fb" });
+        expect(navigate).toHaveBeenCalledWith({ href: "/search?start=ops%2Fa%2Fb" });
     } finally {
         await menu.dispose();
     }

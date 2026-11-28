@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import type { Entry } from "../library/entries";
 import { refreshLibrary } from "../library/listing";
 import { stubChangingMatchMedia, stubResizeObserver } from "../testing/preferences";
-import { Tree } from "./Tree";
+import { Tree, type TreeChecks } from "./Tree";
 
 const { get, post, navigate } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), navigate: vi.fn() }));
 vi.mock("../api/client", async (original) => {
@@ -68,7 +68,13 @@ async function wait(assertion: () => void) {
         assertion();
     });
 }
-async function harness(narrow = false, folderCount = 0, blockLaterPages = false, probes: boolean | "ready" = false) {
+async function harness(
+    narrow = false,
+    folderCount = 0,
+    blockLaterPages = false,
+    probes: boolean | "ready" = false,
+    checks?: TreeChecks,
+) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const folder = (path: string): Entry => ({
         path,
@@ -161,7 +167,7 @@ async function harness(narrow = false, folderCount = 0, blockLaterPages = false,
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
-                <Tree location={{ libraryId: "ops", path: "/" }} />
+                <Tree location={{ libraryId: "ops", path: "/" }} checks={checks} />
             </QueryClientProvider>,
         ),
     );
@@ -274,7 +280,7 @@ it("「このフォルダ内を検索」は、そのフォルダを起点に条�
     try {
         await h.menu("tree");
         await h.select("Search in this folder");
-        expect(navigate).toHaveBeenLastCalledWith({ href: "/search?lib=ops&path=%2Ftree" });
+        expect(navigate).toHaveBeenLastCalledWith({ href: "/search?start=ops%2Ftree" });
     } finally {
         await h.dispose();
     }
@@ -418,6 +424,30 @@ it("22k件のうち実際に見える行だけを探査し、End後に画面外�
         expect(requests.length).toBeLessThan(40);
         await act(async () => h.item("folder-22431").click());
         expect(navigate).toHaveBeenCalled();
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("起点を選ぶツリーは、フォルダと archive にチェックを持ち、押すと開かずにチェックを切り替える", async () => {
+    const checked = new Set(["ops:/pack.zip"]);
+    const onToggle = vi.fn();
+    const h = await harness(false, 0, false, false, {
+        isChecked: (libraryId, path) => checked.has(`${libraryId}:${path}`),
+        onToggle,
+    });
+    try {
+        expect(h.host.querySelector('[role="tree"]')?.getAttribute("aria-multiselectable")).toBe("true");
+        expect(h.item("tree").getAttribute("aria-checked")).toBe("false");
+        expect(h.item("pack.zip").getAttribute("aria-checked")).toBe("true");
+        expect(h.item("Ro").getAttribute("aria-checked")).toBe("false");
+        await act(async () => h.item("tree").click());
+        expect(onToggle).toHaveBeenLastCalledWith("ops", "/tree", true);
+        await act(async () => h.item("pack.zip").click());
+        expect(onToggle).toHaveBeenLastCalledWith("ops", "/pack.zip", false);
+        expect(navigate).not.toHaveBeenCalled();
+        await h.menu("tree");
+        expect(document.querySelector('[role="menu"]')).toBeNull();
     } finally {
         await h.dispose();
     }

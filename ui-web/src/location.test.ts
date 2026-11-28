@@ -9,13 +9,14 @@ import {
     groupByLibrary,
     parentPath,
     relativePath,
-    type SearchLocation,
     safeRedirect,
     scopedKey,
-    searchHref,
-    searchLocation,
+    shelfHref,
     timelineHref,
     timelineLocation,
+    type UnsavedShelfLocation,
+    unsavedShelfHref,
+    unsavedShelfLocation,
     viewKey,
 } from "./location";
 import { loadRouterAt } from "./testing/router";
@@ -60,54 +61,69 @@ describe("location", () => {
     });
 });
 
-describe("search location", () => {
-    it.each<SearchLocation>([
-        { path: "/", tags: [] },
+describe("Unsaved Shelf location", () => {
+    it.each<UnsavedShelfLocation>([
+        { tags: [] },
         {
-            libraryIds: ["photos"],
-            path: "/a b/日本語",
+            starts: [
+                { libraryId: "photos", path: "/a b/日本語" },
+                { libraryId: "other", path: "/" },
+            ],
             query: "#?%/ 日本語",
             flat: true,
+            archives: true,
             view: "photos/b/#?%.png",
             tags: [],
         },
-        { libraryIds: ["my.lib-1_x", "other"], path: "/", query: "1e3", tags: ["1e3", "旅行 2026"] },
-    ])("round-trips %j", async (location) => {
-        const router = await loadRouterAt(searchHref(location));
-        expect(searchLocation(router.state.location.search as never)).toEqual(location);
-    });
-
-    it("repeats the Library and the tag, keeps the start only for one Library, and ignores a rating that is not one of the values", async () => {
-        const location: SearchLocation = {
-            libraryIds: ["p", "q"],
-            path: "/",
+        {
+            starts: [{ libraryId: "my.lib-1_x", path: "/1e3" }],
+            query: "1e3",
             rating: "none",
-            tags: ["a", "b"],
-            flat: true,
-        };
-        expect(searchHref({ ...location, path: "/ignored" })).toBe(
-            "/search?lib=p&lib=q&flat=1&rating=none&tag=a&tag=b",
-        );
-        expect(searchHref({ libraryIds: ["p"], path: "/a", tags: [] })).toBe("/search?lib=p&path=%2Fa");
-        expect(searchHref({ path: "/a", tags: [] })).toBe("/search");
-        const router = await loadRouterAt(searchHref(location));
-        expect(searchLocation(router.state.location.search as never)).toEqual(location);
-        const invalid = await loadRouterAt("/search?rating=great&tag=%20&lib=p&lib=p&path=%2Fa");
-        expect(searchLocation(invalid.state.location.search as never)).toEqual({
-            libraryIds: ["p"],
-            path: "/a",
-            tags: [],
-        });
-        const several = await loadRouterAt("/search?lib=p&lib=q&path=%2Fa");
-        expect(searchLocation(several.state.location.search as never).path).toBe("/");
+            tags: ["1e3", "旅行 2026"],
+            kinds: ["archive", "image"],
+            layout: "list",
+        },
+    ])("round-trips %j", async (location) => {
+        const router = await loadRouterAt(unsavedShelfHref(location));
+        expect(unsavedShelfLocation(router.state.location.search as never)).toEqual(location);
     });
 
-    it("builds a readable URL and trims the query", () => {
-        expect(searchHref({ path: "/", query: " alpha ", tags: [] })).toBe("/search?q=alpha");
-        expect(searchHref({ libraryIds: ["p"], path: "/a/b", query: "  ", flat: true, tags: [] })).toBe(
-            "/search?lib=p&path=%2Fa%2Fb&flat=1",
+    it("writes every key of the query in a readable form", () => {
+        expect(
+            unsavedShelfHref({
+                starts: [
+                    { libraryId: "p", path: "/" },
+                    { libraryId: "q", path: "/a/b" },
+                ],
+                flat: true,
+                archives: true,
+                query: " alpha ",
+                rating: "good",
+                tags: ["x", "y"],
+                kinds: ["image", "video"],
+                layout: "timeline",
+                view: "p/c.jpg",
+            }),
+        ).toBe(
+            "/search?start=p&start=q%2Fa%2Fb&flat=1&archives=1&q=alpha&rating=good&tag=x&tag=y&kind=image&kind=video&layout=timeline&view=p%2Fc.jpg",
         );
-        expect(searchHref({ path: "/", tags: [] })).toBe("/search");
+        expect(unsavedShelfHref({ query: "  ", tags: [] })).toBe("/search");
+    });
+
+    it("drops empty and repeated values and ignores unknown ones", async () => {
+        const router = await loadRouterAt(
+            "/search?start=&start=p%2Fa&start=p%2Fa%2F&rating=great&tag=%20&kind=folder&kind=book&layout=shelf&flat=yes",
+        );
+        expect(unsavedShelfLocation(router.state.location.search as never)).toEqual({
+            starts: [{ libraryId: "p", path: "/a" }],
+            tags: [],
+            kinds: ["folder"],
+        });
+    });
+
+    it("puts only the viewer in a saved Shelf's URL", () => {
+        expect(shelfHref("s 1")).toBe("/shelves/s%201");
+        expect(shelfHref("s1", "p/a b.jpg")).toBe("/shelves/s1?view=p%2Fa+b.jpg");
     });
 });
 it.each([

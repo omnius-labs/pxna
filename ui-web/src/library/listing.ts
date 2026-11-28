@@ -3,49 +3,32 @@ import { t } from "i18next";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ApiError } from "../api/client";
 import { describeError } from "../i18n/errors";
-import { CROSS_LIBRARY_SCOPE, entryAddress, relativePath } from "../location";
-import { type Entry, type FolderListing, fetchEntryDetails, fetchListingPage, fetchSearchPage } from "./entries";
+import { CROSS_LIBRARY_SCOPE, entryAddress, relativePath, type ShelfStart } from "../location";
+import { type Entry, type FolderListing, fetchEntryDetails, fetchListingPage, fetchShelfPage } from "./entries";
 import type { SortPreference } from "./preferences";
-import type { Rating } from "./ratingTags";
+import type { EntryFilter, EntryScope } from "./shelves";
 import { refreshTimeline } from "./timeline";
 
 export const PAGE_SIZE = 200;
 export type PageStatus = "idle" | "loading" | "loaded" | "error";
 
-/// 検索の条件。`libraryIds` の順は、同じ並びの値の Entry を置く順になる。
-export interface SearchCriteria {
-    /// 探す Library の id。空ではない。
-    libraryIds: readonly string[];
-    /// 起点の Library 相対パス。Library が 1 つのときだけ `/` 以外になる。
-    path: string;
-    recursive: boolean;
-    query: string;
-    /// 評価での絞り込み。`none` は未評価の画像と動画を選ぶ。
-    rating?: Rating;
-    /// すべてを持つ Entry を選ぶタグ。
-    tags: readonly string[];
-}
-
-/// 一覧の出どころ。フォルダの直下か、Library を横断する検索である。
-/// 検索の Entry の path は、`scopedKey` が作る Library を含む鍵である。
+/// Where a listing comes from: the direct children of a folder, or a Shelf's Scope and Filter, which are sent to `listEntries` as they are.
+/// The Entries of a Shelf have the key that `scopedKey` makes from the Library and the path.
 export type ListingSource =
     | { kind: "folder"; libraryId: string; path: string }
-    | { kind: "search"; criteria: SearchCriteria };
+    | { kind: "shelf"; scope: EntryScope; filter: EntryFilter };
 
-/// 検索の条件が 1 つでもあるか。名前の語だけでなく、評価とタグも数える。
-export function hasSearchConditions(criteria: SearchCriteria): boolean {
-    return criteria.query.trim() !== "" || criteria.rating !== undefined || criteria.tags.length > 0;
-}
-
-/// 一覧の出どころの範囲。フォルダは Library の id、検索は `CROSS_LIBRARY_SCOPE` である。
+/// The scope of a listing's Entry paths: the Library id for a folder, `CROSS_LIBRARY_SCOPE` for a Shelf.
 export function sourceScope(source: ListingSource): string {
     return source.kind === "folder" ? source.libraryId : CROSS_LIBRARY_SCOPE;
 }
 
 export interface Listing {
     truncated: boolean;
-    /// Whether the name index answered a search. It is undefined until a search page arrives and for listings of folders.
+    /// Whether the name index answered a Shelf. It is undefined until a Shelf's page arrives and for listings of folders.
     indexed?: boolean;
+    /// The starts of a Shelf that name nothing, as the latest page named them.
+    missingStarts?: readonly ShelfStart[];
     totalCount: number | undefined;
     readonly version: number;
     snapshot: string | undefined;
@@ -93,19 +76,8 @@ export function folderPageKey(
     ] as const;
 }
 
-export function searchPageKey(criteria: SearchCriteria, sort: SortPreference, pageIndex: number) {
-    return [
-        "search",
-        criteria.libraryIds.join("\n"),
-        criteria.path,
-        criteria.recursive,
-        criteria.query.trim(),
-        criteria.rating,
-        criteria.tags.join("\n"),
-        sort.key,
-        sort.order,
-        pageIndex,
-    ] as const;
+export function shelfPageKey(scope: EntryScope, filter: EntryFilter, sort: SortPreference, pageIndex: number) {
+    return ["shelf", JSON.stringify(scope), JSON.stringify(filter), sort.key, sort.order, pageIndex] as const;
 }
 
 export class ListingSnapshotChanged extends Error {
@@ -118,6 +90,7 @@ export class ListingSnapshotChanged extends Error {
 class FolderListingStore implements Listing {
     truncated = false;
     indexed: boolean | undefined;
+    missingStarts: readonly ShelfStart[] | undefined;
     totalCount: number | undefined;
     snapshot: string | undefined;
     private pages = new Map<number, FolderListing>();
@@ -151,7 +124,7 @@ class FolderListingStore implements Listing {
     covers(libraryId: string): boolean {
         return this.source.kind === "folder"
             ? this.source.libraryId === libraryId
-            : this.source.criteria.libraryIds.includes(libraryId);
+            : this.source.scope.starts.some((start) => start.libraryId === libraryId);
     }
 
     subscribe = (listener: () => void) => {
@@ -183,10 +156,13 @@ class FolderListingStore implements Listing {
     /// It sends the path relative to the start of the listing, and returns no position when the server does not find it.
     locateRemote = async (path: string, signal: AbortSignal): Promise<number | undefined> => {
         const address = entryAddress(sourceScope(this.source), path);
-        const start = this.source.kind === "folder" ? this.source.path : this.source.criteria.path;
         let page: FolderListing;
         try {
-            page = await this.fetchLocated(relativePath(start, address.path), address.libraryId, signal);
+            page = await this.fetchLocated(
+                this.source.kind === "folder" ? relativePath(this.source.path, address.path) : address.path,
+                address.libraryId,
+                signal,
+            );
         } catch (error) {
             if (error instanceof ApiError && error.status === 404) return undefined;
             throw error;
@@ -216,12 +192,12 @@ class FolderListingStore implements Listing {
     private key(index: number): readonly unknown[] {
         return this.source.kind === "folder"
             ? folderPageKey(this.source.libraryId, this.source.path, this.sort, index, this.foldersOnly)
-            : searchPageKey(this.source.criteria, this.sort, index);
+            : shelfPageKey(this.source.scope, this.source.filter, this.sort, index);
     }
     private fetchPage(index: number, signal: AbortSignal): Promise<FolderListing> {
         const order = { sort: this.sort.key, order: this.sort.order };
-        if (this.source.kind === "search")
-            return fetchSearchPage(this.source.criteria, index * PAGE_SIZE, order, signal);
+        if (this.source.kind === "shelf")
+            return fetchShelfPage(this.source.scope, this.source.filter, index * PAGE_SIZE, order, signal);
         return fetchListingPage(
             this.client,
             this.source.libraryId,
@@ -233,8 +209,14 @@ class FolderListingStore implements Listing {
     }
     private fetchLocated(locate: string, libraryId: string, signal: AbortSignal): Promise<FolderListing> {
         const order = { sort: this.sort.key, order: this.sort.order };
-        if (this.source.kind === "search")
-            return fetchSearchPage(this.source.criteria, { locate, locateLibraryId: libraryId }, order, signal);
+        if (this.source.kind === "shelf")
+            return fetchShelfPage(
+                this.source.scope,
+                this.source.filter,
+                { locate, locateLibraryId: libraryId },
+                order,
+                signal,
+            );
         return fetchListingPage(
             this.client,
             this.source.libraryId,
@@ -316,6 +298,7 @@ class FolderListingStore implements Listing {
         this.totalCount = page.totalCount;
         this.truncated = page.truncated;
         this.indexed = page.indexed;
+        this.missingStarts = page.missingStarts;
         this.pages.set(index, page);
         for (const entry of page.entries) this.pathPages.set(entry.path, index);
         this.emit();
@@ -491,7 +474,7 @@ const stores = new WeakMap<QueryClient, Map<string, FolderListingStore>>();
 function sourceKey(source: ListingSource, sort: SortPreference, foldersOnly: boolean): string {
     return source.kind === "folder"
         ? JSON.stringify([source.libraryId, source.path, sort.key, sort.order, foldersOnly])
-        : JSON.stringify([CROSS_LIBRARY_SCOPE, ...searchPageKey(source.criteria, sort, 0).slice(0, -1)]);
+        : JSON.stringify([CROSS_LIBRARY_SCOPE, ...shelfPageKey(source.scope, source.filter, sort, 0).slice(0, -1)]);
 }
 
 /// 同じ出どころと並べ方の購読を共有する。ツリーは foldersOnly で一覧から分離する。
@@ -527,11 +510,11 @@ export function retryEntryDetails(client: QueryClient, libraryId: string, paths:
     }
 }
 
-/// 表示中の一覧は古いページを残して先頭から再取得し、未表示のキャッシュは捨てる。その Library を探す検索も同じく読み直す。
+/// 表示中の一覧は古いページを残して先頭から再取得し、未表示のキャッシュは捨てる。その Library を起点に持つ Shelf も同じく読み直す。
 export async function refreshLibrary(client: QueryClient, libraryId: string): Promise<void> {
     await Promise.all([
         client.cancelQueries({ queryKey: ["entries", libraryId] }),
-        client.cancelQueries({ queryKey: ["search"] }),
+        client.cancelQueries({ queryKey: ["shelf"] }),
     ]);
     const timeline = refreshTimeline(client, [libraryId]);
     const active: FolderListingStore[] = [];
@@ -541,7 +524,7 @@ export async function refreshLibrary(client: QueryClient, libraryId: string): Pr
         else stores.get(client)?.delete(key);
     }
     client.removeQueries({ queryKey: ["entries", libraryId], type: "inactive" });
-    client.removeQueries({ queryKey: ["search"], type: "inactive" });
+    client.removeQueries({ queryKey: ["shelf"], type: "inactive" });
     await Promise.all([
         ...active.map((store) => store.refresh()),
         client.invalidateQueries({

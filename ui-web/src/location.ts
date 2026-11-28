@@ -7,20 +7,37 @@ export interface BrowseLocation {
     reveal?: string;
 }
 
-/// web が URL で表す検索モードの位置。
-export interface SearchLocation {
-    /// 探す Library の id。`undefined` はすべての Library で、後から加わった Library も探す。
-    libraryIds?: readonly string[];
-    /// 起点のフォルダの Library 相対パス。Library を 1 つに絞ったときだけ `/` 以外になる。
+/// A start of a Shelf: a Library and a Library-relative path, `/` for the root.
+export interface ShelfStart {
+    libraryId: string;
     path: string;
-    query?: string;
-    /// 起点の直下だけを探すか。
+}
+
+/// The kinds a Filter chooses among.
+export type EntryKindName = "folder" | "archive" | "image" | "video" | "other";
+export const ENTRY_KIND_NAMES: readonly EntryKindName[] = ["folder", "archive", "image", "video", "other"];
+
+/// How a listing arranges its Entries.
+export type ShelfLayout = "grid" | "list" | "timeline";
+
+/// An Unsaved Shelf as its `/search` URL carries it.
+export interface UnsavedShelfLocation {
+    /// The starts, in the order given. Absent means the root of every Library, Libraries added later included.
+    starts?: readonly ShelfStart[];
+    /// Do not read the descendants of the starts.
     flat?: boolean;
-    /// 評価での絞り込み。`none` は未評価の画像と動画。
+    /// Also read the insides of archives found under the starts.
+    archives?: boolean;
+    query?: string;
+    /// The rating filter. `none` chooses unrated images and videos.
     rating?: RatingFilter;
-    /// すべてを持つ Entry を選ぶタグ。
+    /// Entries with all of these tags match.
     tags: readonly string[];
-    /// ビューアで開いている Entry の鍵（先頭の `/` を除く）。Library の id を含む。
+    /// The kinds. Absent means the default of a listing.
+    kinds?: readonly EntryKindName[];
+    /// Absent means the display preferences decide.
+    layout?: ShelfLayout;
+    /// The Entry open in the viewer, as the Library id followed by the Library-relative path without the leading `/`.
     view?: string;
 }
 
@@ -115,17 +132,29 @@ export function browseLocation(
     return location;
 }
 
-/// 検索モードの URL。すべての Library を探し、条件もビューアもなければ、クエリは載らない。
-export function searchHref(location: SearchLocation): string {
+/// The query value of a start: the Library id followed by the Library-relative path without the leading `/`.
+export function startParam(start: ShelfStart): string {
+    return [start.libraryId, ...pathSegments(start.path)].join("/");
+}
+
+/// Reads a start from its query value. An empty value names no start.
+export function parseStartParam(value: string): ShelfStart | undefined {
+    const [libraryId, ...segments] = pathSegments(value);
+    return libraryId === undefined ? undefined : { libraryId, path: joinPath(segments) };
+}
+
+/// The URL of an Unsaved Shelf. With no starts, conditions, Layout, or viewer, it carries no query.
+export function unsavedShelfHref(location: UnsavedShelfLocation): string {
     const params = new URLSearchParams();
-    for (const libraryId of location.libraryIds ?? []) params.append("lib", libraryId);
-    const segments = pathSegments(location.path);
-    if (segments.length > 0 && location.libraryIds?.length === 1) params.set("path", joinPath(segments));
+    for (const start of location.starts ?? []) params.append("start", startParam(start));
     if (location.flat) params.set("flat", "1");
+    if (location.archives) params.set("archives", "1");
     const query = location.query?.trim();
     if (query) params.set("q", query);
     if (location.rating !== undefined) params.set("rating", location.rating);
     for (const tag of location.tags) if (tag.trim()) params.append("tag", tag.trim());
+    for (const kind of location.kinds ?? []) params.append("kind", kind);
+    if (location.layout !== undefined) params.set("layout", location.layout);
     if (location.view !== undefined) params.set("view", location.view);
     const search = params.size === 0 ? "" : `?${params.toString()}`;
     return `/search${search}`;
@@ -139,20 +168,38 @@ export function paramList(value: SearchParam): string[] {
     return value === undefined ? [] : typeof value === "string" ? [value] : [...value];
 }
 
-/// ルータが復号したクエリから、検索モードの位置を作る。
-export function searchLocation(search: {
-    lib?: SearchParam;
-    path?: SearchParam;
-    flat?: SearchParam;
-    q?: SearchParam;
-    rating?: SearchParam;
-    tag?: SearchParam;
-    view?: SearchParam;
-}): SearchLocation {
+/// The query keys of an Unsaved Shelf.
+export const UNSAVED_SHELF_KEYS = [
+    "start",
+    "flat",
+    "archives",
+    "q",
+    "rating",
+    "tag",
+    "kind",
+    "layout",
+    "view",
+] as const;
+export type UnsavedShelfQuery = Partial<Record<(typeof UNSAVED_SHELF_KEYS)[number], SearchParam>>;
+
+function isLayout(value: string | undefined): value is ShelfLayout {
+    return value === "grid" || value === "list" || value === "timeline";
+}
+
+/// Reads an Unsaved Shelf from the query the router decoded. Empty and repeated values are dropped, and unknown values are ignored.
+export function unsavedShelfLocation(search: UnsavedShelfQuery): UnsavedShelfLocation {
     const single = (value: SearchParam) => paramList(value).at(-1);
-    const libraryIds = [...new Set(paramList(search.lib).filter((id) => id !== ""))];
-    const location: SearchLocation = {
-        path: libraryIds.length === 1 ? joinPath(pathSegments(single(search.path) ?? "")) : "/",
+    const seen = new Set<string>();
+    const starts: ShelfStart[] = [];
+    for (const value of paramList(search.start)) {
+        const start = parseStartParam(value);
+        if (start === undefined) continue;
+        const key = startParam(start);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        starts.push(start);
+    }
+    const location: UnsavedShelfLocation = {
         tags: [
             ...new Set(
                 paramList(search.tag)
@@ -161,19 +208,32 @@ export function searchLocation(search: {
             ),
         ],
     };
-    if (libraryIds.length > 0) location.libraryIds = libraryIds;
+    if (starts.length > 0) location.starts = starts;
+    if (single(search.flat) === "1") location.flat = true;
+    if (single(search.archives) === "1") location.archives = true;
     const query = single(search.q)?.trim();
     if (query) location.query = query;
     const rating = parseRatingFilter(single(search.rating));
     if (rating !== undefined) location.rating = rating;
-    if (single(search.flat) === "1") location.flat = true;
+    const kinds = ENTRY_KIND_NAMES.filter((kind) => paramList(search.kind).includes(kind));
+    if (kinds.length > 0) location.kinds = kinds;
+    const layout = single(search.layout);
+    if (isLayout(layout)) location.layout = layout;
     const view = single(search.view);
     if (view !== undefined) location.view = view;
     return location;
 }
 
-/// 条件のない、すべての Library を探す検索モードの位置。
-export const EMPTY_SEARCH: SearchLocation = { path: "/", tags: [] };
+/// An Unsaved Shelf over every Library with no conditions.
+export const EMPTY_UNSAVED_SHELF: UnsavedShelfLocation = { tags: [] };
+
+/// The URL of a saved Shelf. Its conditions are the daemon's, so only the viewer is in the query.
+export function shelfHref(id: string, view?: string): string {
+    const params = new URLSearchParams();
+    if (view !== undefined) params.set("view", view);
+    const search = params.size === 0 ? "" : `?${params.toString()}`;
+    return `/shelves/${encodeURIComponent(id)}${search}`;
+}
 
 /// ログインの後に戻る先として受け付ける URL。別のオリジンへ移す値は受け付けない。
 export function safeRedirect(redirect: string | undefined): string {

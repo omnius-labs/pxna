@@ -58,7 +58,7 @@ export function Grid({
     reveal,
     onRevealed,
 }: GridProps) {
-    const searching = source.kind === "search";
+    const searching = source.kind === "shelf";
     const recursive = place !== undefined;
     const libraryId = sourceScope(source);
     const folderPath = source.kind === "folder" ? source.path : "/";
@@ -169,7 +169,13 @@ export function Grid({
     });
     const { focusedIndex, click, keyDown } = interaction;
 
-    const notice = <ListingNotices truncated={listing.truncated} indexing={expectIndex && listing.indexed === false} />;
+    const notice = (
+        <ListingNotices
+            truncated={listing.truncated}
+            indexing={expectIndex && listing.indexed === false}
+            missing={listing.missingStarts}
+        />
+    );
     if (totalCount === undefined && listing.pageStatus(0) === "error") {
         return (
             <LoadFailure

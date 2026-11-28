@@ -1,7 +1,7 @@
 // The requests that the listings send to `listEntries`, checked against the contract without the bridge the screens' tests answer through.
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
-import { fetchEntryDetails, fetchFolderPage, fetchListingPage, fetchSearchPage } from "./entries";
+import { fetchEntryDetails, fetchFolderPage, fetchListingPage, fetchShelfPage } from "./entries";
 import { timelineMonthsQuery } from "./timeline";
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
@@ -53,34 +53,55 @@ it("locates an Entry from the Library root and treats a missing start as a missi
     });
 });
 
-it("searches the starts of the chosen Libraries and tells a walked start from an indexed answer", async () => {
+it("sends a Shelf's Scope and Filter as they are, and holds its walked, cut-off, and missing starts", async () => {
     post.mockResolvedValue(
         page([{ libraryId: "b", entry: file }], {
-            warnings: { cutOffStarts: [], walkedStarts: [{ libraryId: "b", path: "/" }], missingStarts: [] },
+            warnings: {
+                cutOffStarts: [{ libraryId: "a", path: "/" }],
+                walkedStarts: [{ libraryId: "b", path: "/" }],
+                missingStarts: [{ libraryId: "b", path: "/gone" }],
+            },
         }),
     );
-    const listing = await fetchSearchPage(
-        { libraryIds: ["a", "b"], path: "/", recursive: true, query: "x", rating: "good", tags: ["t"] },
-        { locate: "photos/a.png", locateLibraryId: "b" },
+    const scope = {
+        starts: [
+            { libraryId: "a", path: "/" },
+            { libraryId: "b", path: "/gone" },
+        ],
+        recursive: true,
+        insideArchives: true,
+    };
+    const listing = await fetchShelfPage(
+        scope,
+        { query: "x", rating: "good", tags: ["t"] },
+        { locate: "/photos/a.png", locateLibraryId: "b" },
         { sort: "name", order: "asc" },
         new AbortController().signal,
     );
     expect(post.mock.calls[0]?.[1].body).toEqual({
-        scope: {
-            starts: [
-                { libraryId: "a", path: "/" },
-                { libraryId: "b", path: "/" },
-            ],
-            recursive: true,
-        },
-        filter: { query: "x", rating: "good", tags: ["t"], kinds: ["folder", "archive", "image", "video", "other"] },
+        scope,
+        filter: { query: "x", rating: "good", tags: ["t"] },
         options: { foldersFirst: true },
         sort: "name",
         order: "asc",
         page: { kind: "offset", locate: { libraryId: "b", path: "/photos/a.png" }, limit: 200 },
     });
     expect(listing.entries[0]?.path).toBe("/b/photos/a.png");
+    expect(listing.truncated).toBe(true);
     expect(listing.indexed).toBe(false);
+    expect(listing.missingStarts).toEqual([{ libraryId: "b", path: "/gone" }]);
+});
+
+it("sends a Shelf's Filter without kinds when it names none", async () => {
+    post.mockResolvedValue(page([]));
+    await fetchShelfPage(
+        { starts: [{ libraryId: "a", path: "/" }], recursive: true },
+        {},
+        0,
+        { sort: "name", order: "asc" },
+        new AbortController().signal,
+    );
+    expect(post.mock.calls[0]?.[1].body.filter).toEqual({});
 });
 
 it("reads the summary of direct children as summaries of one start", async () => {

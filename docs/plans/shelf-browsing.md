@@ -86,14 +86,14 @@ The web URLs are visible from outside: `/search` gains `start`, `archives`, `kin
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Read the Shelves and represent a Shelf's conditions | - | Not started |
-| [2](#s-2) | Carry a Scope and a Filter through the listing store | 1 | Not started |
-| [3](#s-3) | Route `/shelves/{id}` and the new `/search` | 1 | Not started |
-| [4](#s-4) | Put the list of Shelves under the tree | 1 | Not started |
-| [5](#s-5) | Build the conditions bar | 1 | Not started |
-| [6](#s-6) | Build the Shelf screen and remove search mode | 2, 3, 4, 5 | Not started |
-| [7](#s-7) | Move the entrances of search to the Unsaved Shelf | 6 | Not started |
-| [8](#s-8) | Confirm in a browser and update the current state | 7 | Not started |
+| [1](#s-1) | Read the Shelves and represent a Shelf's conditions | - | Done |
+| [2](#s-2) | Carry a Scope and a Filter through the listing store | 1 | Done |
+| [3](#s-3) | Route `/shelves/{id}` and the new `/search` | 1 | Done |
+| [4](#s-4) | Put the list of Shelves under the tree | 1 | Done |
+| [5](#s-5) | Build the conditions bar | 1 | Done |
+| [6](#s-6) | Build the Shelf screen and remove search mode | 2, 3, 4, 5 | Done |
+| [7](#s-7) | Move the entrances of search to the Unsaved Shelf | 6 | Done |
+| [8](#s-8) | Confirm in a browser and update the current state | 7 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Read the Shelves and Represent a Shelf's Conditions
