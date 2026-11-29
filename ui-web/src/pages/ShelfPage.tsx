@@ -33,6 +33,7 @@ import { TimelineViewer, Viewer } from "../components/Viewer";
 import { EntryActionContext, type EntryEditing } from "../library/actionContext";
 import { useClipboard } from "../library/clipboard";
 import { type Entry, entryKind, entryPlace, isFolderLike } from "../library/entries";
+import { type ArchiveOpen, useArchiveOpening } from "../library/folderSettings";
 import { useInfoPanel } from "../library/infoPanel";
 import type { ListingSource } from "../library/listing";
 import { type SortPreference, useNarrowScreen, usePreferences } from "../library/preferences";
@@ -83,12 +84,13 @@ import {
 } from "../location";
 import { fileContentUrl } from "../viewer/urls";
 
-/// A change from the settings menu or the list's sort headings: the values of the set in use, and the sort.
+/// A change from the settings menu or the list's sort headings: the values of the set in use, the sort, and how an archive opens.
 export interface DisplayPatch {
     view?: "grid" | "list" | "timeline";
     tileSize?: number;
     thumbnailShape?: "crop" | "fit";
     sort?: SortPreference;
+    archiveOpen?: ArchiveOpen;
 }
 
 /// An Unsaved Shelf at `/search`, whose conditions and Layout are in the query, and whose other display values are kept for the tab.
@@ -331,7 +333,7 @@ function compact(value: unknown): unknown {
 
 /// The value with a change of the settings menu applied to the set in use, or to the sort.
 function withDisplay(value: ShelfValue, patch: DisplayPatch, narrow: boolean): ShelfValue {
-    const { sort, ...setPatch } = patch;
+    const { sort, archiveOpen, ...setPatch } = patch;
     const key = narrow ? "narrow" : "wide";
     return {
         ...value,
@@ -339,6 +341,7 @@ function withDisplay(value: ShelfValue, patch: DisplayPatch, narrow: boolean): S
             ...value.display,
             ...(Object.keys(setPatch).length === 0 ? {} : { [key]: { ...value.display[key], ...setPatch } }),
             ...(sort === undefined ? {} : { sort }),
+            ...(archiveOpen === undefined ? {} : { archiveOpen }),
         },
     };
 }
@@ -406,6 +409,7 @@ function ShelfScreen({
     const readonlyLibraries = new Set(libraryList.filter((library) => library.readonly).map((library) => library.id));
     const isReadonlyLibrary = (libraryId: string) => !libraries.data || readonlyLibraries.has(libraryId);
     const display = resolveShelfDisplay(preferences, value.display, narrow);
+    const archives = useArchiveOpening(value.display.archiveOpen);
     // The timeline Layout lists images and videos only, so a Shelf whose kind names anything else, or none, is shown in the grid.
     const timelineAllowed = allowsTimeline(value.filter);
     const layout = display.layout === "timeline" ? (timelineAllowed ? "timeline" : "grid") : display.layout;
@@ -532,7 +536,10 @@ function ShelfScreen({
 
     // A folder or an archive is opened in folder view. An image or a video opens in the viewer, pushing onto history; moving and closing in the viewer do not.
     const open = (entry: Entry) => {
-        if (isFolderLike(entry)) {
+        if (entryKind(entry) === "archive") {
+            const { libraryId, path } = entryAddress(CROSS_LIBRARY_SCOPE, entry.path);
+            void archives.open(libraryId, path);
+        } else if (isFolderLike(entry)) {
             const { libraryId, path } = entryAddress(CROSS_LIBRARY_SCOPE, entry.path);
             void navigate({ href: browseHref({ libraryId, path }) });
         } else if (entryKind(entry) === "image" || entryKind(entry) === "video") {
@@ -561,6 +568,7 @@ function ShelfScreen({
         <EntryActionContext.Provider
             value={{
                 libraryId: CROSS_LIBRARY_SCOPE,
+                archives,
                 libraryReadonly,
                 narrow,
                 canCreate: false,
@@ -627,6 +635,9 @@ function ShelfScreen({
                                 sort,
                                 onSet: onDisplayChange,
                                 onSort: (patch) => onDisplayChange({ sort: { ...sort, ...patch } }),
+                                // Only the Shelf's own value: without it, each archive opens by the folder settings at or above it, then the display preferences.
+                                archiveOpen: value.display.archiveOpen,
+                                onArchiveOpen: (archiveOpen) => onDisplayChange({ archiveOpen }),
                             }}
                         />
                     </>

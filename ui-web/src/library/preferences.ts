@@ -177,5 +177,8 @@ export function usePreferences() {
         /// 今使っている組の一部を変える。
         updateSet: (patch: Partial<DisplaySet>) => writer.update((current) => replaceSet(current, narrow, patch)),
         updateSort: (patch: Partial<SortPreference>) => writer.update((current) => replaceSort(current, patch)),
+        /// Changes how an archive opens, which is held once outside the sets.
+        updateArchiveOpen: (archiveOpen: NonNullable<Preferences["archiveOpen"]>) =>
+            writer.update((current) => ({ ...current, archiveOpen })),
     };
 }

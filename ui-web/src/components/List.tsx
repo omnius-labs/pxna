@@ -36,6 +36,8 @@ interface ListProps {
     narrow: boolean;
     sort: SortPreference;
     onSort: (sort: SortPreference) => void;
+    /// The folder whose settings set the sort while they cannot be changed here. The headers then name it and do not sort.
+    sortSetBy?: string;
     selection: Selection;
     onSelectionChange: (selection: Selection) => void;
     onTotal: (total: number | undefined) => void;
@@ -56,6 +58,7 @@ export function List({
     narrow,
     sort,
     onSort,
+    sortSetBy,
     selection,
     onSelectionChange,
     onTotal,
@@ -185,7 +188,13 @@ export function List({
                                 >
                                     <button
                                         type="button"
-                                        className="text-left hover:text-foreground"
+                                        className="text-left enabled:hover:text-foreground"
+                                        disabled={sortSetBy !== undefined}
+                                        title={
+                                            sortSetBy !== undefined
+                                                ? t("settings.fromFolder", { folder: sortSetBy })
+                                                : undefined
+                                        }
                                         onClick={() => onSort(sortFromHeader(sort, key))}
                                     >
                                         {SORT_LABELS[key]}

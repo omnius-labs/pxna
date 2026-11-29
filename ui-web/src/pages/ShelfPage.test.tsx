@@ -14,7 +14,7 @@ import type { Selection } from "../library/selection";
 import { type Shelf, shelvesQuery } from "../library/shelves";
 import { timelineStatusQuery } from "../library/timeline";
 import { testEntry } from "../testing/entries";
-import { stubMatchMedia, stubResizeObserver } from "../testing/preferences";
+import { seedFolderSettings, stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { loadRouterAt } from "../testing/router";
 
 const grid = vi.hoisted(() => ({
@@ -427,6 +427,46 @@ it("opens a folder and an archive of the results in folder view", async () => {
         await wait(() => expect(archive.router.state.location.pathname).toBe("/browse/videos/book.zip"));
     } finally {
         await archive.dispose();
+    }
+});
+
+it("opens an archive of a Shelf by the Shelf's setting before its folder's, in the viewer at its first image", async () => {
+    commands.POST.mockReset().mockImplementation(async (path: string) =>
+        path === "/entries"
+            ? {
+                  data: {
+                      items: [{ libraryId: "videos", entry: testEntry("/book.zip/001.png") }],
+                      page: { totalCount: 1, offset: 0, snapshot: "s" },
+                      warnings: { missingStarts: [], cutOffStarts: [] },
+                  },
+                  response: new Response(null, { status: 200 }),
+              }
+            : { data: undefined, response: new Response(null, { status: 500 }) },
+    );
+    const books: Shelf = { ...trips, id: "b", display: { archiveOpen: "viewer" } };
+    const h = await harness("/shelves/b", (client) => {
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [books, { ...trips, id: "c" }] });
+        seedFolderSettings(client, [{ libraryId: "videos", path: "/", display: { archiveOpen: "folder" } }]);
+    });
+    try {
+        await act(async () => h.host.querySelector<HTMLButtonElement>("[data-archive]")!.click());
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/videos/book.zip?view=001.png"));
+        expect(commands.POST).toHaveBeenCalledWith(
+            "/entries",
+            expect.objectContaining({
+                body: expect.objectContaining({
+                    scope: { starts: [{ libraryId: "videos", path: "/book.zip" }], recursive: false },
+                    filter: { kinds: ["image", "video"] },
+                }),
+            }),
+        );
+        // A Shelf that does not set it takes the folder's setting, here to open as a folder.
+        await act(async () => h.router.navigate({ href: "/shelves/c" }));
+        await act(async () => h.host.querySelector<HTMLButtonElement>("[data-archive]")!.click());
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/videos/book.zip"));
+        expect(commands.POST).toHaveBeenCalledTimes(1);
+    } finally {
+        await h.dispose();
     }
 });
 

@@ -2,9 +2,11 @@ import { t } from "i18next";
 import {
     ArrowDownWideNarrow,
     ArrowUpNarrowWide,
+    BookOpen,
     CalendarDays,
     Crop,
     Expand,
+    Folder,
     Image as ImageIcon,
     LayoutGrid,
     List as ListIcon,
@@ -13,6 +15,7 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { type LanguagePreference, readLanguagePreference, setLanguagePreference } from "../i18n";
+import type { ArchiveOpen, FolderDisplayState, FolderValueName } from "../library/folderSettings";
 import { MAX_TILE_SIZE, MIN_TILE_SIZE } from "../library/grid";
 import { type DisplaySet, type SortPreference, usePreferences } from "../library/preferences";
 import { directionFromKey, directionFromWheel, isTypingTarget, stepTileSize } from "../library/shortcuts";
@@ -22,6 +25,7 @@ import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Slider } from "./ui/slider";
+import { Switch } from "./ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group";
 
 /// ホイールで続けて動かしたときに、段階が一気に端まで動かないよう、1 回の増減の間に空ける時間。
@@ -35,22 +39,76 @@ export interface SettingsMenuValues {
     allowTimeline?: boolean;
     onSet: (patch: { view?: DisplayLayout; tileSize?: number; thumbnailShape?: DisplaySet["thumbnailShape"] }) => void;
     onSort: (patch: Partial<SortPreference>) => void;
+    /// How an archive opens, as the screen holds it. A Shelf that leaves it to the folders and the display preferences has none, and no choice is selected.
+    archiveOpen: ArchiveOpen | undefined;
+    onArchiveOpen: (archiveOpen: ArchiveOpen) => void;
+    /// The folder settings of folder view. Absent in a Shelf.
+    folder?: FolderMenu;
+}
+
+/// What the menu shows about the folder settings of the current folder.
+export interface FolderMenu {
+    /// Whether the folder settings were read. Until then the switch and the reset are not offered.
+    available: boolean;
+    /// The switch "このフォルダ以下に保存".
+    saveForFolder: boolean;
+    onSaveForFolder: (on: boolean) => void;
+    /// Removes the current folder's settings. Absent when it has none.
+    onReset?: () => void;
+    /// The folder each value comes from, named for the menu, when a folder sets it.
+    sources: Partial<Record<FolderValueName, string>>;
+    /// The values that cannot be changed now.
+    locked: Partial<Record<FolderValueName, boolean>>;
+}
+
+/// The menu's values in folder view: the current folder's resolved values, its changes sent where the switch says, and the folders values come from named by `label`.
+export function folderViewMenuValues(display: FolderDisplayState, label: (path: string) => string): SettingsMenuValues {
+    return {
+        set: {
+            view: display.values.view,
+            tileSize: display.values.tileSize,
+            thumbnailShape: display.values.thumbnailShape,
+        },
+        sort: display.values.sort,
+        onSet: ({ view, ...rest }) => display.change(view === "grid" || view === "list" ? { ...rest, view } : rest),
+        onSort: (patch) => display.change({ sort: patch }),
+        archiveOpen: display.values.archiveOpen,
+        onArchiveOpen: (archiveOpen) => display.change({ archiveOpen }),
+        folder: {
+            available: !display.unread,
+            saveForFolder: display.saveForFolder,
+            onSaveForFolder: display.setSaveForFolder,
+            onReset: display.own ? () => void display.reset() : undefined,
+            sources: Object.fromEntries(
+                Object.entries(display.sources).flatMap(([name, path]) =>
+                    path === undefined ? [] : [[name, label(path)]],
+                ),
+            ),
+            locked: display.locked,
+        },
+    };
 }
 
 /// 表示設定のポップオーバーを開く歯車のボタン。今使っている組の値と並べ替えを直接変える。
 /// 広い画面でも狭い画面でも同じポップオーバーを使い、もう一方の組はその幅の画面から変える。
-/// Without `values`, the menu shows and changes the display preferences, as in folder view.
+/// Without `values`, the menu shows and changes the display preferences.
 export function SettingsMenu({ values }: { values?: SettingsMenuValues }) {
     const preferences = usePreferences();
     const narrow = preferences.narrow;
     const set = values?.set ?? preferences.set;
     const sort = values?.sort ?? preferences.sort;
-    // The display preferences hold the grid and the list only, which is all that folder view offers.
+    // The display preferences hold the grid and the list only.
     const updateSet: SettingsMenuValues["onSet"] =
         values?.onSet ??
         (({ view, ...rest }) => preferences.updateSet(view === "grid" || view === "list" ? { ...rest, view } : rest));
     const updateSort = values?.onSort ?? preferences.updateSort;
-    useTileSizeShortcuts(!narrow && set.view !== "list", set.tileSize, (tileSize) => updateSet({ tileSize }));
+    const archiveOpen = values !== undefined ? values.archiveOpen : (preferences.preferences.archiveOpen ?? "folder");
+    const updateArchiveOpen = values?.onArchiveOpen ?? preferences.updateArchiveOpen;
+    const folder = values?.folder;
+    // A tile size that a folder sets cannot be changed while the switch is off, from the shortcuts as from the menu.
+    useTileSizeShortcuts(!narrow && set.view !== "list" && !folder?.locked.tileSize, set.tileSize, (tileSize) =>
+        updateSet({ tileSize }),
+    );
 
     return (
         <Popover>
@@ -60,15 +118,40 @@ export function SettingsMenu({ values }: { values?: SettingsMenuValues }) {
                 </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-80">
+                {folder?.available && <FolderSwitch folder={folder} />}
                 <DisplaySettings
                     set={set}
                     sort={sort}
                     allowTimeline={values?.allowTimeline ?? false}
                     onSet={updateSet}
                     onSort={updateSort}
+                    archiveOpen={archiveOpen}
+                    onArchiveOpen={updateArchiveOpen}
+                    folder={folder}
                 />
             </PopoverContent>
         </Popover>
+    );
+}
+
+/// The switch "このフォルダ以下に保存" and "リセット", above the values they decide the destination of.
+function FolderSwitch({ folder }: { folder: FolderMenu }) {
+    return (
+        <div className="mb-4 flex items-center gap-2 border-b pb-3">
+            <Switch
+                id="settings-save-for-folder"
+                checked={folder.saveForFolder}
+                onCheckedChange={folder.onSaveForFolder}
+            />
+            <label htmlFor="settings-save-for-folder" className="min-w-0 flex-1 text-sm">
+                {t("settings.saveForFolder")}
+            </label>
+            {folder.onReset !== undefined && (
+                <Button variant="outline" size="sm" onClick={folder.onReset}>
+                    {t("settings.reset")}
+                </Button>
+            )}
+        </div>
     );
 }
 
@@ -78,18 +161,34 @@ interface DisplaySettingsProps {
     allowTimeline: boolean;
     onSet: SettingsMenuValues["onSet"];
     onSort: (patch: Partial<SortPreference>) => void;
+    archiveOpen: ArchiveOpen | undefined;
+    onArchiveOpen: (archiveOpen: ArchiveOpen) => void;
+    folder: FolderMenu | undefined;
 }
 
 /// 効いている値の選択だけを出す。ビューアだけの設定（フィルムストリップの大きさと元の画像への差し替え）はビューアの設定にある。
-function DisplaySettings({ set, sort, allowTimeline, onSet, onSort }: DisplaySettingsProps) {
+/// A value that a folder sets is in effect, so it is shown with that folder named, and while it cannot be changed it is disabled.
+function DisplaySettings({
+    set,
+    sort,
+    allowTimeline,
+    onSet,
+    onSort,
+    archiveOpen,
+    onArchiveOpen,
+    folder,
+}: DisplaySettingsProps) {
+    const source = (name: FolderValueName) => folder?.sources[name];
+    const locked = (name: FolderValueName) => folder?.locked[name] ?? false;
     return (
         <div className="flex flex-col gap-4">
-            <Field label={t("settings.listView")}>
+            <Field label={t("settings.listView")} source={source("view")}>
                 <ToggleGroup
                     type="single"
                     variant="outline"
                     size="sm"
                     value={set.view}
+                    disabled={locked("view")}
                     aria-label={t("settings.listView")}
                     onValueChange={(value) =>
                         (value === "grid" || value === "list" || (allowTimeline && value === "timeline")) &&
@@ -113,7 +212,7 @@ function DisplaySettings({ set, sort, allowTimeline, onSet, onSort }: DisplaySet
                 </ToggleGroup>
             </Field>
             {set.view !== "list" && (
-                <Field label={t("settings.tileSize")}>
+                <Field label={t("settings.tileSize")} source={source("tileSize")}>
                     <div className="flex items-center gap-2">
                         <ImageIcon className="size-3 shrink-0 text-muted-foreground" />
                         <Slider
@@ -121,6 +220,7 @@ function DisplaySettings({ set, sort, allowTimeline, onSet, onSort }: DisplaySet
                             min={MIN_TILE_SIZE}
                             max={MAX_TILE_SIZE}
                             step={1}
+                            disabled={locked("tileSize")}
                             aria-label={t("settings.tileSize")}
                             onValueChange={([tileSize]) => tileSize !== undefined && onSet({ tileSize })}
                         />
@@ -128,12 +228,13 @@ function DisplaySettings({ set, sort, allowTimeline, onSet, onSort }: DisplaySet
                     </div>
                 </Field>
             )}
-            <Field label={t("settings.thumbnailShape")}>
+            <Field label={t("settings.thumbnailShape")} source={source("thumbnailShape")}>
                 <ToggleGroup
                     type="single"
                     variant="outline"
                     size="sm"
                     value={set.thumbnailShape}
+                    disabled={locked("thumbnailShape")}
                     aria-label={t("settings.thumbnailShape")}
                     // 選んでいる項目をもう一度押すと値が空になるので、無視する。
                     onValueChange={(value) => (value === "crop" || value === "fit") && onSet({ thumbnailShape: value })}
@@ -149,9 +250,13 @@ function DisplaySettings({ set, sort, allowTimeline, onSet, onSort }: DisplaySet
                 </ToggleGroup>
             </Field>
             {set.view !== "timeline" && (
-                <Field label={t("settings.sort")}>
+                <Field label={t("settings.sort")} source={source("sort")}>
                     <div className="flex items-center gap-2">
-                        <Select value={sort.key} onValueChange={(key) => onSort({ key: key as SortPreference["key"] })}>
+                        <Select
+                            value={sort.key}
+                            disabled={locked("sort")}
+                            onValueChange={(key) => onSort({ key: key as SortPreference["key"] })}
+                        >
                             <SelectTrigger size="sm" className="w-28" aria-label={t("settings.sortKey")}>
                                 <SelectValue />
                             </SelectTrigger>
@@ -168,6 +273,7 @@ function DisplaySettings({ set, sort, allowTimeline, onSet, onSort }: DisplaySet
                             variant="outline"
                             size="sm"
                             value={sort.order}
+                            disabled={locked("sort")}
                             aria-label={t("settings.sortOrder")}
                             onValueChange={(order) => (order === "asc" || order === "desc") && onSort({ order })}
                         >
@@ -183,6 +289,26 @@ function DisplaySettings({ set, sort, allowTimeline, onSet, onSort }: DisplaySet
                     </div>
                 </Field>
             )}
+            <Field label={t("settings.archiveOpen")} source={source("archiveOpen")}>
+                <ToggleGroup
+                    type="single"
+                    variant="outline"
+                    size="sm"
+                    value={archiveOpen ?? ""}
+                    disabled={locked("archiveOpen")}
+                    aria-label={t("settings.archiveOpen")}
+                    onValueChange={(value) => (value === "folder" || value === "viewer") && onArchiveOpen(value)}
+                >
+                    <ToggleGroupItem value="folder">
+                        <Folder />
+                        {t("settings.archiveAsFolder")}
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="viewer">
+                        <BookOpen />
+                        {t("settings.archiveInViewer")}
+                    </ToggleGroupItem>
+                </ToggleGroup>
+            </Field>
             <LanguageField />
         </div>
     );
@@ -212,11 +338,18 @@ function LanguageField() {
     );
 }
 
-/// 見出しと、その値の操作。
-function Field({ label, children }: { label: string; children: ReactNode }) {
+/// 見出しと、その値の操作。A value that a folder sets names that folder beside the heading.
+function Field({ label, source, children }: { label: string; source?: string; children: ReactNode }) {
     return (
         <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-muted-foreground">{label}</span>
+            <span className="flex items-baseline justify-between gap-2 text-xs font-medium text-muted-foreground">
+                {label}
+                {source !== undefined && (
+                    <span className="min-w-0 truncate font-normal" data-folder-source>
+                        {t("settings.fromFolder", { folder: source })}
+                    </span>
+                )}
+            </span>
             {children}
         </div>
     );

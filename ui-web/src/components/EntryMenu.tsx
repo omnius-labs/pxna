@@ -4,7 +4,7 @@ import { ClipboardPaste, Download, FolderPlus, FolderSearch, Pencil, Trash2 } fr
 import { type ReactNode, useRef } from "react";
 import { actionAvailability, useEntryActions } from "../library/actionContext";
 import { beginEntryDrag, endEntryDrag, useEntryDrop } from "../library/dnd";
-import { type Entry, isFolderLike } from "../library/entries";
+import { type Entry, entryKind, isFolderLike } from "../library/entries";
 import { selectionItem, selectionValue } from "../library/selection";
 import { useTransfer } from "../library/transfer";
 import { CROSS_LIBRARY_SCOPE, entryAddress, unsavedShelfHref } from "../location";
@@ -45,6 +45,12 @@ export function EntryMenu({
         actions.selection.items.size > 0 &&
         [...actions.selection.items.values()].every((item) => !item.readonly);
     const downloadName = [...actions.selection.items.keys()][0]?.split("/").at(-1);
+    const archive =
+        entry !== undefined && entryKind(entry) === "archive"
+            ? actions.crossLibrary
+                ? entryAddress(CROSS_LIBRARY_SCOPE, entry.path)
+                : { libraryId: actions.libraryId, path: entry.path }
+            : undefined;
     return (
         <ContextMenu>
             <ContextMenuTrigger asChild>
@@ -165,6 +171,11 @@ export function EntryMenu({
                         }
                     >
                         {t("common.searchInFolder")}
+                    </ContextMenuItem>
+                )}
+                {archive !== undefined && actions.archives?.opensInViewer(archive.libraryId, archive.path) && (
+                    <ContextMenuItem onSelect={() => actions.archives?.openAsFolder(archive.libraryId, archive.path)}>
+                        {t("common.openAsFolder")}
                     </ContextMenuItem>
                 )}
                 {entry && isFolderLike(entry) && (

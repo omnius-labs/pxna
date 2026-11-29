@@ -340,3 +340,93 @@ it.each([
         host.remove();
     }
 });
+
+it.each([
+    ["an archive in folder view that opens in the viewer", false, "/b.zip", true, "ops:/b.zip"],
+    ["an archive in a Shelf that opens in the viewer", true, "/photos/b.zip", true, "photos:/b.zip"],
+    ["an archive that opens as a folder", false, "/b.zip", false, undefined],
+])("offers Open as folder on %s", async (_, crossLibrary, path, inViewer, opened) => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const openAsFolder = vi.fn();
+    const opensInViewer = vi.fn(() => inViewer);
+    const actions = {
+        ...state(),
+        crossLibrary,
+        libraryId: crossLibrary ? "*" : "ops",
+        archives: { opensInViewer, openAsFolder },
+    };
+    const entry = {
+        path,
+        name: "b.zip",
+        kind: "file" as const,
+        file: { archive: true },
+        metadata: { size: 0, readonly: false },
+    };
+    try {
+        await act(async () =>
+            root.render(
+                <QueryClientProvider client={new QueryClient()}>
+                    <EntryActionContext.Provider value={actions}>
+                        <EntryMenu entry={entry}>
+                            <span>entry</span>
+                        </EntryMenu>
+                    </EntryActionContext.Provider>
+                </QueryClientProvider>,
+            ),
+        );
+        await act(async () =>
+            host
+                .querySelector('[data-slot="context-menu-trigger"]')!
+                .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })),
+        );
+        const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+            (element) => element.textContent === "Open as folder",
+        );
+        if (opened === undefined) {
+            expect(item).toBeUndefined();
+            return;
+        }
+        await act(async () => item!.click());
+        expect(openAsFolder).toHaveBeenCalledWith(...opened.split(":"));
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it("offers no Open as folder on a folder", async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const actions = { ...state(), archives: { opensInViewer: () => true, openAsFolder: vi.fn() } };
+    try {
+        await act(async () =>
+            root.render(
+                <QueryClientProvider client={new QueryClient()}>
+                    <EntryActionContext.Provider value={actions}>
+                        <EntryMenu
+                            entry={{ path: "/a", name: "a", kind: "folder", metadata: { size: 0, readonly: false } }}
+                        >
+                            <span>entry</span>
+                        </EntryMenu>
+                    </EntryActionContext.Provider>
+                </QueryClientProvider>,
+            ),
+        );
+        await act(async () =>
+            host
+                .querySelector('[data-slot="context-menu-trigger"]')!
+                .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })),
+        );
+        expect([...document.querySelectorAll('[role="menuitem"]')].map((element) => element.textContent)).not.toContain(
+            "Open as folder",
+        );
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});

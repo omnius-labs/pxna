@@ -116,6 +116,7 @@ async function harness(view: "grid" | "list" = "grid", initial: Entry[] = []) {
                 return { error: { code: "NotFound" }, response: new Response(null, { status: 404 }) };
             if (route === "/libraries") return response({ libraries: [{ id: "ops", name: "Ops", readonly: false }] });
             if (route === "/operations") return response({ operations: [] });
+            if (route === "/folder-settings") return response({ settings: [] });
             if (route.endsWith("/metadata"))
                 return response({
                     entry: {

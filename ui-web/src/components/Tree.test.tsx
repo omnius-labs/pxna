@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { Entry } from "../library/entries";
 import { refreshLibrary } from "../library/listing";
-import { stubChangingMatchMedia, stubResizeObserver } from "../testing/preferences";
+import { seedFolderSettings, stubChangingMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { Tree, type TreeChecks } from "./Tree";
 
 const { get, post, navigate } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), navigate: vi.fn() }));
@@ -449,6 +449,17 @@ it("起点を選ぶツリーは、フォルダと archive にチェックを持�
         expect(navigate).not.toHaveBeenCalled();
         await h.menu("tree");
         expect(document.querySelector('[role="menu"]')).toBeNull();
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("opens an archive as a folder even where archives open in the viewer", async () => {
+    const h = await harness();
+    try {
+        seedFolderSettings(h.client, [{ libraryId: "ops", path: "/", display: { archiveOpen: "viewer" } }]);
+        await act(async () => h.item("pack.zip").click());
+        expect(navigate).toHaveBeenLastCalledWith({ href: "/browse/ops/pack.zip" });
     } finally {
         await h.dispose();
     }

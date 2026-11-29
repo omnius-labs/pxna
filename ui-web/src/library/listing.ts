@@ -5,6 +5,7 @@ import { ApiError } from "../api/client";
 import { describeError } from "../i18n/errors";
 import { CROSS_LIBRARY_SCOPE, entryAddress, relativePath, type ShelfStart } from "../location";
 import { type Entry, type FolderListing, fetchEntryDetails, fetchListingPage, fetchShelfPage } from "./entries";
+import { refreshFolderSettings } from "./folderSettings";
 import type { SortPreference } from "./preferences";
 import type { EntryFilter, EntryScope } from "./shelves";
 import { refreshTimeline } from "./timeline";
@@ -511,6 +512,7 @@ export function retryEntryDetails(client: QueryClient, libraryId: string, paths:
 }
 
 /// 表示中の一覧は古いページを残して先頭から再取得し、未表示のキャッシュは捨てる。その Library を起点に持つ Shelf も同じく読み直す。
+/// The folder settings are read again too.
 export async function refreshLibrary(client: QueryClient, libraryId: string): Promise<void> {
     await Promise.all([
         client.cancelQueries({ queryKey: ["entries", libraryId] }),
@@ -533,6 +535,8 @@ export async function refreshLibrary(client: QueryClient, libraryId: string): Pr
         }),
         client.invalidateQueries({ queryKey: ["folder", libraryId] }),
         timeline,
+        // The daemon carries folder settings with renames and moves, and drops them with deletions.
+        refreshFolderSettings(client),
     ]);
 }
 

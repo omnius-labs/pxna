@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { folderSettingsQuery, UNREAD_FOLDER_SETTINGS } from "../library/folderSettings";
 import { DEFAULT_PREFERENCES, type Preferences, preferencesQuery } from "../library/preferences";
 import { PreferencesGate } from "./PreferencesGate";
 
@@ -56,9 +57,16 @@ function response(data: Preferences) {
     return { data, response: { ok: true } };
 }
 
+const noFolderSettings = { data: { settings: [] }, response: { ok: true } };
+
+/// Answers `GET /preferences` with `preferences` and `GET /folder-settings` with `folders`.
+function answer(preferences: unknown, folders: unknown = noFolderSettings) {
+    mocks.get.mockImplementation((path: string) => (path === "/folder-settings" ? folders : preferences));
+}
+
 it("shows only the skeleton while the preferences are loading, then the children", async () => {
     let resolve!: (value: ReturnType<typeof response>) => void;
-    mocks.get.mockReturnValue(new Promise((done) => (resolve = done)));
+    answer(new Promise((done) => (resolve = done)));
     const root = await render();
     expect(host.querySelector("[data-child]")).toBeNull();
     expect(host.querySelector("[role=status]")).not.toBeNull();
@@ -72,7 +80,7 @@ it("shows only the skeleton while the preferences are loading, then the children
 });
 
 it("falls back to the defaults and notifies when the preferences cannot be read", async () => {
-    mocks.get.mockResolvedValue({ error: { code: "InternalServerError" }, response: { ok: false, status: 500 } });
+    answer(Promise.resolve({ error: { code: "InternalServerError" }, response: { ok: false, status: 500 } }));
     const root = await render();
     await until(() => host.querySelector("[data-child]") !== null);
     expect(host.querySelector("[data-child]")).not.toBeNull();
@@ -82,11 +90,25 @@ it("falls back to the defaults and notifies when the preferences cannot be read"
 });
 
 it("leaves an unauthorized response to the common handler", async () => {
-    mocks.get.mockResolvedValue({ error: { code: "Unauthorized" }, response: { ok: false, status: 401 } });
+    answer(Promise.resolve({ error: { code: "Unauthorized" }, response: { ok: false, status: 401 } }));
     const root = await render();
     await until(() => client.getQueryState(preferencesQuery.queryKey)?.status === "error");
     expect(host.querySelector("[data-child]")).toBeNull();
     expect(client.getQueryData(preferencesQuery.queryKey)).toBeUndefined();
     expect(mocks.error).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+});
+
+it("waits for the folder settings too, and runs without them, marked unread, when they cannot be read", async () => {
+    let resolve!: (value: unknown) => void;
+    answer(Promise.resolve(response(DEFAULT_PREFERENCES)), new Promise((done) => (resolve = done)));
+    const root = await render();
+    await until(() => client.getQueryData(preferencesQuery.queryKey) !== undefined);
+    expect(host.querySelector("[data-child]")).toBeNull();
+    await act(async () => resolve({ error: { code: "InternalServerError" }, response: { ok: false, status: 500 } }));
+    await until(() => host.querySelector("[data-child]") !== null);
+    expect(client.getQueryData(folderSettingsQuery.queryKey)).toEqual(UNREAD_FOLDER_SETTINGS);
+    expect(mocks.error).toHaveBeenCalledTimes(1);
+    expect(mocks.error).toHaveBeenCalledWith("Could not load the folder settings, so they are not applied.");
     await act(async () => root.unmount());
 });

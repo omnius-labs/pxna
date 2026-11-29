@@ -14,6 +14,7 @@ export const en = {
         newFolder: "New folder",
         searchInFolder: "Search in this folder",
         showInFolder: "Show in folder",
+        openAsFolder: "Open as folder",
         folder: "Folder",
         search: "Search",
         timeline: "Timeline",
@@ -105,6 +106,8 @@ export const en = {
         renameNotSync: "The rename did not complete synchronously.",
         deleteFailed: "Could not delete.",
         preferencesSaveFailed: "Could not save the display settings.",
+        folderSettingsSaveFailed: "Could not save the settings of the folder.",
+        folderSettingsResetFailed: "Could not reset the settings of the folder.",
     },
     nameDialog: {
         created: "Folder created.",
@@ -164,6 +167,12 @@ export const en = {
         sort: "Sort",
         sortKey: "Sort key",
         sortOrder: "Sort order",
+        archiveOpen: "Open archives",
+        archiveAsFolder: "As folder",
+        archiveInViewer: "In viewer",
+        saveForFolder: "Save for this folder and below",
+        reset: "Reset",
+        fromFolder: "Set by {{folder}}",
     },
     deleteDialog: {
         done: "Deleted.",
@@ -300,6 +309,7 @@ export const en = {
     },
     preferences: {
         loadFailed: "Could not load the display settings, so the defaults are used.",
+        folderSettingsLoadFailed: "Could not load the folder settings, so they are not applied.",
         loading: "Loading",
     },
     transfer: {
