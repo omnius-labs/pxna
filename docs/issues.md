@@ -30,11 +30,13 @@ Line numbers change, so recheck the relevant location when filing and when fixin
 | [Malformed archives are reported as internal server errors](./issues/malformed-archives-are-reported-as-internal-errors.md) | Low | 2026-10-25 | - |
 | [Representative thumbnails are not reflected on screen after their contents are deleted](./issues/representative-thumbnail-stale.md) | Medium | 2026-10-23 | - |
 | [Engine error messages are dropped when the daemon converts them for API responses](./issues/engine-error-messages-are-dropped.md) | Low | 2026-11-04 | - |
-| [A copy that replaces an Entry keeps the folder settings at its path](./issues/copy-keeps-replaced-folder-settings.md) | Low | 2026-11-26 | - |
+| [A copy that replaces an Entry keeps the folder settings at its path](./issues/copy-keeps-replaced-folder-settings.md) | Low | 2026-11-29 | - |
 | [The player does not report an ended video session when the browser plays HLS itself](./issues/native-hls-hides-evicted-session.md) | Low | 2026-11-28 | - |
 | ["Refresh now" rereads the timeline before the aggregation it starts has finished](./issues/refresh-rereads-before-its-aggregation.md) | Low | 2026-11-29 | - |
+| [An open Shelf keeps its old starts after the daemon moves them](./issues/open-shelf-keeps-old-starts.md) | Medium | 2026-11-29 | - |
+| [The sort controls overflow the settings menu in English](./issues/sort-controls-overflow-the-settings-menu.md) | Low | 2026-11-29 | - |
 
-The six items at the top come from the security audit of 2026-10-24; the representative-thumbnail item, the engine-message item, the copy item, the video-session item, and the refresh item are unrelated to them and to each other.
+The six items at the top come from the security audit of 2026-10-24; the representative-thumbnail item, the engine-message item, the copy item, the video-session item, the refresh item, the open-Shelf item, and the sort-controls item are unrelated to them and to each other.
 The stack overflow, the media caps and the pre-auth hashing all spend the daemon's memory or availability, so they are best fixed as one group.
 The TOCTOU and the framing header are boundary and defence issues with their own fixes, and the archive error classification stands alone.
 

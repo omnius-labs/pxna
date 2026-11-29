@@ -21,4 +21,3 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
-| [folder-settings](./plans/folder-settings.md) | A folder keeps its own look and sort, and a folder of books opens each book in the viewer | Done | - |
