@@ -546,6 +546,7 @@ The old URL `/timeline` is replaced by the URL of the default Shelf, keeping `mo
 The older `/timeline/{libraryId}` is replaced by an Unsaved Shelf whose start is that Library's root, with images and videos, the insides of archives, and the timeline Layout, keeping `month` and putting that Library in front of `view`.
 
 On a wide screen, the row of the open Shelf in the left area's list of Shelves expands to the years and months with counts over its Scope and Filter.
+An Unsaved Shelf has no row in the list, so while one in the timeline Layout is open, a row named "検索" (Search) at the top of the list of Shelves holds its years and months the same way.
 The years and months take the same shape as the folder tree: rows have the tree's height, a year is a node one level below the Shelf that can be expanded and collapsed, and its months are one level below it, with the counts lined up at the right edge.
 At first only the year of the month being viewed, or the newest year when there is none, is expanded. When the month being viewed moves into another year, that year is expanded too. Which years are expanded is kept only while the screen is open and is not saved.
 Pressing a month rereads from that month's newest Entry. Pressing the month being displayed again also rereads.
