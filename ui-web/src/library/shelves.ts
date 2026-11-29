@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { api, unwrap } from "../api/client";
 import type { components } from "../api/schema";
@@ -23,6 +23,61 @@ export const shelvesQuery = queryOptions({
     queryKey: ["shelves"],
     queryFn: async ({ signal }) => unwrap(await api.GET("/shelves", { signal })).shelves,
 });
+
+export type ShelfInput = components["schemas"]["ShelfInput"];
+
+/// The body that creates or replaces a Shelf with this name and value.
+export function shelfInput(name: string, value: ShelfValue): ShelfInput {
+    return { name: name.trim(), scope: value.scope, filter: value.filter, display: value.display };
+}
+
+/// The longest name a Shelf takes, after surrounding whitespace is trimmed.
+export const MAX_SHELF_NAME = 100;
+
+/// Creates a Shelf and puts the daemon's answer last in the cached list.
+export async function createShelf(client: QueryClient, input: ShelfInput): Promise<Shelf> {
+    const shelf = unwrap(await api.POST("/shelves", { body: input }));
+    client.setQueryData<Shelf[]>(shelvesQuery.queryKey, (current) => (current ? [...current, shelf] : current));
+    return shelf;
+}
+
+/// Replaces a Shelf whole and puts the daemon's answer in its place in the cached list.
+export async function replaceShelf(client: QueryClient, id: string, input: ShelfInput): Promise<Shelf> {
+    const shelf = unwrap(await api.PUT("/shelves/{shelfId}", { params: { path: { shelfId: id } }, body: input }));
+    client.setQueryData<Shelf[]>(shelvesQuery.queryKey, (current) =>
+        current?.map((candidate) => (candidate.id === id ? shelf : candidate)),
+    );
+    return shelf;
+}
+
+/// Deletes a Shelf and removes it from the cached list.
+export async function deleteShelf(client: QueryClient, id: string): Promise<void> {
+    unwrap(await api.DELETE("/shelves/{shelfId}", { params: { path: { shelfId: id } } }));
+    client.setQueryData<Shelf[]>(shelvesQuery.queryKey, (current) =>
+        current?.filter((candidate) => candidate.id !== id),
+    );
+}
+
+/// Orders the Shelves as given, which names every Shelf once, and caches the order the daemon returns.
+export async function reorderShelves(client: QueryClient, ids: readonly string[]): Promise<Shelf[]> {
+    const { shelves } = unwrap(await api.PUT("/shelves/order", { body: { ids: [...ids] } }));
+    client.setQueryData<Shelf[]>(shelvesQuery.queryKey, shelves);
+    return shelves;
+}
+
+/// The value with `start` added as the last start, or `undefined` when the Shelf already has it.
+export function withStart(value: ShelfValue, start: ShelfStart): ShelfValue | undefined {
+    if (
+        value.scope.starts.some((candidate) => candidate.libraryId === start.libraryId && candidate.path === start.path)
+    )
+        return undefined;
+    return { ...value, scope: { ...value.scope, starts: [...value.scope.starts, { ...start }] } };
+}
+
+/// The value of a Shelf whose only start is `start`, reading its descendants, with no Filter or display values.
+export function startShelfValue(start: ShelfStart): ShelfValue {
+    return { scope: { starts: [{ ...start }], recursive: true }, filter: {}, display: {} };
+}
 
 /// The value of a saved Shelf.
 export function savedShelfValue(shelf: Shelf): ShelfValue {

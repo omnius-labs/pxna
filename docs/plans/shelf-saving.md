@@ -78,15 +78,15 @@ The web client starts sending `POST /shelves`, `PUT /shelves/{id}`, `DELETE /she
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Add the Shelf commands | - | Not started |
-| [2](#s-2) | Keep a saved Shelf's draft and save or revert it | 1 | Not started |
-| [3](#s-3) | Ask before leaving a Shelf with changes | 2 | Not started |
-| [4](#s-4) | Save an Unsaved Shelf and add the create button | 1 | Not started |
-| [5](#s-5) | Let the settings menu change a Shelf | 2, 4 | Not started |
-| [6](#s-6) | Rename, delete, and reorder Shelves in the left area | 1 | Not started |
-| [7](#s-7) | Add a folder to a Shelf from its menu | 1, 4 | Not started |
-| [8](#s-8) | Place the controls on a narrow screen | 2, 4 | Not started |
-| [9](#s-9) | Confirm in a browser and update the current state | 3, 5, 6, 7, 8 | Not started |
+| [1](#s-1) | Add the Shelf commands | - | Done |
+| [2](#s-2) | Keep a saved Shelf's draft and save or revert it | 1 | Done |
+| [3](#s-3) | Ask before leaving a Shelf with changes | 2 | Done |
+| [4](#s-4) | Save an Unsaved Shelf and add the create button | 1 | Done |
+| [5](#s-5) | Let the settings menu change a Shelf | 2, 4 | Done |
+| [6](#s-6) | Rename, delete, and reorder Shelves in the left area | 1 | Done |
+| [7](#s-7) | Add a folder to a Shelf from its menu | 1, 4 | Done |
+| [8](#s-8) | Place the controls on a narrow screen | 2, 4 | Done |
+| [9](#s-9) | Confirm in a browser and update the current state | 3, 5, 6, 7, 8 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Add the Shelf Commands

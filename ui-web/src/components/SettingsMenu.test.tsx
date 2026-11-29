@@ -174,3 +174,33 @@ it("今の表示と同じ言語に解決される選択でも、選んだ項目�
     expect(trigger()?.textContent).toBe("Auto");
     expect(window.localStorage.getItem("pxna.language")).toBeNull();
 });
+
+it("shows a screen's own values and sends their changes to its handlers instead of the display preferences", async () => {
+    restore = stubMatchMedia(false);
+    const onSet = vi.fn();
+    const onSort = vi.fn();
+    await act(async () =>
+        root.render(
+            <QueryClientProvider client={client}>
+                <SettingsMenu
+                    values={{
+                        set: { view: "grid", tileSize: 5, thumbnailShape: "fit" },
+                        sort: { key: "size", order: "desc" },
+                        onSet,
+                        onSort,
+                    }}
+                />
+            </QueryClientProvider>,
+        ),
+    );
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click());
+    expect(document.querySelector('[role="slider"]')?.getAttribute("aria-valuenow")).toBe("5");
+    expect(item("Thumbnail shape", "Fit").getAttribute("data-state")).toBe("on");
+    await act(async () => item("List view", "List").click());
+    expect(onSet).toHaveBeenLastCalledWith({ view: "list" });
+    await act(async () => item("Sort order", "Ascending").click());
+    expect(onSort).toHaveBeenLastCalledWith({ order: "asc" });
+    await new Promise((done) => setTimeout(done, 600));
+    expect(mocks.put).not.toHaveBeenCalled();
+    expect(cached()).toEqual(DEFAULT_PREFERENCES);
+});

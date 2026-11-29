@@ -16,6 +16,7 @@ import { MAX_TILE_SIZE, MIN_TILE_SIZE } from "../library/grid";
 import { type DisplaySet, type SortPreference, usePreferences } from "../library/preferences";
 import { directionFromKey, directionFromWheel, isTypingTarget, stepTileSize } from "../library/shortcuts";
 import { ORDER_LABELS, SORT_KEYS, SORT_LABELS } from "../library/sort";
+import type { ShelfLayout as DisplayLayout } from "../location";
 import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
@@ -27,8 +28,26 @@ const WHEEL_STEP_INTERVAL_MS = 150;
 
 /// 表示設定のポップオーバーを開く歯車のボタン。今使っている組の値と並べ替えを直接変える。
 /// 広い画面でも狭い画面でも同じポップオーバーを使い、もう一方の組はその幅の画面から変える。
-export function SettingsMenu({ timeline = false }: { timeline?: boolean }) {
-    const { set, sort, narrow, updateSet, updateSort } = usePreferences();
+/// The values the menu shows and where its changes go, when a screen keeps them elsewhere than in the display preferences, as a Shelf does.
+export interface SettingsMenuValues {
+    set: Pick<DisplaySet, "tileSize" | "thumbnailShape"> & { view: DisplayLayout };
+    sort: SortPreference;
+    onSet: (patch: {
+        view?: "grid" | "list";
+        tileSize?: number;
+        thumbnailShape?: DisplaySet["thumbnailShape"];
+    }) => void;
+    onSort: (patch: Partial<SortPreference>) => void;
+}
+
+/// Without `values`, the menu shows and changes the display preferences, as in folder view.
+export function SettingsMenu({ timeline = false, values }: { timeline?: boolean; values?: SettingsMenuValues }) {
+    const preferences = usePreferences();
+    const narrow = preferences.narrow;
+    const set = values?.set ?? preferences.set;
+    const sort = values?.sort ?? preferences.sort;
+    const updateSet = values?.onSet ?? preferences.updateSet;
+    const updateSort = values?.onSort ?? preferences.updateSort;
     useTileSizeShortcuts(!narrow && (timeline || set.view === "grid"), set.tileSize, (tileSize) =>
         updateSet({ tileSize }),
     );
@@ -48,11 +67,11 @@ export function SettingsMenu({ timeline = false }: { timeline?: boolean }) {
 }
 
 interface DisplaySettingsProps {
-    set: DisplaySet;
+    set: SettingsMenuValues["set"];
     sort: SortPreference;
     /// タイムラインか。グリッドだけを新しい順に並べるので、一覧の表示と並べ替えを出さない。
     timeline: boolean;
-    onSet: (patch: Partial<DisplaySet>) => void;
+    onSet: SettingsMenuValues["onSet"];
     onSort: (patch: Partial<SortPreference>) => void;
 }
 

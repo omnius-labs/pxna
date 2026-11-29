@@ -1,13 +1,29 @@
-import { describe, expect, it } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_PREFERENCES } from "./preferences";
 import {
+    createShelf,
+    deleteShelf,
     hasFilterConditions,
     narrowingConditionCount,
+    reorderShelves,
+    replaceShelf,
     resolveShelfDisplay,
+    type Shelf,
+    shelfInput,
+    shelvesQuery,
+    startShelfValue,
     unsavedShelfLocationOf,
     unsavedShelfValue,
+    withStart,
 } from "./shelves";
+
+const api = vi.hoisted(() => ({ POST: vi.fn(), PUT: vi.fn(), DELETE: vi.fn() }));
+vi.mock("../api/client", async (original) => ({
+    ...(await original<typeof import("../api/client")>()),
+    api,
+}));
 
 describe("the value of an Unsaved Shelf", () => {
     it("starts at the root of every Library without starts, and reads descendants unless flat", () => {
@@ -109,5 +125,72 @@ describe("the display values of a Shelf", () => {
             sort: { key: "size", order: "desc" },
         });
         expect(resolveShelfDisplay(DEFAULT_PREFERENCES, {}, false).sort).toEqual({ key: "name", order: "asc" });
+    });
+});
+
+describe("the Shelf commands", () => {
+    const shelf = (id: string, name = id): Shelf => ({
+        id,
+        name,
+        scope: { starts: [{ libraryId: "p", path: "/" }] },
+        filter: {},
+        display: {},
+    });
+    const ok = (data: unknown, status = 200) => ({ data, response: new Response(null, { status }) });
+    let client: QueryClient;
+    beforeEach(() => {
+        client = new QueryClient();
+        client.setQueryData(shelvesQuery.queryKey, [shelf("a"), shelf("b")]);
+        for (const fn of Object.values(api)) fn.mockReset();
+    });
+    const ids = () => client.getQueryData<Shelf[]>(shelvesQuery.queryKey)?.map((item) => `${item.id}:${item.name}`);
+
+    it("creates a Shelf with a trimmed name and puts it last", async () => {
+        api.POST.mockResolvedValue(ok(shelf("c", "Cats"), 201));
+        await createShelf(client, shelfInput("  Cats ", startShelfValue({ libraryId: "p", path: "/x" })));
+        expect(api.POST).toHaveBeenCalledWith("/shelves", {
+            body: {
+                name: "Cats",
+                scope: { starts: [{ libraryId: "p", path: "/x" }], recursive: true },
+                filter: {},
+                display: {},
+            },
+        });
+        expect(ids()).toEqual(["a:a", "b:b", "c:Cats"]);
+    });
+
+    it("replaces a Shelf in its place, deletes one, and caches the order the daemon returns", async () => {
+        api.PUT.mockResolvedValueOnce(ok(shelf("a", "Albums")));
+        await replaceShelf(client, "a", shelfInput("Albums", startShelfValue({ libraryId: "p", path: "/" })));
+        expect(api.PUT).toHaveBeenLastCalledWith(
+            "/shelves/{shelfId}",
+            expect.objectContaining({ params: { path: { shelfId: "a" } } }),
+        );
+        expect(ids()).toEqual(["a:Albums", "b:b"]);
+        api.PUT.mockResolvedValueOnce(ok({ shelves: [shelf("b"), shelf("a", "Albums")] }));
+        await reorderShelves(client, ["b", "a"]);
+        expect(api.PUT).toHaveBeenLastCalledWith("/shelves/order", { body: { ids: ["b", "a"] } });
+        expect(ids()).toEqual(["b:b", "a:Albums"]);
+        api.DELETE.mockResolvedValue(ok(undefined, 204));
+        await deleteShelf(client, "b");
+        expect(ids()).toEqual(["a:Albums"]);
+    });
+
+    it("leaves the cached list as it was when a command fails", async () => {
+        const failed = { error: { code: "InvalidRequest" }, response: new Response(null, { status: 400 }) };
+        api.PUT.mockResolvedValue(failed);
+        api.DELETE.mockResolvedValue(failed);
+        await expect(reorderShelves(client, ["b", "a"])).rejects.toMatchObject({ status: 400 });
+        await expect(deleteShelf(client, "a")).rejects.toMatchObject({ status: 400 });
+        expect(ids()).toEqual(["a:a", "b:b"]);
+    });
+
+    it("adds a start once", () => {
+        const value = startShelfValue({ libraryId: "p", path: "/x" });
+        expect(withStart(value, { libraryId: "p", path: "/x" })).toBeUndefined();
+        expect(withStart(value, { libraryId: "q", path: "/x" })?.scope.starts).toEqual([
+            { libraryId: "p", path: "/x" },
+            { libraryId: "q", path: "/x" },
+        ]);
     });
 });

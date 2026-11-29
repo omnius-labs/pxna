@@ -198,3 +198,39 @@ it("keeps the terms in the narrow row and the other conditions in a sheet whose 
     await click(byId("shelf-sheet-archives"));
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ archives: true, flat: true }));
 });
+
+it("ends the narrow sheet and the wide bar with the save controls of the open Shelf", async () => {
+    await act(async () =>
+        root.render(
+            <QueryClientProvider client={client}>
+                <ShelfConditionsRow
+                    conditions={{ tags: [] }}
+                    onChange={onChange}
+                    actions={
+                        <>
+                            <button type="button">Revert</button>
+                            <button type="button">Save</button>
+                        </>
+                    }
+                />
+            </QueryClientProvider>,
+        ),
+    );
+    await click(host.querySelector('button[aria-label^="Conditions"]'));
+    const sheetButtons = [...document.querySelectorAll("[role=dialog] button")].map((button) => button.textContent);
+    expect(sheetButtons.slice(-3, -1)).toEqual(["Revert", "Save"]);
+    await act(async () => root.render(null));
+    await act(async () =>
+        root.render(
+            <QueryClientProvider client={client}>
+                <ShelfConditionsBar
+                    conditions={{ tags: [] }}
+                    onChange={onChange}
+                    defaultOpen={false}
+                    actions={<button type="button">Save as Shelf</button>}
+                />
+            </QueryClientProvider>,
+        ),
+    );
+    expect(host.querySelector("section")?.textContent).toContain("Save as Shelf");
+});

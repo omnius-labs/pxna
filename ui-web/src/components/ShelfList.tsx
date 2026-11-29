@@ -1,32 +1,100 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
-import { Layers } from "lucide-react";
-import type { MouseEvent } from "react";
+import { Layers, Plus } from "lucide-react";
+import { type DragEvent, type MouseEvent, useState } from "react";
+import { toast } from "sonner";
 
-import { shelvesQuery } from "../library/shelves";
-import { shelfHref } from "../location";
+import { useNarrowScreen } from "../library/preferences";
+import {
+    deleteShelf,
+    reorderShelves,
+    replaceShelf,
+    type Shelf,
+    savedShelfValue,
+    shelfInput,
+    shelvesQuery,
+} from "../library/shelves";
+import { EMPTY_UNSAVED_SHELF, shelfHref, unsavedShelfHref } from "../location";
+import { ShelfNameDialog } from "./ShelfNameDialog";
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from "./ui/alert-dialog";
+import { Button } from "./ui/button";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
 interface ShelfListProps {
     /// The id of the open Shelf, which is highlighted.
     currentId?: string;
-    /// Called after a Shelf is opened, so that the narrow screen's drawer closes.
+    /// Called after a Shelf or the create button is pressed, so that the narrow screen's drawer closes.
     onOpen?: () => void;
 }
 
-/// The Shelves under the tree in the left area, in the order the daemon returns them.
+/// The order with `moved` placed before `target`, or after it when moving down.
+export function movedOrder(ids: readonly string[], moved: string, target: string): string[] {
+    const from = ids.indexOf(moved);
+    const to = ids.indexOf(target);
+    if (from < 0 || to < 0 || from === to) return [...ids];
+    const next = ids.filter((id) => id !== moved);
+    next.splice(to, 0, moved);
+    return next;
+}
+
+/// The Shelves under the tree in the left area, in the order the daemon returns them, with the button that creates one.
+/// On a wide screen, each Shelf has a context menu to rename and delete it, and can be dragged to reorder.
 export function ShelfList({ currentId, onOpen }: ShelfListProps) {
     const shelves = useQuery(shelvesQuery);
+    const client = useQueryClient();
     const navigate = useNavigate();
-    const open = (event: MouseEvent<HTMLAnchorElement>, href: string) => {
+    const narrow = useNarrowScreen();
+    const [renaming, setRenaming] = useState<Shelf>();
+    const [deleting, setDeleting] = useState<Shelf>();
+    const [dragged, setDragged] = useState<string>();
+
+    const follow = (event: MouseEvent<HTMLElement>, href: string) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         void navigate({ href });
         onOpen?.();
     };
+    const drop = async (event: DragEvent<HTMLLIElement>, target: string) => {
+        event.preventDefault();
+        const moved = dragged;
+        setDragged(undefined);
+        const ids = (shelves.data ?? []).map((shelf) => shelf.id);
+        if (moved === undefined || moved === target) return;
+        try {
+            await reorderShelves(client, movedOrder(ids, moved, target));
+        } catch {
+            toast.error(t("shelf.reorderFailed"));
+        }
+    };
+    const createHref = unsavedShelfHref(EMPTY_UNSAVED_SHELF);
+
     return (
         <section aria-label={t("shelf.list")} className="flex flex-col py-1">
-            <h2 className="px-3 py-1 text-xs font-semibold text-muted-foreground">{t("shelf.heading")}</h2>
+            <div className="flex items-center justify-between pr-1">
+                <h2 className="px-3 py-1 text-xs font-semibold text-muted-foreground">{t("shelf.heading")}</h2>
+                <Button
+                    asChild
+                    variant="ghost"
+                    size="icon"
+                    className="size-6"
+                    aria-label={t("shelf.create")}
+                    title={t("shelf.create")}
+                >
+                    <a href={createHref} onClick={(event) => follow(event, createHref)}>
+                        <Plus />
+                    </a>
+                </Button>
+            </div>
             {shelves.isError ? (
                 <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">
                     <span>{t("shelf.loadFailed")}</span>
@@ -43,22 +111,92 @@ export function ShelfList({ currentId, onOpen }: ShelfListProps) {
                     {shelves.data.map((shelf) => {
                         const href = shelfHref(shelf.id);
                         const current = shelf.id === currentId;
+                        const link = (
+                            <a
+                                href={href}
+                                aria-current={current ? "page" : undefined}
+                                draggable={!narrow}
+                                onDragStart={(event) => {
+                                    event.dataTransfer.effectAllowed = "move";
+                                    // Firefox starts a drag only when it carries data.
+                                    event.dataTransfer.setData("text/plain", shelf.name);
+                                    setDragged(shelf.id);
+                                }}
+                                onDragEnd={() => setDragged(undefined)}
+                                onClick={(event) => follow(event, href)}
+                                className={`flex h-8 items-center gap-2 truncate px-3 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${current ? "bg-sidebar-accent text-sidebar-accent-foreground" : ""} ${dragged === shelf.id ? "opacity-50" : ""}`}
+                            >
+                                <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <span className="truncate">{shelf.name}</span>
+                            </a>
+                        );
                         return (
-                            <li key={shelf.id}>
-                                <a
-                                    href={href}
-                                    aria-current={current ? "page" : undefined}
-                                    onClick={(event) => open(event, href)}
-                                    className={`flex h-8 items-center gap-2 truncate px-3 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${current ? "bg-sidebar-accent text-sidebar-accent-foreground" : ""}`}
-                                >
-                                    <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                                    <span className="truncate">{shelf.name}</span>
-                                </a>
+                            <li
+                                key={shelf.id}
+                                data-shelf={shelf.id}
+                                onDragOver={(event) => {
+                                    if (dragged !== undefined) event.preventDefault();
+                                }}
+                                onDrop={(event) => void drop(event, shelf.id)}
+                            >
+                                {narrow ? (
+                                    link
+                                ) : (
+                                    <ContextMenu>
+                                        <ContextMenuTrigger asChild>{link}</ContextMenuTrigger>
+                                        <ContextMenuContent aria-label={t("shelf.menu")}>
+                                            <ContextMenuItem
+                                                onSelect={() => requestAnimationFrame(() => setRenaming(shelf))}
+                                            >
+                                                {t("shelf.rename")}
+                                            </ContextMenuItem>
+                                            <ContextMenuItem onSelect={() => setDeleting(shelf)}>
+                                                {t("shelf.delete")}
+                                            </ContextMenuItem>
+                                        </ContextMenuContent>
+                                    </ContextMenu>
+                                )}
                             </li>
                         );
                     })}
                 </ul>
             )}
+            {renaming !== undefined && (
+                <ShelfNameDialog
+                    title={t("shelf.renameTitle")}
+                    initial={renaming.name}
+                    submitLabel={t("shelf.rename")}
+                    onClose={() => setRenaming(undefined)}
+                    onSubmit={async (name) => {
+                        try {
+                            await replaceShelf(client, renaming.id, shelfInput(name, savedShelfValue(renaming)));
+                        } catch (error) {
+                            toast.error(t("shelf.renameFailed"));
+                            throw error;
+                        }
+                    }}
+                />
+            )}
+            <AlertDialog open={deleting !== undefined} onOpenChange={(open) => !open && setDeleting(undefined)}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>{t("shelf.deleteTitle", { name: deleting?.name ?? "" })}</AlertDialogTitle>
+                        <AlertDialogDescription>{t("shelf.deleteDescription")}</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+                        <AlertDialogAction
+                            onClick={() => {
+                                const target = deleting;
+                                if (target === undefined) return;
+                                deleteShelf(client, target.id).catch(() => toast.error(t("shelf.deleteFailed")));
+                            }}
+                        >
+                            {t("shelf.delete")}
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
         </section>
     );
 }

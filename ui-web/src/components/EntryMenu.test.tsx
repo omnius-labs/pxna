@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -8,6 +9,14 @@ import { EntryMenu, EntryToolbar } from "./EntryMenu";
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
+// The submenu itself is checked by its own tests; here it only shows which start it was given.
+vi.mock("./ShelfMenu", () => ({
+    AddToShelfSubmenu: ({ start }: { start: { libraryId: string; path: string } }) => (
+        <div role="menuitem" tabIndex={-1} data-start={`${start.libraryId}:${start.path}`}>
+            Add to Shelf…
+        </div>
+    ),
+}));
 
 const state = (): EntryActionState => ({
     libraryId: "ops",
@@ -192,14 +201,16 @@ it.each([false, true])(
         try {
             await act(async () =>
                 root.render(
-                    <TransferContext.Provider value={transfer}>
-                        <EntryActionContext.Provider value={actions}>
-                            <EntryMenu entry={entry}>
-                                <span>folder</span>
-                            </EntryMenu>
-                            <EntryToolbar />
-                        </EntryActionContext.Provider>
-                    </TransferContext.Provider>,
+                    <QueryClientProvider client={new QueryClient()}>
+                        <TransferContext.Provider value={transfer}>
+                            <EntryActionContext.Provider value={actions}>
+                                <EntryMenu entry={entry}>
+                                    <span>folder</span>
+                                </EntryMenu>
+                                <EntryToolbar />
+                            </EntryActionContext.Provider>
+                        </TransferContext.Provider>
+                    </QueryClientProvider>,
                 ),
             );
             const button = host.querySelector<HTMLButtonElement>('button[aria-label="Paste"]')!;
@@ -287,5 +298,45 @@ it("Entry のメニューと、Library を横断する画面のメニューに�
         expect(cross.items()).toContain("Show in folder");
     } finally {
         await cross.dispose();
+    }
+});
+
+it.each([
+    ["a folder in folder view", false, { path: "/a", name: "a", kind: "folder" as const }, "ops:/a"],
+    [
+        "an archive in folder view",
+        false,
+        { path: "/b.zip", name: "b.zip", kind: "file" as const, file: { archive: true } },
+        "ops:/b.zip",
+    ],
+    ["a folder in a Shelf", true, { path: "/photos/trips/a", name: "a", kind: "folder" as const }, "photos:/trips/a"],
+    ["a file", false, { path: "/c.png", name: "c.png", kind: "file" as const, file: { archive: false } }, undefined],
+])("offers Add to Shelf… on %s with its Library and path", async (_, crossLibrary, entry, start) => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const actions = { ...state(), crossLibrary, libraryId: crossLibrary ? "*" : "ops" };
+    try {
+        await act(async () =>
+            root.render(
+                <QueryClientProvider client={new QueryClient()}>
+                    <EntryActionContext.Provider value={actions}>
+                        <EntryMenu entry={{ ...entry, metadata: { size: 0, readonly: false } }}>
+                            <span>entry</span>
+                        </EntryMenu>
+                    </EntryActionContext.Provider>
+                </QueryClientProvider>,
+            ),
+        );
+        await act(async () =>
+            host
+                .querySelector('[data-slot="context-menu-trigger"]')!
+                .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })),
+        );
+        expect(document.querySelector("[data-start]")?.getAttribute("data-start")).toBe(start);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
     }
 });

@@ -13,7 +13,7 @@ import { lastUnsavedShelfLocation } from "../library/searchReturn";
 import type { Selection } from "../library/selection";
 import { type Shelf, shelvesQuery } from "../library/shelves";
 import { testEntry } from "../testing/entries";
-import { stubMatchMedia } from "../testing/preferences";
+import { stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { loadRouterAt } from "../testing/router";
 
 const grid = vi.hoisted(() => ({
@@ -21,15 +21,22 @@ const grid = vi.hoisted(() => ({
     place: undefined as unknown,
     expectIndex: undefined as unknown,
     tileSize: undefined as unknown,
+    shape: undefined as unknown,
 }));
 vi.mock("../components/AppShell", () => ({
-    AppShell: ({ children, footer }: { children: ReactNode; footer: ReactNode }) => (
+    AppShell: ({ children, footer, actions }: { children: ReactNode; footer: ReactNode; actions: ReactNode }) => (
         <>
+            <div data-actions>{actions}</div>
             {children}
             {footer}
         </>
     ),
 }));
+const commands = vi.hoisted(() => ({ POST: vi.fn(), PUT: vi.fn() }));
+vi.mock("../api/client", async (original) => {
+    const actual = await original<typeof import("../api/client")>();
+    return { ...actual, api: { ...actual.api, POST: commands.POST, PUT: commands.PUT } };
+});
 vi.mock("../components/StatusBar", () => ({
     StatusBar: ({ selectedCount }: { selectedCount: number }) => <footer>{selectedCount}</footer>,
 }));
@@ -43,6 +50,7 @@ vi.mock("../components/Grid", () => ({
         place,
         expectIndex,
         tileSize,
+        shape,
         onOpen,
         onSelectionChange,
     }: {
@@ -50,6 +58,7 @@ vi.mock("../components/Grid", () => ({
         place?: (entry: Entry) => string;
         expectIndex?: boolean;
         tileSize: number;
+        shape: string;
         onOpen: (entry: Entry) => void;
         onSelectionChange: (selection: Selection) => void;
     }) => {
@@ -57,6 +66,7 @@ vi.mock("../components/Grid", () => ({
         grid.place = place;
         grid.expectIndex = expectIndex;
         grid.tileSize = tileSize;
+        grid.shape = shape;
         return (
             <>
                 <button
@@ -147,6 +157,7 @@ async function harness(href: string, prepare?: (client: QueryClient) => void) {
     document.body.append(host);
     const root = createRoot(host);
     const restore = stubMatchMedia(false);
+    const restoreObserver = stubResizeObserver();
     const router = await loadRouterAt(href);
     const client = router.options.context.queryClient;
     client.setQueryData(librariesQuery.queryKey, libraries);
@@ -169,6 +180,7 @@ async function harness(href: string, prepare?: (client: QueryClient) => void) {
             router.history.destroy();
             client.clear();
             restore();
+            restoreObserver();
         },
     };
 }
@@ -323,7 +335,7 @@ it("applies a changed condition of a saved Shelf to the listing at once", async 
     const h = await harness("/shelves/s1");
     try {
         const bar = () => h.host.querySelector("section[aria-label=Conditions]")!;
-        await act(async () => bar().querySelector<HTMLButtonElement>("button")!.click());
+        await act(async () => bar().querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click());
         await act(async () => bar().querySelector<HTMLButtonElement>("#shelf-bar-flat")!.click());
         expect(grid.source).toMatchObject({ scope: { starts: trips.scope.starts, recursive: false } });
         expect(h.router.state.location.href).toBe("/shelves/s1");
@@ -449,7 +461,7 @@ it("writes a changed condition of an Unsaved Shelf into its URL, replacing it an
     try {
         const length = h.router.history.length;
         const bar = () => h.host.querySelector("section[aria-label=Conditions]")!;
-        await act(async () => bar().querySelector<HTMLButtonElement>("button")!.click());
+        await act(async () => bar().querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click());
         await act(async () => bar().querySelector<HTMLButtonElement>("#shelf-bar-archives")!.click());
         await wait(() => expect(h.router.state.location.href).toBe("/search?archives=1&q=clip&layout=list"));
         expect(h.router.history.length).toBe(length);
@@ -485,6 +497,221 @@ it("lists the missing starts with their Library names above the results", async 
     } finally {
         await act(async () => root.unmount());
         host.remove();
+        await h.dispose();
+    }
+});
+
+const ok = (data: unknown, status = 200) => ({ data, response: new Response(null, { status }) });
+const failed = () => ({ error: { code: "InvalidRequest" }, response: new Response(null, { status: 400 }) });
+const conditionsBar = (host: HTMLElement) => host.querySelector("section[aria-label=Conditions]")!;
+const unfold = (host: HTMLElement) =>
+    act(async () => conditionsBar(host).querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click());
+const barButton = (host: HTMLElement, label: string) =>
+    [...conditionsBar(host).querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === label);
+const dialogButton = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button, [role=alertdialog] button")].find(
+        (item) => item.textContent === label,
+    )!;
+const typeName = async (value: string) => {
+    const input = document.querySelector<HTMLInputElement>('[role=dialog] input[aria-label="Name"]')!;
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+};
+const openSettings = async (host: HTMLElement) => {
+    const trigger = host.querySelector<HTMLButtonElement>('[data-actions] button[aria-label="Settings"]')!;
+    await act(async () => {
+        trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+        trigger.click();
+    });
+};
+const toggle = (label: string) =>
+    act(async () =>
+        [
+            ...document.querySelectorAll<HTMLButtonElement>(
+                "[role=dialog] button, [data-radix-popper-content-wrapper] button",
+            ),
+        ]
+            .find((item) => item.textContent === label)!
+            .click(),
+    );
+afterEach(() => {
+    commands.POST.mockReset();
+    commands.PUT.mockReset();
+});
+
+it("saves an Unsaved Shelf as a Shelf with its Scope, Filter, and display values, and moves to it", async () => {
+    const created: Shelf = { ...trips, id: "s9", name: "Cats" };
+    commands.POST.mockResolvedValue(ok(created, 201));
+    const h = await harness("/search?start=photos%2Fa&q=cat&layout=list");
+    try {
+        await act(async () => barButton(h.host, "Save as Shelf")!.click());
+        await typeName(" Cats ");
+        await act(async () => dialogButton("Save as Shelf").click());
+        expect(commands.POST).toHaveBeenCalledWith("/shelves", {
+            body: {
+                name: "Cats",
+                scope: { starts: [{ libraryId: "photos", path: "/a" }], recursive: true, insideArchives: false },
+                filter: { query: "cat" },
+                display: { wide: { view: "list" }, narrow: { view: "list" } },
+            },
+        });
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/s9"));
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("keeps the Unsaved Shelf when saving it fails", async () => {
+    commands.POST.mockResolvedValue(failed());
+    const h = await harness("/search?q=cat");
+    try {
+        await act(async () => barButton(h.host, "Save as Shelf")!.click());
+        await typeName("Cats");
+        await act(async () => dialogButton("Save as Shelf").click());
+        expect(h.router.state.location.href).toBe("/search?q=cat");
+        expect(document.querySelector("[role=dialog]")).not.toBeNull();
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("offers Save and Revert while a saved Shelf differs, and Revert returns to the saved values", async () => {
+    const h = await harness("/shelves/s1");
+    try {
+        expect(barButton(h.host, "Save")).toBeUndefined();
+        await unfold(h.host);
+        await act(async () => conditionsBar(h.host).querySelector<HTMLButtonElement>("#shelf-bar-flat")!.click());
+        expect(grid.source).toMatchObject({ scope: { recursive: false } });
+        expect(barButton(h.host, "Save")).toBeDefined();
+        await act(async () => barButton(h.host, "Revert")!.click());
+        expect(grid.source).toEqual({ kind: "shelf", scope: trips.scope, filter: trips.filter });
+        expect(barButton(h.host, "Save")).toBeUndefined();
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("saves a saved Shelf whole, and keeps the changes when saving fails", async () => {
+    const h = await harness("/shelves/s1");
+    try {
+        await unfold(h.host);
+        await act(async () => conditionsBar(h.host).querySelector<HTMLButtonElement>("#shelf-bar-flat")!.click());
+        commands.PUT.mockResolvedValueOnce(failed());
+        await act(async () => barButton(h.host, "Save")!.click());
+        expect(barButton(h.host, "Save")).toBeDefined();
+        expect(grid.source).toMatchObject({ scope: { recursive: false } });
+        const saved: Shelf = { ...trips, scope: { ...trips.scope, recursive: false } };
+        commands.PUT.mockResolvedValueOnce(ok(saved));
+        await act(async () => barButton(h.host, "Save")!.click());
+        expect(commands.PUT).toHaveBeenLastCalledWith("/shelves/{shelfId}", {
+            params: { path: { shelfId: "s1" } },
+            body: { name: "Trips", scope: saved.scope, filter: trips.filter, display: trips.display },
+        });
+        await wait(() => expect(barButton(h.host, "Save")).toBeUndefined());
+        expect(grid.source).toMatchObject({ scope: { recursive: false } });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("asks before leaving a saved Shelf with changes, but not when only the viewer moves", async () => {
+    const h = await harness("/shelves/s1");
+    try {
+        await act(async () => h.router.navigate({ href: "/browse/photos" }));
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos"));
+        await act(async () => h.router.navigate({ href: "/shelves/s1" }));
+        await wait(() => expect(h.host.querySelector("section[aria-label=Conditions]")).not.toBeNull());
+        await unfold(h.host);
+        await act(async () => conditionsBar(h.host).querySelector<HTMLButtonElement>("#shelf-bar-flat")!.click());
+        await act(async () => h.router.navigate({ href: "/shelves/s1?view=photos%2Fx.png" }));
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/s1?view=photos%2Fx.png"));
+        expect(document.querySelector("[role=alertdialog]")).toBeNull();
+        void h.router.navigate({ href: "/browse/photos" });
+        await wait(() =>
+            expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Discard the changes"),
+        );
+        await act(async () => dialogButton("Keep editing").click());
+        await wait(() => expect(document.querySelector("[role=alertdialog]")).toBeNull());
+        expect(h.router.state.location.pathname).toBe("/shelves/s1");
+        expect(barButton(h.host, "Save")).toBeDefined();
+        void h.router.navigate({ href: "/browse/photos" });
+        await wait(() => expect(document.querySelector("[role=alertdialog]")).not.toBeNull());
+        await act(async () => dialogButton("Discard").click());
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos"));
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("asks before reloading or closing only while a saved Shelf has changes", async () => {
+    const h = await harness("/shelves/s1");
+    const unload = () => {
+        const event = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(event);
+        return event.defaultPrevented;
+    };
+    try {
+        expect(unload()).toBe(false);
+        await unfold(h.host);
+        await act(async () => conditionsBar(h.host).querySelector<HTMLButtonElement>("#shelf-bar-flat")!.click());
+        expect(unload()).toBe(true);
+        await act(async () => barButton(h.host, "Revert")!.click());
+        expect(unload()).toBe(false);
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("shows a saved Shelf's own values in the settings menu and makes its changes the Shelf's changes to save", async () => {
+    const h = await harness("/shelves/s1", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, [
+            { ...trips, display: { wide: { view: "grid", tileSize: 5 } } } satisfies Shelf,
+        ]),
+    );
+    try {
+        await openSettings(h.host);
+        expect(document.querySelector('[role="slider"]')?.getAttribute("aria-valuenow")).toBe("5");
+        await toggle("Fit");
+        expect(grid.shape).toBe("fit");
+        expect(barButton(h.host, "Save")).toBeDefined();
+        commands.PUT.mockResolvedValue(ok(trips));
+        await act(async () => barButton(h.host, "Save")!.click());
+        expect(commands.PUT.mock.calls[0]?.[1].body.display).toEqual({
+            wide: { view: "grid", tileSize: 5, thumbnailShape: "fit" },
+        });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("puts an Unsaved Shelf's Layout in its URL and keeps its other display values for the tab", async () => {
+    const h = await harness("/search?q=cat");
+    try {
+        await openSettings(h.host);
+        await toggle("Fit");
+        expect(grid.shape).toBe("fit");
+        await toggle("List");
+        await wait(() => expect(h.router.state.location.href).toBe("/search?q=cat&layout=list"));
+        expect(h.host.querySelector("[data-list]")).not.toBeNull();
+        await act(async () => h.router.navigate({ href: "/search?q=dog" }));
+        await wait(() => expect(h.host.querySelector("[data-grid]")).not.toBeNull());
+        expect(grid.shape).toBe("fit");
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("unfolds the bar and focuses the terms when an Unsaved Shelf with conditions moves to one with none", async () => {
+    const h = await harness("/search?q=cat");
+    try {
+        expect(conditionsBar(h.host).querySelector('input[type="search"]')).toBeNull();
+        await act(async () => h.router.navigate({ href: "/search" }));
+        await wait(() => expect(conditionsBar(h.host).querySelector('input[type="search"]')).not.toBeNull());
+        expect(document.activeElement).toBe(conditionsBar(h.host).querySelector('input[type="search"]'));
+        expect(h.host.textContent).toContain("Enter a search term, or choose a rating, a tag, or a kind.");
+    } finally {
         await h.dispose();
     }
 });
