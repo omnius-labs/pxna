@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
-import { Layers, Plus } from "lucide-react";
+import { Layers, Plus, Search } from "lucide-react";
 import { type DragEvent, type MouseEvent, useState } from "react";
 import { toast } from "sonner";
 
@@ -16,6 +16,7 @@ import {
     shelvesQuery,
 } from "../library/shelves";
 import { EMPTY_UNSAVED_SHELF, shelfHref, unsavedShelfHref } from "../location";
+import { ShelfMonths, type ShelfMonthsProps } from "./ShelfMonths";
 import { ShelfNameDialog } from "./ShelfNameDialog";
 import {
     AlertDialog,
@@ -35,6 +36,8 @@ interface ShelfListProps {
     currentId?: string;
     /// Called after a Shelf or the create button is pressed, so that the narrow screen's drawer closes.
     onOpen?: () => void;
+    /// The years and months of the open Shelf in the timeline Layout, under its row, or under the row "検索" of an open Unsaved Shelf.
+    months?: ShelfMonthsProps;
 }
 
 /// The order with `moved` placed before `target`, or after it when moving down.
@@ -49,7 +52,7 @@ export function movedOrder(ids: readonly string[], moved: string, target: string
 
 /// The Shelves under the tree in the left area, in the order the daemon returns them, with the button that creates one.
 /// On a wide screen, each Shelf has a context menu to rename and delete it, and can be dragged to reorder.
-export function ShelfList({ currentId, onOpen }: ShelfListProps) {
+export function ShelfList({ currentId, onOpen, months }: ShelfListProps) {
     const shelves = useQuery(shelvesQuery);
     const client = useQueryClient();
     const navigate = useNavigate();
@@ -68,7 +71,7 @@ export function ShelfList({ currentId, onOpen }: ShelfListProps) {
         event.preventDefault();
         const moved = dragged;
         setDragged(undefined);
-        const ids = (shelves.data ?? []).map((shelf) => shelf.id);
+        const ids = (shelves.data?.shelves ?? []).map((shelf) => shelf.id);
         if (moved === undefined || moved === target) return;
         try {
             await reorderShelves(client, movedOrder(ids, moved, target));
@@ -95,6 +98,18 @@ export function ShelfList({ currentId, onOpen }: ShelfListProps) {
                     </a>
                 </Button>
             </div>
+            {months !== undefined && currentId === undefined && (
+                <div>
+                    <p
+                        aria-current="page"
+                        className="flex h-8 items-center gap-2 truncate bg-sidebar-accent px-3 text-sidebar-accent-foreground"
+                    >
+                        <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span className="truncate">{t("shelf.unsaved")}</span>
+                    </p>
+                    <ShelfMonths {...months} />
+                </div>
+            )}
             {shelves.isError ? (
                 <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">
                     <span>{t("shelf.loadFailed")}</span>
@@ -104,11 +119,11 @@ export function ShelfList({ currentId, onOpen }: ShelfListProps) {
                 </div>
             ) : shelves.data === undefined ? (
                 <p className="px-3 py-1 text-muted-foreground">{t("common.loading")}</p>
-            ) : shelves.data.length === 0 ? (
+            ) : shelves.data.shelves.length === 0 ? (
                 <p className="px-3 py-1 text-muted-foreground">{t("shelf.none")}</p>
             ) : (
                 <ul className="flex flex-col">
-                    {shelves.data.map((shelf) => {
+                    {shelves.data.shelves.map((shelf) => {
                         const href = shelfHref(shelf.id);
                         const current = shelf.id === currentId;
                         const link = (
@@ -156,6 +171,7 @@ export function ShelfList({ currentId, onOpen }: ShelfListProps) {
                                         </ContextMenuContent>
                                     </ContextMenu>
                                 )}
+                                {current && months !== undefined && <ShelfMonths {...months} />}
                             </li>
                         );
                     })}

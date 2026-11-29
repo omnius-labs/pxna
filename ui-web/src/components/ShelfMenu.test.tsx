@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { type Shelf, shelvesQuery } from "../library/shelves";
+import { type Shelf, type ShelfList, shelvesQuery } from "../library/shelves";
 import { AddToShelfSubmenu, NewShelfDialogHost } from "./ShelfMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "./ui/context-menu";
 
@@ -36,7 +36,7 @@ beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     document.body.append(host);
     client = new QueryClient();
-    client.setQueryData(shelvesQuery.queryKey, [books]);
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [books] });
     api.POST.mockReset();
     api.PUT.mockReset();
     for (const fn of Object.values(toast)) fn.mockReset();
@@ -99,7 +99,7 @@ it("adds the folder as the last start of the chosen Shelf, replacing it whole", 
         params: { path: { shelfId: "b" } },
         body: { name: "Books", scope: saved.scope, filter: books.filter, display: {} },
     });
-    expect(client.getQueryData<Shelf[]>(shelvesQuery.queryKey)?.[0]?.scope.starts).toHaveLength(2);
+    expect(client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves[0]?.scope.starts).toHaveLength(2);
     expect(toast.success).toHaveBeenCalledWith("Added to “Books”.");
 });
 
@@ -113,7 +113,7 @@ it("sends nothing for a start the Shelf already has, and shows a toast when addi
     await open();
     await choose("Books");
     expect(toast.error).toHaveBeenCalledWith("Could not add to the Shelf.");
-    expect(client.getQueryData<Shelf[]>(shelvesQuery.queryKey)?.[0]).toEqual(books);
+    expect(client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves[0]).toEqual(books);
 });
 
 it("creates a Shelf whose only start is the folder from New Shelf…", async () => {
@@ -142,6 +142,6 @@ it("creates a Shelf whose only start is the folder from New Shelf…", async () 
             display: {},
         },
     });
-    expect(client.getQueryData<Shelf[]>(shelvesQuery.queryKey)?.map((shelf) => shelf.id)).toEqual(["b", "c"]);
+    expect(client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves.map((shelf) => shelf.id)).toEqual(["b", "c"]);
     expect(document.querySelector("[role=dialog]")).toBeNull();
 });

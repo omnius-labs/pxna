@@ -13,15 +13,17 @@ import { currentUserQuery, fetchSetupInitialized } from "./auth/session";
 import { AuthedOutlet } from "./components/PreferencesGate";
 import { lastFolderLocation } from "./library/folderReturn";
 import { folderQuery, librariesQuery } from "./library/queries";
+import { shelvesQuery } from "./library/shelves";
 import {
     browseHref,
+    isMonth,
     joinPath,
     paramList,
     pathSegments,
     type RatingFilter,
     type SearchParam,
     type ShelfStart,
-    timelineHref,
+    shelfHref,
     UNSAVED_SHELF_KEYS,
     type UnsavedShelfQuery,
     unsavedShelfHref,
@@ -32,7 +34,6 @@ import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
 import { SetupPage } from "./pages/SetupPage";
 import { SavedShelfPage, UnsavedShelfPage } from "./pages/ShelfPage";
-import { TimelinePage } from "./pages/TimelinePage";
 
 export interface RouterContext {
     queryClient: QueryClient;
@@ -214,9 +215,13 @@ const searchRoute = createRoute({
 const shelfRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: "shelves/$id",
-    validateSearch: (search: Record<string, unknown>): { view?: string } => {
+    validateSearch: (search: Record<string, unknown>): { view?: string; month?: string } => {
         const view = optionalString(search.view);
-        return view === undefined ? {} : { view };
+        const month = optionalString(search.month);
+        return {
+            ...(view === undefined ? {} : { view }),
+            ...(month === undefined || !isMonth(month) ? {} : { month }),
+        };
     },
     component: SavedShelfPage,
 });
@@ -257,27 +262,51 @@ const timelineSearch = (search: Record<string, unknown>): { month?: string; view
     return { ...(month === undefined ? {} : { month }), ...(view === undefined ? {} : { view }) };
 };
 
+/// The listing the timeline showed: images and videos with the insides of archives, in the timeline Layout, over the given starts or every Library.
+function timelineShelf(search: { month?: string; view?: string }, starts?: ShelfStart[]) {
+    return unsavedShelfHref({
+        ...(starts === undefined ? {} : { starts }),
+        archives: true,
+        tags: [],
+        kinds: ["image", "video"],
+        layout: "timeline",
+        ...(search.month === undefined ? {} : { month: search.month }),
+        ...(search.view === undefined ? {} : { view: search.view }),
+    });
+}
+
+/// The URL of the timeline screen. It becomes the default Shelf, keeping `month` and `view`, or, when the list of Shelves names none, an Unsaved Shelf of the same listing.
 const timelineRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: "timeline",
     validateSearch: timelineSearch,
-    component: TimelinePage,
+    beforeLoad: async ({ context, search }) => {
+        const list = await context.queryClient.fetchQuery(shelvesQuery).catch(() => undefined);
+        const id = list?.defaultShelfId;
+        throw redirect({
+            href: id === undefined ? timelineShelf(search) : shelfHref(id, search.view, search.month),
+            replace: true,
+        });
+    },
 });
 
-/// Library ごとだったころのタイムラインの URL。Library を横断するタイムラインへ置き換える。月は残し、Library 相対パスの `view` は鍵へ直す。
+/// The timeline URL from when the timeline was per Library. It becomes an Unsaved Shelf of that Library's root with the same listing, keeping `month` and putting the Library in front of the Library-relative `view`.
 const legacyTimelineRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: "timeline/$libraryId",
     validateSearch: timelineSearch,
     beforeLoad: ({ params, search }) => {
         throw redirect({
-            href: timelineHref({
-                month: search.month,
-                view:
-                    search.view === undefined
-                        ? undefined
-                        : `${params.libraryId}/${pathSegments(search.view).join("/")}`,
-            }),
+            href: timelineShelf(
+                {
+                    month: search.month,
+                    view:
+                        search.view === undefined
+                            ? undefined
+                            : [params.libraryId, ...pathSegments(search.view)].join("/"),
+                },
+                [{ libraryId: params.libraryId, path: "/" }],
+            ),
             replace: true,
         });
     },

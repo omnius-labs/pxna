@@ -12,6 +12,7 @@ import { tagVocabularyQuery } from "../library/ratingTags";
 import { lastUnsavedShelfLocation } from "../library/searchReturn";
 import type { Selection } from "../library/selection";
 import { type Shelf, shelvesQuery } from "../library/shelves";
+import { timelineStatusQuery } from "../library/timeline";
 import { testEntry } from "../testing/entries";
 import { stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { loadRouterAt } from "../testing/router";
@@ -23,14 +24,30 @@ const grid = vi.hoisted(() => ({
     tileSize: undefined as unknown,
     shape: undefined as unknown,
 }));
+const shell = vi.hoisted(() => ({
+    shelf: undefined as { months?: { onSelectMonth: (month: string) => void } } | undefined,
+}));
 vi.mock("../components/AppShell", () => ({
-    AppShell: ({ children, footer, actions }: { children: ReactNode; footer: ReactNode; actions: ReactNode }) => (
-        <>
-            <div data-actions>{actions}</div>
-            {children}
-            {footer}
-        </>
-    ),
+    AppShell: ({
+        children,
+        footer,
+        actions,
+        shelf,
+    }: {
+        children: ReactNode;
+        footer: ReactNode;
+        actions: ReactNode;
+        shelf?: typeof shell.shelf;
+    }) => {
+        shell.shelf = shelf;
+        return (
+            <>
+                <div data-actions>{actions}</div>
+                {children}
+                {footer}
+            </>
+        );
+    },
 }));
 const commands = vi.hoisted(() => ({ POST: vi.fn(), PUT: vi.fn() }));
 vi.mock("../api/client", async (original) => {
@@ -130,6 +147,26 @@ vi.mock("../components/Viewer", () => ({
             </button>
         </>
     ),
+    TimelineViewer: ({ source, view }: { source: unknown; view: string }) => (
+        <span data-timeline-viewer>{`${view}:${JSON.stringify(source)}`}</span>
+    ),
+}));
+const timelineGrid = vi.hoisted(() => ({
+    onVisibleMonth: undefined as ((month: string | undefined) => void) | undefined,
+    anchor: undefined as unknown,
+}));
+vi.mock("../components/TimelineGrid", () => ({
+    TimelineGrid: ({
+        store,
+        onVisibleMonth,
+    }: {
+        store: { anchor: unknown };
+        onVisibleMonth: (month: string | undefined) => void;
+    }) => {
+        timelineGrid.onVisibleMonth = onVisibleMonth;
+        timelineGrid.anchor = store.anchor;
+        return <span data-timeline-grid />;
+    },
 }));
 
 const libraries = [
@@ -148,7 +185,7 @@ const trips: Shelf = {
         insideArchives: true,
     },
     filter: { kinds: ["image", "video"] },
-    display: { wide: { view: "timeline", tileSize: 5 } },
+    display: { wide: { view: "grid", tileSize: 5 } },
 };
 
 async function harness(href: string, prepare?: (client: QueryClient) => void) {
@@ -162,7 +199,7 @@ async function harness(href: string, prepare?: (client: QueryClient) => void) {
     const client = router.options.context.queryClient;
     client.setQueryData(librariesQuery.queryKey, libraries);
     client.setQueryData(tagVocabularyQuery.queryKey, ["a", "b"]);
-    client.setQueryData(shelvesQuery.queryKey, [trips]);
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [trips] });
     prepare?.(client);
     await act(async () =>
         root.render(
@@ -299,7 +336,6 @@ it("lists a saved Shelf with its Scope and Filter as the daemon returned them, a
     const h = await harness("/shelves/s1");
     try {
         expect(grid.source).toEqual({ kind: "shelf", scope: trips.scope, filter: trips.filter });
-        // The timeline Layout is shown in the grid until it is built.
         expect(h.host.querySelector("[data-grid]")).not.toBeNull();
         expect(grid.tileSize).toBe(5);
         expect(h.host.querySelector("section[aria-label=Conditions]")?.textContent).toContain("2 starts");
@@ -310,9 +346,9 @@ it("lists a saved Shelf with its Scope and Filter as the daemon returned them, a
 
 it("shows a saved Shelf in the list when its Layout is the list", async () => {
     const h = await harness("/shelves/s2", (client) =>
-        client.setQueryData(shelvesQuery.queryKey, [
-            { ...trips, id: "s2", display: { wide: { view: "list" } } } satisfies Shelf,
-        ]),
+        client.setQueryData(shelvesQuery.queryKey, {
+            shelves: [{ ...trips, id: "s2", display: { wide: { view: "list" } } } satisfies Shelf],
+        }),
     );
     try {
         expect(h.host.querySelector("[data-list]")).not.toBeNull();
@@ -666,9 +702,9 @@ it("asks before reloading or closing only while a saved Shelf has changes", asyn
 
 it("shows a saved Shelf's own values in the settings menu and makes its changes the Shelf's changes to save", async () => {
     const h = await harness("/shelves/s1", (client) =>
-        client.setQueryData(shelvesQuery.queryKey, [
-            { ...trips, display: { wide: { view: "grid", tileSize: 5 } } } satisfies Shelf,
-        ]),
+        client.setQueryData(shelvesQuery.queryKey, {
+            shelves: [{ ...trips, display: { wide: { view: "grid", tileSize: 5 } } } satisfies Shelf],
+        }),
     );
     try {
         await openSettings(h.host);
@@ -711,6 +747,86 @@ it("unfolds the bar and focuses the terms when an Unsaved Shelf with conditions 
         await wait(() => expect(conditionsBar(h.host).querySelector('input[type="search"]')).not.toBeNull());
         expect(document.activeElement).toBe(conditionsBar(h.host).querySelector('input[type="search"]'));
         expect(h.host.textContent).toContain("Enter a search term, or choose a rating, a tag, or a kind.");
+    } finally {
+        await h.dispose();
+    }
+});
+
+const timelineShelf: Shelf = {
+    ...trips,
+    id: "t1",
+    name: "Timeline",
+    display: { wide: { view: "timeline" }, narrow: { view: "timeline" } },
+};
+
+it("shows a Shelf of images and videos in the timeline Layout, and one whose kind names folders in the grid", async () => {
+    const h = await harness("/shelves/t1?view=photos%2Fa.png", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, {
+            shelves: [timelineShelf, { ...timelineShelf, id: "t2", filter: { kinds: ["image", "folder"] } }],
+        }),
+    );
+    try {
+        expect(h.host.querySelector("[data-timeline-grid]")).not.toBeNull();
+        expect(h.host.querySelector("[data-grid]")).toBeNull();
+        expect(h.host.querySelector("[data-timeline-viewer]")?.textContent).toContain("photos/a.png");
+        expect(h.host.querySelector('[data-actions] button[aria-label="Refresh now"]')).not.toBeNull();
+        await act(async () => h.router.navigate({ href: "/shelves/t2" }));
+        await wait(() => expect(h.host.querySelector("[data-grid]")).not.toBeNull());
+        expect(h.host.querySelector("[data-timeline-grid]")).toBeNull();
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("writes the month being viewed into the URL without pushing onto history", async () => {
+    const h = await harness("/shelves/t1?month=2024-05", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [timelineShelf] }),
+    );
+    try {
+        const length = h.router.history.length;
+        await act(async () => timelineGrid.onVisibleMonth?.("2024-03"));
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/t1?month=2024-03"));
+        expect(h.router.history.length).toBe(length);
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("rereads from the month in the URL when going back after choosing a month", async () => {
+    const h = await harness("/shelves/t1?month=2025-02", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [timelineShelf] }),
+    );
+    try {
+        expect(timelineGrid.anchor).toMatchObject({ kind: "month", month: "2025-02" });
+        await act(async () => shell.shelf?.months?.onSelectMonth("2024-05"));
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/t1?month=2024-05"));
+        expect(timelineGrid.anchor).toMatchObject({ kind: "month", month: "2024-05" });
+        h.router.history.back();
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/t1?month=2025-02"));
+        await wait(() => expect(timelineGrid.anchor).toMatchObject({ kind: "month", month: "2025-02" }));
+        // The month written while scrolling does not move the range.
+        await act(async () => timelineGrid.onVisibleMonth?.("2024-11"));
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/t1?month=2024-11"));
+        expect(timelineGrid.anchor).toMatchObject({ kind: "month", month: "2025-02" });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("shows aggregation in the Libraries of the starts, and starts it from Refresh now", async () => {
+    commands.POST.mockResolvedValue(ok({ operations: [] }));
+    const h = await harness("/search?start=photos&kind=image&layout=timeline", (client) =>
+        client.setQueryData(timelineStatusQuery(["photos"]).queryKey, [
+            { libraryId: "photos", running: true, processedFiles: 12 },
+        ] as never),
+    );
+    try {
+        expect(h.host.querySelector("[data-timeline-grid]")).not.toBeNull();
+        expect(h.host.textContent).toContain("Aggregating… 12 files processed.");
+        await act(async () =>
+            h.host.querySelector<HTMLButtonElement>('[data-actions] button[aria-label="Refresh now"]')!.click(),
+        );
+        expect(commands.POST).toHaveBeenCalledWith("/timeline/scans", { body: { libraryIds: ["photos"] } });
     } finally {
         await h.dispose();
     }

@@ -1,6 +1,7 @@
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useBlocker, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { t } from "i18next";
+import { RefreshCw } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
@@ -16,6 +17,7 @@ import { SettingsMenu } from "../components/SettingsMenu";
 import { ShelfConditionsBar, ShelfConditionsRow } from "../components/ShelfConditionsBar";
 import { ShelfNameDialog } from "../components/ShelfNameDialog";
 import { StatusBar } from "../components/StatusBar";
+import { TimelineGrid } from "../components/TimelineGrid";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -27,7 +29,7 @@ import {
     AlertDialogTitle,
 } from "../components/ui/alert-dialog";
 import { Button } from "../components/ui/button";
-import { Viewer } from "../components/Viewer";
+import { TimelineViewer, Viewer } from "../components/Viewer";
 import { EntryActionContext, type EntryEditing } from "../library/actionContext";
 import { useClipboard } from "../library/clipboard";
 import { type Entry, entryKind, entryPlace, isFolderLike } from "../library/entries";
@@ -43,6 +45,7 @@ import {
 } from "../library/searchReturn";
 import { emptySelection, type Selection, selectionBytes } from "../library/selection";
 import {
+    allowsTimeline,
     createShelf,
     hasFilterConditions,
     replaceShelf,
@@ -55,6 +58,16 @@ import {
     unsavedShelfValue,
 } from "../library/shelves";
 import { clipboardCommand, isTypingTarget } from "../library/shortcuts";
+import {
+    refreshTimeline,
+    startLibraries,
+    startTimelineScan,
+    type TimelineAnchor,
+    type TimelineSource,
+    timelineMonthsQuery,
+    timelineStatusQuery,
+    useTimelineStore,
+} from "../library/timeline";
 import type { SelectionProgress } from "../library/useEntryInteraction";
 import {
     browseHref,
@@ -72,7 +85,7 @@ import { fileContentUrl } from "../viewer/urls";
 
 /// A change from the settings menu or the list's sort headings: the values of the set in use, and the sort.
 export interface DisplayPatch {
-    view?: "grid" | "list";
+    view?: "grid" | "list" | "timeline";
     tileSize?: number;
     thumbnailShape?: "crop" | "fit";
     sort?: SortPreference;
@@ -131,6 +144,8 @@ export function UnsavedShelfPage() {
                 }
                 view={location.view}
                 viewHref={(view) => unsavedShelfHref({ ...location, view })}
+                month={location.month}
+                monthHref={(month, view) => unsavedShelfHref({ ...location, month, view })}
             />
             {naming && (
                 <ShelfNameDialog
@@ -159,7 +174,7 @@ export function SavedShelfPage() {
     const shelves = useQuery(shelvesQuery);
     const libraries = useQuery(librariesQuery);
     if (libraries.data === undefined) return <LibrariesPending libraries={libraries} />;
-    const shelf = shelves.data?.find((candidate) => candidate.id === id);
+    const shelf = shelves.data?.shelves.find((candidate) => candidate.id === id);
     if (shelf === undefined) {
         return (
             <AppShell shelf={{ id, title: t("shelf.heading") }}>
@@ -177,12 +192,33 @@ export function SavedShelfPage() {
             </AppShell>
         );
     }
-    return <SavedShelfScreen key={id} id={id} value={savedShelfValue(shelf)} name={shelf.name} view={search.view} />;
+    return (
+        <SavedShelfScreen
+            key={id}
+            id={id}
+            value={savedShelfValue(shelf)}
+            name={shelf.name}
+            view={search.view}
+            month={search.month}
+        />
+    );
 }
 
 /// A change of a saved Shelf applies to the listing at once and is held as a draft of the whole value until it is saved or reverted.
 /// Leaving the Shelf with a draft asks whether to discard it; moving the viewer within the Shelf does not.
-function SavedShelfScreen({ id, value, name, view }: { id: string; value: ShelfValue; name: string; view?: string }) {
+function SavedShelfScreen({
+    id,
+    value,
+    name,
+    view,
+    month,
+}: {
+    id: string;
+    value: ShelfValue;
+    name: string;
+    view?: string;
+    month?: string;
+}) {
     const navigate = useNavigate();
     const client = useQueryClient();
     const libraries = useQuery(librariesQuery);
@@ -252,7 +288,9 @@ function SavedShelfScreen({ id, value, name, view }: { id: string; value: ShelfV
                     ) : undefined
                 }
                 view={view}
-                viewHref={(next) => shelfHref(id, next)}
+                viewHref={(next) => shelfHref(id, next, month)}
+                month={month}
+                monthHref={(next, nextView) => shelfHref(id, nextView, next)}
             />
             <AlertDialog open={blocker.status === "blocked"}>
                 <AlertDialogContent>
@@ -338,6 +376,9 @@ interface ShelfScreenProps {
     /// The Entry open in the viewer, as the Library id followed by the Library-relative path.
     view?: string;
     viewHref: (view: string | undefined) => string;
+    /// In the timeline Layout, the month in the URL (`YYYY-MM`).
+    month?: string;
+    monthHref: (month: string | undefined, view: string | undefined) => string;
 }
 
 /// A Shelf's listing with the conditions bar above it. A Shelf spans Libraries, so its Entries are told apart by keys that include the Library.
@@ -352,6 +393,8 @@ function ShelfScreen({
     actions,
     view,
     viewHref,
+    month,
+    monthHref,
 }: ShelfScreenProps) {
     const navigate = useNavigate();
     const libraries = useQuery(librariesQuery);
@@ -363,10 +406,19 @@ function ShelfScreen({
     const readonlyLibraries = new Set(libraryList.filter((library) => library.readonly).map((library) => library.id));
     const isReadonlyLibrary = (libraryId: string) => !libraries.data || readonlyLibraries.has(libraryId);
     const display = resolveShelfDisplay(preferences, value.display, narrow);
-    // The timeline Layout is not built yet, so a Shelf that asks for it is shown in the grid.
-    const layout = display.layout === "list" ? "list" : "grid";
+    // The timeline Layout lists images and videos only, so a Shelf whose kind names anything else, or none, is shown in the grid.
+    const timelineAllowed = allowsTimeline(value.filter);
+    const layout = display.layout === "timeline" ? (timelineAllowed ? "timeline" : "grid") : display.layout;
     const sort = display.sort;
     const source: ListingSource = { kind: "shelf", scope: value.scope, filter: value.filter };
+    const timelineSource = useMemo(() => ({ scope: value.scope, filter: value.filter }), [value.scope, value.filter]);
+    const timeline = useShelfTimeline({
+        enabled: requested && layout === "timeline",
+        source: timelineSource,
+        month,
+        view,
+        monthHref,
+    });
 
     const [selection, setSelection] = useState<Selection>(emptySelection);
     const [editing, setEditing] = useState<EntryEditing>();
@@ -374,7 +426,12 @@ function ShelfScreen({
     const [totalCount, setTotalCount] = useState<number>();
     const [progress, setProgress] = useState<SelectionProgress>();
     // A change of the conditions or the Layout drops the selection and what was read. Correct it while drawing, because correcting it in an effect redraws twice.
-    const viewState = JSON.stringify([value.scope, value.filter, layout]);
+    const viewState = JSON.stringify([
+        value.scope,
+        value.filter,
+        layout,
+        layout === "timeline" ? timeline.rangeKey : "",
+    ]);
     const [seenView, setSeenView] = useState(viewState);
     if (viewState !== seenView) {
         setSeenView(viewState);
@@ -525,16 +582,43 @@ function ShelfScreen({
                 shelf={{
                     id,
                     title,
+                    ...(layout === "timeline"
+                        ? {
+                              months: {
+                                  source: timelineSource,
+                                  activeMonth: timeline.activeMonth,
+                                  onSelectMonth: timeline.selectMonth,
+                                  monthHref: (next) => monthHref(next, undefined),
+                              },
+                          }
+                        : {}),
                     field: narrow ? (
-                        <ShelfConditionsRow conditions={conditions} onChange={onConditionsChange} actions={actions} />
+                        <ShelfConditionsRow
+                            conditions={conditions}
+                            onChange={onConditionsChange}
+                            actions={actions}
+                            timeline={layout === "timeline"}
+                        />
                     ) : undefined,
                 }}
                 actions={
                     <>
                         <EntryToolbar />
+                        {layout === "timeline" && (
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={t("pages.refreshNow")}
+                                title={t("pages.refreshNow")}
+                                onClick={() => void timeline.refresh()}
+                            >
+                                <RefreshCw />
+                            </Button>
+                        )}
                         {!narrow && <InfoPanelToggle open={infoPanel.open} onToggle={infoPanel.toggle} />}
                         <SettingsMenu
                             values={{
+                                allowTimeline: timelineAllowed,
                                 set: {
                                     view: layout,
                                     tileSize: display.tileSize,
@@ -550,7 +634,8 @@ function ShelfScreen({
                 panel={infoPanel.open ? <InfoPanel libraryId={CROSS_LIBRARY_SCOPE} selection={selection} /> : undefined}
                 footer={
                     <StatusBar
-                        totalCount={totalCount}
+                        totalCount={layout === "timeline" ? timeline.loadedCount : totalCount}
+                        {...(layout === "timeline" ? { countLabel: t("pages.loadedCount") } : {})}
                         selectedCount={selection.items.size}
                         selectedBytes={selectedBytes}
                         progress={progress}
@@ -564,11 +649,25 @@ function ShelfScreen({
                             onChange={onConditionsChange}
                             defaultOpen={!requested}
                             actions={actions}
+                            timeline={layout === "timeline"}
                         />
                     )}
                     <div className="min-h-0 flex-1">
                         {!requested ? (
                             <p className="p-4 text-muted-foreground">{t("shelf.notEntered")}</p>
+                        ) : layout === "timeline" ? (
+                            <ShelfTimelineArea
+                                key={timeline.rangeKey}
+                                state={timeline}
+                                source={timelineSource}
+                                tileSize={display.tileSize}
+                                shape={display.thumbnailShape}
+                                narrow={narrow}
+                                selection={selection}
+                                onSelectionChange={setSelection}
+                                onProgress={setProgress}
+                                onOpen={open}
+                            />
                         ) : layout === "list" ? (
                             <List
                                 key={listingKey}
@@ -611,7 +710,19 @@ function ShelfScreen({
                 onClose={() => setDeletion(undefined)}
                 onDeleted={() => setSelection(emptySelection)}
             />
-            {view !== undefined && requested && (
+            {view !== undefined && requested && layout === "timeline" && (
+                <TimelineViewer
+                    source={timelineSource}
+                    view={view}
+                    originalImage={set.originalImage}
+                    filmstripSize={set.filmstripSize}
+                    onDisplaySetChange={updateSet}
+                    narrow={narrow}
+                    libraryReadonly={isReadonlyLibrary(entryAddress(CROSS_LIBRARY_SCOPE, viewKey(view)).libraryId)}
+                    onChange={changeView}
+                />
+            )}
+            {view !== undefined && requested && layout !== "timeline" && (
                 <Viewer
                     location={{ libraryId: CROSS_LIBRARY_SCOPE, path: "/", view }}
                     source={source}
@@ -625,5 +736,177 @@ function ShelfScreen({
                 />
             )}
         </EntryActionContext.Provider>
+    );
+}
+
+/// How long the month being viewed waits before it is written into the URL, so that scrolling does not replace the URL on every row.
+const MONTH_WRITE_DELAY_MS = 300;
+/// While aggregation runs, how often its state and the months held in advance are read again.
+const STATUS_POLL_MS = 2_000;
+const MONTHS_POLL_MS = 10_000;
+
+interface ShelfTimelineState {
+    /// Where reading starts: the month chosen or opened, or the newest Entry.
+    anchor: TimelineAnchor;
+    /// Changes whenever reading starts again, so that the range and the selection are made anew.
+    rangeKey: string;
+    activeMonth: string | undefined;
+    setVisibleMonth: (month: string | undefined) => void;
+    selectMonth: (month: string) => void;
+    running: boolean;
+    processedFiles: number;
+    loadedCount: number | undefined;
+    setLoadedCount: (count: number) => void;
+    refresh: () => Promise<void>;
+}
+
+/// The state of a Shelf in the timeline Layout that outlives its range: the month in the URL, the aggregation, and refreshing.
+/// Reading starts again only when a month is chosen or opened; writing the month being viewed into the URL does not.
+function useShelfTimeline({
+    enabled,
+    source,
+    month,
+    view,
+    monthHref,
+}: {
+    enabled: boolean;
+    source: TimelineSource;
+    month: string | undefined;
+    view: string | undefined;
+    monthHref: (month: string | undefined, view: string | undefined) => string;
+}): ShelfTimelineState {
+    const navigate = useNavigate();
+    const client = useQueryClient();
+    const libraryIds = useMemo(() => startLibraries(source), [source]);
+    // The screen makes `monthHref` anew on each render, so the effect below reads the latest one through a ref.
+    const hrefRef = useRef(monthHref);
+    hrefRef.current = monthHref;
+    // The month the screen last wrote into the URL while scrolling. Any other change of `month`, such as choosing a month or going back, rereads from that month.
+    const written = useRef<string>(undefined);
+    const [seenMonth, setSeenMonth] = useState(month);
+    const [anchorMonth, setAnchorMonth] = useState(month);
+    // Increased on every choice of a month, so that choosing the same month again rereads from its start.
+    const [jump, setJump] = useState(0);
+    if (month !== seenMonth) {
+        setSeenMonth(month);
+        if (month !== written.current) setAnchorMonth(month);
+    }
+    // A write is matched only by the change of `month` it causes.
+    useEffect(() => {
+        written.current = undefined;
+    }, [month]);
+    const anchor: TimelineAnchor =
+        anchorMonth === undefined ? { kind: "newest" } : { kind: "month", month: anchorMonth, nonce: jump };
+    const rangeKey = `${JSON.stringify([source.scope, source.filter])}:${anchorMonth ?? "newest"}:${jump}`;
+    const [visibleMonth, setVisibleMonth] = useState<string>();
+    const [loadedCount, setLoadedCount] = useState<number>();
+    const [seenRange, setSeenRange] = useState(rangeKey);
+    if (rangeKey !== seenRange) {
+        setSeenRange(rangeKey);
+        // The month seen in the old range is not written into the URL of the new one.
+        setVisibleMonth(undefined);
+        setLoadedCount(undefined);
+    }
+
+    const status = useQuery({
+        ...timelineStatusQuery(libraryIds),
+        enabled,
+        refetchInterval: (query) => (query.state.data?.some((library) => library.running) ? STATUS_POLL_MS : false),
+    });
+    const running = enabled && (status.data?.some((library) => library.running) ?? false);
+    const processedFiles = status.data?.reduce((sum, library) => sum + library.processedFiles, 0) ?? 0;
+    useQuery({ ...timelineMonthsQuery(source), enabled, refetchInterval: running ? MONTHS_POLL_MS : false });
+    // When aggregation ends, the months are read once more.
+    const wasRunning = useRef(running);
+    useEffect(() => {
+        if (wasRunning.current && !running)
+            void client.invalidateQueries({ queryKey: timelineMonthsQuery(source).queryKey });
+        wasRunning.current = running;
+    }, [running, client, source]);
+
+    // The month being viewed goes into the URL without pushing onto history.
+    useEffect(() => {
+        if (!enabled || visibleMonth === undefined || visibleMonth === month) return;
+        const timer = setTimeout(() => {
+            written.current = visibleMonth;
+            void navigate({ href: hrefRef.current(visibleMonth, view), replace: true });
+        }, MONTH_WRITE_DELAY_MS);
+        return () => clearTimeout(timer);
+    }, [enabled, visibleMonth, month, view, navigate]);
+
+    return {
+        anchor,
+        rangeKey,
+        activeMonth: visibleMonth ?? month,
+        setVisibleMonth,
+        selectMonth: (next) => {
+            setAnchorMonth(next);
+            setJump((count) => count + 1);
+            void navigate({ href: monthHref(next, undefined) });
+        },
+        running,
+        processedFiles,
+        loadedCount,
+        setLoadedCount,
+        refresh: async () => {
+            try {
+                await startTimelineScan(libraryIds);
+                await refreshTimeline(client, libraryIds);
+            } catch {
+                toast.error(t("pages.refreshFailed"));
+            }
+        },
+    };
+}
+
+/// The range of a Shelf in the timeline Layout, read by cursor from its anchor, with the notice while aggregation runs.
+function ShelfTimelineArea({
+    state,
+    source,
+    tileSize,
+    shape,
+    narrow,
+    selection,
+    onSelectionChange,
+    onProgress,
+    onOpen,
+}: {
+    state: ShelfTimelineState;
+    source: TimelineSource;
+    tileSize: number;
+    shape: "crop" | "fit";
+    narrow: boolean;
+    selection: Selection;
+    onSelectionChange: (selection: Selection) => void;
+    onProgress: (progress: SelectionProgress | undefined) => void;
+    onOpen: (entry: Entry) => void;
+}) {
+    const store = useTimelineStore(source, state.anchor);
+    const loaded = store.loadedItems.length;
+    const { setLoadedCount } = state;
+    useEffect(() => setLoadedCount(loaded), [loaded, setLoadedCount]);
+    return (
+        <div className="flex h-full flex-col">
+            {state.running && (
+                <p role="status" className="shrink-0 border-b p-2 text-sm text-muted-foreground">
+                    {t("pages.aggregating", { count: state.processedFiles })}
+                </p>
+            )}
+            <div className="min-h-0 flex-1">
+                <TimelineGrid
+                    store={store}
+                    libraryId={CROSS_LIBRARY_SCOPE}
+                    tileSize={tileSize}
+                    shape={shape}
+                    narrow={narrow}
+                    selection={selection}
+                    onSelectionChange={onSelectionChange}
+                    onProgress={onProgress}
+                    onVisibleMonth={state.setVisibleMonth}
+                    onOpen={onOpen}
+                    emptyMessage={state.running ? t("pages.aggregatingEmpty") : t("pages.empty")}
+                />
+            </div>
+        </div>
     );
 }

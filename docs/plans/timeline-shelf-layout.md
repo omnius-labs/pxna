@@ -74,13 +74,13 @@ The web URLs are visible from outside: `/shelves/{id}` and `/search` gain `month
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Read the timeline over a Scope and a Filter | - | Not started |
-| [2](#s-2) | Carry `month` and `defaultShelfId` | - | Not started |
-| [3](#s-3) | Show the timeline Layout in the Shelf screen | 1, 2 | Not started |
-| [4](#s-4) | Offer the timeline Layout only for images and videos | 3 | Not started |
-| [5](#s-5) | Put the years and months under the open Shelf | 3 | Not started |
-| [6](#s-6) | Redirect the timeline URLs and remove the timeline screen | 2, 3, 5 | Not started |
-| [7](#s-7) | Confirm in a browser and update the current state | 4, 6 | Not started |
+| [1](#s-1) | Read the timeline over a Scope and a Filter | - | Done |
+| [2](#s-2) | Carry `month` and `defaultShelfId` | - | Done |
+| [3](#s-3) | Show the timeline Layout in the Shelf screen | 1, 2 | Done |
+| [4](#s-4) | Offer the timeline Layout only for images and videos | 3 | Done |
+| [5](#s-5) | Put the years and months under the open Shelf | 3 | Done |
+| [6](#s-6) | Redirect the timeline URLs and remove the timeline screen | 2, 3, 5 | Done |
+| [7](#s-7) | Confirm in a browser and update the current state | 4, 6 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Read the Timeline over a Scope and a Filter

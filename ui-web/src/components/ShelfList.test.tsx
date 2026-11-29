@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { type Shelf, shelvesQuery } from "../library/shelves";
+import { type ShelfList as CachedShelves, type Shelf, shelvesQuery } from "../library/shelves";
 import { stubMatchMedia } from "../testing/preferences";
 import { movedOrder, ShelfList } from "./ShelfList";
 
@@ -62,7 +62,7 @@ async function render(currentId?: string, onOpen?: () => void, narrow = false) {
     );
 }
 const links = () => [...host.querySelectorAll("li a")];
-const names = () => (client.getQueryData<Shelf[]>(shelvesQuery.queryKey) ?? []).map((item) => item.name);
+const names = () => (client.getQueryData<CachedShelves>(shelvesQuery.queryKey)?.shelves ?? []).map((item) => item.name);
 const click = (element: Element) =>
     act(async () => element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
 const menu = async (name: string) => {
@@ -105,7 +105,9 @@ const drag = async (from: string, to: string) => {
 };
 
 it("lists the Shelves in the order the daemon returns them under the heading Shelf, highlighting the open one", async () => {
-    client.setQueryData(shelvesQuery.queryKey, [shelf("t", "Timeline"), shelf("b", "Books"), shelf("a", "Albums")]);
+    client.setQueryData(shelvesQuery.queryKey, {
+        shelves: [shelf("t", "Timeline"), shelf("b", "Books"), shelf("a", "Albums")],
+    });
     await render("b");
     expect(host.querySelector("h2")?.textContent).toBe("Shelf");
     expect(links().map((link) => link.textContent)).toEqual(["Timeline", "Books", "Albums"]);
@@ -118,7 +120,7 @@ it("lists the Shelves in the order the daemon returns them under the heading She
 });
 
 it("opens a Shelf with its URL and tells the drawer to close", async () => {
-    client.setQueryData(shelvesQuery.queryKey, [shelf("t", "Timeline")]);
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("t", "Timeline")] });
     const onOpen = vi.fn();
     await render(undefined, onOpen);
     await click(links()[0]!);
@@ -127,7 +129,7 @@ it("opens a Shelf with its URL and tells the drawer to close", async () => {
 });
 
 it("opens an Unsaved Shelf with no conditions from the create button", async () => {
-    client.setQueryData(shelvesQuery.queryKey, []);
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [] });
     const onOpen = vi.fn();
     await render(undefined, onOpen);
     expect(host.textContent).toContain("There are no Shelves.");
@@ -139,7 +141,7 @@ it("opens an Unsaved Shelf with no conditions from the create button", async () 
 });
 
 it("renames a Shelf from its menu by replacing it whole", async () => {
-    client.setQueryData(shelvesQuery.queryKey, [shelf("t", "Timeline"), shelf("b", "Books")]);
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("t", "Timeline"), shelf("b", "Books")] });
     api.PUT.mockResolvedValue(ok({ ...shelf("b", "Comics") }));
     await render();
     await menu("Books");
@@ -155,7 +157,7 @@ it("renames a Shelf from its menu by replacing it whole", async () => {
 });
 
 it("deletes a Shelf from its menu after a confirmation", async () => {
-    client.setQueryData(shelvesQuery.queryKey, [shelf("t", "Timeline"), shelf("b", "Books")]);
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("t", "Timeline"), shelf("b", "Books")] });
     api.DELETE.mockResolvedValue(ok(undefined, 204));
     await render();
     await menu("Books");
@@ -167,7 +169,9 @@ it("deletes a Shelf from its menu after a confirmation", async () => {
 });
 
 it("reorders the Shelves by dragging one onto another", async () => {
-    client.setQueryData(shelvesQuery.queryKey, [shelf("t", "Timeline"), shelf("b", "Books"), shelf("a", "Albums")]);
+    client.setQueryData(shelvesQuery.queryKey, {
+        shelves: [shelf("t", "Timeline"), shelf("b", "Books"), shelf("a", "Albums")],
+    });
     api.PUT.mockResolvedValue(ok({ shelves: [shelf("a", "Albums"), shelf("t", "Timeline"), shelf("b", "Books")] }));
     await render();
     await drag("Albums", "Timeline");
@@ -176,7 +180,7 @@ it("reorders the Shelves by dragging one onto another", async () => {
 });
 
 it("leaves the list as it was and shows a toast when a rename, a delete, or a reorder fails", async () => {
-    client.setQueryData(shelvesQuery.queryKey, [shelf("t", "Timeline"), shelf("b", "Books")]);
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("t", "Timeline"), shelf("b", "Books")] });
     api.PUT.mockResolvedValue(failed());
     api.DELETE.mockResolvedValue(failed());
     await render();
@@ -196,7 +200,7 @@ it("leaves the list as it was and shows a toast when a rename, a delete, or a re
 });
 
 it("offers no menu or dragging on a narrow screen", async () => {
-    client.setQueryData(shelvesQuery.queryKey, [shelf("t", "Timeline")]);
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("t", "Timeline")] });
     await render(undefined, undefined, true);
     expect(links()[0]?.getAttribute("draggable")).toBe("false");
     await menu("Timeline");

@@ -30,6 +30,8 @@ interface ConditionsProps {
     conditions: Conditions;
     /// Called with the changed conditions. The bar does not know whether the Shelf is saved.
     onChange: (next: Conditions) => void;
+    /// The timeline Layout is chosen, which lists images and videos only, so no other kind is offered.
+    timeline?: boolean;
 }
 
 const ratingOptions = () =>
@@ -148,16 +150,23 @@ function CheckField({
     id,
     label,
     checked,
+    disabled,
     onCheckedChange,
 }: {
     id: string;
     label: string;
     checked: boolean;
+    disabled?: boolean;
     onCheckedChange: (checked: boolean) => void;
 }) {
     return (
         <div className="flex items-center gap-2">
-            <Checkbox id={id} checked={checked} onCheckedChange={(next) => onCheckedChange(next === true)} />
+            <Checkbox
+                id={id}
+                checked={checked}
+                disabled={disabled}
+                onCheckedChange={(next) => onCheckedChange(next === true)}
+            />
             <label htmlFor={id} className="cursor-pointer whitespace-nowrap">
                 {label}
             </label>
@@ -213,7 +222,7 @@ function TagsField({ conditions, onChange, idPrefix }: ConditionsProps & { idPre
     );
 }
 
-function KindsField({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
+function KindsField({ conditions, onChange, idPrefix, timeline }: ConditionsProps & { idPrefix: string }) {
     const kinds = conditions.kinds ?? [];
     const toggle = (kind: EntryKindName, checked: boolean) => {
         const next = ENTRY_KIND_NAMES.filter((candidate) => (candidate === kind ? checked : kinds.includes(candidate)));
@@ -229,6 +238,7 @@ function KindsField({ conditions, onChange, idPrefix }: ConditionsProps & { idPr
                     id={`${idPrefix}-kind-${kind}`}
                     label={ENTRY_KIND_LABELS[kind]}
                     checked={kinds.includes(kind)}
+                    disabled={timeline && kind !== "image" && kind !== "video"}
                     onCheckedChange={(checked) => toggle(kind, checked)}
                 />
             ))}
@@ -257,12 +267,12 @@ function OtherConditions({ conditions, onChange, idPrefix }: ConditionsProps & {
     );
 }
 
-function FilterConditions({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
+function FilterConditions({ conditions, onChange, idPrefix, timeline }: ConditionsProps & { idPrefix: string }) {
     return (
         <>
             <RatingField conditions={conditions} onChange={onChange} name={`${idPrefix}-rating`} />
             <TagsField conditions={conditions} onChange={onChange} idPrefix={idPrefix} />
-            <KindsField conditions={conditions} onChange={onChange} idPrefix={idPrefix} />
+            <KindsField conditions={conditions} onChange={onChange} idPrefix={idPrefix} timeline={timeline} />
         </>
     );
 }
@@ -277,6 +287,7 @@ export function ShelfConditionsBar({
     onChange,
     defaultOpen,
     actions,
+    timeline,
 }: ConditionsProps & SaveControls & { defaultOpen: boolean }) {
     const [open, setOpen] = useState(defaultOpen);
     const names = useLibraryNames();
@@ -342,7 +353,7 @@ export function ShelfConditionsBar({
             <div className="w-56">
                 <TermsField conditions={conditions} onChange={onChange} input={input} />
             </div>
-            <FilterConditions conditions={conditions} onChange={onChange} idPrefix="shelf-bar" />
+            <FilterConditions conditions={conditions} onChange={onChange} idPrefix="shelf-bar" timeline={timeline} />
             <div className="ml-auto flex items-center gap-2">{actions}</div>
             <Button
                 variant="ghost"
@@ -358,7 +369,7 @@ export function ShelfConditionsBar({
 }
 
 /// The row a narrow screen shows below the header: the name terms, and a button that opens the other conditions in a sheet and shows how many of them narrow the listing.
-export function ShelfConditionsRow({ conditions, onChange, actions }: ConditionsProps & SaveControls) {
+export function ShelfConditionsRow({ conditions, onChange, actions, timeline }: ConditionsProps & SaveControls) {
     const [open, setOpen] = useState(false);
     const count = narrowingConditionCount(conditions);
     return (
@@ -391,7 +402,12 @@ export function ShelfConditionsRow({ conditions, onChange, actions }: Conditions
                     </SheetHeader>
                     <div className="flex flex-col gap-4 p-4">
                         <OtherConditions conditions={conditions} onChange={onChange} idPrefix="shelf-sheet" />
-                        <FilterConditions conditions={conditions} onChange={onChange} idPrefix="shelf-sheet" />
+                        <FilterConditions
+                            conditions={conditions}
+                            onChange={onChange}
+                            idPrefix="shelf-sheet"
+                            timeline={timeline}
+                        />
                         {actions !== undefined && (
                             <div className="flex items-center gap-2 border-t pt-4">{actions}</div>
                         )}

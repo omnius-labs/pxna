@@ -5,12 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ListingSnapshotChanged, PAGE_SIZE } from "./listing";
 import {
     keepRange,
+    librariesTimeline,
     reachablePages,
     refreshTimeline,
     TIMELINE_BASE,
     TIMELINE_PAGE_SIZE,
     TimelineStore,
-    timelineLibraryIds,
 } from "./timeline";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
@@ -52,7 +52,7 @@ describe("TimelineStore", () => {
 
     it("reads the anchor and exposes absolute positions with an unread slot after the loaded range", async () => {
         get.mockResolvedValueOnce(reply(["a", "b"], { next: "c1" }));
-        const store = new TimelineStore(["photos"], { kind: "month", month: "2024-05" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "month", month: "2024-05" });
         expect(store.totalCount).toBeUndefined();
         await store.ensureInitial();
         expect(query(0)).toMatchObject({ month: "2024-05", limit: 200 });
@@ -68,7 +68,7 @@ describe("TimelineStore", () => {
 
     it("prepends newer entries without moving the positions of the loaded ones", async () => {
         get.mockResolvedValueOnce(reply(["c", "d"], { previous: "p1", next: "n1" }));
-        const store = new TimelineStore(["photos"], { kind: "around", path: "/photos/c" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "around", path: "/photos/c" });
         await store.ensureInitial();
         expect(query(0)).toMatchObject({ libraryIds: ["photos"], around: "/c", aroundLibraryId: "photos" });
         expect(store.firstIndex).toBe(0);
@@ -90,7 +90,7 @@ describe("TimelineStore", () => {
 
     it("appends older entries and stops asking when there is nothing further", async () => {
         get.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
-        const store = new TimelineStore(["photos"], { kind: "newest" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
         get.mockResolvedValueOnce(reply(["b"]));
         await store.loadMore("next");
@@ -104,7 +104,7 @@ describe("TimelineStore", () => {
 
     it("shares one request per direction", async () => {
         get.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
-        const store = new TimelineStore(["photos"], { kind: "newest" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
         get.mockResolvedValueOnce(reply(["b"]));
         await Promise.all([store.loadMore("next"), store.loadMore("next")]);
@@ -113,7 +113,7 @@ describe("TimelineStore", () => {
 
     it("reports a page as loaded only when its loaded part covers it", async () => {
         get.mockResolvedValueOnce(reply(["a", "b"], { previous: "p1", next: "n1" }));
-        const store = new TimelineStore(["photos"], { kind: "around", path: "/photos/a" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "around", path: "/photos/a" });
         await store.ensureInitial();
         const page = Math.floor(TIMELINE_BASE / PAGE_SIZE);
         expect(store.pageStatus(page)).toBe("idle");
@@ -127,7 +127,7 @@ describe("TimelineStore", () => {
     it("loads further until the requested page is covered", async () => {
         const full = (prefix: string) => Array.from({ length: PAGE_SIZE }, (_, i) => `${prefix}${i}`);
         get.mockResolvedValueOnce(reply(full("a"), { next: "n1" }));
-        const store = new TimelineStore(["photos"], { kind: "newest" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
         const first = Math.floor(TIMELINE_BASE / PAGE_SIZE);
         // 2 ページ目の先頭は、読み込み済みの範囲の次の位置（未読の 1 つ）である。
@@ -142,7 +142,7 @@ describe("TimelineStore", () => {
 
     it("rejects a pending load when the snapshot changes and keeps the old range until the reload arrives", async () => {
         get.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
-        const store = new TimelineStore(["photos"], { kind: "newest" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
         let release: (value: unknown) => void = () => {};
         get.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
@@ -165,7 +165,7 @@ describe("TimelineStore", () => {
 
     it("reloads around the focused entry and falls back to the first page when it is gone", async () => {
         get.mockResolvedValueOnce(reply(["a", "b"], { next: "n1" }));
-        const store = new TimelineStore(["photos"], { kind: "newest" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
         store.setFocus("/photos/b");
         get.mockResolvedValueOnce(reply(["a", "b"]));
@@ -182,7 +182,7 @@ describe("TimelineStore", () => {
 
     it("renumbers positions when older loads would take the start below zero", async () => {
         get.mockResolvedValueOnce(reply(["start"], { previous: "p0" }));
-        const store = new TimelineStore(["photos"], { kind: "around", path: "/photos/start" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "around", path: "/photos/start" });
         await store.ensureInitial();
         let page = 0;
         get.mockImplementation(async () => {
@@ -204,7 +204,7 @@ describe("TimelineStore", () => {
 
     it("drops the reload of unused stores and reloads the ones in use", async () => {
         const client = new QueryClient();
-        const store = new TimelineStore(["photos"], { kind: "newest" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         get.mockResolvedValueOnce(reply(["a"]));
         await store.ensureInitial();
         await refreshTimeline(client, ["photos"]);
@@ -221,7 +221,7 @@ describe("TimelineStore", () => {
                 data: { entries: many("e", 1000), previous: "p", next: "n" },
                 response: new Response(),
             });
-            const store = new TimelineStore(["photos"], { kind: "around", path: "/photos/e0500" });
+            const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "around", path: "/photos/e0500" });
             await store.ensureInitial();
             return store;
         };
@@ -277,7 +277,7 @@ describe("TimelineStore", () => {
 
     it("stops reading further by itself after a failure and starts again when retried", async () => {
         get.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
-        const store = new TimelineStore(["photos"], { kind: "newest" });
+        const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
         get.mockRejectedValue(new Error("down"));
         store.wantMore("next");
@@ -302,24 +302,11 @@ describe("TimelineStore", () => {
             },
             response: new Response(),
         });
-        const store = new TimelineStore(["a", "b"], { kind: "newest" });
+        const store = new TimelineStore(librariesTimeline(["a", "b"]), { kind: "newest" });
         await store.ensureInitial();
         expect(query(0)).toMatchObject({ libraryIds: ["a", "b"] });
         expect(store.locate("/a/same.jpg")).toBe(TIMELINE_BASE);
         expect(store.locate("/b/same.jpg")).toBe(TIMELINE_BASE + 1);
         expect(store.itemAt(TIMELINE_BASE + 1)).toMatchObject({ libraryId: "b", path: "/same.jpg" });
-    });
-});
-
-describe("timelineLibraryIds", () => {
-    const libraries = [{ id: "a" }, { id: "b" }, { id: "c" }];
-    it("shows every Library until a choice is saved", () => {
-        expect(timelineLibraryIds(libraries, undefined)).toEqual(["a", "b", "c"]);
-    });
-    it("keeps the saved Libraries that still exist in the order of the Library list", () => {
-        expect(timelineLibraryIds(libraries, ["c", "gone", "a"])).toEqual(["a", "c"]);
-    });
-    it("falls back to every Library when none of the saved ones exists", () => {
-        expect(timelineLibraryIds(libraries, ["gone"])).toEqual(["a", "b", "c"]);
     });
 });

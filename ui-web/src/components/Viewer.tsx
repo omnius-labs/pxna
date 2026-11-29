@@ -27,7 +27,7 @@ import { canMutate } from "../library/entryActions";
 import { type Listing, type ListingSource, useListing } from "../library/listing";
 import type { DisplaySet, SortPreference } from "../library/preferences";
 import { putRating, RATING_LABELS, type Rating, ratingQuery } from "../library/ratingTags";
-import { keepRange, reachablePages, useTimelineStore } from "../library/timeline";
+import { keepRange, reachablePages, type TimelineSource, useTimelineStore } from "../library/timeline";
 import { type BrowseLocation, CROSS_LIBRARY_SCOPE, entryAddress, relativePath, viewKey } from "../location";
 import { DisplayImages } from "../viewer/displayImages";
 import { useViewerDisplayMode, type ViewerDisplayMode } from "../viewer/displayMode";
@@ -113,17 +113,17 @@ export function Viewer({ sort, source, ...props }: ViewerProps) {
 }
 
 interface TimelineViewerProps extends Omit<ViewerProps, "location" | "sort" | "source"> {
-    /// タイムラインに並べている Library の id。
-    libraryIds: readonly string[];
+    /// What the timeline reads.
+    source: TimelineSource;
     /// 開く Entry の鍵（先頭の `/` を除く）。Library の id を含む。
     view: string;
 }
 
 /// タイムラインの順で前後へ移るビューア。開いたときの Entry を中央に含む範囲から読み、前後へ読み足す。
 /// Entry は Library を横断するので、所在はタイムラインの範囲の鍵から求める。
-export function TimelineViewer({ libraryIds, view, ...props }: TimelineViewerProps) {
+export function TimelineViewer({ source, view, ...props }: TimelineViewerProps) {
     const [opened] = useState(view);
-    const store = useTimelineStore(libraryIds, { kind: "around", path: viewKey(opened) });
+    const store = useTimelineStore(source, { kind: "around", path: viewKey(opened) });
     const { wantedPages, changeWantedPages } = useWantedPages();
     const path = viewKey(view);
     // フィルムストリップを遠くへ送っても、開いている Entry から離れすぎたページは読まない。

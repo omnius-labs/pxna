@@ -13,7 +13,6 @@ import {
     scopedKey,
     shelfHref,
     timelineHref,
-    timelineLocation,
     type UnsavedShelfLocation,
     unsavedShelfHref,
     unsavedShelfLocation,
@@ -121,9 +120,20 @@ describe("Unsaved Shelf location", () => {
         });
     });
 
-    it("puts only the viewer in a saved Shelf's URL", () => {
+    it("puts only the viewer and the month in a saved Shelf's URL", () => {
         expect(shelfHref("s 1")).toBe("/shelves/s%201");
         expect(shelfHref("s1", "p/a b.jpg")).toBe("/shelves/s1?view=p%2Fa+b.jpg");
+        expect(shelfHref("s1", undefined, "2024-05")).toBe("/shelves/s1?month=2024-05");
+        expect(shelfHref("s1", undefined, "2024-13")).toBe("/shelves/s1");
+    });
+
+    it("carries the month of an Unsaved Shelf and drops a malformed one", async () => {
+        const location: UnsavedShelfLocation = { tags: [], kinds: ["image"], layout: "timeline", month: "2024-05" };
+        expect(unsavedShelfHref(location)).toBe("/search?kind=image&layout=timeline&month=2024-05");
+        const router = await loadRouterAt(unsavedShelfHref(location));
+        expect(unsavedShelfLocation(router.state.location.search as never)).toEqual(location);
+        const malformed = await loadRouterAt("/search?q=x&month=2024-5");
+        expect(unsavedShelfLocation(malformed.state.location.search as never)).toEqual({ query: "x", tags: [] });
     });
 });
 it.each([
@@ -135,17 +145,8 @@ it.each([
 });
 
 describe("timeline location", () => {
-    it("round-trips the month and the opened entry through a URL", async () => {
-        for (const location of [{}, { month: "2024-05" }, { month: "2024-05", view: "my.lib-1_x/a b/日本語#?%.jpg" }]) {
-            const router = await loadRouterAt(timelineHref(location));
-            const search = router.state.location.search as { month?: string; view?: string };
-            expect(timelineLocation(search)).toEqual(location);
-        }
-    });
-
-    it("drops a month that is not YYYY-MM", () => {
+    it("writes the earlier timeline URL with a month only when it is YYYY-MM", () => {
         expect(timelineHref({ month: "2024-13" })).toBe("/timeline");
-        expect(timelineLocation({ month: "2024-5" })).toEqual({});
         expect(timelineHref({ month: "2024-05", view: "p/a/b.jpg" })).toBe(
             "/timeline?month=2024-05&view=p%2Fa%2Fb.jpg",
         );

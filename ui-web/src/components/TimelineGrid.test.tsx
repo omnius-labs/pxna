@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { emptySelection, type Selection } from "../library/selection";
-import { TimelineStore } from "../library/timeline";
+import { librariesTimeline, TimelineStore } from "../library/timeline";
 import { CROSS_LIBRARY_SCOPE } from "../location";
 import { stubResizeObserver } from "../testing/preferences";
 import { TimelineGrid } from "./TimelineGrid";
@@ -108,7 +108,7 @@ it("puts a heading before each day and lists the tiles of a day from newest to o
             item("c.png", "2025-04-30T09:00:00"),
         ]),
     );
-    const store = new TimelineStore(["photos"], { kind: "newest" });
+    const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
     await store.ensureInitial();
     const h = await harness(store);
     try {
@@ -133,7 +133,7 @@ it("selects the clicked tile by its absolute position", async () => {
     mock.entries.mockResolvedValueOnce(
         reply([item("a.png", "2025-05-03T10:00:00"), item("b.png", "2025-05-03T09:00:00")]),
     );
-    const store = new TimelineStore(["photos"], { kind: "newest" });
+    const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
     await store.ensureInitial();
     const h = await harness(store);
     try {
@@ -151,7 +151,7 @@ it("reads older entries when the visible rows reach the end, and newer ones at t
     mock.first = 0;
     mock.last = 9;
     mock.entries.mockResolvedValueOnce(reply([item("a.png", "2025-05-03T10:00:00")], { previous: "p1", next: "n1" }));
-    const store = new TimelineStore(["photos"], { kind: "around", path: "/photos/a.png" });
+    const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "around", path: "/photos/a.png" });
     await store.ensureInitial();
     mock.entries.mockResolvedValue(reply([]));
     const h = await harness(store);
@@ -168,7 +168,7 @@ it("reads older entries when the visible rows reach the end, and newer ones at t
 
 it("shows the empty message when nothing is loaded", async () => {
     mock.entries.mockResolvedValueOnce(reply([]));
-    const store = new TimelineStore(["photos"], { kind: "newest" });
+    const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
     await store.ensureInitial();
     const h = await harness(store);
     try {
@@ -183,7 +183,7 @@ it("keeps the clicked entry's anchor after older entries are read", async () => 
     mock.first = 0;
     mock.last = 9;
     mock.entries.mockResolvedValueOnce(reply([item("a.png", "2025-05-03T10:00:00")], { next: "n1" }));
-    const store = new TimelineStore(["photos"], { kind: "newest" });
+    const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
     await store.ensureInitial();
     mock.entries.mockResolvedValueOnce(reply([item("b.png", "2025-05-02T10:00:00")]));
     const h = await harness(store);
