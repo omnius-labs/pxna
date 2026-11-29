@@ -7,6 +7,7 @@ import { folderQuery } from "../library/queries";
 import { useTransfer } from "../library/transfer";
 import type { TreeNode } from "../library/tree";
 import { unsavedShelfHref } from "../location";
+import { AddToShelfSubmenu } from "./ShelfMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
 export function TreeMenu({
@@ -80,6 +81,7 @@ export function TreeMenu({
                 >
                     {t("common.searchInFolder")}
                 </ContextMenuItem>
+                <AddToShelfSubmenu start={{ libraryId: node.libraryId, path: node.path }} />
                 {node.path !== "/" && (
                     <>
                         <ContextMenuItem

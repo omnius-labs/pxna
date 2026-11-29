@@ -15,6 +15,7 @@ import type { BrowseLocation } from "../location";
 import { ActivityPanel } from "./ActivityPanel";
 import { ResizeHandle } from "./ResizeHandle";
 import { ShelfList } from "./ShelfList";
+import { NewShelfDialogHost } from "./ShelfMenu";
 import { NarrowHeader, type ShelfChrome, Toolbar } from "./Toolbar";
 import { Tree } from "./Tree";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet";
@@ -158,6 +159,7 @@ export function AppShell({
             </div>
             {footer}
             <ActivityPanel />
+            <NewShelfDialogHost />
         </div>
     );
 }

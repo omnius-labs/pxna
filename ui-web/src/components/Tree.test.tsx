@@ -265,6 +265,7 @@ it("archive はファイルとして移し、ルートは rename/delete 非表�
             "New folder",
             "Paste",
             "Search in this folder",
+            "Add to Shelf…",
         ]);
         await act(async () =>
             document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),

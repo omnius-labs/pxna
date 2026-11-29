@@ -1,7 +1,8 @@
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useBlocker, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { t } from "i18next";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { toast } from "sonner";
 
 import { AppShell } from "../components/AppShell";
 import { DeleteDialog, type DeleteTarget } from "../components/DeleteDialog";
@@ -13,22 +14,42 @@ import { LoadFailure } from "../components/LoadFailure";
 import { EntryNameDialog } from "../components/NameDialog";
 import { SettingsMenu } from "../components/SettingsMenu";
 import { ShelfConditionsBar, ShelfConditionsRow } from "../components/ShelfConditionsBar";
+import { ShelfNameDialog } from "../components/ShelfNameDialog";
 import { StatusBar } from "../components/StatusBar";
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from "../components/ui/alert-dialog";
+import { Button } from "../components/ui/button";
 import { Viewer } from "../components/Viewer";
 import { EntryActionContext, type EntryEditing } from "../library/actionContext";
 import { useClipboard } from "../library/clipboard";
 import { type Entry, entryKind, entryPlace, isFolderLike } from "../library/entries";
 import { useInfoPanel } from "../library/infoPanel";
 import type { ListingSource } from "../library/listing";
-import { usePreferences } from "../library/preferences";
+import { type SortPreference, useNarrowScreen, usePreferences } from "../library/preferences";
 import { librariesQuery } from "../library/queries";
-import { rememberUnsavedShelf } from "../library/searchReturn";
+import {
+    rememberUnsavedShelf,
+    subscribeUnsavedShelfDisplay,
+    unsavedShelfDisplay,
+    updateUnsavedShelfDisplay,
+} from "../library/searchReturn";
 import { emptySelection, type Selection, selectionBytes } from "../library/selection";
 import {
+    createShelf,
     hasFilterConditions,
+    replaceShelf,
     resolveShelfDisplay,
     type ShelfValue,
     savedShelfValue,
+    shelfInput,
     shelvesQuery,
     unsavedShelfLocationOf,
     unsavedShelfValue,
@@ -49,13 +70,24 @@ import {
 } from "../location";
 import { fileContentUrl } from "../viewer/urls";
 
-/// An Unsaved Shelf at `/search`, whose conditions are all in the query.
+/// A change from the settings menu or the list's sort headings: the values of the set in use, and the sort.
+export interface DisplayPatch {
+    view?: "grid" | "list";
+    tileSize?: number;
+    thumbnailShape?: "crop" | "fit";
+    sort?: SortPreference;
+}
+
+/// An Unsaved Shelf at `/search`, whose conditions and Layout are in the query, and whose other display values are kept for the tab.
 export function UnsavedShelfPage() {
     const query = useSearch({ from: "/authed/search" });
     const location = useMemo(() => unsavedShelfLocation(query), [query]);
     const navigate = useNavigate();
+    const client = useQueryClient();
     const libraries = useQuery(librariesQuery);
     const libraryIds = useMemo(() => (libraries.data ?? []).map((library) => library.id), [libraries.data]);
+    const tabDisplay = useSyncExternalStore(subscribeUnsavedShelfDisplay, unsavedShelfDisplay);
+    const [naming, setNaming] = useState(false);
 
     // Remember the conditions for the entrances of search. The same conditions are not remembered again.
     const remembered = JSON.stringify({ ...location, view: undefined });
@@ -63,27 +95,64 @@ export function UnsavedShelfPage() {
     useEffect(() => rememberUnsavedShelf(location), [remembered]);
 
     if (libraries.data === undefined) return <LibrariesPending libraries={libraries} />;
-    const value = unsavedShelfValue(location, libraryIds);
+    const base = unsavedShelfValue(location, libraryIds);
+    const set = {
+        ...(location.layout === undefined ? {} : { view: location.layout }),
+        ...(tabDisplay.tileSize === undefined ? {} : { tileSize: tabDisplay.tileSize }),
+        ...(tabDisplay.thumbnailShape === undefined ? {} : { thumbnailShape: tabDisplay.thumbnailShape }),
+    };
+    const value: ShelfValue = {
+        ...base,
+        display: { wide: set, narrow: set, ...(tabDisplay.sort === undefined ? {} : { sort: tabDisplay.sort }) },
+    };
     return (
-        <ShelfScreen
-            title={t("shelf.unsaved")}
-            value={value}
-            conditions={location}
-            requested={hasFilterConditions(value.filter)}
-            // Changing conditions replaces the URL and closes the viewer.
-            onConditionsChange={(next) =>
-                void navigate({
-                    href: unsavedShelfHref({ ...next, layout: location.layout, view: undefined }),
-                    replace: true,
-                })
-            }
-            view={location.view}
-            viewHref={(view) => unsavedShelfHref({ ...location, view })}
-        />
+        <>
+            <ShelfScreen
+                title={t("shelf.unsaved")}
+                value={value}
+                conditions={location}
+                requested={hasFilterConditions(value.filter)}
+                // Changing conditions replaces the URL and closes the viewer.
+                onConditionsChange={(next) =>
+                    void navigate({
+                        href: unsavedShelfHref({ ...next, layout: location.layout, view: undefined }),
+                        replace: true,
+                    })
+                }
+                onDisplayChange={({ view, ...rest }) => {
+                    if (Object.keys(rest).length > 0) updateUnsavedShelfDisplay(rest);
+                    if (view !== undefined)
+                        void navigate({ href: unsavedShelfHref({ ...location, layout: view }), replace: true });
+                }}
+                actions={
+                    <Button size="sm" variant="outline" onClick={() => setNaming(true)}>
+                        {t("shelf.saveAs")}
+                    </Button>
+                }
+                view={location.view}
+                viewHref={(view) => unsavedShelfHref({ ...location, view })}
+            />
+            {naming && (
+                <ShelfNameDialog
+                    title={t("shelf.nameTitle")}
+                    submitLabel={t("shelf.saveAs")}
+                    onClose={() => setNaming(false)}
+                    onSubmit={async (name) => {
+                        try {
+                            const shelf = await createShelf(client, shelfInput(name, value));
+                            void navigate({ href: shelfHref(shelf.id) });
+                        } catch (error) {
+                            toast.error(t("shelf.createFailed"));
+                            throw error;
+                        }
+                    }}
+                />
+            )}
+        </>
     );
 }
 
-/// A saved Shelf at `/shelves/{id}`, whose conditions are read from the daemon.
+/// A saved Shelf at `/shelves/{id}`, whose conditions and display values are read from the daemon.
 export function SavedShelfPage() {
     const { id } = useParams({ from: "/authed/shelves/$id" });
     const search = useSearch({ from: "/authed/shelves/$id" });
@@ -108,32 +177,132 @@ export function SavedShelfPage() {
             </AppShell>
         );
     }
-    // A changed condition applies to the listing at once and is kept only while the Shelf is open.
     return <SavedShelfScreen key={id} id={id} value={savedShelfValue(shelf)} name={shelf.name} view={search.view} />;
 }
 
+/// A change of a saved Shelf applies to the listing at once and is held as a draft of the whole value until it is saved or reverted.
+/// Leaving the Shelf with a draft asks whether to discard it; moving the viewer within the Shelf does not.
 function SavedShelfScreen({ id, value, name, view }: { id: string; value: ShelfValue; name: string; view?: string }) {
     const navigate = useNavigate();
+    const client = useQueryClient();
     const libraries = useQuery(librariesQuery);
     const libraryIds = (libraries.data ?? []).map((library) => library.id);
-    const [draft, setDraft] = useState<UnsavedShelfLocation>();
-    const conditions = draft ?? unsavedShelfLocationOf(value, undefined, undefined);
-    const current = draft === undefined ? value : { ...unsavedShelfValue(draft, libraryIds), display: value.display };
-    return (
-        <ShelfScreen
-            id={id}
-            title={name}
-            value={current}
-            conditions={conditions}
-            requested={true}
-            onConditionsChange={(next) => {
-                setDraft(next);
-                if (view !== undefined) void navigate({ href: shelfHref(id), replace: true });
-            }}
-            view={view}
-            viewHref={(next) => shelfHref(id, next)}
-        />
+    const narrow = useNarrowScreen();
+    const [draft, setDraft] = useState<ShelfValue>();
+    const [saving, setSaving] = useState(false);
+    const current = draft ?? value;
+    const changed = draft !== undefined && !sameShelfValue(draft, value);
+
+    // The blocker is registered again whenever its functions change, so they read the latest state through a ref.
+    const changedRef = useRef(changed);
+    changedRef.current = changed;
+    const shouldBlockFn = useCallback(
+        ({ current: from, next }: { current: { routeId: string }; next: { routeId: string; params: unknown } }) =>
+            changedRef.current && !(next.routeId === from.routeId && (next.params as { id?: string }).id === id),
+        [id],
     );
+    const blocker = useBlocker({ shouldBlockFn, enableBeforeUnload: false, withResolver: true });
+    // Reloading and closing the tab are asked about by the browser, as during uploads.
+    useEffect(() => {
+        if (!changed) return;
+        const beforeUnload = (event: BeforeUnloadEvent) => {
+            event.preventDefault();
+            event.returnValue = "";
+        };
+        window.addEventListener("beforeunload", beforeUnload);
+        return () => window.removeEventListener("beforeunload", beforeUnload);
+    }, [changed]);
+
+    const save = async () => {
+        if (draft === undefined || saving) return;
+        setSaving(true);
+        try {
+            await replaceShelf(client, id, shelfInput(name, draft));
+            setDraft(undefined);
+        } catch {
+            toast.error(t("shelf.saveFailed"));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    return (
+        <>
+            <ShelfScreen
+                id={id}
+                title={name}
+                value={current}
+                conditions={unsavedShelfLocationOf(current, undefined, undefined)}
+                requested={true}
+                onConditionsChange={(next) => {
+                    setDraft({ ...unsavedShelfValue(next, libraryIds), display: current.display });
+                    if (view !== undefined) void navigate({ href: shelfHref(id), replace: true });
+                }}
+                onDisplayChange={(patch) => setDraft(withDisplay(current, patch, narrow))}
+                actions={
+                    changed ? (
+                        <>
+                            <Button size="sm" variant="outline" disabled={saving} onClick={() => setDraft(undefined)}>
+                                {t("shelf.revert")}
+                            </Button>
+                            <Button size="sm" disabled={saving} onClick={() => void save()}>
+                                {t("shelf.save")}
+                            </Button>
+                        </>
+                    ) : undefined
+                }
+                view={view}
+                viewHref={(next) => shelfHref(id, next)}
+            />
+            <AlertDialog open={blocker.status === "blocked"}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>{t("shelf.discardTitle")}</AlertDialogTitle>
+                        <AlertDialogDescription>{t("shelf.discardDescription")}</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel onClick={() => blocker.reset?.()}>{t("shelf.keep")}</AlertDialogCancel>
+                        <AlertDialogAction onClick={() => blocker.proceed?.()}>{t("shelf.discard")}</AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+        </>
+    );
+}
+
+/// Whether two Shelf values list the same and look the same, ignoring how absent values are written.
+function sameShelfValue(a: ShelfValue, b: ShelfValue): boolean {
+    const form = (value: ShelfValue) =>
+        JSON.stringify([unsavedShelfLocationOf(value, undefined, undefined), compact(value.display)]);
+    return form(a) === form(b);
+}
+
+/// The value without absent fields and empty objects, so that `{}` and a missing set compare equal.
+function compact(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(compact);
+    if (value === null || typeof value !== "object") return value;
+    const entries = Object.entries(value)
+        .map(([key, item]) => [key, compact(item)] as const)
+        .filter(
+            ([, item]) =>
+                item !== undefined &&
+                !(typeof item === "object" && item !== null && !Array.isArray(item) && Object.keys(item).length === 0),
+        );
+    return entries.length === 0 ? undefined : Object.fromEntries(entries.sort(([x], [y]) => x.localeCompare(y)));
+}
+
+/// The value with a change of the settings menu applied to the set in use, or to the sort.
+function withDisplay(value: ShelfValue, patch: DisplayPatch, narrow: boolean): ShelfValue {
+    const { sort, ...setPatch } = patch;
+    const key = narrow ? "narrow" : "wide";
+    return {
+        ...value,
+        display: {
+            ...value.display,
+            ...(Object.keys(setPatch).length === 0 ? {} : { [key]: { ...value.display[key], ...setPatch } }),
+            ...(sort === undefined ? {} : { sort }),
+        },
+    };
 }
 
 function LibrariesPending({ libraries }: { libraries: UseQueryResult<unknown> }) {
@@ -162,6 +331,10 @@ interface ShelfScreenProps {
     /// Whether the listing is requested. An Unsaved Shelf whose only condition is its starts is not.
     requested: boolean;
     onConditionsChange: (next: UnsavedShelfLocation) => void;
+    /// A change from the settings menu or the list's sort headings, which goes into the Shelf instead of the display preferences.
+    onDisplayChange: (patch: DisplayPatch) => void;
+    /// The save controls at the end of the conditions bar.
+    actions?: ReactNode;
     /// The Entry open in the viewer, as the Library id followed by the Library-relative path.
     view?: string;
     viewHref: (view: string | undefined) => string;
@@ -175,12 +348,14 @@ function ShelfScreen({
     conditions,
     requested,
     onConditionsChange,
+    onDisplayChange,
+    actions,
     view,
     viewHref,
 }: ShelfScreenProps) {
     const navigate = useNavigate();
     const libraries = useQuery(librariesQuery);
-    const { preferences, set, narrow, updateSort, updateSet } = usePreferences();
+    const { preferences, set, narrow, updateSet } = usePreferences();
     const infoPanel = useInfoPanel();
     const clipboard = useClipboard();
 
@@ -351,14 +526,25 @@ function ShelfScreen({
                     id,
                     title,
                     field: narrow ? (
-                        <ShelfConditionsRow conditions={conditions} onChange={onConditionsChange} />
+                        <ShelfConditionsRow conditions={conditions} onChange={onConditionsChange} actions={actions} />
                     ) : undefined,
                 }}
                 actions={
                     <>
                         <EntryToolbar />
                         {!narrow && <InfoPanelToggle open={infoPanel.open} onToggle={infoPanel.toggle} />}
-                        <SettingsMenu />
+                        <SettingsMenu
+                            values={{
+                                set: {
+                                    view: layout,
+                                    tileSize: display.tileSize,
+                                    thumbnailShape: display.thumbnailShape,
+                                },
+                                sort,
+                                onSet: onDisplayChange,
+                                onSort: (patch) => onDisplayChange({ sort: { ...sort, ...patch } }),
+                            }}
+                        />
                     </>
                 }
                 panel={infoPanel.open ? <InfoPanel libraryId={CROSS_LIBRARY_SCOPE} selection={selection} /> : undefined}
@@ -377,6 +563,7 @@ function ShelfScreen({
                             conditions={conditions}
                             onChange={onConditionsChange}
                             defaultOpen={!requested}
+                            actions={actions}
                         />
                     )}
                     <div className="min-h-0 flex-1">
@@ -391,7 +578,7 @@ function ShelfScreen({
                                 shape={display.thumbnailShape}
                                 narrow={narrow}
                                 sort={sort}
-                                onSort={updateSort}
+                                onSort={(patch) => onDisplayChange({ sort: { ...sort, ...patch } })}
                                 selection={selection}
                                 onSelectionChange={setSelection}
                                 onTotal={setTotalCount}

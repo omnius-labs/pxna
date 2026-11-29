@@ -4,10 +4,11 @@ import { ClipboardPaste, Download, FolderPlus, FolderSearch, Pencil, Trash2 } fr
 import { type ReactNode, useRef } from "react";
 import { actionAvailability, useEntryActions } from "../library/actionContext";
 import { beginEntryDrag, endEntryDrag, useEntryDrop } from "../library/dnd";
-import type { Entry } from "../library/entries";
+import { type Entry, isFolderLike } from "../library/entries";
 import { selectionItem, selectionValue } from "../library/selection";
 import { useTransfer } from "../library/transfer";
-import { unsavedShelfHref } from "../location";
+import { CROSS_LIBRARY_SCOPE, entryAddress, unsavedShelfHref } from "../location";
+import { AddToShelfSubmenu } from "./ShelfMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
 export function EntryMenu({
@@ -165,6 +166,15 @@ export function EntryMenu({
                     >
                         {t("common.searchInFolder")}
                     </ContextMenuItem>
+                )}
+                {entry && isFolderLike(entry) && (
+                    <AddToShelfSubmenu
+                        start={
+                            actions.crossLibrary
+                                ? entryAddress(CROSS_LIBRARY_SCOPE, entry.path)
+                                : { libraryId: actions.libraryId, path: entry.path }
+                        }
+                    />
                 )}
                 <ContextMenuItem disabled={!available.download} asChild={available.download}>
                     {available.download ? (

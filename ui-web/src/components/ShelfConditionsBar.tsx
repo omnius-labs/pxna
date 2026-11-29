@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { t } from "i18next";
 import { ChevronDown, ChevronUp, SlidersHorizontal } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 
 import { ENTRY_KIND_LABELS } from "../library/entries";
 import { librariesQuery } from "../library/queries";
@@ -269,11 +269,29 @@ function FilterConditions({ conditions, onChange, idPrefix }: ConditionsProps & 
 
 /// The conditions bar above a Shelf's listing on a wide screen. It folds into one row that names the conditions in effect.
 /// `/` pressed outside input fields and dialogs unfolds it and focuses the name terms.
-export function ShelfConditionsBar({ conditions, onChange, defaultOpen }: ConditionsProps & { defaultOpen: boolean }) {
+/// The save controls of the open Shelf, shown at the end of the bar and of the narrow sheet: "保存" and "元に戻す", or "Shelf として保存".
+type SaveControls = { actions?: ReactNode };
+
+export function ShelfConditionsBar({
+    conditions,
+    onChange,
+    defaultOpen,
+    actions,
+}: ConditionsProps & SaveControls & { defaultOpen: boolean }) {
     const [open, setOpen] = useState(defaultOpen);
     const names = useLibraryNames();
     const input = useRef<HTMLInputElement>(null);
     const [focusPending, setFocusPending] = useState(defaultOpen);
+    // The same bar stays while the URL of an Unsaved Shelf changes, so opening one with no conditions, as the create button does,
+    // unfolds it again. Correct it while drawing, because correcting it in an effect redraws twice.
+    const [seenDefaultOpen, setSeenDefaultOpen] = useState(defaultOpen);
+    if (defaultOpen !== seenDefaultOpen) {
+        setSeenDefaultOpen(defaultOpen);
+        if (defaultOpen) {
+            setOpen(true);
+            setFocusPending(true);
+        }
+    }
     useEffect(() => {
         if (open && focusPending) {
             input.current?.focus();
@@ -307,6 +325,7 @@ export function ShelfConditionsBar({ conditions, onChange, defaultOpen }: Condit
                 className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5"
             >
                 <p className="min-w-0 flex-1 truncate text-muted-foreground">{conditionsSummary(conditions, names)}</p>
+                {actions}
                 <Button variant="ghost" size="sm" onClick={() => setOpen(true)} aria-expanded={false}>
                     {t("shelf.edit")}
                     <ChevronDown />
@@ -324,10 +343,10 @@ export function ShelfConditionsBar({ conditions, onChange, defaultOpen }: Condit
                 <TermsField conditions={conditions} onChange={onChange} input={input} />
             </div>
             <FilterConditions conditions={conditions} onChange={onChange} idPrefix="shelf-bar" />
+            <div className="ml-auto flex items-center gap-2">{actions}</div>
             <Button
                 variant="ghost"
                 size="sm"
-                className="ml-auto"
                 onClick={() => setOpen(false)}
                 aria-expanded={true}
                 aria-label={t("shelf.fold")}
@@ -339,7 +358,7 @@ export function ShelfConditionsBar({ conditions, onChange, defaultOpen }: Condit
 }
 
 /// The row a narrow screen shows below the header: the name terms, and a button that opens the other conditions in a sheet and shows how many of them narrow the listing.
-export function ShelfConditionsRow({ conditions, onChange }: ConditionsProps) {
+export function ShelfConditionsRow({ conditions, onChange, actions }: ConditionsProps & SaveControls) {
     const [open, setOpen] = useState(false);
     const count = narrowingConditionCount(conditions);
     return (
@@ -373,6 +392,9 @@ export function ShelfConditionsRow({ conditions, onChange }: ConditionsProps) {
                     <div className="flex flex-col gap-4 p-4">
                         <OtherConditions conditions={conditions} onChange={onChange} idPrefix="shelf-sheet" />
                         <FilterConditions conditions={conditions} onChange={onChange} idPrefix="shelf-sheet" />
+                        {actions !== undefined && (
+                            <div className="flex items-center gap-2 border-t pt-4">{actions}</div>
+                        )}
                     </div>
                 </SheetContent>
             </Sheet>

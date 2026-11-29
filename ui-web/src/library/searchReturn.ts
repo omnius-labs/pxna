@@ -18,3 +18,29 @@ export function lastUnsavedShelfLocation(): UnsavedShelfLocation | undefined {
 export function searchEntranceHref(): string {
     return unsavedShelfHref(lastUnsavedShelf ?? EMPTY_UNSAVED_SHELF);
 }
+
+/// The display values of Unsaved Shelves other than the Layout, which is in the URL. They are kept only while the tab is open.
+export interface UnsavedShelfDisplay {
+    tileSize?: number;
+    thumbnailShape?: "crop" | "fit";
+    sort?: { key: "name" | "kind" | "size" | "modified_at"; order: "asc" | "desc" };
+}
+
+let unsavedDisplay: UnsavedShelfDisplay = {};
+const displayListeners = new Set<() => void>();
+
+export function unsavedShelfDisplay(): UnsavedShelfDisplay {
+    return unsavedDisplay;
+}
+
+export function updateUnsavedShelfDisplay(patch: UnsavedShelfDisplay) {
+    unsavedDisplay = { ...unsavedDisplay, ...patch };
+    for (const listener of displayListeners) listener();
+}
+
+export function subscribeUnsavedShelfDisplay(listener: () => void): () => void {
+    displayListeners.add(listener);
+    return () => {
+        displayListeners.delete(listener);
+    };
+}

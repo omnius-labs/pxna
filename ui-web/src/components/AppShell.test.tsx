@@ -82,6 +82,7 @@ it("folds the tree into a drawer on a narrow screen, opened by the menu button a
     await act(async () => menuButton()!.click());
     expect(document.querySelector("[role=dialog] [role=tree]")).not.toBeNull();
     expect(document.querySelector("[role=dialog] section[aria-label=Shelves]")).not.toBeNull();
+    expect(document.querySelector('[role=dialog] a[aria-label="New Shelf"]')?.getAttribute("href")).toBe("/search");
 
     await act(async () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
