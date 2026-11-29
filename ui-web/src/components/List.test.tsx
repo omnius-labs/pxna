@@ -49,8 +49,9 @@ const listPage = (): FolderListing => ({
     truncated: false,
 });
 const searchSource = (recursive: boolean, query = "txt"): ListingSource => ({
-    kind: "search",
-    criteria: { libraryIds: ["search"], path: "/base", recursive, query, tags: [] },
+    kind: "shelf",
+    scope: { starts: [{ libraryId: "search", path: "/base" }], recursive },
+    filter: { query },
 });
 const placeUnder = (entry: Entry) =>
     entryPlace("/base", { ...entry, path: entryAddress(CROSS_LIBRARY_SCOPE, entry.path).path });
@@ -215,9 +216,7 @@ it.each([false, true])("リストは検索の 0 件と打ち切りを示す %s",
     try {
         expect(h.host.textContent).toContain("No matching items.");
         expect(h.host.querySelector('[role="status"]')?.textContent).toBe(
-            truncated
-                ? "Showing part of the results. Narrow the Libraries or go deeper into a location and search again."
-                : undefined,
+            truncated ? "Showing part of the results. Move the starts deeper and search again." : undefined,
         );
     } finally {
         await h.dispose();
@@ -226,7 +225,7 @@ it.each([false, true])("リストは検索の 0 件と打ち切りを示す %s",
 it("リストは結果があるときも打ち切りを示す", async () => {
     const h = await harness(false, searchSource(true), searchPage({ ...listPage(), truncated: true }), placeUnder);
     try {
-        expect(h.host.querySelector('[role="status"]')?.textContent).toContain("Narrow the Libraries");
+        expect(h.host.querySelector('[role="status"]')?.textContent).toContain("Move the starts deeper");
     } finally {
         await h.dispose();
     }

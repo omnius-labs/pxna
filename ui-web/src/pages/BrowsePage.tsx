@@ -22,11 +22,12 @@ import { rememberFolder } from "../library/folderReturn";
 import { useInfoPanel } from "../library/infoPanel";
 import { usePreferences } from "../library/preferences";
 import { folderQuery, librariesQuery } from "../library/queries";
+import { searchEntranceHref } from "../library/searchReturn";
 import { emptySelection, type Selection, selectionBytes } from "../library/selection";
 import { clipboardCommand, isTypingTarget } from "../library/shortcuts";
 import { useTransfer } from "../library/transfer";
 import type { SelectionProgress } from "../library/useEntryInteraction";
-import { type BrowseLocation, browseHref, browseLocation, relativePath, searchHref } from "../location";
+import { type BrowseLocation, browseHref, browseLocation, relativePath } from "../location";
 import { fileContentUrl } from "../viewer/urls";
 
 export function BrowsePage() {
@@ -122,10 +123,10 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
                 document.querySelector('[role="dialog"], [role="alertdialog"]')
             )
                 return;
-            // `/` は、このフォルダを起点に、条件のない検索モードを開く。
+            // `/` opens the Unsaved Shelf last used, or one over every Library with no conditions.
             if (event.key === "/" && !event.altKey && !event.ctrlKey && !event.metaKey) {
                 event.preventDefault();
-                void navigate({ href: searchHref({ libraryIds: [libraryId], path: location.path, tags: [] }) });
+                void navigate({ href: searchEntranceHref() });
                 return;
             }
             const command = clipboardCommand(event);

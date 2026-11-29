@@ -17,18 +17,26 @@ import { DeleteDialog, type DeleteTarget } from "./DeleteDialog";
 import { EntryIcon } from "./EntryIcon";
 import { NameDialog, type NameTarget } from "./NameDialog";
 import { TreeMenu } from "./TreeMenu";
+import { Checkbox } from "./ui/checkbox";
 
 interface TreeProps {
     /// 強調して出す位置。
     location?: BrowseLocation;
     /// 並べる Library。省略すると、すべての Library を並べる。
     libraryIds?: readonly string[];
-    /// フォルダを選んだとき。あれば、フォルダ表示へ移らずに呼び、メニューとドロップを出さない。検索の場所を選ぶときに使う。
+    /// フォルダを選んだとき。あれば、フォルダ表示へ移らずに呼び、メニューとドロップを出さない。
     onSelect?: (location: BrowseLocation) => void;
+    /// Checkboxes on every folder and archive, for choosing a Shelf's starts. Pressing a row toggles its checkbox instead of opening it, and no menu or drop is offered.
+    checks?: TreeChecks;
+}
+
+export interface TreeChecks {
+    isChecked(libraryId: string, path: string): boolean;
+    onToggle(libraryId: string, path: string, checked: boolean): void;
 }
 
 /// Library の階層を表すツリー。フォルダ扱いの Entry だけを並べ、展開したときに子を取得する。
-export function Tree({ location, libraryIds, onSelect }: TreeProps) {
+export function Tree({ location, libraryIds, onSelect, checks }: TreeProps) {
     const allLibraries = useQuery(librariesQuery);
     const libraryKey = libraryIds?.join("\n");
     // biome-ignore lint/correctness/useExhaustiveDependencies: 並べる Library は libraryKey に畳んで比べる
@@ -37,7 +45,7 @@ export function Tree({ location, libraryIds, onSelect }: TreeProps) {
         [allLibraries.data, libraryKey],
     );
     const libraries = { data: shown };
-    const picking = onSelect !== undefined;
+    const picking = onSelect !== undefined || checks !== undefined;
     const actions = useEntryActions();
     const narrow = useNarrowScreen();
     const [editing, setEditing] = useState<{ type: "create" | "rename"; node: TreeNode }>();
@@ -201,9 +209,11 @@ export function Tree({ location, libraryIds, onSelect }: TreeProps) {
     }, [pendingFocus, nodes, listings, visibleKey]);
 
     const open = (node: TreeNode) =>
-        onSelect
-            ? onSelect({ libraryId: node.libraryId, path: node.path })
-            : void navigate({ href: browseHref({ libraryId: node.libraryId, path: node.path }) });
+        checks
+            ? checks.onToggle(node.libraryId, node.path, !checks.isChecked(node.libraryId, node.path))
+            : onSelect
+              ? onSelect({ libraryId: node.libraryId, path: node.path })
+              : void navigate({ href: browseHref({ libraryId: node.libraryId, path: node.path }) });
     const toggle = (key: string, expand: boolean) =>
         setExpanded((current) => {
             const next = new Set(current);
@@ -270,6 +280,7 @@ export function Tree({ location, libraryIds, onSelect }: TreeProps) {
                 <div
                     role="tree"
                     aria-label={t("tree.label")}
+                    aria-multiselectable={checks ? true : undefined}
                     className="relative"
                     style={{ height: virtualizer.getTotalSize() }}
                     onKeyDown={keyDown}
@@ -345,7 +356,10 @@ export function Tree({ location, libraryIds, onSelect }: TreeProps) {
                                                 }
                                                 aria-setsize={parent?.totalCount}
                                                 aria-expanded={node.expandable ? node.expanded : undefined}
-                                                aria-selected={node.key === currentKey}
+                                                aria-selected={checks ? undefined : node.key === currentKey}
+                                                aria-checked={
+                                                    checks ? checks.isChecked(node.libraryId, node.path) : undefined
+                                                }
                                                 aria-busy={loadingKeys.has(node.key) || undefined}
                                                 tabIndex={node.key === activeKey ? 0 : -1}
                                                 className={`flex h-8 cursor-pointer items-center gap-1 truncate py-0.5 pr-2 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${node.key === currentKey ? "bg-sidebar-accent text-sidebar-accent-foreground" : ""}`}
@@ -365,6 +379,18 @@ export function Tree({ location, libraryIds, onSelect }: TreeProps) {
                                                 >
                                                     {node.expanded ? "▾" : "▸"}
                                                 </span>
+                                                {checks && (
+                                                    <Checkbox
+                                                        aria-hidden="true"
+                                                        tabIndex={-1}
+                                                        className="shrink-0"
+                                                        checked={checks.isChecked(node.libraryId, node.path)}
+                                                        onClick={(event) => {
+                                                            event.stopPropagation();
+                                                            open(node);
+                                                        }}
+                                                    />
+                                                )}
                                                 <EntryIcon
                                                     kind={node.kind}
                                                     className="h-4 w-4 shrink-0 text-muted-foreground"

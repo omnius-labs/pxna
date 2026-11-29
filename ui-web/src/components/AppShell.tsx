@@ -14,18 +14,19 @@ import { useNarrowScreen } from "../library/preferences";
 import type { BrowseLocation } from "../location";
 import { ActivityPanel } from "./ActivityPanel";
 import { ResizeHandle } from "./ResizeHandle";
-import { NarrowHeader, type SearchChrome, Toolbar } from "./Toolbar";
+import { ShelfList } from "./ShelfList";
+import { NarrowHeader, type ShelfChrome, Toolbar } from "./Toolbar";
 import { Tree } from "./Tree";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet";
 
 interface AppShellProps {
     /// 今いる位置。ツリーで強調し、パンくずに出す。
     location?: BrowseLocation;
-    /// 検索モードか。あれば、パンくずの代わりに「検索」と出し、狭い画面ではヘッダーの下に検索語の欄を出す。
-    search?: SearchChrome;
-    /// タイムラインか。パンくずと検索の代わりに「タイムライン」と出す。
+    /// The open Shelf. It is highlighted in the left area, its name replaces the breadcrumb, and on a narrow screen its field row is below the header.
+    shelf?: ShelfChrome;
+    /// タイムラインか。パンくずの代わりに「タイムライン」と出す。
     timeline?: boolean;
-    /// 左の領域。省略するとツリーを出す。狭い画面では、ドロワーの中に出す。引数で、ドロワーを閉じられる。
+    /// The left area of the timeline screen, in place of the tree and the Shelves. On a narrow screen it is in the drawer, and the argument closes the drawer.
     sidebar?: (close: () => void) => ReactNode;
     /// ツールバーの右に並べる操作。
     actions?: ReactNode;
@@ -40,7 +41,7 @@ interface AppShellProps {
 /// 狭い画面では、ツリーをドロワーに畳み、ステータスバーを出さない。
 export function AppShell({
     location,
-    search,
+    shelf,
     timeline = false,
     sidebar,
     actions,
@@ -52,7 +53,12 @@ export function AppShell({
     const [drawerOpen, setDrawerOpen] = useState(false);
 
     // フォルダを選んで位置が変わったら、ドロワーを閉じる。位置を移すたびに effect で状態を直すと再描画が重なるので、描画の中で前の位置と比べて直す。
-    const key = location === undefined ? undefined : `${location.libraryId}:${location.path}`;
+    const key =
+        location !== undefined
+            ? `${location.libraryId}:${location.path}`
+            : shelf !== undefined
+              ? `shelf:${shelf.id ?? ""}`
+              : undefined;
     const [seenKey, setSeenKey] = useState(key);
     if (key !== seenKey) {
         setSeenKey(key);
@@ -62,18 +68,30 @@ export function AppShell({
     const treeWidth = usePanelWidth(TREE_WIDTH_KEY, TREE_WIDTH);
     const timelineWidth = usePanelWidth(TIMELINE_WIDTH_KEY, TIMELINE_WIDTH);
     const panelWidth = usePanelWidth(INFO_PANEL_WIDTH_KEY, INFO_PANEL_WIDTH);
-    // 幅を変えられる左の領域。検索の条件（`sidebar` で `timeline` でないもの）だけは固定である。
     const leftWidth = timeline ? timelineWidth : treeWidth;
-    const resizable = timeline || !sidebar;
     const closeDrawer = () => setDrawerOpen(false);
-    const left = sidebar ? sidebar(closeDrawer) : <Tree location={location} />;
+    const left = sidebar ? (
+        <div className="h-full overflow-y-auto">{sidebar(closeDrawer)}</div>
+    ) : (
+        <div className="flex h-full flex-col">
+            <section aria-label={t("appShell.libraryNav")} className="flex min-h-0 flex-1 flex-col pt-1">
+                <h2 className="px-3 py-1 text-xs font-semibold text-muted-foreground">{t("appShell.libraryNav")}</h2>
+                <div className="min-h-0 flex-1">
+                    <Tree location={location} />
+                </div>
+            </section>
+            <div className="max-h-[40%] shrink-0 overflow-y-auto border-t">
+                <ShelfList currentId={shelf?.id} onOpen={closeDrawer} />
+            </div>
+        </div>
+    );
 
     if (narrow) {
         return (
             <div className="flex h-dvh flex-col bg-background text-sm text-foreground">
                 <NarrowHeader
                     location={location}
-                    search={search}
+                    shelf={shelf}
                     timeline={timeline}
                     actions={actions}
                     onOpenTree={() => setDrawerOpen(true)}
@@ -83,24 +101,13 @@ export function AppShell({
                     <SheetContent side="left" className="w-72 p-0">
                         <SheetHeader className="border-b">
                             <SheetTitle>
-                                {timeline
-                                    ? t("appShell.libraryAndMonth")
-                                    : search
-                                      ? t("appShell.searchConditions")
-                                      : t("common.folder")}
+                                {timeline ? t("appShell.libraryAndMonth") : t("appShell.navigation")}
                             </SheetTitle>
                             <SheetDescription className="sr-only">
-                                {timeline
-                                    ? t("appShell.timelineDescription")
-                                    : search
-                                      ? t("appShell.searchDescription")
-                                      : t("appShell.browseDescription")}
+                                {timeline ? t("appShell.timelineDescription") : t("appShell.browseDescription")}
                             </SheetDescription>
                         </SheetHeader>
-                        <nav
-                            aria-label={search ? t("appShell.searchConditions") : t("appShell.libraryNav")}
-                            className="min-h-0 flex-1 overflow-y-auto"
-                        >
+                        <nav aria-label={t("appShell.libraryNav")} className="min-h-0 flex-1 overflow-hidden">
                             {left}
                         </nav>
                     </SheetContent>
@@ -111,26 +118,23 @@ export function AppShell({
 
     return (
         <div className="flex h-dvh flex-col bg-background text-sm text-foreground">
-            <Toolbar location={location} search={search} timeline={timeline} actions={actions} />
+            <Toolbar location={location} shelf={shelf} timeline={timeline} actions={actions} />
             <div className="flex min-h-0 flex-1">
                 <nav
-                    aria-label={search ? t("appShell.searchConditions") : t("appShell.libraryNav")}
-                    className="shrink-0 overflow-y-auto border-r bg-sidebar"
-                    style={{ width: resizable ? leftWidth.width : "16rem" }}
+                    aria-label={t("appShell.libraryNav")}
+                    className="shrink-0 overflow-hidden border-r bg-sidebar"
+                    style={{ width: leftWidth.width }}
                 >
                     {left}
                 </nav>
-                {/* 幅を変えられるのはツリーとタイムラインの月の一覧で、検索の条件は固定である。 */}
-                {resizable && (
-                    <ResizeHandle
-                        label={timeline ? t("appShell.timelineWidth") : t("appShell.treeWidth")}
-                        range={timeline ? TIMELINE_WIDTH : TREE_WIDTH}
-                        width={leftWidth.width}
-                        grows="right"
-                        onResize={leftWidth.resize}
-                        onCommit={leftWidth.commit}
-                    />
-                )}
+                <ResizeHandle
+                    label={timeline ? t("appShell.timelineWidth") : t("appShell.treeWidth")}
+                    range={timeline ? TIMELINE_WIDTH : TREE_WIDTH}
+                    width={leftWidth.width}
+                    grows="right"
+                    onResize={leftWidth.resize}
+                    onCommit={leftWidth.commit}
+                />
                 <main className="min-w-0 flex-1 overflow-hidden">{children}</main>
                 {panel !== undefined && (
                     <>

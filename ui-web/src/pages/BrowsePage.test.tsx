@@ -8,6 +8,7 @@ import { expect, it, vi } from "vitest";
 import type { Entry } from "../library/entries";
 import { preferencesQuery } from "../library/preferences";
 import { librariesQuery } from "../library/queries";
+import { rememberUnsavedShelf } from "../library/searchReturn";
 import type { Selection } from "../library/selection";
 import type { BrowseLocation } from "../location";
 import { testEntry } from "../testing/entries";
@@ -164,13 +165,19 @@ it("preserves selected paths and clears only the anchor on sorting", async () =>
     }
 });
 
-it("フォルダ表示で / を押すと、そのフォルダを起点に条件のない検索を開く", async () => {
+it("フォルダ表示で / を押すと、最初は条件のない Unsaved Shelf を、使った後は最後の Unsaved Shelf を開く", async () => {
     const h = await harness("/browse/photos/videos");
     try {
         await act(async () => {
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
         });
-        await wait(() => expect(h.router.state.location.href).toBe("/search?lib=photos&path=%2Fvideos"));
+        await wait(() => expect(h.router.state.location.href).toBe("/search"));
+        rememberUnsavedShelf({ starts: [{ libraryId: "photos", path: "/videos" }], query: "cat", tags: [] });
+        await act(async () => h.router.navigate({ href: "/browse/photos/videos" }));
+        await act(async () => {
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+        });
+        await wait(() => expect(h.router.state.location.href).toBe("/search?start=photos%2Fvideos&q=cat"));
     } finally {
         await h.dispose();
     }

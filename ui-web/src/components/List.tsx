@@ -64,7 +64,7 @@ export function List({
     reveal,
     onRevealed,
 }: ListProps) {
-    const searching = source.kind === "search";
+    const searching = source.kind === "shelf";
     const recursive = place !== undefined;
     const libraryId = sourceScope(source);
     const folderPath = source.kind === "folder" ? source.path : "/";
@@ -156,7 +156,11 @@ export function List({
     return (
         <EntryMenu>
             <div className="flex h-full flex-col" data-view="list">
-                <ListingNotices truncated={listing.truncated} indexing={expectIndex && listing.indexed === false} />
+                <ListingNotices
+                    truncated={listing.truncated}
+                    indexing={expectIndex && listing.indexed === false}
+                    missing={listing.missingStarts}
+                />
                 {!narrow && (
                     // biome-ignore lint/a11y/useFocusableInteractive: CSS グリッドによる疑似テーブルのヘッダ行。ネイティブ table への置換は別課題
                     // biome-ignore lint/a11y/useSemanticElements: CSS グリッドによる疑似テーブルのヘッダ行。ネイティブ table への置換は別課題

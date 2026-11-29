@@ -121,8 +121,9 @@ const searchEntries: Entry[] = ["/base/gamma.txt", "/base/deep/delta.txt"].map((
     metadata: { size: 0, readonly: false },
 }));
 const searchSource = (recursive: boolean, query = "txt"): ListingSource => ({
-    kind: "search",
-    criteria: { libraryIds: ["search"], path: "/base", recursive, query, tags: [] },
+    kind: "shelf",
+    scope: { starts: [{ libraryId: "search", path: "/base" }], recursive },
+    filter: { query },
 });
 const placeUnder = (entry: Entry) =>
     entryPlace("/base", { ...entry, path: entryAddress(CROSS_LIBRARY_SCOPE, entry.path).path });
@@ -220,9 +221,7 @@ it.each([false, true])("グリッドは検索の 0 件と打ち切りを示す %
     try {
         expect(h.host.textContent).toContain("No matching items.");
         expect(h.host.querySelector('[role="status"]')?.textContent).toBe(
-            truncated
-                ? "Showing part of the results. Narrow the Libraries or go deeper into a location and search again."
-                : undefined,
+            truncated ? "Showing part of the results. Move the starts deeper and search again." : undefined,
         );
     } finally {
         await h.dispose();
@@ -274,7 +273,7 @@ it("the grid shows the index notice with the empty result too", async () => {
 it("グリッドは結果があるときも打ち切りを示す", async () => {
     const h = await searchHarness(searchSource(true), searchPage(searchEntries, 2, "search", true), placeUnder);
     try {
-        expect(h.host.querySelector('[role="status"]')?.textContent).toContain("Narrow the Libraries");
+        expect(h.host.querySelector('[role="status"]')?.textContent).toContain("Move the starts deeper");
     } finally {
         await h.dispose();
     }

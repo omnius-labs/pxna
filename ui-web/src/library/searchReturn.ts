@@ -1,15 +1,20 @@
-import type { SearchLocation } from "../location";
+import { EMPTY_UNSAVED_SHELF, type UnsavedShelfLocation, unsavedShelfHref } from "../location";
 
-/// 切り替えの「検索」で戻る先。最後に使った検索の条件を、タブを開いている間だけ覚える。
-let lastSearch: SearchLocation | undefined;
+/// The Unsaved Shelf last used, kept only while the tab is open, which the entrances of search open again.
+let lastUnsavedShelf: UnsavedShelfLocation | undefined;
 
-/// 検索モードで使った条件を覚える。ビューアで開いている Entry は覚えない。
-export function rememberSearch(location: SearchLocation) {
+/// Remembers an Unsaved Shelf without the Entry open in the viewer.
+export function rememberUnsavedShelf(location: UnsavedShelfLocation) {
     const { view: _view, ...conditions } = location;
-    lastSearch = conditions;
+    lastUnsavedShelf = conditions;
 }
 
-/// 最後に使った検索の条件。まだ検索モードを開いていなければ `undefined`。
-export function lastSearchLocation(): SearchLocation | undefined {
-    return lastSearch;
+/// The Unsaved Shelf last used, or `undefined` before one is opened.
+export function lastUnsavedShelfLocation(): UnsavedShelfLocation | undefined {
+    return lastUnsavedShelf;
+}
+
+/// The URL that opens search: the Unsaved Shelf last used, or one over every Library with no conditions.
+export function searchEntranceHref(): string {
+    return unsavedShelfHref(lastUnsavedShelf ?? EMPTY_UNSAVED_SHELF);
 }

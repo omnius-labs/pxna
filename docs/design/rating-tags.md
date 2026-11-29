@@ -357,7 +357,7 @@ The API is the 5 operations of reading and writing ratings, reading and writing 
 At the end of mutating operations, `LibraryMutation` calls the reassignment and deletion of ratings and tags.
 The current code keys ratings and tags by `(library_id, path)` and reassigns them after mutations; the content hash of §6 is not implemented.
 
-The web client has ratings of images and videos (display only) and attaching and detaching tags in the info panel, rate mode in the viewer, and filtering by a rating and several tags in search mode ([Client Design §6.1](./client.md#61-current-code)).
+The web client has ratings of images and videos (display only) and attaching and detaching tags in the info panel, rate mode in the viewer, and filtering by a rating and several tags in the Shelves ([Client Design §6.1](./client.md#61-current-code)).
 
 ### 9.2 Roadmap
 

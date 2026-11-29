@@ -13,12 +13,25 @@ import { currentUserQuery, fetchSetupInitialized } from "./auth/session";
 import { AuthedOutlet } from "./components/PreferencesGate";
 import { lastFolderLocation } from "./library/folderReturn";
 import { folderQuery, librariesQuery } from "./library/queries";
-import { browseHref, joinPath, paramList, pathSegments, type SearchParam, searchHref, timelineHref } from "./location";
+import {
+    browseHref,
+    joinPath,
+    paramList,
+    pathSegments,
+    type RatingFilter,
+    type SearchParam,
+    type ShelfStart,
+    timelineHref,
+    UNSAVED_SHELF_KEYS,
+    type UnsavedShelfQuery,
+    unsavedShelfHref,
+    unsavedShelfLocation,
+} from "./location";
 import { BrowsePage } from "./pages/BrowsePage";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
-import { SearchPage } from "./pages/SearchPage";
 import { SetupPage } from "./pages/SetupPage";
+import { SavedShelfPage, UnsavedShelfPage } from "./pages/ShelfPage";
 import { TimelinePage } from "./pages/TimelinePage";
 
 export interface RouterContext {
@@ -142,15 +155,14 @@ const browseRoute = createRoute({
             ...(reveal === undefined ? {} : { reveal }),
         };
     },
-    // 旧来の検索の URL（`q` と `deep=1`）は、検索モードの対応する起点へ置き換える。
+    // An old search URL (`q` and `deep=1`) is replaced with an Unsaved Shelf whose start is that folder.
     beforeLoad: ({ params, search }) => {
         const q = search.q?.trim();
         if (!q) return;
         const path = joinPath(pathSegments(params._splat ?? ""));
         throw redirect({
-            href: searchHref({
-                libraryIds: [params.libraryId],
-                path,
+            href: unsavedShelfHref({
+                starts: [{ libraryId: params.libraryId, path }],
                 query: q,
                 flat: search.deep !== "1",
                 tags: [],
@@ -162,23 +174,54 @@ const browseRoute = createRoute({
     component: BrowsePage,
 });
 
-type SearchQuery = Partial<Record<"lib" | "path" | "flat" | "q" | "rating" | "tag" | "view", string | string[]>>;
+type ShelfQuery = UnsavedShelfQuery & { lib?: SearchParam; path?: SearchParam };
+
+/// Keeps the query keys of an Unsaved Shelf and the `lib` and `path` of the earlier search URL, every value as a string or a list of strings.
+function shelfQuery(search: Record<string, unknown>): ShelfQuery {
+    const result: ShelfQuery = {};
+    for (const key of [...UNSAVED_SHELF_KEYS, "lib", "path"] as const) {
+        const value = optionalParam(search[key]);
+        if (value !== undefined) result[key] = typeof value === "string" ? value : [...value];
+    }
+    return result;
+}
+
+/// The starts of the earlier search URL: each `lib` at `path` when one Library was named, or at its root.
+function legacyStarts(lib: SearchParam, path: SearchParam): ShelfStart[] {
+    const libraryIds = [...new Set(paramList(lib).filter((id) => id !== ""))];
+    const start = joinPath(pathSegments(paramList(path).at(-1) ?? ""));
+    return libraryIds.map((libraryId) => ({ libraryId, path: libraryIds.length === 1 ? start : "/" }));
+}
 
 const searchRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: "search",
-    validateSearch: (search: Record<string, unknown>): SearchQuery => {
-        const result: SearchQuery = {};
-        for (const key of ["lib", "path", "flat", "q", "rating", "tag", "view"] as const) {
-            const value = key === "flat" ? (search.flat === "1" ? "1" : undefined) : optionalParam(search[key]);
-            if (value !== undefined) result[key] = typeof value === "string" ? value : [...value];
-        }
-        return result;
+    validateSearch: shelfQuery,
+    // The earlier search URL named Libraries with `lib` and one start with `path`; they become `start`.
+    beforeLoad: ({ search }) => {
+        if (search.lib === undefined && search.path === undefined) return;
+        const { lib, path, ...rest } = search;
+        const location = unsavedShelfLocation(rest);
+        const starts = [...legacyStarts(lib, path), ...(location.starts ?? [])];
+        throw redirect({
+            href: unsavedShelfHref({ ...location, ...(starts.length === 0 ? {} : { starts }) }),
+            replace: true,
+        });
     },
-    component: SearchPage,
+    component: UnsavedShelfPage,
 });
 
-/// Library ごとだったころの検索の URL。その Library を探す `/search` へ置き換え、起点からの相対パスの `view` は鍵へ直す。
+const shelfRoute = createRoute({
+    getParentRoute: () => authedRoute,
+    path: "shelves/$id",
+    validateSearch: (search: Record<string, unknown>): { view?: string } => {
+        const view = optionalString(search.view);
+        return view === undefined ? {} : { view };
+    },
+    component: SavedShelfPage,
+});
+
+/// The search URL from when search was per Library. It becomes an Unsaved Shelf whose start is that Library's root, or the `path` it named, and a `view` relative to the start becomes a key.
 const legacySearchRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: "search/$libraryId",
@@ -194,12 +237,12 @@ const legacySearchRoute = createRoute({
         const path = joinPath(pathSegments(search.path ?? ""));
         const rating = search.rating;
         throw redirect({
-            href: searchHref({
-                libraryIds: [params.libraryId],
-                path,
+            href: unsavedShelfHref({
+                starts: [{ libraryId: params.libraryId, path }],
                 query: search.q,
                 flat: search.flat === "1",
-                rating: rating === "good" || rating === "bad" || rating === "none" ? rating : undefined,
+                rating:
+                    rating === "good" || rating === "bad" || rating === "none" ? (rating as RatingFilter) : undefined,
                 tags: search.tag?.trim() ? [search.tag.trim()] : [],
                 view: legacySearchView(params.libraryId, path, search.view),
             }),
@@ -264,6 +307,7 @@ const routeTree = rootRoute.addChildren([
         homeRoute,
         browseRoute,
         searchRoute,
+        shelfRoute,
         legacySearchRoute,
         timelineRoute,
         legacyTimelineRoute,

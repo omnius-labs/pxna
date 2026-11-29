@@ -3,9 +3,9 @@ import { t } from "i18next";
 
 import { ApiError, api, unwrap } from "../api/client";
 import type { components } from "../api/schema";
-import { joinPath, pathSegments, relativePath, scopedKey } from "../location";
-import type { SearchCriteria } from "./listing";
+import { joinPath, pathSegments, relativePath, type ShelfStart, scopedKey } from "../location";
 import type { SortPreference } from "./preferences";
+import type { EntryFilter, EntryScope } from "./shelves";
 
 export type DetailedEntry = components["schemas"]["FileSystemEntry"];
 /// 未取得の属性を仮値へ置き換えず、名前だけでも表示・選択できる。
@@ -22,8 +22,10 @@ export interface FolderListing {
     /// Whether a recursive walk was cut off at the entry limit.
     truncated: boolean;
     summary?: boolean;
-    /// Whether the name index answered a search, which is false when a start was walked. Only a search tells it.
+    /// Whether the name index answered a Shelf, which is false when a start was walked. Only a Shelf tells it.
     indexed?: boolean;
+    /// The starts of a Shelf that name nothing. Only a Shelf tells it.
+    missingStarts?: ShelfStart[];
 }
 
 type EntryListRequest = components["schemas"]["EntryListRequest"];
@@ -187,29 +189,29 @@ export async function fetchFolderPage(
     );
 }
 
-/// Library を横断する検索のページ。Entry の path は、Library を含む鍵（`scopedKey`）に置き換える。
-export async function fetchSearchPage(
-    criteria: SearchCriteria,
+/// A page of a Shelf. The Scope and the Filter go to `listEntries` as they are, and each Entry's path becomes the key with its Library (`scopedKey`).
+/// A `locate` names its Entry by its Library and its Library-relative path.
+export async function fetchShelfPage(
+    scope: EntryScope,
+    filter: EntryFilter,
     position: PagePosition,
     order: { sort: SortPreference["key"]; order: SortPreference["order"] },
     signal: AbortSignal,
 ): Promise<FolderListing> {
-    const query = criteria.query.trim();
     const page = await listEntries(
         {
-            scope: {
-                starts: criteria.libraryIds.map((libraryId) => ({ libraryId, path: criteria.path })),
-                recursive: criteria.recursive,
-            },
-            filter: {
-                ...(query === "" ? {} : { query }),
-                ...(criteria.rating === undefined ? {} : { rating: criteria.rating }),
-                ...(criteria.tags.length === 0 ? {} : { tags: [...criteria.tags] }),
-                ...(criteria.recursive ? { kinds: EVERY_KIND } : {}),
-            },
+            scope,
+            filter,
             options: { foldersFirst: true },
             ...order,
-            page: offsetPage(criteria.libraryIds[0] ?? "", criteria.path, position),
+            page:
+                typeof position === "number"
+                    ? { kind: "offset", offset: position, limit: PAGE_SIZE }
+                    : {
+                          kind: "offset",
+                          locate: { libraryId: position.locateLibraryId ?? "", path: position.locate },
+                          limit: PAGE_SIZE,
+                      },
         },
         signal,
     );
@@ -219,6 +221,7 @@ export async function fetchSearchPage(
             (page.items ?? []).map(({ libraryId, entry }) => ({ ...entry, path: scopedKey(libraryId, entry.path) })),
         ),
         indexed: page.warnings.walkedStarts.length === 0,
+        missingStarts: page.warnings.missingStarts.map((start) => ({ libraryId: start.libraryId, path: start.path })),
     };
 }
 
@@ -298,31 +301,6 @@ export async function fetchListingPage(
         ),
         summary: true,
     };
-}
-
-const DETAILS_PER_REQUEST = 200;
-
-/// Whether the folder at `path`, or one of the folders above it, is an archive, which the server tells by the archive hint of the details.
-/// A search from inside an archive walks by design, so the web client does not report a missing index for it.
-export function startInArchiveQuery(libraryId: string, path: string) {
-    return queryOptions({
-        queryKey: ["entries", libraryId, path, "in-archive"],
-        queryFn: async ({ signal }) => {
-            const segments = path.split("/").filter((segment) => segment !== "");
-            const paths = segments.map((_, index) => `/${segments.slice(0, index + 1).join("/")}`);
-            // The server takes at most 200 paths in one request.
-            for (let from = 0; from < paths.length; from += DETAILS_PER_REQUEST) {
-                const results = await fetchEntryDetails(
-                    libraryId,
-                    paths.slice(from, from + DETAILS_PER_REQUEST),
-                    signal,
-                );
-                if (results.some((result) => result.detail?.file?.archive === true)) return true;
-            }
-            return false;
-        },
-        staleTime: 60_000,
-    });
 }
 
 export async function fetchEntryDetails(libraryId: string, paths: string[], signal: AbortSignal) {

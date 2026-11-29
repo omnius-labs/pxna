@@ -30,19 +30,21 @@ import {
     DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 
-/// 検索モードが外枠に渡すもの。
-export interface SearchChrome {
-    /// 狭い画面でヘッダーの下に常に出す、検索語の欄。
-    field: ReactNode;
-    /// 検索語のほかに絞り込んでいる条件の数。狭い画面のドロワーのボタンに出す。
-    conditions: number;
+/// What the Shelf screen gives the frame.
+export interface ShelfChrome {
+    /// The saved Shelf's id. Absent for an Unsaved Shelf.
+    id?: string;
+    /// The name shown in place of the breadcrumb on a narrow screen.
+    title: string;
+    /// The row a narrow screen always shows below the header: the name terms and the button of the other conditions.
+    field?: ReactNode;
 }
 
 interface ToolbarProps {
     /// 今いる位置。Library を選ぶ前は `undefined`。
     location?: BrowseLocation;
-    /// 検索モードか。広い画面ではパンくずを出さず、狭い画面では今のフォルダの代わりに「検索」と出す。
-    search?: SearchChrome;
+    /// The open Shelf. A wide screen shows no breadcrumb, and a narrow screen shows its name in place of the current folder.
+    shelf?: ShelfChrome;
     /// タイムラインか。Library を横断するので、広い画面ではパンくずを出さず、狭い画面では今のフォルダの代わりに「タイムライン」と出す。
     timeline?: boolean;
     /// 表示の操作など、ツールバーの右に並べる操作。
@@ -53,7 +55,7 @@ interface ToolbarProps {
 
 /// 広い画面のツールバー。表示の切り替え、パンくず、操作、ユーザのメニューを並べる。
 /// 今の表示は切り替えの強調で、今の Library はツリーで分かるので、表示の名前と Library の名前は文字で出さない。
-export function Toolbar({ location, search, timeline = false, actions }: ToolbarProps) {
+export function Toolbar({ location, shelf, timeline = false, actions }: ToolbarProps) {
     const libraryId = location?.libraryId;
     return (
         <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
@@ -63,10 +65,10 @@ export function Toolbar({ location, search, timeline = false, actions }: Toolbar
                 </div>
                 <span className="font-heading text-sm font-semibold tracking-tight">Pxna</span>
             </div>
-            {(libraryId !== undefined || timeline || search) && (
-                <ModeSwitch libraryId={libraryId} mode={search ? "search" : timeline ? "timeline" : "folder"} />
+            {(libraryId !== undefined || timeline || shelf) && (
+                <ModeSwitch libraryId={libraryId} mode={shelf ? "search" : timeline ? "timeline" : "folder"} />
             )}
-            {location !== undefined && !search && <PathBreadcrumb location={location} />}
+            {location !== undefined && !shelf && <PathBreadcrumb location={location} />}
             <div className="ml-auto flex items-center gap-1">
                 {actions}
                 <UserMenu />
@@ -76,44 +78,24 @@ export function Toolbar({ location, search, timeline = false, actions }: Toolbar
 }
 
 /// 狭い画面のヘッダー。ドロワーを開く操作、1 つ上のフォルダへの操作、今のフォルダの名前と、操作を並べる。
-/// 検索モードでは、ヘッダーの下に検索語の欄を常に出し、ドロワーのボタンに絞り込んでいる条件の数を出す。
-export function NarrowHeader({ location, search, timeline = false, actions, onOpenTree }: ToolbarProps) {
+/// In a Shelf, the header shows the Shelf's name and the row below it holds the name terms and the other conditions.
+export function NarrowHeader({ location, shelf, timeline = false, actions, onOpenTree }: ToolbarProps) {
     const navigate = useNavigate();
     const parent = location === undefined ? undefined : parentLocation(location);
     const libraryId = location?.libraryId;
     const libraryName = useLibraryName(libraryId);
     const segments = location === undefined ? [] : pathSegments(location.path);
-    const title = search ? t("common.search") : timeline ? t("common.timeline") : (segments.at(-1) ?? libraryName);
+    const title = shelf ? shelf.title : timeline ? t("common.timeline") : (segments.at(-1) ?? libraryName);
     const trail =
-        search || timeline ? "" : segments.length > 0 ? [libraryName, ...segments.slice(0, -1)].join(" / ") : "";
+        shelf || timeline ? "" : segments.length > 0 ? [libraryName, ...segments.slice(0, -1)].join(" / ") : "";
 
     return (
         <>
             <header className="flex h-12 shrink-0 items-center gap-1 border-b px-1.5">
-                <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={
-                        search
-                            ? search.conditions > 0
-                                ? t("toolbar.searchConditionsCount", { count: search.conditions })
-                                : t("toolbar.searchConditions")
-                            : t("common.folder")
-                    }
-                    className="relative"
-                    onClick={onOpenTree}
-                >
+                <Button variant="ghost" size="icon" aria-label={t("appShell.navigation")} onClick={onOpenTree}>
                     <Menu />
-                    {search !== undefined && search.conditions > 0 && (
-                        <span
-                            aria-hidden="true"
-                            className="absolute right-0.5 top-0.5 flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground"
-                        >
-                            {search.conditions}
-                        </span>
-                    )}
                 </Button>
-                {!timeline && !search && (
+                {!timeline && !shelf && (
                     <Button
                         variant="ghost"
                         size="icon"
@@ -128,17 +110,17 @@ export function NarrowHeader({ location, search, timeline = false, actions, onOp
                     <p className="truncate text-sm font-semibold">{title}</p>
                     {trail !== "" && <p className="truncate text-[11px] text-muted-foreground">{trail}</p>}
                 </div>
-                {(libraryId !== undefined || timeline || search) && (
+                {(libraryId !== undefined || timeline || shelf) && (
                     <ModeSwitch
                         libraryId={libraryId}
-                        mode={search ? "search" : timeline ? "timeline" : "folder"}
+                        mode={shelf ? "search" : timeline ? "timeline" : "folder"}
                         compact
                     />
                 )}
                 {actions}
                 <UserMenu />
             </header>
-            {search !== undefined && <div className="shrink-0 border-b p-2">{search.field}</div>}
+            {shelf?.field !== undefined && <div className="shrink-0 border-b p-2">{shelf.field}</div>}
         </>
     );
 }

@@ -6,8 +6,8 @@ import type { MouseEvent } from "react";
 
 import { lastFolderLocation } from "../library/folderReturn";
 import { librariesQuery } from "../library/queries";
-import { lastSearchLocation } from "../library/searchReturn";
-import { browseHref, EMPTY_SEARCH, searchHref, timelineHref } from "../location";
+import { searchEntranceHref } from "../library/searchReturn";
+import { browseHref, timelineHref } from "../location";
 
 interface ModeSwitchProps {
     /// フォルダ表示へ移るときの Library。タイムラインと検索モードでは `undefined` で、最後に開いていたフォルダ（なければ先頭の Library のルート）へ移る。
@@ -44,7 +44,7 @@ export function ModeSwitch({ libraryId, mode, compact = false }: ModeSwitchProps
         {
             mode: "search",
             label: t("common.search"),
-            href: searchHref(lastSearchLocation() ?? EMPTY_SEARCH),
+            href: searchEntranceHref(),
             icon: <Search className="size-4" />,
         },
     ] as const;
