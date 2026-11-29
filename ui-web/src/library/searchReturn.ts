@@ -2,11 +2,27 @@ import { EMPTY_UNSAVED_SHELF, type UnsavedShelfLocation, unsavedShelfHref } from
 
 /// The Unsaved Shelf last used, kept only while the tab is open, which the entrances of search open again.
 let lastUnsavedShelf: UnsavedShelfLocation | undefined;
+const lastListeners = new Set<() => void>();
 
 /// Remembers an Unsaved Shelf without the Entry open in the viewer.
 export function rememberUnsavedShelf(location: UnsavedShelfLocation) {
     const { view: _view, ...conditions } = location;
     lastUnsavedShelf = conditions;
+    for (const listener of lastListeners) listener();
+}
+
+/// Calls `listener` whenever the Unsaved Shelf last used changes, so a link to the search entrance can follow it.
+export function subscribeLastUnsavedShelf(listener: () => void): () => void {
+    lastListeners.add(listener);
+    return () => {
+        lastListeners.delete(listener);
+    };
+}
+
+/// Forgets the remembered Unsaved Shelf, as a new tab has none. Tests use it to start from there.
+export function forgetUnsavedShelf() {
+    lastUnsavedShelf = undefined;
+    for (const listener of lastListeners) listener();
 }
 
 /// The Unsaved Shelf last used, or `undefined` before one is opened.

@@ -51,12 +51,6 @@ export function parseRatingFilter(value: unknown): RatingFilter | undefined {
     return value === "good" || value === "bad" || value === "none" ? value : undefined;
 }
 
-/// The earlier timeline URL, which the router replaces with the default Shelf or an Unsaved Shelf of the same listing.
-export interface TimelineLocation {
-    month?: string;
-    view?: string;
-}
-
 /// Entry の所在。Library の id と Library 相対パスの組である。
 export interface EntryAddress {
     libraryId: string;
@@ -252,15 +246,6 @@ export function safeRedirect(redirect: string | undefined): string {
         return "/";
     }
     return redirect;
-}
-
-/// タイムラインの URL。月は `YYYY-MM` の形のときだけ載せる。
-export function timelineHref(location: TimelineLocation): string {
-    const params = new URLSearchParams();
-    if (location.month !== undefined && isMonth(location.month)) params.set("month", location.month);
-    if (location.view !== undefined) params.set("view", location.view);
-    const search = params.size === 0 ? "" : `?${params.toString()}`;
-    return `/timeline${search}`;
 }
 
 /// `YYYY-MM` の形で、月が 01 から 12 か。

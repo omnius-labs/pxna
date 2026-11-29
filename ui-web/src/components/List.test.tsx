@@ -9,14 +9,16 @@ import type { ListingSource } from "../library/listing";
 import type { SortPreference } from "../library/preferences";
 import { emptySelection } from "../library/selection";
 import { CROSS_LIBRARY_SCOPE, entryAddress } from "../location";
+import { entryPage } from "../testing/entryPages";
 import { List } from "./List";
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
+// `post` answers `POST /entries`; a folder asks for the capabilities first.
+const { post } = vi.hoisted(() => ({ post: vi.fn() }));
 vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
+    const { FULL_LISTING_CAPABILITIES } = await import("../testing/entryPages");
     return {
         ...(await original<typeof import("../api/client")>()),
-        api: { POST: (route: string, options: never) => answerEntries(get)(route, options), GET: get },
+        api: { POST: post, GET: async () => FULL_LISTING_CAPABILITIES },
     };
 });
 vi.mock("@tanstack/react-virtual", () => ({
@@ -55,27 +57,29 @@ const searchSource = (recursive: boolean, query = "txt"): ListingSource => ({
 });
 const placeUnder = (entry: Entry) =>
     entryPlace("/base", { ...entry, path: entryAddress(CROSS_LIBRARY_SCOPE, entry.path).path });
+const searchStart = { libraryId: "search", path: "/base" };
+const answer = (page: FolderListing, libraryId = "big") =>
+    entryPage(libraryId, page.entries, {
+        offset: page.offset,
+        totalCount: page.totalCount,
+        snapshot: page.snapshot,
+        warnings: {
+            cutOffStarts: page.truncated ? [searchStart] : [],
+            walkedStarts: page.indexed === false ? [searchStart] : [],
+        },
+    });
 /// 検索の応答。Entry は Library の id を添える。
-const searchPage = (page: FolderListing) => ({
-    entries: page.entries.map((entry) => ({ libraryId: "search", entry })),
-    totalCount: page.totalCount,
-    offset: page.offset,
-    snapshot: page.snapshot,
-    truncatedLibraryIds: page.truncated ? ["search"] : [],
-    indexed: page.indexed,
-});
+const searchPage = (page: FolderListing) => answer(page, "search");
 const folderSource: ListingSource = { kind: "folder", libraryId: "big", path: "/" };
 async function harness(
     narrow: boolean,
     source: ListingSource = folderSource,
-    data: FolderListing | ReturnType<typeof searchPage> | null = listPage(),
+    data: ReturnType<typeof answer> | null = answer(listPage()),
     place?: (entry: Entry) => string,
     expectIndex = false,
 ) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    get.mockImplementation(() =>
-        data === null ? new Promise(() => {}) : Promise.resolve({ data, response: new Response() }),
-    );
+    post.mockImplementation(() => (data === null ? new Promise(() => {}) : Promise.resolve(data)));
     const client = new QueryClient();
     const host = document.createElement("div");
     const actualRoot = createRoot(host);
@@ -119,7 +123,7 @@ async function harness(
                 actualRoot.unmount();
             });
             client.clear();
-            get.mockReset();
+            post.mockReset();
         },
     };
 }
@@ -247,7 +251,7 @@ it("リストは 0 件の通常の一覧を空のフォルダと示す", async (
     const h = await harness(
         false,
         { kind: "folder", libraryId: "search", path: "/base" },
-        { entries: [], totalCount: 0, offset: 0, snapshot: "empty", truncated: false },
+        answer({ entries: [], totalCount: 0, offset: 0, snapshot: "empty", truncated: false }, "search"),
     );
     try {
         expect(h.host.textContent).toContain("This folder is empty.");
@@ -271,7 +275,11 @@ it("only schedules visible folders but retains prefetched images and videos", as
         snapshot: "thumb-visible",
         truncated: false,
     };
-    const h = await harness(false, { kind: "folder", libraryId: "thumb-visible", path: "/" }, data);
+    const h = await harness(
+        false,
+        { kind: "folder", libraryId: "thumb-visible", path: "/" },
+        answer(data, "thumb-visible"),
+    );
     try {
         const last = spy.mock.calls.at(-1);
         if (!last?.[1]) throw new Error("thumbnail demand missing");

@@ -13,6 +13,7 @@ import { rememberUnsavedShelf } from "../library/searchReturn";
 import type { Selection } from "../library/selection";
 import type { BrowseLocation } from "../location";
 import { testEntry } from "../testing/entries";
+import { entryPage } from "../testing/entryPages";
 import { seedFolderSettings, stubMatchMedia } from "../testing/preferences";
 import { loadRouterAt } from "../testing/router";
 
@@ -277,14 +278,11 @@ it("saves a header sort for the folder while the switch is on, and leaves a fold
 });
 
 /// The answer of `POST /entries` that lists `paths`.
-const entryPage = (paths: string[]) => ({
-    data: {
-        items: paths.map((path) => ({ libraryId: "photos", entry: testEntry(path) })),
-        page: { totalCount: paths.length, offset: 0, snapshot: "s" },
-        warnings: { missingStarts: [], cutOffStarts: [] },
-    },
-    response: new Response(null, { status: 200 }),
-});
+const listingOf = (paths: string[]) =>
+    entryPage(
+        "photos",
+        paths.map((path) => testEntry(path)),
+    );
 const openArchive = (h: Awaited<ReturnType<typeof harness>>) =>
     act(async () => h.host.querySelector("[data-grid]")!.dispatchEvent(new MouseEvent("auxclick", { bubbles: true })));
 
@@ -301,7 +299,7 @@ it("opens an archive as a folder by default", async () => {
 });
 
 it("opens an archive in the viewer at its first image in its own sort when its folder says so, and back returns", async () => {
-    post.mockReset().mockResolvedValue(entryPage(["/videos/book.zip/002.png"]));
+    post.mockReset().mockResolvedValue(listingOf(["/videos/book.zip/002.png"]));
     const h = await harness("/browse/photos/videos", true, [
         { libraryId: "photos", path: "/videos", display: { archiveOpen: "viewer" } },
         { libraryId: "photos", path: "/videos/book.zip", display: { sort: { key: "name", order: "desc" } } },
@@ -328,7 +326,7 @@ it("opens an archive in the viewer at its first image in its own sort when its f
 });
 
 it.each([
-    ["has no image or video", () => post.mockResolvedValue(entryPage([]))],
+    ["has no image or video", () => post.mockResolvedValue(listingOf([]))],
     ["cannot be read", () => post.mockRejectedValue(new Error("down"))],
 ])("shows the archive's listing without the viewer when it %s", async (_name, answer) => {
     post.mockReset();

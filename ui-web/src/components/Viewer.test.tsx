@@ -6,14 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../api/client";
 import type { Want } from "../images/spec";
-import type { Entry, FolderListing } from "../library/entries";
+import type { Entry } from "../library/entries";
+import { entryPage } from "../testing/entryPages";
 import { FakeImageSource } from "../testing/images";
 import { stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { VIEWER_MODE_KEY } from "../viewer/displayMode";
 import { Viewer } from "./Viewer";
 
-const { get, range, remove, rate, displayLoads } = vi.hoisted(() => ({
+const { get, list, range, remove, rate, displayLoads } = vi.hoisted(() => ({
+    /// The reads other than listings.
     get: vi.fn(),
+    /// Answers `POST /entries`.
+    list: vi.fn(),
     /// 表示用画像を要求した URL と優先度。
     displayLoads: [] as Array<{ url: string; priority: string }>,
     range: { first: 0, last: 2 },
@@ -44,18 +48,16 @@ vi.mock("@tanstack/react-virtual", () => ({
     }),
 }));
 vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
+    const { FULL_LISTING_CAPABILITIES } = await import("../testing/entryPages");
     return {
         ...(await original<typeof import("../api/client")>()),
         api: {
-            POST: (route: string, options: never) => answerEntries(get)(route, options),
+            POST: (route: string, options: unknown) => {
+                if (route !== "/entries") return Promise.reject(new Error(route));
+                return list(route, options);
+            },
             GET: (route: string, options?: unknown) =>
-                route === "/capabilities"
-                    ? Promise.resolve({
-                          data: { summaryListing: false, entryDetails: false, childProbes: false },
-                          response: new Response(),
-                      })
-                    : get(route, options),
+                route === "/capabilities" ? Promise.resolve(FULL_LISTING_CAPABILITIES) : get(route, options),
         },
     };
 });
@@ -112,6 +114,7 @@ beforeEach(() => {
 afterEach(() => {
     uninstallImages();
     get.mockReset();
+    list.mockReset();
     remove.mockReset();
     rate.mockReset();
     range.first = 0;
@@ -124,10 +127,8 @@ const entry = (index: number): Entry => ({
     metadata: { size: 1, readonly: false, contentType: "image/png" },
     file: { archive: false },
 });
-const response = (entries: Entry[]) => ({
-    data: { entries, totalCount: 201, offset: 0, snapshot: "one", truncated: false } satisfies FolderListing,
-    response: new Response(),
-});
+/// A page of the folder's listing, which holds 201 Entries.
+const response = (entries: Entry[]) => entryPage("photos", entries, { totalCount: 201 });
 
 async function harness(
     initialView = "199.png",
@@ -202,8 +203,8 @@ async function wait(assertion: () => void) {
 }
 it("keeps the current image while reading and moves after one arrow press", async () => {
     let resolve: ((value: ReturnType<typeof response>) => void) | undefined;
-    get.mockImplementation((_, options) =>
-        options.params.query.offset === 0
+    list.mockImplementation((_, options) =>
+        options.body.page.offset === 0
             ? Promise.resolve(response(Array.from({ length: 200 }, (_, index) => entry(index))))
             : new Promise((done) => {
                   resolve = done;
@@ -228,42 +229,29 @@ it("keeps the current image while reading and moves after one arrow press", asyn
     }
 });
 it("opens an Entry on the second page with one locate request", async () => {
-    get.mockImplementation((_, options) => {
-        const query = options.params.query;
-        if (query.locate !== undefined)
-            return Promise.resolve({
-                data: {
-                    entries: [entry(250)],
-                    totalCount: 300,
-                    offset: 200,
-                    snapshot: "one",
-                    truncated: false,
-                } satisfies FolderListing,
-                response: new Response(),
-            });
-        return Promise.resolve({
-            data: {
-                entries: Array.from({ length: 200 }, (_, index) => entry(index)),
-                totalCount: 300,
-                offset: 0,
-                snapshot: "one",
-                truncated: false,
-            } satisfies FolderListing,
-            response: new Response(),
-        });
-    });
+    list.mockImplementation((_, options) =>
+        Promise.resolve(
+            options.body.page.locate !== undefined
+                ? entryPage("photos", [entry(250)], { totalCount: 300, offset: 200 })
+                : entryPage(
+                      "photos",
+                      Array.from({ length: 200 }, (_, index) => entry(index)),
+                      { totalCount: 300 },
+                  ),
+        ),
+    );
     const h = await harness("250.png");
     try {
         await wait(() => expect(h.host.querySelector("img")?.alt).toBe("250.png"));
-        expect(get.mock.calls.filter(([, options]) => options.params.query.locate !== undefined)).toHaveLength(1);
-        expect(get.mock.calls.some(([, options]) => options.params.query.offset === 200)).toBe(false);
+        expect(list.mock.calls.filter(([, options]) => options.body.page.locate !== undefined)).toHaveLength(1);
+        expect(list.mock.calls.some(([, options]) => options.body.page.offset === 200)).toBe(false);
     } finally {
         await h.dispose();
     }
 });
 it("shows Not found for an Entry the server does not know", async () => {
-    get.mockImplementation((_, options) =>
-        options.params.query.locate !== undefined
+    list.mockImplementation((_, options) =>
+        options.body.page.locate !== undefined
             ? Promise.reject(new ApiError(404, undefined, "not found"))
             : Promise.resolve(response(Array.from({ length: 200 }, (_, index) => entry(index)))),
     );
@@ -275,16 +263,16 @@ it("shows Not found for an Entry the server does not know", async () => {
     }
 });
 it("cancels pending navigation when the viewer closes", async () => {
-    get.mockImplementation((_, options) =>
-        options.params.query.offset === 0
+    list.mockImplementation((_, options) =>
+        options.body.page.offset === 0
             ? Promise.resolve(response(Array.from({ length: 200 }, (_, index) => entry(index))))
             : new Promise(() => {}),
     );
     const h = await harness();
     await wait(() => expect(h.host.querySelector("img")?.alt).toBe("199.png"));
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" })));
-    await wait(() => expect(get.mock.calls.some(([, options]) => options.params.query.offset === 200)).toBe(true));
-    const signal = get.mock.calls.find(([, options]) => options.params.query.offset === 200)![1].signal as AbortSignal;
+    await wait(() => expect(list.mock.calls.some(([, options]) => options.body.page.offset === 200)).toBe(true));
+    const signal = list.mock.calls.find(([, options]) => options.body.page.offset === 200)![1].signal as AbortSignal;
     await h.dispose();
     expect(signal.aborted).toBe(true);
     expect(h.onChange).not.toHaveBeenCalled();
@@ -292,10 +280,7 @@ it("cancels pending navigation when the viewer closes", async () => {
 
 it("同名の画像を相対パスで開き、前後への移動でも区別する", async () => {
     const entries = ["a", "b"].map((folder) => ({ ...entry(0), name: "same.png", path: `/pair/${folder}/same.png` }));
-    get.mockResolvedValue({
-        data: { entries, totalCount: 2, offset: 0, snapshot: "pair", truncated: false } satisfies FolderListing,
-        response: new Response(),
-    });
+    list.mockResolvedValue(entryPage("photos", entries, { snapshot: "pair" }));
     const h = await harness("b/same.png", "/pair");
     try {
         await wait(() => expect(h.host.querySelector("img")?.getAttribute("src")).toContain("%2Fpair%2Fb%2Fsame.png"));
@@ -313,17 +298,7 @@ const image = (name: string, contentType: string, size: number): import("../libr
     metadata: { size, readonly: false, contentType },
     file: { archive: false },
 });
-const listed = (entries: Entry[]) =>
-    get.mockResolvedValue({
-        data: {
-            entries,
-            totalCount: entries.length,
-            offset: 0,
-            snapshot: "one",
-            truncated: false,
-        } satisfies FolderListing,
-        response: new Response(),
-    });
+const listed = (entries: Entry[]) => list.mockResolvedValue(entryPage("photos", entries));
 const findDisplayImage = (h: { host: HTMLElement }) =>
     h.host.querySelector<HTMLImageElement>("img:not([data-original])");
 const displayImage = (h: { host: HTMLElement }) => {
@@ -429,19 +404,11 @@ describe("Switch to the original image", () => {
 describe("Filmstrip", () => {
     const page = (offset: number) => Array.from({ length: 200 }, (_, index) => entry(offset + index));
     const thousand = () =>
-        get.mockImplementation((_, options) =>
-            Promise.resolve({
-                data: {
-                    entries: page(options.params.query.offset),
-                    totalCount: 1000,
-                    offset: options.params.query.offset,
-                    snapshot: "one",
-                    truncated: false,
-                } satisfies FolderListing,
-                response: new Response(),
-            }),
-        );
-    const offsets = () => get.mock.calls.map(([, options]) => options.params.query.offset as number);
+        list.mockImplementation((_, options) => {
+            const { offset } = options.body.page;
+            return Promise.resolve(entryPage("photos", page(offset), { totalCount: 1000, offset }));
+        });
+    const offsets = () => list.mock.calls.map(([, options]) => options.body.page.offset as number);
     const strip = (h: { host: HTMLElement }) => h.host.querySelector("[aria-label=Filmstrip]");
 
     it("広い画面の画像と動画のビューアに出し、狭い画面には出さない", async () => {
@@ -459,24 +426,17 @@ describe("Filmstrip", () => {
         } finally {
             await narrow.dispose();
         }
-        get.mockReset();
-        get.mockResolvedValue({
-            data: {
-                entries: [
-                    {
-                        ...entry(1),
-                        name: "clip.mp4",
-                        path: "/clip.mp4",
-                        metadata: { size: 1, readonly: false, contentType: "video/mp4" },
-                    },
-                ],
-                totalCount: 1,
-                offset: 0,
-                snapshot: "one",
-                truncated: false,
-            } satisfies FolderListing,
-            response: new Response(),
-        });
+        list.mockReset();
+        list.mockResolvedValue(
+            entryPage("photos", [
+                {
+                    ...entry(1),
+                    name: "clip.mp4",
+                    path: "/clip.mp4",
+                    metadata: { size: 1, readonly: false, contentType: "video/mp4" },
+                },
+            ]),
+        );
         const video = await harness("clip.mp4", "/", "onZoom", undefined, false);
         try {
             await wait(() => expect(video.host.querySelector("video")).not.toBeNull());
@@ -689,8 +649,8 @@ describe("Slideshow", () => {
 
     it("次の範囲を読み込んでいる間に止めると、読み終えても移らず、移動も続けられる", async () => {
         let resolve: ((value: ReturnType<typeof response>) => void) | undefined;
-        get.mockImplementation((_, options) =>
-            options.params.query.offset === 0
+        list.mockImplementation((_, options) =>
+            options.body.page.offset === 0
                 ? Promise.resolve(response(Array.from({ length: 200 }, (_, index) => entry(index))))
                 : new Promise((done) => {
                       resolve = done;
@@ -1160,8 +1120,8 @@ describe("ダウンロードと削除", () => {
 
     it("次の範囲を読み込んでいる間は削除を選べず、読み終えると選べる", async () => {
         let resolve: ((value: ReturnType<typeof response>) => void) | undefined;
-        get.mockImplementation((_, options) =>
-            options.params.query.offset === 0
+        list.mockImplementation((_, options) =>
+            options.body.page.offset === 0
                 ? Promise.resolve(response(Array.from({ length: 200 }, (_, index) => entry(index))))
                 : new Promise((done) => {
                       resolve = done;
@@ -1188,8 +1148,8 @@ describe("ダウンロードと削除", () => {
 
     it("削除の確認の準備中にスライドショーを始めようとしても、始まらず、確認の間に移動しない", async () => {
         let resolve: ((value: ReturnType<typeof response>) => void) | undefined;
-        get.mockImplementation((_, options) =>
-            options.params.query.offset === 0
+        list.mockImplementation((_, options) =>
+            options.body.page.offset === 0
                 ? Promise.resolve(response(Array.from({ length: 200 }, (_, index) => entry(index))))
                 : new Promise((done) => {
                       resolve = done;
@@ -1239,15 +1199,14 @@ describe("Rate mode", () => {
     const press = (key: string) => act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key })));
     const badge = (h: { host: HTMLElement }) => h.host.querySelector("[data-rating]");
     /// 一覧と、保存済みの評価を返す daemon の代わり。
-    const answering = (entries: Entry[], ratings: Record<string, string> = {}) =>
+    const answering = (entries: Entry[], ratings: Record<string, string> = {}) => {
+        list.mockResolvedValue(entryPage("photos", entries));
         get.mockImplementation(async (route: string, options?: { params?: { query?: { path?: string } } }) =>
             route === "/libraries/{libraryId}/entries/rating"
                 ? { data: { rating: ratings[options?.params?.query?.path ?? ""] ?? "none" }, response: new Response() }
-                : {
-                      data: { entries, totalCount: entries.length, snapshot: "one", truncated: false },
-                      response: new Response(),
-                  },
+                : Promise.reject(new Error(route)),
         );
+    };
     const images = [0, 1, 2].map((index) => image(`${index}.png`, "image/png", 1));
 
     it("入るまでは評価せず、← → は画像の移動のままである", async () => {
@@ -1616,7 +1575,7 @@ describe("Display modes", () => {
     });
 
     it("offers the switch only on a wide screen, and a narrow screen ignores the saved mode", async () => {
-        get.mockImplementation(page);
+        list.mockImplementation(page);
         window.localStorage.setItem(VIEWER_MODE_KEY, "gallery");
         const narrow = await harness("1.png", "/", "onZoom", undefined, true);
         try {
@@ -1630,7 +1589,7 @@ describe("Display modes", () => {
     });
 
     it("opens in standard mode with the filmstrip when nothing is saved", async () => {
-        get.mockImplementation(page);
+        list.mockImplementation(page);
         const h = await harness("1.png", "/", "onZoom", undefined, false);
         try {
             await wait(() => expect(filmstrip(h)).not.toBeNull());
@@ -1642,7 +1601,7 @@ describe("Display modes", () => {
     });
 
     it("saves the chosen mode and restores it on the next opening", async () => {
-        get.mockImplementation(page);
+        list.mockImplementation(page);
         const first = await harness("1.png", "/", "onZoom", undefined, false);
         try {
             await wait(() => expect(modeButton(first, "Focus")).toBeDefined());
@@ -1662,7 +1621,7 @@ describe("Display modes", () => {
     });
 
     it("wants no display images in gallery mode and has only viewing controls", async () => {
-        get.mockImplementation(page);
+        list.mockImplementation(page);
         window.localStorage.setItem(VIEWER_MODE_KEY, "gallery");
         const h = await harness("1.png", "/", "onZoom", undefined, false);
         try {
@@ -1680,7 +1639,7 @@ describe("Display modes", () => {
     });
 
     it("wants the gallery's fit thumbnails at the longer side of the window", async () => {
-        get.mockImplementation(page);
+        list.mockImplementation(page);
         window.localStorage.setItem(VIEWER_MODE_KEY, "gallery");
         // jsdom has no pixel density, and a browser always has one.
         Object.defineProperty(window, "devicePixelRatio", { value: 2, configurable: true });
@@ -1698,7 +1657,7 @@ describe("Display modes", () => {
     });
 
     it("stops rate mode when moving to gallery mode", async () => {
-        get.mockImplementation(page);
+        list.mockImplementation(page);
         const h = await harness("1.png", "/", "onZoom", undefined, false);
         try {
             await wait(() => expect(control(h, "Rate mode")).not.toBeNull());
@@ -1713,7 +1672,7 @@ describe("Display modes", () => {
     });
 
     it("moves to focus mode and rate mode on r in gallery mode", async () => {
-        get.mockImplementation(page);
+        list.mockImplementation(page);
         window.localStorage.setItem(VIEWER_MODE_KEY, "gallery");
         const h = await harness("1.png", "/", "onZoom", undefined, false);
         try {
@@ -1728,7 +1687,7 @@ describe("Display modes", () => {
     });
 
     it("keeps the slideshow, the image, and the settings in focus mode", async () => {
-        get.mockImplementation(page);
+        list.mockImplementation(page);
         window.localStorage.setItem(VIEWER_MODE_KEY, "focus");
         const h = await harness("1.png", "/", "onZoom", undefined, false);
         try {
@@ -1750,12 +1709,7 @@ describe("Display modes", () => {
             metadata: { size: 1, readonly: false, contentType: "video/mp4" },
             file: { archive: false },
         };
-        get.mockImplementation(() =>
-            Promise.resolve({
-                data: { entries: [clip], totalCount: 1, snapshot: "one", truncated: false },
-                response: new Response(),
-            }),
-        );
+        list.mockResolvedValue(entryPage("photos", [clip]));
         window.localStorage.setItem(VIEWER_MODE_KEY, "gallery");
         const h = await harness("clip.mp4", "/", "onZoom", undefined, false);
         try {
@@ -1776,9 +1730,9 @@ describe("Display modes", () => {
             metadata: { size: 0, readonly: false },
         });
         // The last bar's middle position is 198. Folders surround it, and the next nearest image is on the next page.
-        get.mockImplementation((_, options) =>
+        list.mockImplementation((_, options) =>
             Promise.resolve(
-                options.params.query.offset === 0
+                options.body.page.offset === 0
                     ? response(Array.from({ length: 200 }, (_, index) => (index < 196 ? entry(index) : folder(index))))
                     : response([entry(200)]),
             ),

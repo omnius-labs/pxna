@@ -12,7 +12,6 @@ import {
     safeRedirect,
     scopedKey,
     shelfHref,
-    timelineHref,
     type UnsavedShelfLocation,
     unsavedShelfHref,
     unsavedShelfLocation,
@@ -145,13 +144,6 @@ it.each([
 });
 
 describe("timeline location", () => {
-    it("writes the earlier timeline URL with a month only when it is YYYY-MM", () => {
-        expect(timelineHref({ month: "2024-13" })).toBe("/timeline");
-        expect(timelineHref({ month: "2024-05", view: "p/a/b.jpg" })).toBe(
-            "/timeline?month=2024-05&view=p%2Fa%2Fb.jpg",
-        );
-    });
-
     it("splits a timeline key into the Library and the Library path", () => {
         expect(scopedKey("my.lib", "/a/b.jpg")).toBe("/my.lib/a/b.jpg");
         expect(entryAddress(CROSS_LIBRARY_SCOPE, "/my.lib/a/b.jpg")).toEqual({ libraryId: "my.lib", path: "/a/b.jpg" });

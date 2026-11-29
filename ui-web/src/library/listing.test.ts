@@ -4,6 +4,7 @@ import { act, createElement, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError } from "../api/client";
+import { entryPage } from "../testing/entryPages";
 import type { FolderListing } from "./entries";
 import {
     folderPageKey,
@@ -17,24 +18,16 @@ import {
 } from "./listing";
 import type { EntryFilter, EntryScope } from "./shelves";
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
+// `post` answers `POST /entries`; a folder asks for the capabilities first.
+const { post } = vi.hoisted(() => ({ post: vi.fn() }));
 vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
+    const { FULL_LISTING_CAPABILITIES } = await import("../testing/entryPages");
     return {
         ...(await original<typeof import("../api/client")>()),
-        api: {
-            POST: (route: string, options: never) => answerEntries(get)(route, options),
-            GET: (route: string, options?: unknown) =>
-                route === "/capabilities"
-                    ? Promise.resolve({
-                          data: { summaryListing: false, entryDetails: false, childProbes: false },
-                          response: new Response(),
-                      })
-                    : get(route, options),
-        },
+        api: { POST: post, GET: async () => FULL_LISTING_CAPABILITIES },
     };
 });
-afterEach(() => get.mockReset());
+afterEach(() => post.mockReset());
 const page = (snapshot = "one", count = 1000): FolderListing => ({
     entries: [{ name: "a", path: "/a", kind: "folder", metadata: { size: 1, readonly: false } }],
     totalCount: count,
@@ -42,7 +35,8 @@ const page = (snapshot = "one", count = 1000): FolderListing => ({
     snapshot,
     truncated: false,
 });
-const response = (data: FolderListing) => ({ data, response: new Response() });
+const response = ({ entries, offset, totalCount, snapshot }: FolderListing) =>
+    entryPage("big", entries, { offset, totalCount, snapshot });
 
 const folderSource: ListingSource = { kind: "folder", libraryId: "big", path: "/" };
 async function harness(wanted: number[] = [], strict = false, source: ListingSource = folderSource) {
@@ -88,11 +82,11 @@ async function wait(assertion: () => void) {
 }
 
 it("requests only zero and wanted pages, with offsets from page indexes", async () => {
-    get.mockResolvedValue(response(page()));
+    post.mockResolvedValue(response(page()));
     const h = await harness([4]);
     try {
         await wait(() => expect(h.current.listing?.pageStatus(4)).toBe("loaded"));
-        expect(get.mock.calls.map(([, options]) => options.params.query.offset)).toEqual([800, 0]);
+        expect(offsets()).toEqual([800, 0]);
         expect(h.current.listing?.entryAt(800)?.path).toBe("/a");
         expect(h.current.listing?.entryAt(200)).toBeUndefined();
         expect(h.current.listing?.entryAt(1000)).toBeUndefined();
@@ -100,11 +94,13 @@ it("requests only zero and wanted pages, with offsets from page indexes", async 
         await h.dispose();
     }
 });
-/// Takes the last `locate` request that was sent.
-function locateCall() {
-    const call = get.mock.calls.find(([, options]) => options.params.query.locate !== undefined);
+const offsets = () => post.mock.calls.map(([, options]) => options.body.page.offset);
+
+/// Takes the body of the last `locate` request that was sent.
+function locateBody() {
+    const call = post.mock.calls.find(([, options]) => options.body.page.locate !== undefined);
     if (!call) throw new Error("the listing must have sent a locate request");
-    return call;
+    return call[1].body;
 }
 
 /// Takes the function that asks the server for an Entry, as a real listing does.
@@ -123,8 +119,8 @@ const locatedPage = (offset: number, snapshot = "one"): FolderListing => ({
 });
 
 it("locates the page of an Entry, files it at its offset, and returns the position", async () => {
-    get.mockImplementation((_, options) =>
-        options.params.query.locate === undefined
+    post.mockImplementation((_, options) =>
+        options.body.page.locate === undefined
             ? Promise.resolve(response(page()))
             : Promise.resolve(response(locatedPage(400))),
     );
@@ -134,28 +130,25 @@ it("locates the page of an Entry, files it at its offset, and returns the positi
         const index = await locateRemote(h)("/a", new AbortController().signal);
         expect(index).toBe(400);
         expect(h.current.listing?.entryAt(400)?.path).toBe("/a");
-        const [, options] = locateCall();
-        expect(options.params.query).toMatchObject({ path: "/", locate: "a", limit: 200 });
-        expect(options.params.query).not.toHaveProperty("offset");
+        const body = locateBody();
+        expect(body.scope.starts).toEqual([{ libraryId: "big", path: "/" }]);
+        expect(body.page).toEqual({ kind: "offset", locate: { libraryId: "big", path: "/a" }, limit: 200 });
     } finally {
         await h.dispose();
     }
 });
 
 it("converts a search Entry's path to the start of the search", async () => {
-    get.mockImplementation((_, options) =>
-        options.params.query.locate === undefined
+    post.mockImplementation((_, options) =>
+        options.body.page.locate === undefined
             ? Promise.resolve(searchResponse())
-            : Promise.resolve({
-                  data: {
-                      entries: [{ libraryId: "b", entry: { name: "x.png", path: "/dir/x.png", kind: "file" } }],
+            : Promise.resolve(
+                  entryPage("b", [{ name: "x.png", path: "/dir/x.png", kind: "file" }], {
                       totalCount: 1000,
                       offset: 200,
                       snapshot: "one",
-                      truncatedLibraryIds: [],
-                  },
-                  response: new Response(),
-              }),
+                  }),
+              ),
     );
     const h = await harness([0], false, shelfSource());
     try {
@@ -163,43 +156,36 @@ it("converts a search Entry's path to the start of the search", async () => {
         const index = await locateRemote(h)("/b/dir/x.png", new AbortController().signal);
         expect(index).toBe(200);
         expect(h.current.listing?.entryAt(200)?.path).toBe("/b/dir/x.png");
-        const [, options] = locateCall();
-        expect(options.params.query).toMatchObject({ locate: "dir/x.png", locateLibraryId: "b" });
+        expect(locateBody().page.locate).toEqual({ libraryId: "b", path: "/dir/x.png" });
     } finally {
         await h.dispose();
     }
 });
 
 it("locates a Shelf Entry below a start that is not the Library root", async () => {
-    get.mockImplementation((_, options) =>
-        options.params.query.locate === undefined
+    post.mockImplementation((_, options) =>
+        options.body.page.locate === undefined
             ? Promise.resolve(searchResponse())
-            : Promise.resolve({
-                  data: {
-                      entries: [{ libraryId: "a", entry: { name: "x.png", path: "/photos/sub/x.png", kind: "file" } }],
-                      totalCount: 1,
-                      offset: 0,
-                      snapshot: "one",
-                      truncatedLibraryIds: [],
-                  },
-                  response: new Response(),
-              }),
+            : Promise.resolve(
+                  entryPage("a", [{ name: "x.png", path: "/photos/sub/x.png", kind: "file" }], { snapshot: "one" }),
+              ),
     );
     const h = await harness([0], false, shelfSource({ starts: [{ libraryId: "a", path: "/photos" }] }, { query: "x" }));
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
         const index = await locateRemote(h)("/a/photos/sub/x.png", new AbortController().signal);
         expect(index).toBe(0);
-        const [, options] = locateCall();
-        expect(options.params.query).toMatchObject({ locate: "sub/x.png", locateLibraryId: "a", path: "/photos" });
+        const body = locateBody();
+        expect(body.scope.starts).toEqual([{ libraryId: "a", path: "/photos" }]);
+        expect(body.page.locate).toEqual({ libraryId: "a", path: "/photos/sub/x.png" });
     } finally {
         await h.dispose();
     }
 });
 
 it("returns no position for a NotFound answer", async () => {
-    get.mockImplementation((_, options) =>
-        options.params.query.locate === undefined
+    post.mockImplementation((_, options) =>
+        options.body.page.locate === undefined
             ? Promise.resolve(response(page()))
             : Promise.reject(new ApiError(404, undefined, "not found")),
     );
@@ -214,12 +200,12 @@ it("returns no position for a NotFound answer", async () => {
 
 it("discards other pages when a located page has another snapshot", async () => {
     let snapshot = "old";
-    get.mockImplementation((_, options) => {
-        if (options.params.query.locate !== undefined) {
+    post.mockImplementation((_, options) => {
+        if (options.body.page.locate !== undefined) {
             snapshot = "new";
             return Promise.resolve(response(locatedPage(400, "new")));
         }
-        if (options.params.query.offset === 200 && snapshot === "new") return new Promise(() => {});
+        if (options.body.page.offset === 200 && snapshot === "new") return new Promise(() => {});
         return Promise.resolve(response(page(snapshot)));
     });
     const h = await harness([1]);
@@ -248,32 +234,21 @@ const shelfSource = (scope: Partial<EntryScope> = {}, filter: EntryFilter = {}):
     },
     filter,
 });
-/// The answer of a Shelf's page in the shape of the bridge: Entries with their Library, and the Libraries cut off.
-const searchResponse = (snapshot = "one") => ({
-    data: {
-        entries: [{ libraryId: "b", entry: { name: "x.png", path: "/dir/x.png", kind: "file" } }],
-        totalCount: 1,
-        snapshot,
-        truncatedLibraryIds: ["a"],
-    },
-    response: new Response(),
-});
+/// The answer of a Shelf's page: an Entry of Library `b`, with the starts of `cutOff` cut off.
+const searchResponse = (snapshot = "one", cutOff = [{ libraryId: "a", path: "/" }], path = "/dir/x.png") =>
+    entryPage("b", [{ name: "x.png", path, kind: "file" }], { snapshot, warnings: { cutOffStarts: cutOff } });
 it("sends a Shelf's Scope and Filter as they are, and keys paths by Library", async () => {
-    get.mockResolvedValue(searchResponse());
-    const h = await harness([0], false, shelfSource({}, { query: "cat", rating: "good", tags: ["trip", "sea"] }));
+    post.mockResolvedValue(searchResponse());
+    const source = shelfSource({}, { query: "cat", rating: "good", tags: ["trip", "sea"] });
+    const h = await harness([0], false, source);
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
-        const [route, options] = get.mock.calls[0]!;
-        expect(route).toBe("/search/entries");
-        expect(options.params.query).toMatchObject({
-            libraryIds: ["a", "b"],
-            recursive: true,
-            query: "cat",
-            rating: "good",
-            tag: ["trip", "sea"],
-            offset: 0,
-        });
-        expect(options.params.query).not.toHaveProperty("path");
+        const [route, options] = post.mock.calls[0]!;
+        expect(route).toBe("/entries");
+        if (source.kind !== "shelf") throw new Error("a Shelf");
+        expect(options.body.scope).toEqual(source.scope);
+        expect(options.body.filter).toEqual(source.filter);
+        expect(options.body.page).toEqual({ kind: "offset", offset: 0, limit: 200 });
         expect(h.current.listing?.entryAt(0)?.path).toBe("/b/dir/x.png");
         expect(h.current.listing?.truncated).toBe(true);
         expect(h.current.listing?.totalCount).toBe(1);
@@ -282,11 +257,11 @@ it("sends a Shelf's Scope and Filter as they are, and keys paths by Library", as
     }
 });
 it("sends a start that is not the Library root as it is", async () => {
-    get.mockResolvedValue(searchResponse());
+    post.mockResolvedValue(searchResponse());
     const h = await harness([0], false, shelfSource({ starts: [{ libraryId: "a", path: "/photos" }] }, { query: "x" }));
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
-        expect(get.mock.calls[0]![1].params.query).toMatchObject({ libraryIds: ["a"], path: "/photos" });
+        expect(post.mock.calls[0]![1].body.scope.starts).toEqual([{ libraryId: "a", path: "/photos" }]);
     } finally {
         await h.dispose();
     }
@@ -311,11 +286,11 @@ it("keys a page by the whole Scope and Filter so different Shelves never mix", (
     expect(new Set(keys).size).toBe(keys.length);
 });
 it("rereads a Shelf that has a start in a refreshed Library", async () => {
-    get.mockResolvedValue(searchResponse("old"));
+    post.mockResolvedValue(searchResponse("old"));
     const search = await harness([0], false, shelfSource());
     try {
         await wait(() => expect(search.current.listing?.snapshot).toBe("old"));
-        get.mockResolvedValue(searchResponse("new"));
+        post.mockResolvedValue(searchResponse("new"));
         await act(async () => refreshLibrary(search.client, "b"));
         await wait(() => expect(search.current.listing?.snapshot).toBe("new"));
     } finally {
@@ -323,12 +298,12 @@ it("rereads a Shelf that has a start in a refreshed Library", async () => {
     }
 });
 it("cancels an unobserved request", async () => {
-    get.mockImplementation((_, options) =>
-        options.params.query.offset === 0 ? Promise.resolve(response(page())) : new Promise(() => {}),
+    post.mockImplementation((_, options) =>
+        options.body.page.offset === 0 ? Promise.resolve(response(page())) : new Promise(() => {}),
     );
     const h = await harness([3]);
     try {
-        const signal = get.mock.calls.find(([, options]) => options.params.query.offset === 600)?.[1]
+        const signal = post.mock.calls.find(([, options]) => options.body.page.offset === 600)?.[1]
             .signal as AbortSignal;
         await h.render([]);
         expect(signal.aborted).toBe(true);
@@ -348,29 +323,29 @@ it("finds pages of another snapshot", () => {
     ).toEqual([0]);
 });
 it("discards old pages, updates the count and rereads wanted pages", async () => {
-    get.mockResolvedValue(response(page("old")));
+    post.mockResolvedValue(response(page("old")));
     const h = await harness();
     try {
         await wait(() => expect(h.current.listing?.snapshot).toBe("old"));
-        get.mockResolvedValue(response(page("new", 1001)));
+        post.mockResolvedValue(response(page("new", 1001)));
         await h.render([4]);
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
         await wait(() => expect(h.current.listing?.snapshot).toBe("new"));
         expect(h.current.listing?.totalCount).toBe(1001);
-        expect(get.mock.calls.map(([, options]) => options.params.query.offset)).toEqual([0, 800, 0]);
+        expect(offsets()).toEqual([0, 800, 0]);
     } finally {
         await h.dispose();
     }
 });
 it("does not automatically retry a failed page on remount, and retries explicitly", async () => {
-    get.mockRejectedValue(new Error("failed"));
+    post.mockRejectedValue(new Error("failed"));
     const h = await harness();
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("error"));
         await h.render([4]);
         await wait(() => expect(h.current.listing?.pageStatus(4)).toBe("error"));
-        expect(get.mock.calls.filter(([, options]) => options.params.query.offset === 0)).toHaveLength(1);
-        get.mockResolvedValue(response(page()));
+        expect(offsets().filter((offset) => offset === 0)).toHaveLength(1);
+        post.mockResolvedValue(response(page()));
         await act(async () => h.current.listing?.retry(0));
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
     } finally {
@@ -378,7 +353,7 @@ it("does not automatically retry a failed page on remount, and retries explicitl
     }
 });
 it("resolves explicit loads after reading the page", async () => {
-    get.mockResolvedValue(response(page()));
+    post.mockResolvedValue(response(page()));
     const h = await harness();
     try {
         await act(async () => {
@@ -390,11 +365,11 @@ it("resolves explicit loads after reading the page", async () => {
     }
 });
 it("rejects explicit loads when the snapshot changes", async () => {
-    get.mockResolvedValue(response(page("old")));
+    post.mockResolvedValue(response(page("old")));
     const h = await harness();
     try {
         await wait(() => expect(h.current.listing?.snapshot).toBe("old"));
-        get.mockResolvedValue(response(page("new")));
+        post.mockResolvedValue(response(page("new")));
         await act(async () => {
             await expect(h.current.listing!.loadPages([2], new AbortController().signal)).rejects.toBeInstanceOf(
                 ListingSnapshotChanged,
@@ -405,8 +380,8 @@ it("rejects explicit loads when the snapshot changes", async () => {
     }
 });
 it("aborts explicit loads and cancels their request", async () => {
-    get.mockImplementation((_, options) =>
-        options.params.query.offset === 0 ? Promise.resolve(response(page())) : new Promise(() => {}),
+    post.mockImplementation((_, options) =>
+        options.body.page.offset === 0 ? Promise.resolve(response(page())) : new Promise(() => {}),
     );
     const h = await harness();
     try {
@@ -418,7 +393,7 @@ it("aborts explicit loads and cancels their request", async () => {
             await rejected;
         });
         // capabilities の共有結果を待つ前に取消済みなら、ページ自体を送らない。
-        const requests = get.mock.calls.filter(([, options]) => options.params.query.offset === 400);
+        const requests = post.mock.calls.filter(([, options]) => options.body.page.offset === 400);
         expect(requests.every(([, options]) => options.signal.aborted)).toBe(true);
     } finally {
         await h.dispose();
@@ -426,44 +401,42 @@ it("aborts explicit loads and cancels their request", async () => {
 });
 
 it("starts only one request during StrictMode setup", async () => {
-    get.mockResolvedValue(response(page()));
+    post.mockResolvedValue(response(page()));
     const h = await harness([], true);
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
-        expect(get).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledTimes(1);
     } finally {
         await h.dispose();
     }
 });
 
 it("フォルダの一覧には検索の条件を付けない", async () => {
-    get.mockResolvedValue(response(page()));
+    post.mockResolvedValue(response(page()));
     const h = await harness();
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
-        expect(get.mock.calls[0]![1].params.query).toEqual({
-            path: "/",
-            limit: 200,
-            offset: 0,
-            foldersFirst: true,
+        expect(post.mock.calls[0]![1].body).toEqual({
+            scope: { starts: [{ libraryId: "big", path: "/" }], recursive: false },
+            filter: {},
+            options: { foldersFirst: true, includeHidden: false },
             sort: "name",
             order: "asc",
+            page: { kind: "offset", offset: 0, limit: 200 },
         });
     } finally {
         await h.dispose();
     }
 });
 it("打ち切りを、打ち切った起点の一覧から知る", async () => {
-    get.mockResolvedValue(searchResponse());
+    post.mockResolvedValue(searchResponse());
     const h = await harness([], false, shelfSource({}, { query: "alpha" }));
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
-        expect(get.mock.calls[0]![1].params.query).toMatchObject({ query: "alpha", recursive: true });
+        expect(post.mock.calls[0]![1].body.filter).toEqual({ query: "alpha" });
+        expect(post.mock.calls[0]![1].body.scope.recursive).toBe(true);
         expect(h.current.listing?.truncated).toBe(true);
-        get.mockResolvedValue({
-            ...searchResponse(),
-            data: { ...searchResponse().data, truncatedLibraryIds: [] },
-        });
+        post.mockResolvedValue(searchResponse("one", []));
         await h.render([2], shelfSource({}, { query: "alpha" }));
         await wait(() => expect(h.current.listing?.pageStatus(2)).toBe("loaded"));
         expect(h.current.listing?.truncated).toBe(false);
@@ -473,28 +446,19 @@ it("打ち切りを、打ち切った起点の一覧から知る", async () => {
 });
 it("語を変えると未完了の要求を止め、前の語のページを混ぜない", async () => {
     let finish: ((value: ReturnType<typeof searchResponse>) => void) | undefined;
-    const resultFor = (query: string) => {
-        const answer = searchResponse();
-        return {
-            ...answer,
-            data: {
-                ...answer.data,
-                entries: [{ libraryId: "a", entry: { ...answer.data.entries[0]!.entry, path: `/${query}` } }],
-            },
-        };
-    };
-    get.mockImplementation((_, options) =>
-        options.params.query.query === "old" && options.params.query.offset === 200
+    const resultFor = (query: string) => entryPage("a", [{ name: "x.png", path: `/${query}`, kind: "file" }]);
+    post.mockImplementation((_, options) =>
+        options.body.filter.query === "old" && options.body.page.offset === 200
             ? new Promise((done) => {
                   finish = done;
               })
-            : Promise.resolve(resultFor(options.params.query.query)),
+            : Promise.resolve(resultFor(options.body.filter.query)),
     );
     const h = await harness([1], false, shelfSource({ recursive: false }, { query: "old" }));
     try {
         await wait(() => expect(h.current.listing?.entryAt(0)?.path).toBe("/a/old"));
         const previous = h.current.listing;
-        const signal = get.mock.calls.find(([, options]) => options.params.query.offset === 200)![1]
+        const signal = post.mock.calls.find(([, options]) => options.body.page.offset === 200)![1]
             .signal as AbortSignal;
         await h.render([], shelfSource({ recursive: false }, { query: "new" }));
         await wait(() => expect(h.current.listing?.entryAt(0)?.path).toBe("/a/new"));
@@ -508,7 +472,7 @@ it("語を変えると未完了の要求を止め、前の語のページを混�
     }
 });
 it("再帰の条件でもストアとページを分ける", async () => {
-    get.mockResolvedValue(searchResponse());
+    post.mockResolvedValue(searchResponse());
     const h = await harness([], false, shelfSource({ recursive: false }, { query: "alpha" }));
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
@@ -516,14 +480,14 @@ it("再帰の条件でもストアとページを分ける", async () => {
         await h.render([], shelfSource({ recursive: true }, { query: "alpha" }));
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
         expect(h.current.listing).not.toBe(previous);
-        expect(get.mock.calls.map(([, options]) => options.params.query.recursive)).toEqual([false, true]);
+        expect(post.mock.calls.map(([, options]) => options.body.scope.recursive)).toEqual([false, true]);
     } finally {
         await h.dispose();
     }
 });
 
 it("変更した Library だけを、古い内容を残して読み直し、未表示のページを捨てる", async () => {
-    get.mockResolvedValue(response(page("old")));
+    post.mockResolvedValue(response(page("old")));
     const h = await harness();
     try {
         await wait(() => expect(h.current.listing?.snapshot).toBe("old"));
@@ -532,7 +496,7 @@ it("変更した Library だけを、古い内容を残して読み直し、未�
         h.client.setQueryData(other, page());
         h.client.setQueryData(inactive, page());
         let finish!: (value: ReturnType<typeof response>) => void;
-        get.mockImplementation(
+        post.mockImplementation(
             () =>
                 new Promise((resolve) => {
                     finish = resolve;
