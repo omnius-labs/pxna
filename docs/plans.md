@@ -21,3 +21,4 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
+| [shelf-saving](./plans/shelf-saving.md) | A search becomes a Shelf in one step, a Shelf's conditions and look are saved, and Shelves are created, renamed, deleted, reordered, and grown from folders' menus | Not started | - |
