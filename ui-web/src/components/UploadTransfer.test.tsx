@@ -6,16 +6,13 @@ import { expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { useTransfer } from "../library/transfer";
 import { UploadContext, UploadStore } from "../library/upload";
+import { entryPage } from "../testing/entryPages";
 import { TransferProvider } from "./TransferProvider";
 
-vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
-    const GET = vi.fn();
-    return {
-        ...(await original<typeof import("../api/client")>()),
-        api: { GET, POST: (route: string, options: never) => answerEntries(GET)(route, options) },
-    };
-});
+vi.mock("../api/client", async (original) => ({
+    ...(await original<typeof import("../api/client")>()),
+    api: { GET: vi.fn(), POST: vi.fn() },
+}));
 vi.mock("../library/preferences", () => ({ useNarrowScreen: () => false }));
 it.each(["Keep both", "Skip", "Replace", "Abort"])(
     "アップロードは衝突を確認し %s を一度だけ enqueue へ反映する",
@@ -25,8 +22,9 @@ it.each(["Keep both", "Skip", "Replace", "Abort"])(
         vi.mocked(api.GET).mockImplementation(async (route: string) => {
             if (route === "/libraries") return response({ libraries: [{ id: "dest", readonly: false }] }) as never;
             if (route.endsWith("/metadata")) return response({ entry: { metadata: { readonly: false } } }) as never;
-            return response({ entries: [{ name: "same.txt" }], totalCount: 1, snapshot: "s" }) as never;
+            throw new Error(route);
         });
+        vi.mocked(api.POST).mockImplementation(async () => entryPage("dest", [{ name: "same.txt" }]) as never);
         const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         const store = new UploadStore();
         const enqueue = vi.spyOn(store, "enqueue").mockImplementation(() => {});

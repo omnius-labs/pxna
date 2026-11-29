@@ -14,6 +14,7 @@ import type { Selection } from "../library/selection";
 import { type Shelf, shelvesQuery } from "../library/shelves";
 import { timelineStatusQuery } from "../library/timeline";
 import { testEntry } from "../testing/entries";
+import { entryPage } from "../testing/entryPages";
 import { seedFolderSettings, stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { loadRouterAt } from "../testing/router";
 
@@ -433,14 +434,7 @@ it("opens a folder and an archive of the results in folder view", async () => {
 it("opens an archive of a Shelf by the Shelf's setting before its folder's, in the viewer at its first image", async () => {
     commands.POST.mockReset().mockImplementation(async (path: string) =>
         path === "/entries"
-            ? {
-                  data: {
-                      items: [{ libraryId: "videos", entry: testEntry("/book.zip/001.png") }],
-                      page: { totalCount: 1, offset: 0, snapshot: "s" },
-                      warnings: { missingStarts: [], cutOffStarts: [] },
-                  },
-                  response: new Response(null, { status: 200 }),
-              }
+            ? entryPage("videos", [testEntry("/book.zip/001.png")])
             : { data: undefined, response: new Response(null, { status: 500 }) },
     );
     const books: Shelf = { ...trips, id: "b", display: { archiveOpen: "viewer" } };

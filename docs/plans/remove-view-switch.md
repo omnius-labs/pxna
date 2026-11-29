@@ -70,9 +70,9 @@ The daemon, the API, and the URLs do not change. No term is added.
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Replace the switch with a search button | - | Not started |
-| [2](#s-2) | Answer `POST /entries` directly in the tests | - | Not started |
-| [3](#s-3) | Confirm in a browser and update the current state | 1, 2 | Not started |
+| [1](#s-1) | Replace the switch with a search button | - | Done |
+| [2](#s-2) | Answer `POST /entries` directly in the tests | - | Done |
+| [3](#s-3) | Confirm in a browser and update the current state | 1, 2 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Replace the Switch with a Search Button

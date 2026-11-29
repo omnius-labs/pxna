@@ -5,27 +5,31 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { Entry } from "../library/entries";
 import { refreshLibrary } from "../library/listing";
+import { entryPage } from "../testing/entryPages";
 import { seedFolderSettings, stubChangingMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { Tree, type TreeChecks } from "./Tree";
 
-const { get, post, navigate } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), navigate: vi.fn() }));
+// `list` answers `POST /entries`, `post` the commands, and `get` the other reads.
+const { get, list, post, navigate } = vi.hoisted(() => ({
+    get: vi.fn(),
+    list: vi.fn(),
+    post: vi.fn(),
+    navigate: vi.fn(),
+}));
 vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
+    const { FULL_LISTING_CAPABILITIES } = await import("../testing/entryPages");
     return {
         ...(await original<typeof import("../api/client")>()),
         api: {
             GET: (route: string, options?: unknown) =>
-                route === "/capabilities"
-                    ? Promise.resolve({
-                          data: { summaryListing: false, entryDetails: false, childProbes: false },
-                          response: new Response(),
-                      })
-                    : get(route, options),
-            POST: (route: string, options: never) =>
-                route.startsWith("/entries") ? answerEntries(get, post)(route, options) : post(route, options),
+                route === "/capabilities" ? Promise.resolve(FULL_LISTING_CAPABILITIES) : get(route, options),
+            POST: (route: string, options: unknown) => (route === "/entries" ? list(options) : post(route, options)),
         },
     };
 });
+/// The listings asked for: the folder and the offset of each page.
+const listed = () =>
+    list.mock.calls.map(([options]) => ({ path: options.body.scope.starts[0].path, offset: options.body.page.offset }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 // jsdom は layout を計算しないので、viewport と scroll だけを固定する。
 vi.mock("@tanstack/react-virtual", async () => {
@@ -115,14 +119,17 @@ async function harness(
                 : new Promise(() => {});
         if (route.endsWith("/metadata"))
             return response({ entry: { ...folder(path), metadata: { size: 0, readonly: path.endsWith(".zip") } } });
-        const entries = options.params.path.libraryId === "ro" ? [] : (children.get(path) ?? []);
-        const offset = options.params.query.offset ?? 0;
+        throw new Error(route);
+    });
+    list.mockImplementation(async (options) => {
+        const [{ libraryId, path }] = options.body.scope.starts;
+        const entries = libraryId === "ro" ? [] : (children.get(path) ?? []);
+        const offset = options.body.page.offset ?? 0;
         if (blockLaterPages && offset > 0) return new Promise(() => {});
-        return response({
-            entries: entries.slice(offset, offset + 200),
+        return entryPage(libraryId, entries.slice(offset, offset + 200), {
+            offset,
             totalCount: entries.length,
             snapshot: String(snapshot),
-            truncated: false,
         });
     });
     post.mockImplementation(async (route, options) => {
@@ -215,6 +222,7 @@ async function harness(
             media.restore();
             restoreResize();
             get.mockReset();
+            list.mockReset();
             post.mockReset();
             navigate.mockReset();
         },
@@ -331,11 +339,7 @@ it("22432 件でも最初のページだけで可視行を描画し、遅い続�
     try {
         expect(h.item("folder-00000")).toBeDefined();
         expect(h.host.querySelectorAll('[role="treeitem"]').length).toBeLessThan(200);
-        expect(
-            get.mock.calls
-                .filter(([route]) => route.endsWith("/entries"))
-                .map(([, options]) => options.params.query.offset),
-        ).toEqual([0]);
+        expect(listed().map((page) => page.offset)).toEqual([0]);
         await act(async () => h.item("folder-00000").click());
         expect(navigate).toHaveBeenCalled();
     } finally {
@@ -349,10 +353,7 @@ it("End は末尾のページだけを取得して画面外の行へフォーカ
         const tree = h.host.querySelector('[role="tree"]')!;
         await act(async () => tree.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })));
         await wait(() => expect(document.activeElement?.textContent).toContain("folder-22431"));
-        const offsets = get.mock.calls
-            .filter(([route]) => route.endsWith("/entries"))
-            .map(([, options]) => options.params.query.offset);
-        expect(new Set(offsets)).toEqual(new Set([0, 22400]));
+        expect(new Set(listed().map((page) => page.offset))).toEqual(new Set([0, 22400]));
         expect(h.host.querySelectorAll('[role="treeitem"]').length).toBeLessThan(200);
     } finally {
         await h.dispose();
@@ -366,22 +367,12 @@ it("親を閉じると展開状態を保った子の購読も止め、変更通�
         await act(async () => tree.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
         await wait(() => expect(document.activeElement?.textContent).toContain("tree"));
         await act(async () => tree.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
-        await wait(() =>
-            expect(
-                get.mock.calls.some(
-                    ([route, options]) => route.endsWith("/entries") && options.params.query.path === "/tree",
-                ),
-            ).toBe(true),
-        );
+        await wait(() => expect(listed().some((page) => page.path === "/tree")).toBe(true));
         await act(async () => h.item("Ops").querySelector<HTMLElement>("span[aria-hidden]")!.click());
         await wait(() => expect(h.item("tree")).toBeUndefined());
-        get.mockClear();
+        list.mockClear();
         await act(async () => refreshLibrary(h.client, "ops"));
-        expect(
-            get.mock.calls.filter(
-                ([route, options]) => route.endsWith("/entries") && options.params.query.path === "/tree",
-            ),
-        ).toHaveLength(0);
+        expect(listed().filter((page) => page.path === "/tree")).toHaveLength(0);
     } finally {
         await h.dispose();
     }
@@ -396,13 +387,7 @@ it("可視行の探査だけを送り、探査と後続ページが止まって�
         const tree = h.host.querySelector('[role="tree"]')!;
         await act(async () => tree.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
         await act(async () => tree.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
-        await wait(() =>
-            expect(
-                get.mock.calls.some(
-                    ([route, options]) => route.endsWith("/entries") && options.params.query.path === "/folder-00000",
-                ),
-            ).toBe(true),
-        );
+        await wait(() => expect(listed().some((page) => page.path === "/folder-00000")).toBe(true));
         expect(get.mock.calls.filter(([route]) => route.endsWith("/child-probe"))).toHaveLength(1);
     } finally {
         await h.dispose();

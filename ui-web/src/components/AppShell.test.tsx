@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { forgetUnsavedShelf } from "../library/searchReturn";
 import { stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { loadRouterAt } from "../testing/router";
 
@@ -30,7 +31,7 @@ beforeEach(() => {
                 ? { libraries: [{ id: "photos", name: "Photos", readonly: false }] }
                 : path === "/shelves"
                   ? { shelves: [] }
-                  : { entries: [], totalCount: 0, snapshot: "s", truncated: false },
+                  : {},
         response: { ok: true },
     }));
     host = document.createElement("div");
@@ -71,7 +72,6 @@ it("puts the toolbar, the tree and the content side by side on a wide screen", a
     expect(host.querySelector("main")).not.toBeNull();
     expect(menuButton()).toBeNull();
     expect(host.querySelector('input[type="search"]')).toBeNull();
-    expect(host.querySelector('button[aria-label="Search"]')).toBeNull();
 });
 
 it("folds the tree into a drawer on a narrow screen, opened by the menu button and closed with Escape", async () => {
@@ -90,22 +90,56 @@ it("folds the tree into a drawer on a narrow screen, opened by the menu button a
     expect(trees()).toBe(0);
 });
 
-const switchLink = (title: string) =>
-    host.querySelector<HTMLAnchorElement>(`nav[aria-label='Switch view'] a[title="${title}"]`);
-const modeIs = (title: string) => switchLink(title)?.getAttribute("aria-current") === "page";
+const searchLinks = () => [...host.querySelectorAll<HTMLAnchorElement>('header a[aria-label="Search"]')];
+const searchHref = () => searchLinks()[0]?.getAttribute("href");
 
-it("広い画面の切り替えは、フォルダ、タイムライン、検索を横に並べ、検索の専用のボタンを置かない", async () => {
+it.each([false, true])(
+    "has one search button and no switch between views, on every screen of the frame (narrow=%s)",
+    async (narrow) => {
+        for (const href of ["/browse/photos/sub", "/search?q=cat", "/browse/photos"]) {
+            const router = await render(narrow, href);
+            try {
+                expect(searchLinks()).toHaveLength(1);
+                expect(host.querySelector('nav[aria-label="Switch view"]')).toBeNull();
+                // A narrow header shows the name of the open folder or Shelf, so only the wide toolbar has no text of its own.
+                if (!narrow) expect(host.querySelector("header")?.textContent).not.toMatch(/Timeline|Search/);
+            } finally {
+                router.history.destroy();
+            }
+        }
+        // The screen with no folder, shown when there is no Library.
+        mocks.get.mockImplementation(async (path: string) => ({
+            data: path === "/libraries" ? { libraries: [] } : { shelves: [] },
+            response: { ok: true },
+        }));
+        const router = await render(narrow, "/");
+        try {
+            expect(router.state.location.pathname).toBe("/");
+            expect(searchLinks()).toHaveLength(1);
+        } finally {
+            router.history.destroy();
+        }
+    },
+);
+
+it("links to search with no conditions first, then to the Unsaved Shelf last used, following the open one", async () => {
+    forgetUnsavedShelf();
     const router = await render(false, "/browse/photos/sub");
     try {
-        const labels = [...host.querySelectorAll('nav[aria-label="Switch view"] a')].map((a) => a.textContent);
-        expect(labels).toEqual(["Folder", "Timeline", "Search"]);
-        expect(modeIs("Folder")).toBe(true);
-        expect(modeIs("Search")).toBe(false);
-        expect(host.querySelector('header button[aria-label="Search"]')).toBeNull();
-        expect(host.querySelector("nav[aria-label=Library] [role=tree]")).not.toBeNull();
-        expect(switchLink("Search")?.getAttribute("href")).toBe("/search");
-        await act(async () => switchLink("Search")!.click());
+        expect(searchHref()).toBe("/search");
+        await act(async () => searchLinks()[0]!.click());
         await vi.waitFor(() => expect(router.state.location.href).toBe("/search"));
+        await act(async () => router.navigate({ href: "/search?q=cat" }));
+        await vi.waitFor(async () => {
+            await act(async () => {
+                await Promise.resolve();
+            });
+            expect(searchHref()).toBe("/search?q=cat");
+        });
+        await act(async () => router.navigate({ href: "/browse/photos" }));
+        await vi.waitFor(() => expect(searchHref()).toBe("/search?q=cat"));
+        await act(async () => searchLinks()[0]!.click());
+        await vi.waitFor(() => expect(router.state.location.href).toBe("/search?q=cat"));
     } finally {
         router.history.destroy();
     }
@@ -114,7 +148,6 @@ it("広い画面の切り替えは、フォルダ、タイムライン、検索�
 it("広い画面の Shelf は、左の領域にツリーと Shelf の一覧を残し、条件を一覧の上のバーに置く", async () => {
     const router = await render(false, "/search?start=photos%2Fsub");
     try {
-        expect(modeIs("Search")).toBe(true);
         expect(host.querySelector("nav[aria-label=Library] [role=tree]")).not.toBeNull();
         expect(host.querySelector("nav[aria-label=Library] section[aria-label=Shelves]")).not.toBeNull();
         const bar = host.querySelector("main section[aria-label=Conditions]");
@@ -148,18 +181,13 @@ it("狭い画面の Shelf は、検索語の欄を常に出し、ほかの条件
 });
 
 it("広い画面のツールバーは、表示の名前と Library の名前を文字で出さず、パンくずを Library の直下から始める", async () => {
-    // 切り替えのほかに「タイムライン」「検索」「Photos」の文字がないこと。
-    const outsideSwitch = () => {
-        const header = host.querySelector("header")!.cloneNode(true) as HTMLElement;
-        header.querySelector('nav[aria-label="Switch view"]')?.remove();
-        return header.textContent ?? "";
-    };
+    const headerText = () => host.querySelector("header")?.textContent ?? "";
     const crumbs = () =>
         [...host.querySelectorAll("header [data-slot=breadcrumb-item]")].map((item) => item.textContent);
     for (const href of ["/timeline", "/search", "/browse/photos"]) {
         const router = await render(false, href);
         try {
-            expect(outsideSwitch()).not.toMatch(/Timeline|Search|Photos/);
+            expect(headerText()).not.toMatch(/Timeline|Search|Photos/);
             expect(crumbs()).toEqual([]);
         } finally {
             router.history.destroy();

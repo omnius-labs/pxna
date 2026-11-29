@@ -16,7 +16,6 @@ export const ja = {
         searchInFolder: "このフォルダ内を検索",
         showInFolder: "フォルダで表示",
         openAsFolder: "フォルダとして開く",
-        folder: "フォルダ",
         search: "検索",
         timeline: "タイムライン",
         close: "閉じる",
@@ -186,9 +185,6 @@ export const ja = {
         loadingRange: "選択する範囲を読み込み中… {{loaded}} / {{total}} ページ",
         selected: "{{count}} 件を選択（{{bytes}}）",
         countLabel: "件",
-    },
-    modeSwitch: {
-        label: "表示の切り替え",
     },
     entryMenu: {
         newFolderTitle: "新しいフォルダ（Alt+Shift+N）",

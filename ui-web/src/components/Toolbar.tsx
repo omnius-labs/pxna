@@ -1,17 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
-import { ChevronLeft, LogOut, Menu, User } from "lucide-react";
-import type { ReactNode } from "react";
+import { ChevronLeft, LogOut, Menu, Search, User } from "lucide-react";
+import { type MouseEvent, type ReactNode, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
 import { ApiError } from "../api/client";
 import { currentUserQuery, logout } from "../auth/session";
 import { breadcrumbs, parentLocation } from "../library/breadcrumb";
 import { librariesQuery } from "../library/queries";
+import { searchEntranceHref, subscribeLastUnsavedShelf } from "../library/searchReturn";
 import { type BrowseLocation, browseHref, pathSegments } from "../location";
 import { BrowseLink } from "./BrowseLink";
-import { ModeSwitch } from "./ModeSwitch";
 import type { ShelfMonthsProps } from "./ShelfMonths";
 import {
     Breadcrumb,
@@ -54,10 +54,9 @@ interface ToolbarProps {
     onOpenTree?: () => void;
 }
 
-/// 広い画面のツールバー。表示の切り替え、パンくず、操作、ユーザのメニューを並べる。
-/// 今の表示は切り替えの強調で、今の Library はツリーで分かるので、表示の名前と Library の名前は文字で出さない。
+/// 広い画面のツールバー。パンくず、検索、操作、ユーザのメニューを並べる。
+/// 今の Library と Shelf は左の領域の強調で分かるので、Library の名前と表示の名前は文字で出さない。
 export function Toolbar({ location, shelf, actions }: ToolbarProps) {
-    const libraryId = location?.libraryId;
     return (
         <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
             <div className="flex w-auto shrink-0 lg:w-[13.25rem] items-center gap-2">
@@ -66,11 +65,9 @@ export function Toolbar({ location, shelf, actions }: ToolbarProps) {
                 </div>
                 <span className="font-heading text-sm font-semibold tracking-tight">Pxna</span>
             </div>
-            {(libraryId !== undefined || shelf) && (
-                <ModeSwitch libraryId={libraryId} mode={shelf ? "search" : "folder"} />
-            )}
             {location !== undefined && !shelf && <PathBreadcrumb location={location} />}
             <div className="ml-auto flex items-center gap-1">
+                <SearchButton />
                 {actions}
                 <UserMenu />
             </div>
@@ -110,14 +107,31 @@ export function NarrowHeader({ location, shelf, actions, onOpenTree }: ToolbarPr
                     <p className="truncate text-sm font-semibold">{title}</p>
                     {trail !== "" && <p className="truncate text-[11px] text-muted-foreground">{trail}</p>}
                 </div>
-                {(libraryId !== undefined || shelf) && (
-                    <ModeSwitch libraryId={libraryId} mode={shelf ? "search" : "folder"} compact />
-                )}
+                <SearchButton />
                 {actions}
                 <UserMenu />
             </header>
             {shelf?.field !== undefined && <div className="shrink-0 border-b p-2">{shelf.field}</div>}
         </>
+    );
+}
+
+/// Opens search: the Unsaved Shelf last used, or one over every Library with no conditions. It is a link, so it can be opened in another tab,
+/// and it follows the remembered Shelf, which an Unsaved Shelf's screen updates after it renders.
+function SearchButton() {
+    const navigate = useNavigate();
+    const href = useSyncExternalStore(subscribeLastUnsavedShelf, searchEntranceHref);
+    const open = (event: MouseEvent<HTMLAnchorElement>) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        void navigate({ href: searchEntranceHref() });
+    };
+    return (
+        <Button asChild variant="ghost" size="icon">
+            <a href={href} aria-label={t("common.search")} title={t("common.search")} onClick={open}>
+                <Search />
+            </a>
+        </Button>
     );
 }
 

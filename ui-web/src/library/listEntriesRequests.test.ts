@@ -1,4 +1,4 @@
-// The requests that the listings send to `listEntries`, checked against the contract without the bridge the screens' tests answer through.
+// The requests that the listings send to `listEntries`, checked against the contract.
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { fetchEntryDetails, fetchFolderPage, fetchListingPage, fetchShelfPage } from "./entries";

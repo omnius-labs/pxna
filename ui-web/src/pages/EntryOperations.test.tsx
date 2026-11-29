@@ -6,21 +6,19 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { Entry } from "../library/entries";
 import { DEFAULT_PREFERENCES } from "../library/preferences";
+import { entryPage, FULL_LISTING_CAPABILITIES } from "../testing/entryPages";
 import { seedPreferences, stubChangingMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { loadRouterAt } from "../testing/router";
 
-const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
-    return {
-        ...(await original<typeof import("../api/client")>()),
-        api: {
-            GET: get,
-            POST: (route: string, options: never) =>
-                route.startsWith("/entries") ? answerEntries(get, post)(route, options) : post(route, options),
-        },
-    };
-});
+// `list` answers `POST /entries`, `post` the commands, and `get` the other reads.
+const { get, list, post } = vi.hoisted(() => ({ get: vi.fn(), list: vi.fn(), post: vi.fn() }));
+vi.mock("../api/client", async (original) => ({
+    ...(await original<typeof import("../api/client")>()),
+    api: {
+        GET: get,
+        POST: (route: string, options: unknown) => (route === "/entries" ? list(options) : post(route, options)),
+    },
+}));
 const virtual = vi.hoisted(() => ({
     initial: undefined as { startIndex: number; endIndex: number } | undefined,
     shift: (() => {}) as (index: number) => void,
@@ -110,33 +108,32 @@ async function harness(view: "grid" | "list" = "grid", initial: Entry[] = []) {
     const entries: Entry[] = [...initial];
     let snapshot = 0;
     const response = (data: unknown, status = 200) => ({ data, response: new Response(null, { status }) });
-    get.mockImplementation(
-        async (route: string, options?: { params?: { query?: { path?: string; offset?: number } } }) => {
-            if (route.endsWith("/thumbnails"))
-                return { error: { code: "NotFound" }, response: new Response(null, { status: 404 }) };
-            if (route === "/libraries") return response({ libraries: [{ id: "ops", name: "Ops", readonly: false }] });
-            if (route === "/operations") return response({ operations: [] });
-            if (route === "/folder-settings") return response({ settings: [] });
-            if (route.endsWith("/metadata"))
-                return response({
-                    entry: {
-                        path: options?.params?.query?.path ?? "/",
-                        name: "",
-                        kind: "folder",
-                        metadata: { size: 0, readonly: false },
-                    },
-                });
+    get.mockImplementation(async (route: string, options?: { params?: { query?: { path?: string } } }) => {
+        if (route === "/capabilities") return FULL_LISTING_CAPABILITIES;
+        if (route.endsWith("/thumbnails"))
+            return { error: { code: "NotFound" }, response: new Response(null, { status: 404 }) };
+        if (route === "/libraries") return response({ libraries: [{ id: "ops", name: "Ops", readonly: false }] });
+        if (route === "/operations") return response({ operations: [] });
+        if (route === "/folder-settings") return response({ settings: [] });
+        if (route.endsWith("/metadata"))
             return response({
-                entries: entries.slice(
-                    options?.params?.query?.offset ?? 0,
-                    (options?.params?.query?.offset ?? 0) + 200,
-                ),
-                totalCount: entries.length,
-                snapshot: String(snapshot),
-                truncated: false,
+                entry: {
+                    path: options?.params?.query?.path ?? "/",
+                    name: "",
+                    kind: "folder",
+                    metadata: { size: 0, readonly: false },
+                },
             });
-        },
-    );
+        throw new Error(route);
+    });
+    list.mockImplementation(async (options: { body: { page: { offset?: number } } }) => {
+        const offset = options.body.page.offset ?? 0;
+        return entryPage("ops", entries.slice(offset, offset + 200), {
+            offset,
+            totalCount: entries.length,
+            snapshot: String(snapshot),
+        });
+    });
     post.mockImplementation(async (route, options) => {
         if (route.endsWith("/delete")) {
             const paths = (options.body.targets as { path: string }[]).map((target) => target.path);
@@ -226,6 +223,7 @@ async function harness(view: "grid" | "list" = "grid", initial: Entry[] = []) {
             restoreResize();
             media.restore();
             get.mockReset();
+            list.mockReset();
             post.mockReset();
             virtual.initial = undefined;
             virtual.scroll.mockClear();

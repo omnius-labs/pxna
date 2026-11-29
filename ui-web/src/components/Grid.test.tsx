@@ -8,26 +8,20 @@ import { type Entry, entryPlace, type FolderListing } from "../library/entries";
 import type { ListingSource } from "../library/listing";
 import { emptySelection } from "../library/selection";
 import { CROSS_LIBRARY_SCOPE, entryAddress } from "../location";
+import { entryPage } from "../testing/entryPages";
 import { stubResizeObserver } from "../testing/preferences";
 import { Grid } from "./Grid";
 
-const mock = vi.hoisted(() => ({ get: vi.fn(), first: 0, last: 2 }));
+// `post` answers `POST /entries`; a folder asks for the capabilities first.
+const mock = vi.hoisted(() => ({ post: vi.fn(), first: 0, last: 2 }));
 vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
+    const { FULL_LISTING_CAPABILITIES } = await import("../testing/entryPages");
     return {
         ...(await original<typeof import("../api/client")>()),
-        api: {
-            POST: (route: string, options: never) => answerEntries(mock.get)(route, options),
-            GET: (route: string, options?: unknown) =>
-                route === "/capabilities"
-                    ? Promise.resolve({
-                          data: { summaryListing: false, entryDetails: false, childProbes: false },
-                          response: new Response(),
-                      })
-                    : mock.get(route, options),
-        },
+        api: { POST: mock.post, GET: async () => FULL_LISTING_CAPABILITIES },
     };
 });
+const offsets = () => mock.post.mock.calls.map(([, options]) => options.body.page.offset);
 vi.mock("@tanstack/react-virtual", () => ({
     useVirtualizer: (options: { count: number; estimateSize: () => number }) => ({
         range: { startIndex: mock.first, endIndex: mock.last },
@@ -49,22 +43,20 @@ it("reserves the full height and shows unread frames while requesting only visib
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     mock.first = 0;
     mock.last = 2;
-    mock.get.mockImplementation((_, options) =>
-        options.params.query.offset === 0
-            ? Promise.resolve({
-                  data: {
-                      entries: Array.from({ length: 200 }, (_, i) => ({
+    mock.post.mockImplementation((_, options) =>
+        options.body.page.offset === 0
+            ? Promise.resolve(
+                  entryPage(
+                      "big",
+                      Array.from({ length: 200 }, (_, i) => ({
                           name: `f${i}`,
                           path: `/f${i}`,
                           kind: "file",
                           metadata: { size: 0, readonly: false },
                       })),
-                      totalCount: 2500,
-                      snapshot: "one",
-                      truncated: false,
-                  },
-                  response: new Response(),
-              })
+                      { totalCount: 2500, snapshot: "one" },
+                  ),
+              )
             : new Promise(() => {}),
     );
     const restore = stubResizeObserver();
@@ -100,17 +92,17 @@ it("reserves the full height and shows unread frames while requesting only visib
             expect(host.querySelector("[role=listbox]")).not.toBeNull();
         });
         expect((host.querySelector("[role=listbox] > div") as HTMLElement).style.height).toBe("92500px");
-        expect(mock.get.mock.calls.map(([, options]) => options.params.query.offset)).toEqual([0]);
+        expect(offsets()).toEqual([0]);
         mock.first = 2497;
         mock.last = 2499;
         await render();
         expect(host.querySelectorAll("[data-placeholder]")).toHaveLength(3);
-        expect(mock.get.mock.calls.map(([, options]) => options.params.query.offset)).toEqual([0, 2400]);
+        expect(offsets()).toEqual([0, 2400]);
     } finally {
         await act(async () => root.unmount());
         client.clear();
         restore();
-        mock.get.mockReset();
+        mock.post.mockReset();
     }
 });
 
@@ -127,27 +119,29 @@ const searchSource = (recursive: boolean, query = "txt"): ListingSource => ({
 });
 const placeUnder = (entry: Entry) =>
     entryPlace("/base", { ...entry, path: entryAddress(CROSS_LIBRARY_SCOPE, entry.path).path });
+const searchStart = { libraryId: "search", path: "/base" };
 /// 検索の応答。Entry は Library の id を添える。
-const searchPage = (entries: Entry[], totalCount: number, snapshot: string, truncated: boolean, indexed?: boolean) => ({
-    entries: entries.map((entry) => ({ libraryId: "search", entry })),
-    totalCount,
-    offset: 0,
-    snapshot,
-    truncatedLibraryIds: truncated ? ["search"] : [],
-    indexed,
-});
+const searchPage = (entries: Entry[], totalCount: number, snapshot: string, truncated: boolean, indexed?: boolean) =>
+    entryPage("search", entries, {
+        totalCount,
+        snapshot,
+        warnings: {
+            cutOffStarts: truncated ? [searchStart] : [],
+            walkedStarts: indexed === false ? [searchStart] : [],
+        },
+    });
+const folderAnswer = (data: FolderListing, libraryId: string) =>
+    entryPage(libraryId, data.entries, { totalCount: data.totalCount, offset: data.offset, snapshot: data.snapshot });
 async function searchHarness(
     source: ListingSource,
-    data: FolderListing | ReturnType<typeof searchPage> | null,
+    data: ReturnType<typeof searchPage> | null,
     place?: (entry: Entry) => string,
     expectIndex = false,
 ) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     mock.first = 0;
     mock.last = 2;
-    mock.get.mockImplementation(() =>
-        data === null ? new Promise(() => {}) : Promise.resolve({ data, response: new Response() }),
-    );
+    mock.post.mockImplementation(() => (data === null ? new Promise(() => {}) : Promise.resolve(data)));
     const restore = stubResizeObserver();
     const client = new QueryClient();
     const host = document.createElement("div");
@@ -186,7 +180,7 @@ async function searchHarness(
             await act(async () => root.unmount());
             client.clear();
             restore();
-            mock.get.mockReset();
+            mock.post.mockReset();
         },
     };
 }
@@ -230,7 +224,7 @@ it.each([false, true])("グリッドは検索の 0 件と打ち切りを示す %
 it("グリッドは 0 件の通常の一覧を空のフォルダと示す", async () => {
     const h = await searchHarness(
         { kind: "folder", libraryId: "search", path: "/base" },
-        { entries: [], totalCount: 0, offset: 0, snapshot: "empty", truncated: false },
+        folderAnswer({ entries: [], totalCount: 0, offset: 0, snapshot: "empty", truncated: false }, "search"),
     );
     try {
         expect(h.host.textContent).toBe("This folder is empty.");
@@ -293,7 +287,10 @@ it("only wants visible folder/archive thumbnails while retaining image/video pre
         snapshot: "visible-thumbnails",
         truncated: false,
     };
-    const h = await searchHarness({ kind: "folder", libraryId: "visible-thumbnails", path: "/" }, data);
+    const h = await searchHarness(
+        { kind: "folder", libraryId: "visible-thumbnails", path: "/" },
+        folderAnswer(data, "visible-thumbnails"),
+    );
     try {
         const last = spy.mock.calls.at(-1);
         if (!last?.[1]) throw new Error("thumbnail demand missing");

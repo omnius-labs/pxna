@@ -3,36 +3,35 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type KeyboardEvent, type MouseEvent, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { answered, summaryPage } from "../testing/entryPages";
 import { useFolderListing } from "./listing";
 import { emptySelection, type Selection, selectionBytes } from "./selection";
 import { useEntryInteraction } from "./useEntryInteraction";
 
-const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
-    return {
-        ...(await original<typeof import("../api/client")>()),
-        api: {
-            GET: get,
-            POST: (route: string, options: never) =>
-                route.startsWith("/entries") ? answerEntries(get, post)(route, options) : post(route, options),
+// `list` answers `POST /entries` and `details` answers `POST /entries/metadata`.
+const { list, details } = vi.hoisted(() => ({ list: vi.fn(), details: vi.fn() }));
+vi.mock("../api/client", async (original) => ({
+    ...(await original<typeof import("../api/client")>()),
+    api: {
+        POST: (route: string, options: never) => {
+            if (route === "/entries") return list(route, options);
+            if (route === "/entries/metadata") return details(route, options);
+            throw new Error(route);
         },
-    };
-});
+    },
+}));
 
 async function harness() {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    get.mockResolvedValue({
-        data: {
-            entries: ["a.jpg", "b.jpg"].map((name) => ({ path: `/${name}`, name, kind: "file", archive: false })),
-            snapshot: "one",
-            totalCount: 2,
-            truncated: false,
-        },
-        response: new Response(),
-    });
+    list.mockResolvedValue(
+        summaryPage(
+            "test",
+            ["a.jpg", "b.jpg"].map((name) => ({ path: `/${name}`, name, kind: "file", archive: false })),
+            { snapshot: "one" },
+        ),
+    );
     let resolve!: (value: unknown) => void;
-    post.mockImplementation(
+    details.mockImplementation(
         () =>
             new Promise((done) => {
                 resolve = done;
@@ -67,7 +66,7 @@ async function harness() {
             </QueryClientProvider>,
         ),
     );
-    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(details).toHaveBeenCalledTimes(1));
     return {
         get latest() {
             return latest;
@@ -77,10 +76,11 @@ async function harness() {
         },
         complete: async (partial = false) => {
             await act(async () =>
-                resolve({
-                    data: {
-                        results: [
+                resolve(
+                    answered({
+                        items: [
                             {
+                                libraryId: "test",
                                 path: "/a.jpg",
                                 detail: {
                                     path: "/a.jpg",
@@ -91,8 +91,9 @@ async function harness() {
                                 },
                             },
                             partial
-                                ? { path: "/b.jpg", error: "NotFound" }
+                                ? { libraryId: "test", path: "/b.jpg", error: "NotFound" }
                                 : {
+                                      libraryId: "test",
                                       path: "/b.jpg",
                                       detail: {
                                           path: "/b.jpg",
@@ -103,16 +104,15 @@ async function harness() {
                                       },
                                   },
                         ],
-                    },
-                    response: new Response(),
-                }),
+                    }),
+                ),
             );
         },
         dispose: async () => {
             await act(async () => root.unmount());
             client.clear();
-            get.mockReset();
-            post.mockReset();
+            list.mockReset();
+            details.mockReset();
         },
     };
 }
@@ -157,10 +157,10 @@ it("全選択を詳細待ちで止めず、部分失敗があれば合計を不�
 it("先読み範囲を広げても、引き続き必要なページの詳細要求を止めない", async () => {
     const h = await harness();
     try {
-        const signal = post.mock.calls[0]![1].signal as AbortSignal;
+        const signal = details.mock.calls[0]![1].signal as AbortSignal;
         await h.showPages([0, 1]);
         expect(signal.aborted).toBe(false);
-        expect(post).toHaveBeenCalledTimes(1);
+        expect(details).toHaveBeenCalledTimes(1);
     } finally {
         await h.dispose();
     }

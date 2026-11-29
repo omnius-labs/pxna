@@ -2,22 +2,25 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { emptySelection, type Selection } from "../library/selection";
 import { librariesTimeline, TimelineStore } from "../library/timeline";
 import { CROSS_LIBRARY_SCOPE } from "../location";
+import { cursorPage } from "../testing/entryPages";
 import { stubResizeObserver } from "../testing/preferences";
 import { TimelineGrid } from "./TimelineGrid";
 
-const mock = vi.hoisted(() => ({ get: vi.fn(), entries: vi.fn(), first: 0, last: 3 }));
-vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
-    return {
-        ...(await original<typeof import("../api/client")>()),
-        api: { POST: (route: string, options: never) => answerEntries(mock.get)(route, options), GET: mock.get },
-    };
-});
+// `entries` answers `POST /entries`. The thumbnails and other requests never end.
+const mock = vi.hoisted(() => ({ entries: vi.fn(), first: 0, last: 3 }));
+vi.mock("../api/client", async (original) => ({
+    ...(await original<typeof import("../api/client")>()),
+    api: {
+        POST: (route: string, options: unknown) =>
+            route === "/entries" ? mock.entries(options) : new Promise(() => {}),
+        GET: () => new Promise(() => {}),
+    },
+}));
 vi.mock("@tanstack/react-virtual", () => ({
     useVirtualizer: (options: { count: number; estimateSize: (index: number) => number }) => ({
         range: { startIndex: mock.first, endIndex: Math.min(mock.last, options.count - 1) },
@@ -34,14 +37,7 @@ vi.mock("@tanstack/react-virtual", () => ({
             })),
     }),
 }));
-beforeEach(() => {
-    // タイムラインの一覧だけを返し、サムネイルなど、ほかの要求は終わらせない。
-    mock.get.mockImplementation((path: string, options: unknown) =>
-        path.endsWith("/timeline/entries") ? mock.entries(options) : new Promise(() => {}),
-    );
-});
 afterEach(() => {
-    mock.get.mockReset();
     mock.entries.mockReset();
 });
 
@@ -57,10 +53,8 @@ const item = (name: string, date: string) => ({
     timelineDate: date,
     timelineDateSource: "exif",
 });
-const reply = (items: ReturnType<typeof item>[], cursors: { previous?: string; next?: string } = {}) => ({
-    data: { entries: items, ...cursors },
-    response: new Response(),
-});
+const reply = (items: ReturnType<typeof item>[], cursors: { previous?: string; next?: string } = {}) =>
+    cursorPage(items, cursors);
 
 async function harness(store: TimelineStore, onSelectionChange = vi.fn<(selection: Selection) => void>()) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -157,7 +151,7 @@ it("reads older entries when the visible rows reach the end, and newer ones at t
     const h = await harness(store);
     try {
         await vi.waitFor(() => {
-            const queries = mock.entries.mock.calls.map(([options]) => options.params.query);
+            const queries = mock.entries.mock.calls.map(([options]) => options.body.page);
             expect(queries).toContainEqual(expect.objectContaining({ after: "n1" }));
             expect(queries).toContainEqual(expect.objectContaining({ before: "p1" }));
         });

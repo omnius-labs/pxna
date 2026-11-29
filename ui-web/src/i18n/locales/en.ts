@@ -15,7 +15,6 @@ export const en = {
         searchInFolder: "Search in this folder",
         showInFolder: "Show in folder",
         openAsFolder: "Open as folder",
-        folder: "Folder",
         search: "Search",
         timeline: "Timeline",
         close: "Close",
@@ -187,9 +186,6 @@ export const en = {
         loadingRange: "Loading the selected range… {{loaded}} / {{total}} pages",
         selected: "{{count}} selected ({{bytes}})",
         countLabel: "items",
-    },
-    modeSwitch: {
-        label: "Switch view",
     },
     entryMenu: {
         newFolderTitle: "New folder (Alt+Shift+N)",

@@ -5,29 +5,27 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { testEntry } from "../testing/entries";
+import { entryPage } from "../testing/entryPages";
 import type { FolderListing } from "./entries";
 import { useFolderListing } from "./listing";
 import type { Selection } from "./selection";
 import { type SelectionProgress, useEntryInteraction } from "./useEntryInteraction";
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
-    return {
-        ...(await original<typeof import("../api/client")>()),
-        api: {
-            POST: (route: string, options: never) => answerEntries(get)(route, options),
-            GET: (route: string, options?: unknown) =>
-                route === "/capabilities"
-                    ? Promise.resolve({
-                          data: { summaryListing: false, entryDetails: false, childProbes: false },
-                          response: new Response(),
-                      })
-                    : get(route, options),
+const { post } = vi.hoisted(() => ({ post: vi.fn() }));
+vi.mock("../api/client", async (original) => ({
+    ...(await original<typeof import("../api/client")>()),
+    api: {
+        POST: post,
+        GET: async (route: string) => {
+            if (route !== "/capabilities") throw new Error(route);
+            return {
+                data: { summaryListing: false, entryDetails: false, childProbes: false },
+                response: new Response(),
+            };
         },
-    };
-});
-afterEach(() => get.mockReset());
+    },
+}));
+afterEach(() => post.mockReset());
 const page = (offset: number, snapshot = "one"): FolderListing => ({
     entries: Array.from({ length: Math.min(200, 401 - offset) }, (_, i) => ({
         path: `/f${offset + i}`,
@@ -40,7 +38,8 @@ const page = (offset: number, snapshot = "one"): FolderListing => ({
     snapshot,
     truncated: false,
 });
-const response = (data: FolderListing) => ({ data, response: new Response() });
+const response = ({ entries, offset, totalCount, snapshot }: FolderListing) =>
+    entryPage("big", entries, { offset, totalCount, snapshot });
 const initial: Selection = {
     items: new Map([["/f0", { size: 1, folder: false, readonly: false, entry: testEntry("/f0") }]]),
     anchor: 0,
@@ -49,16 +48,17 @@ const initial: Selection = {
 async function harness({ openOnClick = false } = {}) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const pending = new Map<number, { resolve: (snapshot?: string) => void; signal: AbortSignal }>();
-    get.mockImplementation((_, options) =>
-        options.params.query.offset === 0
+    post.mockImplementation((_, options) => {
+        const { offset } = options.body.page;
+        return offset === 0
             ? Promise.resolve(response(page(0)))
             : new Promise((resolve) =>
-                  pending.set(options.params.query.offset, {
-                      resolve: (snapshot) => resolve(response(page(options.params.query.offset, snapshot))),
+                  pending.set(offset, {
+                      resolve: (snapshot) => resolve(response(page(offset, snapshot))),
                       signal: options.signal,
                   }),
-              ),
-    );
+              );
+    });
     const onOpen = vi.fn();
     const latest: {
         selection: Selection;

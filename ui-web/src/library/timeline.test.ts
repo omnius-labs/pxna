@@ -2,6 +2,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { cursorPage } from "../testing/entryPages";
 import { ListingSnapshotChanged, PAGE_SIZE } from "./listing";
 import {
     keepRange,
@@ -13,15 +14,13 @@ import {
     TimelineStore,
 } from "./timeline";
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock("../api/client", async (original) => {
-    const { answerEntries } = await import("../testing/listingApi");
-    return {
-        ...(await original<typeof import("../api/client")>()),
-        api: { POST: (route: string, options: never) => answerEntries(get)(route, options), GET: get },
-    };
-});
-afterEach(() => get.mockReset());
+// `post` answers `POST /entries` of the timeline.
+const { post } = vi.hoisted(() => ({ post: vi.fn() }));
+vi.mock("../api/client", async (original) => ({
+    ...(await original<typeof import("../api/client")>()),
+    api: { POST: post },
+}));
+afterEach(() => post.mockReset());
 
 function item(name: string, date = "2025-05-01T00:00:00", libraryId = "photos") {
     return {
@@ -37,12 +36,16 @@ function item(name: string, date = "2025-05-01T00:00:00", libraryId = "photos") 
         timelineDateSource: "exif",
     };
 }
-const reply = (names: string[], cursors: { previous?: string; next?: string } = {}) => ({
-    data: { entries: names.map((name) => item(name)), ...cursors },
-    response: new Response(),
-});
+const reply = (names: string[], cursors: { previous?: string; next?: string } = {}) =>
+    cursorPage(
+        names.map((name) => item(name)),
+        cursors,
+    );
 const names = (store: TimelineStore) => store.loadedItems.map((entry) => entry.entry.name);
-const query = (call: number) => get.mock.calls[call]?.[1].params.query;
+/// The page of the request of a call, and the Libraries of its starts.
+const page = (call: number) => post.mock.calls[call]?.[1].body.page;
+const libraries = (call: number) =>
+    post.mock.calls[call]?.[1].body.scope.starts.map((start: { libraryId: string }) => start.libraryId);
 
 describe("TimelineStore", () => {
     it("keeps the page size in step with the listing page size", () => {
@@ -51,11 +54,11 @@ describe("TimelineStore", () => {
     });
 
     it("reads the anchor and exposes absolute positions with an unread slot after the loaded range", async () => {
-        get.mockResolvedValueOnce(reply(["a", "b"], { next: "c1" }));
+        post.mockResolvedValueOnce(reply(["a", "b"], { next: "c1" }));
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "month", month: "2024-05" });
         expect(store.totalCount).toBeUndefined();
         await store.ensureInitial();
-        expect(query(0)).toMatchObject({ month: "2024-05", limit: 200 });
+        expect(page(0)).toMatchObject({ kind: "cursor", month: "2024-05", limit: 200 });
         expect(store.firstIndex).toBe(TIMELINE_BASE);
         expect(store.loadedFrom).toBe(TIMELINE_BASE);
         expect(store.totalCount).toBe(TIMELINE_BASE + 2 + 1);
@@ -67,57 +70,58 @@ describe("TimelineStore", () => {
     });
 
     it("prepends newer entries without moving the positions of the loaded ones", async () => {
-        get.mockResolvedValueOnce(reply(["c", "d"], { previous: "p1", next: "n1" }));
+        post.mockResolvedValueOnce(reply(["c", "d"], { previous: "p1", next: "n1" }));
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "around", path: "/photos/c" });
         await store.ensureInitial();
-        expect(query(0)).toMatchObject({ libraryIds: ["photos"], around: "/c", aroundLibraryId: "photos" });
+        expect(libraries(0)).toEqual(["photos"]);
+        expect(page(0)).toMatchObject({ around: { libraryId: "photos", path: "/c" } });
         expect(store.firstIndex).toBe(0);
         const before = store.locate("/photos/d");
 
-        get.mockResolvedValueOnce(reply(["a", "b", "c"], { previous: "p0" }));
+        post.mockResolvedValueOnce(reply(["a", "b", "c"], { previous: "p0" }));
         await store.loadMore("previous");
-        expect(query(1)).toMatchObject({ before: "p1" });
+        expect(page(1)).toMatchObject({ before: "p1" });
         expect(names(store)).toEqual(["a", "b", "c", "d"]);
         expect(store.locate("/photos/d")).toBe(before);
         expect(store.loadedFrom).toBe(TIMELINE_BASE - 2);
         expect(store.snapshot).toBe("1");
 
-        get.mockResolvedValueOnce(reply(["z"]));
+        post.mockResolvedValueOnce(reply(["z"]));
         await store.loadMore("previous");
         expect(store.hasPrevious).toBe(false);
         expect(store.firstIndex).toBe(store.loadedFrom);
     });
 
     it("appends older entries and stops asking when there is nothing further", async () => {
-        get.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
+        post.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
-        get.mockResolvedValueOnce(reply(["b"]));
+        post.mockResolvedValueOnce(reply(["b"]));
         await store.loadMore("next");
-        expect(query(1)).toMatchObject({ after: "n1" });
+        expect(page(1)).toMatchObject({ after: "n1" });
         expect(names(store)).toEqual(["a", "b"]);
         expect(store.hasNext).toBe(false);
         expect(store.totalCount).toBe(TIMELINE_BASE + 2);
         await store.loadMore("next");
-        expect(get).toHaveBeenCalledTimes(2);
+        expect(post).toHaveBeenCalledTimes(2);
     });
 
     it("shares one request per direction", async () => {
-        get.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
+        post.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
-        get.mockResolvedValueOnce(reply(["b"]));
+        post.mockResolvedValueOnce(reply(["b"]));
         await Promise.all([store.loadMore("next"), store.loadMore("next")]);
-        expect(get).toHaveBeenCalledTimes(2);
+        expect(post).toHaveBeenCalledTimes(2);
     });
 
     it("reports a page as loaded only when its loaded part covers it", async () => {
-        get.mockResolvedValueOnce(reply(["a", "b"], { previous: "p1", next: "n1" }));
+        post.mockResolvedValueOnce(reply(["a", "b"], { previous: "p1", next: "n1" }));
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "around", path: "/photos/a" });
         await store.ensureInitial();
         const page = Math.floor(TIMELINE_BASE / PAGE_SIZE);
         expect(store.pageStatus(page)).toBe("idle");
-        get.mockResolvedValueOnce(reply(["c"]));
+        post.mockResolvedValueOnce(reply(["c"]));
         await store.loadPages([page], new AbortController().signal);
         expect(store.hasNext).toBe(false);
         expect(store.pageStatus(page + 1)).toBe("loaded");
@@ -126,35 +130,35 @@ describe("TimelineStore", () => {
 
     it("loads further until the requested page is covered", async () => {
         const full = (prefix: string) => Array.from({ length: PAGE_SIZE }, (_, i) => `${prefix}${i}`);
-        get.mockResolvedValueOnce(reply(full("a"), { next: "n1" }));
+        post.mockResolvedValueOnce(reply(full("a"), { next: "n1" }));
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
         const first = Math.floor(TIMELINE_BASE / PAGE_SIZE);
         // 2 ページ目の先頭は、読み込み済みの範囲の次の位置（未読の 1 つ）である。
         expect(store.pageStatus(first + 1)).toBe("idle");
-        get.mockResolvedValueOnce(reply(full("b"), { next: "n2" }));
+        post.mockResolvedValueOnce(reply(full("b"), { next: "n2" }));
         await store.loadPages([first + 1], new AbortController().signal);
         expect(store.loadedItems).toHaveLength(PAGE_SIZE * 2);
         expect(store.pageStatus(first + 1)).toBe("loaded");
         expect(store.pageStatus(first + 2)).toBe("idle");
-        expect(get).toHaveBeenCalledTimes(2);
+        expect(post).toHaveBeenCalledTimes(2);
     });
 
     it("rejects a pending load when the snapshot changes and keeps the old range until the reload arrives", async () => {
-        get.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
+        post.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
         let release: (value: unknown) => void = () => {};
-        get.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+        post.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
         const outcome = store.loadPages([Math.floor(TIMELINE_BASE / PAGE_SIZE)], new AbortController().signal).then(
             () => "loaded",
             (error: unknown) => error,
         );
         // 続きの要求を出させてから、読み直す。
         await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(get).toHaveBeenCalledTimes(2);
+        expect(post).toHaveBeenCalledTimes(2);
 
-        get.mockResolvedValueOnce(reply(["x"]));
+        post.mockResolvedValueOnce(reply(["x"]));
         await store.reload();
         expect(names(store)).toEqual(["x"]);
         release(reply(["late"]));
@@ -164,28 +168,29 @@ describe("TimelineStore", () => {
     });
 
     it("reloads around the focused entry and falls back to the first page when it is gone", async () => {
-        get.mockResolvedValueOnce(reply(["a", "b"], { next: "n1" }));
+        post.mockResolvedValueOnce(reply(["a", "b"], { next: "n1" }));
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
         store.setFocus("/photos/b");
-        get.mockResolvedValueOnce(reply(["a", "b"]));
+        post.mockResolvedValueOnce(reply(["a", "b"]));
         await store.reload();
-        expect(query(1)).toMatchObject({ around: "/b", aroundLibraryId: "photos" });
+        expect(page(1)).toMatchObject({ around: { libraryId: "photos", path: "/b" } });
 
         store.setFocus("/photos/gone");
-        get.mockRejectedValueOnce(new Error("not found"));
-        get.mockResolvedValueOnce(reply(["a"]));
+        post.mockRejectedValueOnce(new Error("not found"));
+        post.mockResolvedValueOnce(reply(["a"]));
         await store.reload();
-        expect(query(3)).toEqual({ libraryIds: ["photos"], limit: 200 });
+        expect(libraries(3)).toEqual(["photos"]);
+        expect(page(3)).toEqual({ kind: "cursor", limit: 200 });
         expect(names(store)).toEqual(["a"]);
     });
 
     it("renumbers positions when older loads would take the start below zero", async () => {
-        get.mockResolvedValueOnce(reply(["start"], { previous: "p0" }));
+        post.mockResolvedValueOnce(reply(["start"], { previous: "p0" }));
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "around", path: "/photos/start" });
         await store.ensureInitial();
         let page = 0;
-        get.mockImplementation(async () => {
+        post.mockImplementation(async () => {
             page += 1;
             return reply(
                 Array.from({ length: 200 }, (_, i) => `n${page}-${i}`),
@@ -205,10 +210,10 @@ describe("TimelineStore", () => {
     it("drops the reload of unused stores and reloads the ones in use", async () => {
         const client = new QueryClient();
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
-        get.mockResolvedValueOnce(reply(["a"]));
+        post.mockResolvedValueOnce(reply(["a"]));
         await store.ensureInitial();
         await refreshTimeline(client, ["photos"]);
-        expect(get).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledTimes(1);
     });
 
     describe("trim", () => {
@@ -217,10 +222,7 @@ describe("TimelineStore", () => {
                 ...item(`${prefix}${String(i).padStart(4, "0")}`, "2025-05-01T00:00:00"),
             }));
         const loadedStore = async () => {
-            get.mockResolvedValueOnce({
-                data: { entries: many("e", 1000), previous: "p", next: "n" },
-                response: new Response(),
-            });
+            post.mockResolvedValueOnce(cursorPage(many("e", 1000), { previous: "p", next: "n" }));
             const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "around", path: "/photos/e0500" });
             await store.ensureInitial();
             return store;
@@ -235,12 +237,12 @@ describe("TimelineStore", () => {
             expect(store.locate("/photos/e0600")).toBe(keep);
             expect(store.entryAt(TIMELINE_BASE)).toBeUndefined();
             // 捨てた側は、捨てた境の Entry の cursor から読み直す。
-            get.mockResolvedValueOnce(reply(["x"], { previous: "p2" }));
+            post.mockResolvedValueOnce(reply(["x"], { previous: "p2" }));
             await store.loadMore("previous");
-            expect(query(1)).toEqual({ libraryIds: ["photos"], before: "2025-05-01T00:00:00photos/e0500", limit: 200 });
-            get.mockResolvedValueOnce(reply(["y"]));
+            expect(page(1)).toEqual({ kind: "cursor", before: "2025-05-01T00:00:00photos/e0500", limit: 200 });
+            post.mockResolvedValueOnce(reply(["y"]));
             await store.loadMore("next");
-            expect(query(2)).toEqual({ libraryIds: ["photos"], after: "2025-05-01T00:00:00photos/e0700", limit: 200 });
+            expect(page(2)).toEqual({ kind: "cursor", after: "2025-05-01T00:00:00photos/e0700", limit: 200 });
         });
 
         it("does nothing for a small excess and does not trim a side that is loading", async () => {
@@ -248,7 +250,7 @@ describe("TimelineStore", () => {
             store.trim(TIMELINE_BASE + 100, TIMELINE_BASE + 950);
             expect(store.loadedItems).toHaveLength(1000);
             let release: (value: unknown) => void = () => {};
-            get.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+            post.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
             const loading = store.loadMore("next");
             store.trim(TIMELINE_BASE + 400, TIMELINE_BASE + 450);
             expect(store.loadedItems).toHaveLength(600);
@@ -276,19 +278,19 @@ describe("TimelineStore", () => {
     });
 
     it("stops reading further by itself after a failure and starts again when retried", async () => {
-        get.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
+        post.mockResolvedValueOnce(reply(["a"], { next: "n1" }));
         const store = new TimelineStore(librariesTimeline(["photos"]), { kind: "newest" });
         await store.ensureInitial();
-        get.mockRejectedValue(new Error("down"));
+        post.mockRejectedValue(new Error("down"));
         store.wantMore("next");
         await vi.waitFor(() => expect(store.error).not.toBeNull());
         store.wantMore("next");
         store.wantMore("next");
         await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(get).toHaveBeenCalledTimes(2);
+        expect(post).toHaveBeenCalledTimes(2);
 
-        get.mockReset();
-        get.mockResolvedValueOnce(reply(["b"]));
+        post.mockReset();
+        post.mockResolvedValueOnce(reply(["b"]));
         store.retry();
         store.wantMore("next");
         await vi.waitFor(() => expect(names(store)).toEqual(["a", "b"]));
@@ -296,15 +298,12 @@ describe("TimelineStore", () => {
     });
 
     it("keys entries of different Libraries apart and asks for every Library", async () => {
-        get.mockResolvedValueOnce({
-            data: {
-                entries: [item("same.jpg", "2025-05-01T00:00:00", "a"), item("same.jpg", "2025-05-01T00:00:00", "b")],
-            },
-            response: new Response(),
-        });
+        post.mockResolvedValueOnce(
+            cursorPage([item("same.jpg", "2025-05-01T00:00:00", "a"), item("same.jpg", "2025-05-01T00:00:00", "b")]),
+        );
         const store = new TimelineStore(librariesTimeline(["a", "b"]), { kind: "newest" });
         await store.ensureInitial();
-        expect(query(0)).toMatchObject({ libraryIds: ["a", "b"] });
+        expect(libraries(0)).toEqual(["a", "b"]);
         expect(store.locate("/a/same.jpg")).toBe(TIMELINE_BASE);
         expect(store.locate("/b/same.jpg")).toBe(TIMELINE_BASE + 1);
         expect(store.itemAt(TIMELINE_BASE + 1)).toMatchObject({ libraryId: "b", path: "/same.jpg" });
