@@ -50,9 +50,18 @@ impl ShelfService {
     pub const MAX_SHELVES: usize = 200;
 
     pub async fn new(db: SqlitePool, clock: Arc<dyn Clock<Utc> + Send + Sync>, tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Result<Self> {
-        let requests = vec![MigrationRequest {
-            name: "2026-11-26_shelves_and_folder_settings".to_string(),
-            queries: r#"
+        SqliteMigrator::migrate(&db, Self::migrations()).await?;
+        Ok(Self { db, clock, tsid_provider })
+    }
+
+    /// The migrations of the tables, in the order they are applied.
+    ///
+    /// The second records the default Shelf's id, and clears a record made before it, so that the next read creates the default Shelf again with its id.
+    fn migrations() -> Vec<MigrationRequest> {
+        vec![
+            MigrationRequest {
+                name: "2026-11-26_shelves_and_folder_settings".to_string(),
+                queries: r#"
 CREATE TABLE shelves (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -84,10 +93,17 @@ CREATE TABLE folder_settings (
 
 ALTER TABLE users ADD COLUMN default_shelf_created_at TEXT;
 "#
-            .to_string(),
-        }];
-        SqliteMigrator::migrate(&db, requests).await?;
-        Ok(Self { db, clock, tsid_provider })
+                .to_string(),
+            },
+            MigrationRequest {
+                name: "2026-11-29_default_shelf_id".to_string(),
+                queries: r#"
+ALTER TABLE users ADD COLUMN default_shelf_id TEXT;
+UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
+"#
+                .to_string(),
+            },
+        ]
     }
 
     /// The user's Shelves in their order.
@@ -100,6 +116,16 @@ ALTER TABLE users ADD COLUMN default_shelf_created_at TEXT;
         let shelves = Self::read(&mut transaction, user_id).await?;
         transaction.commit().await?;
         Ok(shelves)
+    }
+
+    /// The id of the user's default Shelf while a Shelf with it exists.
+    pub async fn default_shelf_id(&self, user_id: &str) -> Result<Option<String>> {
+        Ok(
+            sqlx::query_scalar::<_, String>("SELECT shelves.id FROM users JOIN shelves ON shelves.id = users.default_shelf_id AND shelves.user_id = users.id WHERE users.id = ?")
+                .bind(user_id)
+                .fetch_optional(&self.db)
+                .await?,
+        )
     }
 
     /// Creates a Shelf and puts it last.
@@ -342,7 +368,12 @@ ALTER TABLE users ADD COLUMN default_shelf_created_at TEXT;
             transaction.rollback().await?;
             return Ok(());
         }
-        self.insert(&mut transaction, user_id, ShelfInput::default_shelf(starts)).await?;
+        let shelf = self.insert(&mut transaction, user_id, ShelfInput::default_shelf(starts)).await?;
+        sqlx::query("UPDATE users SET default_shelf_id = ? WHERE id = ?")
+            .bind(&shelf.id)
+            .bind(user_id)
+            .execute(&mut *transaction)
+            .await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -523,6 +554,52 @@ mod tests {
         assert_eq!(service.list(&owner, &[start("other", "/")]).await?, shelves, "a later read changes nothing");
         service.delete(&owner, &default.id).await?;
         assert!(service.list(&owner, &starts).await?.is_empty(), "a deleted default Shelf is not created again");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_default_shelf_is_named_by_its_id_while_it_exists_test() -> TestResult {
+        let Fixture { _dir, service, owner } = fixture().await?;
+        assert_eq!(service.default_shelf_id(&owner).await?, None, "nothing is named before the first read");
+        let shelves = service.list(&owner, &[start("photos", "/")]).await?;
+        let default = shelves[0].id.clone();
+        assert_eq!(service.default_shelf_id(&owner).await?.as_deref(), Some(default.as_str()));
+
+        let other = service.create(&owner, &input("Other", &[start("photos", "/a")])).await?;
+        service.replace(&owner, &default, &input("Renamed", &[start("photos", "/b")])).await?;
+        service.reorder(&owner, &[other.id.clone(), default.clone()]).await?;
+        assert_eq!(
+            service.default_shelf_id(&owner).await?.as_deref(),
+            Some(default.as_str()),
+            "renaming and reordering keep it"
+        );
+
+        service.delete(&owner, &default).await?;
+        assert_eq!(service.default_shelf_id(&owner).await?, None, "a deleted default Shelf is named by nothing");
+        assert_eq!(names(&service.list(&owner, &[start("photos", "/")]).await?), ["Other"], "and is not created again");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_record_made_before_the_id_is_cleared_and_the_default_shelf_is_created_again_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("sqlite.db")).create_if_missing(true);
+        let db = SqlitePool::connect_with(options).await?;
+        let clock = Arc::new(ClockUtc);
+        let tsid_provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
+        let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
+        let owner = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
+        // The state as it was before the id was recorded: the first migration only, and a record without an id.
+        SqliteMigrator::migrate(&db, ShelfService::migrations().into_iter().take(1).collect()).await?;
+        sqlx::query("UPDATE users SET default_shelf_created_at = '2026-11-27T00:00:00Z' WHERE id = ?")
+            .bind(&owner)
+            .execute(&db)
+            .await?;
+
+        let service = ShelfService::new(db, clock, tsid_provider).await?;
+        let shelves = service.list(&owner, &[start("photos", "/")]).await?;
+        assert_eq!(names(&shelves), ["Timeline"]);
+        assert_eq!(service.default_shelf_id(&owner).await?.as_deref(), Some(shelves[0].id.as_str()));
         Ok(())
     }
 

@@ -10440,12 +10440,18 @@ pub struct ShelfList {
     #[serde(rename = "shelves")]
     #[validate(nested)]
     pub shelves: Vec<models::Shelf>,
+
+    /// The id of the default Shelf Timeline that the daemon created, while a Shelf with it exists. Absent after it is deleted, and for a user who has none yet.
+    #[serde(rename = "defaultShelfId")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_shelf_id: Option<String>,
 }
 
 impl ShelfList {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
     pub fn new(shelves: Vec<models::Shelf>) -> ShelfList {
-        ShelfList { shelves }
+        ShelfList { shelves, default_shelf_id: None }
     }
 }
 
@@ -10456,7 +10462,9 @@ impl std::fmt::Display for ShelfList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
             // Skipping shelves in query parameter serialization
-
+            self.default_shelf_id
+                .as_ref()
+                .map(|default_shelf_id| ["defaultShelfId".to_string(), default_shelf_id.to_string()].join(",")),
         ];
 
         write!(f, "{}", params.into_iter().flatten().collect::<Vec<_>>().join(","))
@@ -10475,6 +10483,7 @@ impl std::str::FromStr for ShelfList {
         #[allow(dead_code)]
         struct IntermediateRep {
             pub shelves: Vec<Vec<models::Shelf>>,
+            pub default_shelf_id: Vec<String>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -10493,6 +10502,10 @@ impl std::str::FromStr for ShelfList {
                 #[allow(clippy::match_single_binding)]
                 match key {
                     "shelves" => return std::result::Result::Err("Parsing a container in this style is not supported in ShelfList".to_string()),
+                    #[allow(clippy::redundant_clone)]
+                    "defaultShelfId" => intermediate_rep
+                        .default_shelf_id
+                        .push(<String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     _ => return std::result::Result::Err("Unexpected key while parsing ShelfList".to_string()),
                 }
             }
@@ -10504,6 +10517,7 @@ impl std::str::FromStr for ShelfList {
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(ShelfList {
             shelves: intermediate_rep.shelves.into_iter().next().ok_or_else(|| "shelves missing in ShelfList".to_string())?,
+            default_shelf_id: intermediate_rep.default_shelf_id.into_iter().next(),
         })
     }
 }

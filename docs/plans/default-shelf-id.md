@@ -62,9 +62,9 @@ Keep the id beside the time that already records the default Shelf, in the same 
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Add `defaultShelfId` to the contract | - | Not started |
-| [2](#s-2) | Record the id and return it from the list | 1 | Not started |
-| [3](#s-3) | Run the verification and update the current state | 2 | Not started |
+| [1](#s-1) | Add `defaultShelfId` to the contract | - | Done |
+| [2](#s-2) | Record the id and return it from the list | 1 | Done |
+| [3](#s-3) | Run the verification and update the current state | 2 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Add `defaultShelfId` to the Contract
