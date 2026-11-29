@@ -13,7 +13,7 @@ The definitions of words are not in this document.
 | --- | --- |
 | This document | What is listed, timeline dates, the timeline index, aggregation, reading in timeline-date order and the per-month counts, configuration, reasons for adoption, deferred items |
 | [design.md](../design.md) | Pxna's overall scope, where state lives, conventions for mutating APIs |
-| [Client Design](./client.md) | The timeline screen and when pages are read |
+| [Client Design](./client.md) | The timeline Layout and when pages are read |
 | [Storage Layer Design](./storage.md) | Block-level extraction of archives, and the extraction path aggregation uses |
 | [Listing and Search Design](./listing.md) | Folder listings, name search, the request and paging of `listEntries`, and the name index whose matches narrow the timeline |
 | [Video Playback Design](./video.md) | Media info for images and videos |
@@ -48,7 +48,7 @@ The boundaries with other concerns are as follows.
 | How to read the Exif shooting date and time | [Video Playback Design §3](./video.md#3-media-info) |
 | The daemon's own mutating operations, and the point at which they finish | [design.md §8](../design.md#8-conventions-for-mutating-apis) |
 | Where the index lives, and the impact when it is lost | [design.md §9.2](../design.md#92-where-state-lives) |
-| The timeline screen and when pages are read | [Client Design §3.10](./client.md#310-timeline-layout) |
+| The timeline Layout and when pages are read | [Client Design §3.10](./client.md#310-timeline-layout) |
 | The name index that aggregation's walk updates, and when it becomes usable | [Listing and Search Design §5.1](./listing.md#51-name-index) |
 
 ### 2.1 What Is Not Built
