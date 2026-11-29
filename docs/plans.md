@@ -21,4 +21,3 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
-| [shelf-browsing](./plans/shelf-browsing.md) | The Shelves are opened from the left area under the tree, and search is an Unsaved Shelf edited in the conditions bar over starts in any Libraries | Done | - |

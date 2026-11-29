@@ -1817,8 +1817,9 @@ Only the dependencies must be respected.
 | C15 | Put the Libraries and the Shelves in the left area, edit a Shelf in the conditions bar, open search as an Unsaved Shelf, and read every Shelf through one store with `listEntries` (§3.1, §3.5, §3.6) | M28 and M29 of [design.md §12.2](../design.md#122-roadmap) |
 | C16 | Show the timeline Layout with its years and months under its Shelf, and redirect the old timeline URLs to the default Shelf (§3.10) | C15 |
 | C17 | Save folder settings from the settings menu, and open archives as folders or in the viewer by the resolved setting (§3.4, §3.9) | C15 |
-| C18 | Remove the screens and the switch that the Shelves replace ([Keep the Libraries and the Shelves in the Left Area](#keep-the-libraries-and-the-shelves-in-the-left-area)) | C16, C17 |
+| C18 | Remove the screens and the switch that the Shelves replace, and put the search button in the toolbar in place of the switch's "検索" (§3.1, [Keep the Libraries and the Shelves in the Left Area](#keep-the-libraries-and-the-shelves-in-the-left-area)) | C16, C17 |
 
+Of C15, the left area, the Shelf screen, the conditions bar, and the entrances of search are in place (§6.1). Saving an Unsaved Shelf, the button that creates a Shelf, "保存" and "元に戻す" with the question on leaving, renaming, deleting, and reordering Shelves, "Shelf に追加…", and saving the settings menu's changes into a Shelf remain (§3.6, §3.9).
 C11 corresponds to part of M20, C14 to M25, and C15 to C18 correspond to M30 of [design.md §12.2](../design.md#122-roadmap).
 M13, which corresponds to C8b, M14, which corresponds to C9a and C9b, M15, which corresponds to C10, M17, which corresponds to the timeline screen, M19, which corresponds to C12, and M24, which corresponds to C13, are complete.
 
