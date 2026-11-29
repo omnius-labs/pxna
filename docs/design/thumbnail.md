@@ -284,6 +284,7 @@ If put in the same budget, merely flipping through a few dozen photos in the vie
 The companions are ordinary entries of the thumbnail budget. A generation stores all its entries in one batch, in the order companions, requested image, sprite sheet, so that a small budget evicts the oldest companions and not the image that was just requested.
 The batch takes the lock once, reflects the pending recency once, writes the index in one transaction with `last_accessed` following that order, and evicts once per budget. The files are staged outside the lock.
 The generation releases its scheduler slot when the conversion ends, before the batch, so the store does not hold the slot of the next generation. The response still waits for the batch.
+Before the batch, a generation stored its entries one by one, each taking the lock, reflecting the recency, running a transaction, and evicting, while it held its slot. In a log of a real library from that time, `thumbnail_store` took a median of 45 ms, a p90 of 616 ms, and at most 1.02 s while the index lookup took 0.3 ms, and `thumbnail_permit_wait` had a median of 1.03 s and a p90 of 3.82 s.
 The cache's SQLite uses `synchronous=NORMAL`. The cache is regenerable and a power loss may lose the latest entries, which the reconciliation at open drops; `sqlite.db` keeps its own setting.
 An entry that alone exceeds the budget is skipped and is not an error. A failed store is logged. Neither fails the response.
 

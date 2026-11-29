@@ -21,15 +21,3 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
-| [thumbnail-fanout-and-viewer-settings](./plans/thumbnail-fanout-and-viewer-settings.md) | One decode warms the listing's, filmstrip's, and both-shape thumbnails, and the viewer gets its own settings panel | Done | - |
-| [thumbnail-store-batching](./plans/thumbnail-store-batching.md) | A generation stores its thumbnails in one batch and frees its slot first | Done | thumbnail-fanout-and-viewer-settings |
-| [source-jobs](./plans/source-jobs.md) | While several requests for different sizes or kinds of one image arrive, the daemon decodes it once at a time | Done | thumbnail-fanout-and-viewer-settings |
-| [image-socket-server](./plans/image-socket-server.md) | A client can want images over one WebSocket and receive them in priority order, with held images answered by `unchanged` | Done | source-jobs |
-| [split-video-and-image-pools](./plans/split-video-and-image-pools.md) | Video ffmpeg runs have their own slots, so a slow video does not block HEIC decodes | Done | - |
-| [viewer-touch-gestures](./plans/viewer-touch-gestures.md) | The image viewer can be operated with one hand on a phone | Done | - |
-| [restore-last-folder](./plans/restore-last-folder.md) | Opening `/` returns to the last folder instead of asking for a Library | Done | - |
-| [search-condition-panel](./plans/search-condition-panel.md) | Every Library, or chosen ones, can be searched by name, rating, and several tags with the conditions in the left area | Done | - |
-| [viewer-display-modes](./plans/viewer-display-modes.md) | A work can be viewed in the wide-screen viewer's gallery and focus modes, and the mode returns on the next opening | Done | - |
-
-The thumbnail and image socket plans form a chain: `thumbnail-store-batching` and `source-jobs` follow `thumbnail-fanout-and-viewer-settings`, and `image-socket-server` follows `source-jobs`.
-The `viewer-touch-gestures`, `restore-last-folder`, and `viewer-display-modes` plans are independent of each other and of them.

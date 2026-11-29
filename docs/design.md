@@ -1749,7 +1749,7 @@ The library-local trash and the content hash for ratings and tags are not implem
 The documents describe browsing through the tree and the Shelves (§2, §6.5).
 The daemon stores and serves the Shelves and the folder settings, creates the default Shelf, and keeps both in step with its own renames, moves, and deletes, while no client reads them yet.
 The code reads a Scope through `listEntries` in every order and counts its months, with the Scope and the Filter in a POST body in the shapes a Shelf holds, and the web client reads a folder, the tree, a search, and the timeline through it on its current screens; M30 in §12.2 rebuilds the screens around the Shelves.
-The structure of [API Design](./design/api.md#15-current-state-and-remaining-work) is not implemented, and its §15.1 lists the statements of this document that still describe the current contract.
+The code serves the contract in the structure of [API Design](./design/api.md#15-current-state-and-remaining-work), whose §15.1 records what it covers.
 The local AI assistance of §2 is a deferred item in §11.2.
 
 ### 12.2 Roadmap
