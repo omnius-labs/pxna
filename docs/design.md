@@ -467,6 +467,7 @@ Changes made outside Pxna are not followed, so a folder renamed outside loses it
 `listEntries` lists a Shelf without its missing starts and names them ([Listing and Search Design §5.3](./design/listing.md#53-listing-several-starts)), and the client shows the Shelf with a notice that leads to editing it.
 
 The default Shelf is created once, by the first read of the Shelves of a user whose row in the `users` table does not yet record it; the same transaction creates the Shelf and sets that record, so two clients reading first at the same time create it once, and a deleted default Shelf is not created again.
+The record holds the default Shelf's id, and the list of Shelves names it as `defaultShelfId` while a Shelf with that id exists, so a client finds the default Shelf after it is renamed, moved, or edited; a record made before the id was recorded is cleared once, so the next read creates the default Shelf again (§11.1 "Name the Default Shelf in the List of Shelves").
 It is named Timeline, it reads descendants and the insides of archives, its Filter keeps images and videos, and its Layout is the timeline ([Client Design §5.1](./design/client.md#enter-through-the-libraries-and-the-shelves)).
 Its starts are the roots of the Libraries in `timelineLibraries` of the display preferences that still exist, or of every Library at that moment when none is saved or none of the saved ones exists, and `timelineLibraries` is not read afterwards.
 Display preferences that cannot be read count as none saved, as they do for a client, which then runs with the defaults ([Client Design §3.9](./design/client.md#39-display-preferences)).
@@ -1509,6 +1510,28 @@ The earlier timeline behaved so while nothing was saved, but a Shelf would then 
 **Rejected alternative 4**
 Recording the default Shelf as created by a read while no Library is configured.
 It would need no case of its own, but the owner would never get the default Shelf, so we rejected it.
+
+#### Name the Default Shelf in the List of Shelves
+
+**Decision**
+The record of the default Shelf on the user's row holds its id, and `GET /shelves` returns that id as `defaultShelfId` while a Shelf with it exists (§6.5).
+A record made before the id was recorded is cleared once by the migration that adds it, and the next read creates the default Shelf again.
+
+**Reason**
+The web client replaces `/timeline` with the URL of the default Shelf ([Client Design §3.10](./design/client.md#310-timeline-layout)), and the owner may rename, reorder, and edit it like any Shelf, so only its id says which Shelf it is.
+Clearing an old record creates the default Shelf again instead of guessing which Shelf it was; there is one owner, and a second Timeline that appears is deleted like any Shelf.
+
+**Rejected alternative 1**
+Finding the Shelf named Timeline.
+It needs no change in the daemon, but a renamed default Shelf would be lost and another Shelf of that name mistaken for it, so we rejected it.
+
+**Rejected alternative 2**
+Replacing `/timeline` with an Unsaved Shelf of the same listing every time.
+It needs no record, but an old bookmark of the timeline would not show the Timeline the owner edited, so we rejected it.
+
+**Rejected alternative 3**
+Matching an old record to the Shelf created at the time it records.
+It would keep the default Shelf of an existing installation, but it guesses from timestamps, so we rejected it.
 
 #### Hold Folder Settings and Shelves in the Shape of the Display Preferences
 
