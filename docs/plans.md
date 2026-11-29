@@ -21,3 +21,4 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
+| [default-shelf-id](./plans/default-shelf-id.md) | A client can tell the default Shelf from the others after the owner renamed, moved, or edited it | Done | - |

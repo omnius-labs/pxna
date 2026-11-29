@@ -24,9 +24,15 @@ impl apis::shelves::Shelves for ApiServer {
 
     async fn list_shelves(&self, method: &Method, host: &Host, cookies: &CookieJar, claims: &Self::Claims) -> std::result::Result<apis::shelves::ListShelvesResponse, ()> {
         let starts = self.default_shelf_starts().await;
-        Ok(match self.state.shelves.list(&claims.user.id, &starts).await {
-            Ok(shelves) => apis::shelves::ListShelvesResponse::Status200_TheShelves(ShelfModel::list_to_model(shelves)),
-            Err(error) => ApiError::from(Error::from(error)).into(),
+        let listed = async {
+            let shelves = self.state.shelves.list(&claims.user.id, &starts).await?;
+            let default_id = self.state.shelves.default_shelf_id(&claims.user.id).await?;
+            Ok::<_, Error>(ShelfModel::list_to_model(shelves, default_id))
+        }
+        .await;
+        Ok(match listed {
+            Ok(list) => apis::shelves::ListShelvesResponse::Status200_TheShelves(list),
+            Err(error) => ApiError::from(error).into(),
         })
     }
 
@@ -91,9 +97,15 @@ impl apis::shelves::Shelves for ApiServer {
         claims: &Self::Claims,
         body: &models::ShelfOrder,
     ) -> std::result::Result<apis::shelves::ReorderShelvesResponse, ()> {
-        Ok(match self.state.shelves.reorder(&claims.user.id, &body.ids).await {
-            Ok(shelves) => apis::shelves::ReorderShelvesResponse::Status200_TheShelvesInTheNewOrder(ShelfModel::list_to_model(shelves)),
-            Err(error) => ApiError::from(Error::from(error)).into(),
+        let reordered = async {
+            let shelves = self.state.shelves.reorder(&claims.user.id, &body.ids).await?;
+            let default_id = self.state.shelves.default_shelf_id(&claims.user.id).await?;
+            Ok::<_, Error>(ShelfModel::list_to_model(shelves, default_id))
+        }
+        .await;
+        Ok(match reordered {
+            Ok(list) => apis::shelves::ReorderShelvesResponse::Status200_TheShelvesInTheNewOrder(list),
+            Err(error) => ApiError::from(error).into(),
         })
     }
 
@@ -308,8 +320,10 @@ impl ShelfModel {
         Ok(LibraryRelativePath::parse(path)?.absolute())
     }
 
-    fn list_to_model(shelves: Vec<Shelf>) -> models::ShelfList {
-        models::ShelfList::new(shelves.into_iter().map(Self::to_model).collect())
+    fn list_to_model(shelves: Vec<Shelf>, default_shelf_id: Option<String>) -> models::ShelfList {
+        let mut list = models::ShelfList::new(shelves.into_iter().map(Self::to_model).collect());
+        list.default_shelf_id = default_shelf_id;
+        list
     }
 
     fn to_model(shelf: Shelf) -> models::Shelf {
@@ -497,6 +511,24 @@ mod tests {
         let deleted = client.send(Method::DELETE, &format!("/shelves/{}", default["id"].as_str().ok_or("id")?), None).await?;
         assert_eq!(deleted.status, StatusCode::NO_CONTENT);
         assert!(client.shelves().await?.is_empty(), "it is not created again");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_list_names_the_default_shelf_while_it_exists_test() -> TestResult {
+        let client = Client::new().await?;
+        let listed = client.send(Method::GET, "/shelves", None).await?;
+        let default = listed.body["shelves"][0]["id"].as_str().ok_or("id")?.to_string();
+        assert_eq!(listed.body["defaultShelfId"], json!(default));
+
+        let other = client.create(json!({"name": "Other", "scope": {"starts": [place("photos", "/a")]}})).await?;
+        let reordered = client.send(Method::PUT, "/shelves/order", Some(json!({"ids": [other["id"], default]}))).await?;
+        assert_eq!(reordered.status, StatusCode::OK, "{}", reordered.body);
+        assert_eq!(reordered.body["defaultShelfId"], json!(default), "reordering names it too");
+
+        client.send(Method::DELETE, &format!("/shelves/{default}"), None).await?;
+        let after = client.send(Method::GET, "/shelves", None).await?;
+        assert!(after.body.get("defaultShelfId").is_none(), "{}", after.body);
         Ok(())
     }
 

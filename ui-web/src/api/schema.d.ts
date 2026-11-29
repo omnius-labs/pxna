@@ -159,7 +159,7 @@ export interface paths {
          *     the Libraries in `timelineLibraries` of the display preferences, or of
          *     every Library when none of them is configured, at most 64. A user
          *     who already has 200 Shelves gets it at a later read, once there is
-         *     room.
+         *     room. `defaultShelfId` names the default Shelf while it exists.
          */
         get: operations["listShelves"];
         put?: never;
@@ -1240,6 +1240,12 @@ export interface components {
         };
         ShelfList: {
             shelves: components["schemas"]["Shelf"][];
+            /**
+             * @description The id of the default Shelf Timeline that the daemon
+             *     created, while a Shelf with it exists. Absent after it is
+             *     deleted, and for a user who has none yet.
+             */
+            defaultShelfId?: string;
         };
         ShelfOrder: {
             ids: string[];
