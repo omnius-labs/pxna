@@ -563,6 +563,7 @@ If the visible rows and the rows in the margin of one screen above and below hav
 The range read is held as one contiguous range, and Entries farther than 1000 items from the viewed position are discarded. When returning to the discarded side, it rereads from the cursor of the Entry at the discarded boundary.
 When the continuation above is added and when distant Entries are discarded, the position of the Entry being viewed is kept. Even if row breaks change through reassembling rows, the row containing the Entry that was being viewed is found and the position is restored.
 When a month is chosen and when opened from the URL's `month`, the range already read is discarded and reread from that month.
+Going back or forward in history to another `month` also rereads from it; only the `month` that scrolling writes leaves the range as it is.
 Thumbnails are wanted under the same rules as folder view (§4).
 
 While the server is aggregating any of the Libraries of the Shelf's starts, "集計中" (Aggregating) and the number of files processed, summed over them, are shown, and per-month counts held in advance are reread every 10 seconds; counts the server makes on request, for a Scope of folders, a Scope that does not read descendants, or a name, rating, or tag condition, are reread only with the listing ([Timeline Design §7](./timeline.md#7-reading)).

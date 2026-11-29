@@ -21,5 +21,3 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
-| [default-shelf-id](./plans/default-shelf-id.md) | A client can tell the default Shelf from the others after the owner renamed, moved, or edited it | Done | - |
-| [timeline-shelf-layout](./plans/timeline-shelf-layout.md) | A Shelf of images and videos is looked through by date with its years and months in the left area, and old timeline links open the default Shelf | Done | default-shelf-id |
