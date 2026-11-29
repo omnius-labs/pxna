@@ -2,7 +2,7 @@
 
 **Severity: Low** (a copied folder can open with values the owner set for what it replaced; no data is lost)
 
-Investigated 2026-11-26 / Target commit `b7edbaf`
+Investigated 2026-11-29 / Target commit `659dfbc`
 
 One item of [issues.md](../issues.md).
 
@@ -14,9 +14,9 @@ A move that replaces the same Entry removes them.
 
 ## Location
 
-- [operation.rs#L344](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L344): a folder the entry-by-entry transfer creates clears the folder settings at or under its path only when the transfer moves.
-- [operation.rs#L378](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L378) and [operation.rs#L392](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L392): a copied file that replaces a folder or an archive reassigns and removes nothing.
-- [operation.rs#L435-L442](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L435-L442): `directory` removes a file or an archive in the way of a new folder without telling `LibraryMutation`.
+- [operation.rs#L446-L447](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L446-L447): a folder the entry-by-entry transfer creates clears the folder settings at or under its path only when the transfer moves.
+- [operation.rs#L480](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L480) and [operation.rs#L509-L512](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L509-L512): a copied file that replaces a folder or an archive reassigns and removes nothing.
+- [operation.rs#L542-L543](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L542-L543): `directory` removes a file or an archive in the way of a new folder without telling `LibraryMutation`.
 - [mutation.rs#L73-L92](../../daemon/entrypoints/daemon/src/service/mutation.rs#L73-L92): `forget_missing` removes folder settings only for a changed path that no longer exists, and the replaced path exists again after the copy.
 
 ## Cause
@@ -28,9 +28,9 @@ A move that replaces its destination removes the settings there through `ShelfSe
 
 Only folder settings at the replaced path are affected; Shelf starts keep naming the path, as they do for a move.
 It shows only when the owner had saved folder settings for the replaced folder, or for a folder inside the replaced archive, and then copies over it with overwrite.
-No client writes folder settings yet (M30 of [design.md §12.2](../design.md#122-roadmap)), so it has not been observed.
+The web client saves folder settings from the settings menu, so it can happen; it has not been observed.
 
 ## Remedy
 
 Clear the folder settings at or under the destination wherever a copy replaces or creates an Entry, as a move does: call `LibraryMutation::folder_created` for every folder the transfer creates, not only when it moves, and `ShelfService::forget` for the destination of a copied file that replaced a folder or an archive.
-A route test that copies with overwrite over a folder and over an archive, both with folder settings, and then reads `GET /settings/folder`, keeps it fixed.
+A route test that copies with overwrite over a folder and over an archive, both with folder settings, and then reads `GET /folder-settings`, keeps it fixed.
