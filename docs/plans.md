@@ -21,4 +21,3 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
-| [remove-view-switch](./plans/remove-view-switch.md) | Folders and Shelves are reached through the left area alone, with one search button, and M30 is finished | Done | - |

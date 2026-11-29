@@ -88,6 +88,7 @@ Because the navigation and the listing are laid out on one screen, the listing o
 The width of the left area and the info panel can be changed by dragging the handle at the border with the listing. The handles can also be moved with the left and right arrow keys. The width ranges from 160 to 480 CSS px for the left area and 240 to 640 CSS px for the info panel, and when changed it is saved per device in the browser's `localStorage` and restored the next time it is opened. Narrow screens show no handles.
 The screen that lists a folder is called folder view, and opening a Shelf shows its listing in the same place with the conditions bar above it (§3.6). The open folder or Shelf is highlighted in the left area.
 The toolbar has a search button that opens an Unsaved Shelf (§3.6).
+The button is not marked while an Unsaved Shelf is open, because it is an action, and the conditions bar shows the Shelf's conditions.
 In folder view, the breadcrumb at the left of the toolbar starts below the Library, and nothing is shown at the Library root, because the tree already shows which Library is open.
 The info panel can be collapsed, and while collapsed the listing extends to the right edge.
 The activity panel is shown overlaid at the bottom right, and when collapsed becomes a button at the edge of the status bar (§3.7).
