@@ -168,9 +168,10 @@ Therefore, this request is returned from the cache and playback starts immediate
 ### 3.4 Viewer
 
 An archive opens in the viewer or as a folder by how archives open, resolved from its own folder settings, then those above it, then the display preferences, or in a Shelf from the Shelf first (§3.9).
-Opening it in the viewer moves to folder view of the archive and opens the viewer at the first image or video of the archive's listing of direct children, read page by page from the top until one is found, so the viewer moves through the images and videos of that listing without entering its folders or nested archives, closing it leaves the archive's listing, and the browser's back operation returns to where the archive was opened.
-When the archive's direct children have no image or video, the viewer does not open and the archive's listing is shown.
-"フォルダとして開く" (Open as folder) in an archive's context menu moves to folder view of the archive without the viewer.
+Opening it in the viewer moves to folder view of the archive and opens the viewer at the first image or video of the archive's listing of direct children, found by listing only the images and videos among them in the archive's sort, so the viewer moves through the images and videos of that listing without entering its folders or nested archives, closing it leaves the archive's listing, and the browser's back operation returns to where the archive was opened.
+When the archive's direct children have no image or video, or they cannot be read, the viewer does not open and the archive's listing is shown.
+"フォルダとして開く" (Open as folder) in the context menu of an archive that opens in the viewer moves to folder view of the archive without the viewer.
+The tree always opens an archive as a folder, because it is the way through folders; on a narrow screen, which has no context menu, it is the way to open such an archive as a folder.
 It is the viewer of this section as it is, without a reading direction or two-page spreads.
 
 The image viewer first shows the server's display image, and if conditions allow, fetches the original image from the content API and swaps it in once it has been decoded.
@@ -528,9 +529,15 @@ The timeline is a Layout that only a Shelf sets: the menu offers it in a Shelf w
 The display preferences also hold `timelineLibraries`, outside the sets, which is read only to create the default Shelf ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
 
 Folder settings hold the same values for a folder and the folders under it, in the same shape, with any value left unset ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
-They are read at startup together with the display preferences.
-In folder view, the settings menu has "このフォルダ以下に保存" (Save for this folder and below). While it is on, the menu's changes are saved as the settings of the current folder instead of the display preferences.
-When the current folder takes a value from a folder above, the menu names that folder, and "リセット" (Reset) removes the current folder's settings.
+They are read at startup together with the display preferences, and read again when the web client finishes changing Entries, since the daemon carries them with renames and moves. When they cannot be read, it runs without them and notifies by a toast; until they are read, the menu shows neither the switch nor "リセット" and sends its changes to the display preferences, because a write replaces a folder's whole settings and would drop values the client has not read.
+In folder view, the settings menu has "このフォルダ以下に保存" (Save for this folder and below). It starts on in a folder that has its own settings and off in one that has none, and is decided again when the current folder changes.
+While it is on, a change in the menu saves only that value in the current folder's settings, a per-set value in the set in use, and leaves the folder's other values as they are; turning it on saves nothing by itself.
+While it is off, the changes go to the display preferences, and a value that the current folder or a folder above sets is shown, since it is in effect, but cannot be changed: the menu names that folder beside it, and turning the switch on lets the value be saved for the current folder.
+The list's column headers and the tile size shortcuts follow the same rule: while the switch is off, they do not change a sort or a tile size that a folder sets, and the headers name that folder.
+While it is on, a value the current folder takes from a folder above is named the same way.
+"リセット" (Reset) is shown when the current folder has settings, removes them, and turns the switch off; when the removal fails, the settings stay and a toast notifies.
+Writing a folder's settings is sent, as the whole of that folder's settings, when operations have stopped for 500 ms, and a failure returns the folder's values to the saved ones and notifies by a toast, as for the display preferences.
+The menu also has how an archive opens, which in folder view goes where the switch sends the other values, and in a Shelf is the Shelf's value.
 A folder's values are resolved value by value: from its own settings, then the nearest folder above it that sets the value, then the display preferences.
 In a Shelf, the Layout, the sort, the tile size, and the thumbnail shape are resolved from the display preferences and the Shelf, without folder settings, and how an archive opens from the Shelf, then the folder settings at or above the archive's path, then the display preferences.
 The menu's changes in a saved Shelf become its changes to save (§3.6), and in an Unsaved Shelf they are kept while the tab is open, the Layout in the URL.
@@ -1522,7 +1529,7 @@ It saved the choice without a URL, but it gave way when the timeline became a Sh
 The Layouts are the grid, the list, and the timeline.
 Whether a listing shows folders and archives as tiles or a flat set of files follows the Scope's choice of descendants.
 Whether opening an archive shows its pages as a folder or opens the viewer at its first page is a display setting, resolved over the display preferences, the folder settings, and the Shelf ([design.md §11.1](../design.md#resolve-display-settings-over-the-display-preferences-folder-settings-and-the-shelf)).
-An archive that opens in the viewer can still be entered as a folder with "フォルダとして開く" (Open as folder) in its context menu (§3.6).
+An archive that opens in the viewer can still be entered as a folder with "フォルダとして開く" (Open as folder) in its context menu (§3.4).
 
 **Reason**
 What is listed, how it is arranged, and how an opened Entry behaves are then three settings that do not overlap.
@@ -1659,14 +1666,25 @@ It was the earlier form, but it gave way when the left area came to hold the nav
 
 **Decision**
 In folder view, the settings menu has "このフォルダ以下に保存" (Save for this folder and below); while it is on, the menu's changes are saved as the current folder's settings, the menu names the folder a value is taken from, and "リセット" (Reset) removes the current folder's settings (§3.9).
+The switch starts on exactly in a folder that has its own settings, a change saves only the changed value, and while the switch is off a value that a folder sets cannot be changed from the menu, the list's column headers, or the tile size shortcuts.
 
 **Reason**
 The values are the ones the menu already changes, so saving them for a folder is a choice of where they go, not a second editor.
 Naming the folder a value comes from tells the owner where to change it.
+Starting the switch from whether the folder has settings shows where a change will go before it is made, and saving only the changed value leaves the rest to follow the folders above and the display preferences.
+A change to a value that a folder sets would be saved in the display preferences and change nothing on screen, so the menu does not offer it (§3.9).
 
-**Rejected alternative**
+**Rejected alternative 1**
 A dialog for folder settings opened from a folder's context menu.
 It could show every value at once, but the owner would edit the same values in two places, so we rejected it.
+
+**Rejected alternative 2**
+Keeping the switch on across folders while the tab is open.
+It saves the habit of turning it on, but moving to another folder and changing a value would give that folder settings without the owner choosing to, so we rejected it.
+
+**Rejected alternative 3**
+Saving a change, while the switch is off, in the folder whose value it is.
+It reaches the value in one step, but changes every folder under that one from a menu opened somewhere below it, so we rejected it.
 
 #### Open Search with the Unsaved Shelf Last Used
 
