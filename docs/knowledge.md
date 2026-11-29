@@ -48,6 +48,7 @@ For items whose source is `Literature only`, reread the primary sources every 3 
 | [openapi-typescript makes a property with a `default` required in the generated types](./knowledge/openapi-typescript-default-required.md) | openapi-typescript 7.13.0 | Verified | 2026-11-28 |
 | [Chromium 158 plays HLS in a `<video>` element without Media Source Extensions](./knowledge/chromium-native-hls.md) | Chromium 158.0.0.0 | Verified | 2026-11-28 |
 | [A touch that starts on an element with `touch-action: none` gets no browser panning, and `overscroll-behavior` stops pull-to-refresh only on the viewport](./knowledge/touch-action-pull-to-refresh.md) | MDN (2026-04-20, 2026-10-13), Chrome for Developers (Chrome 63 and later) | Literature only | 2026-11-28 |
+| [TanStack Router registers a blocker again when its functions change, and only the browser history asks before unloading](./knowledge/tanstack-router-blocker.md) | @tanstack/react-router 1.170.46, @tanstack/history 1.162.5 | Verified | 2026-11-29 |
 
 The first 2 items, the WebP size item, and the webp crate item are the premises of the decision to output thumbnails as lossy WebP.
 The first 2 items hold as a pair, and if image gains a lossy WebP encoder, there is no longer a reason to depend on libwebp-sys.
@@ -68,3 +69,4 @@ The axum `Json` item is the premise of the statuses with which the generated rou
 The validator item and the openapi-typescript item are the premises of how `daemon/openapi.yaml` names optional object properties and writes the defaults of request schemas, the former for the daemon's generated crate and the latter for the web client's types. They do not depend on each other.
 The Chromium HLS item is the premise of the defect in which the player cannot report an ended video session. It is about a later Chromium than the other Chromium items, and does not depend on them.
 The touch-action item is the premise of keeping pull-to-refresh from starting on the viewer's image area. It does not depend on the other items.
+The TanStack Router item is the premise of how the Shelf screen asks before leaving with unsaved changes. It does not depend on the other items.
