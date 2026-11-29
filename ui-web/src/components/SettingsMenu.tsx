@@ -2,6 +2,7 @@ import { t } from "i18next";
 import {
     ArrowDownWideNarrow,
     ArrowUpNarrowWide,
+    CalendarDays,
     Crop,
     Expand,
     Image as ImageIcon,
@@ -26,31 +27,30 @@ import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group";
 /// ホイールで続けて動かしたときに、段階が一気に端まで動かないよう、1 回の増減の間に空ける時間。
 const WHEEL_STEP_INTERVAL_MS = 150;
 
-/// 表示設定のポップオーバーを開く歯車のボタン。今使っている組の値と並べ替えを直接変える。
-/// 広い画面でも狭い画面でも同じポップオーバーを使い、もう一方の組はその幅の画面から変える。
 /// The values the menu shows and where its changes go, when a screen keeps them elsewhere than in the display preferences, as a Shelf does.
 export interface SettingsMenuValues {
     set: Pick<DisplaySet, "tileSize" | "thumbnailShape"> & { view: DisplayLayout };
     sort: SortPreference;
-    onSet: (patch: {
-        view?: "grid" | "list";
-        tileSize?: number;
-        thumbnailShape?: DisplaySet["thumbnailShape"];
-    }) => void;
+    /// Whether the timeline Layout is offered: only in a Shelf whose kind names only images, videos, or both.
+    allowTimeline?: boolean;
+    onSet: (patch: { view?: DisplayLayout; tileSize?: number; thumbnailShape?: DisplaySet["thumbnailShape"] }) => void;
     onSort: (patch: Partial<SortPreference>) => void;
 }
 
+/// 表示設定のポップオーバーを開く歯車のボタン。今使っている組の値と並べ替えを直接変える。
+/// 広い画面でも狭い画面でも同じポップオーバーを使い、もう一方の組はその幅の画面から変える。
 /// Without `values`, the menu shows and changes the display preferences, as in folder view.
-export function SettingsMenu({ timeline = false, values }: { timeline?: boolean; values?: SettingsMenuValues }) {
+export function SettingsMenu({ values }: { values?: SettingsMenuValues }) {
     const preferences = usePreferences();
     const narrow = preferences.narrow;
     const set = values?.set ?? preferences.set;
     const sort = values?.sort ?? preferences.sort;
-    const updateSet = values?.onSet ?? preferences.updateSet;
+    // The display preferences hold the grid and the list only, which is all that folder view offers.
+    const updateSet: SettingsMenuValues["onSet"] =
+        values?.onSet ??
+        (({ view, ...rest }) => preferences.updateSet(view === "grid" || view === "list" ? { ...rest, view } : rest));
     const updateSort = values?.onSort ?? preferences.updateSort;
-    useTileSizeShortcuts(!narrow && (timeline || set.view === "grid"), set.tileSize, (tileSize) =>
-        updateSet({ tileSize }),
-    );
+    useTileSizeShortcuts(!narrow && set.view !== "list", set.tileSize, (tileSize) => updateSet({ tileSize }));
 
     return (
         <Popover>
@@ -60,7 +60,13 @@ export function SettingsMenu({ timeline = false, values }: { timeline?: boolean;
                 </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-80">
-                <DisplaySettings set={set} sort={sort} timeline={timeline} onSet={updateSet} onSort={updateSort} />
+                <DisplaySettings
+                    set={set}
+                    sort={sort}
+                    allowTimeline={values?.allowTimeline ?? false}
+                    onSet={updateSet}
+                    onSort={updateSort}
+                />
             </PopoverContent>
         </Popover>
     );
@@ -69,38 +75,44 @@ export function SettingsMenu({ timeline = false, values }: { timeline?: boolean;
 interface DisplaySettingsProps {
     set: SettingsMenuValues["set"];
     sort: SortPreference;
-    /// タイムラインか。グリッドだけを新しい順に並べるので、一覧の表示と並べ替えを出さない。
-    timeline: boolean;
+    allowTimeline: boolean;
     onSet: SettingsMenuValues["onSet"];
     onSort: (patch: Partial<SortPreference>) => void;
 }
 
 /// 効いている値の選択だけを出す。ビューアだけの設定（フィルムストリップの大きさと元の画像への差し替え）はビューアの設定にある。
-function DisplaySettings({ set, sort, timeline, onSet, onSort }: DisplaySettingsProps) {
+function DisplaySettings({ set, sort, allowTimeline, onSet, onSort }: DisplaySettingsProps) {
     return (
         <div className="flex flex-col gap-4">
-            {!timeline && (
-                <Field label={t("settings.listView")}>
-                    <ToggleGroup
-                        type="single"
-                        variant="outline"
-                        size="sm"
-                        value={set.view}
-                        aria-label={t("settings.listView")}
-                        onValueChange={(value) => (value === "grid" || value === "list") && onSet({ view: value })}
-                    >
-                        <ToggleGroupItem value="grid">
-                            <LayoutGrid />
-                            {t("settings.grid")}
+            <Field label={t("settings.listView")}>
+                <ToggleGroup
+                    type="single"
+                    variant="outline"
+                    size="sm"
+                    value={set.view}
+                    aria-label={t("settings.listView")}
+                    onValueChange={(value) =>
+                        (value === "grid" || value === "list" || (allowTimeline && value === "timeline")) &&
+                        onSet({ view: value })
+                    }
+                >
+                    <ToggleGroupItem value="grid">
+                        <LayoutGrid />
+                        {t("settings.grid")}
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="list">
+                        <ListIcon />
+                        {t("settings.list")}
+                    </ToggleGroupItem>
+                    {allowTimeline && (
+                        <ToggleGroupItem value="timeline">
+                            <CalendarDays />
+                            {t("common.timeline")}
                         </ToggleGroupItem>
-                        <ToggleGroupItem value="list">
-                            <ListIcon />
-                            {t("settings.list")}
-                        </ToggleGroupItem>
-                    </ToggleGroup>
-                </Field>
-            )}
-            {(timeline || set.view === "grid") && (
+                    )}
+                </ToggleGroup>
+            </Field>
+            {set.view !== "list" && (
                 <Field label={t("settings.tileSize")}>
                     <div className="flex items-center gap-2">
                         <ImageIcon className="size-3 shrink-0 text-muted-foreground" />
@@ -136,7 +148,7 @@ function DisplaySettings({ set, sort, timeline, onSet, onSort }: DisplaySettings
                     </ToggleGroupItem>
                 </ToggleGroup>
             </Field>
-            {!timeline && (
+            {set.view !== "timeline" && (
                 <Field label={t("settings.sort")}>
                     <div className="flex items-center gap-2">
                         <Select value={sort.key} onValueChange={(key) => onSort({ key: key as SortPreference["key"] })}>

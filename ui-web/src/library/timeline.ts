@@ -7,20 +7,10 @@ import { CROSS_LIBRARY_SCOPE, entryAddress, scopedKey } from "../location";
 import type { Entry } from "./entries";
 import type { Operation } from "./entryActions";
 import { type Listing, ListingSnapshotChanged, type PageStatus } from "./listing";
+import type { EntryFilter, EntryScope } from "./shelves";
 
 export type TimelineMonth = components["schemas"]["TimelineMonth"];
 export type TimelineStatus = components["schemas"]["TimelineStatus"];
-
-/// タイムラインに並べる Library の id。保存した選択のうち今ある Library を、Library の一覧の順に並べる。
-/// 保存した選択がないか、今ある Library が 1 つも残らないときは、すべての Library を並べる。
-export function timelineLibraryIds(
-    libraries: readonly { id: string }[],
-    saved: readonly string[] | undefined,
-): string[] {
-    const chosen = saved === undefined ? undefined : new Set(saved);
-    const ids = libraries.map((library) => library.id).filter((id) => chosen?.has(id) ?? true);
-    return ids.length > 0 ? ids : libraries.map((library) => library.id);
-}
 
 /// 1 回の要求で読む件数。
 export const TIMELINE_PAGE_SIZE = 200;
@@ -128,10 +118,15 @@ export class TimelineStore implements Listing {
     private focus: string | undefined;
     holders = 0;
 
+    /// The Libraries of the starts, whose aggregation and changes concern this range.
+    readonly libraryIds: readonly string[];
+
     constructor(
-        readonly libraryIds: readonly string[],
+        readonly source: TimelineSource,
         readonly anchor: TimelineAnchor,
-    ) {}
+    ) {
+        this.libraryIds = startLibraries(source);
+    }
 
     subscribe = (listener: () => void) => {
         this.listeners.add(listener);
@@ -299,7 +294,7 @@ export class TimelineStore implements Listing {
         request = (async () => {
             try {
                 const page = await fetchPage(
-                    this.libraryIds,
+                    this.source,
                     direction === "previous" ? { before: cursor } : { after: cursor },
                 );
                 if (generation !== this.generation) return;
@@ -356,9 +351,9 @@ export class TimelineStore implements Listing {
 
     private async fetchInitial(anchor: TimelineAnchor) {
         if (anchor.kind !== "around")
-            return fetchPage(this.libraryIds, anchor.kind === "month" ? { month: anchor.month } : {});
+            return fetchPage(this.source, anchor.kind === "month" ? { month: anchor.month } : {});
         const { libraryId, path } = entryAddress(CROSS_LIBRARY_SCOPE, anchor.path);
-        return fetchPage(this.libraryIds, { around: path, aroundLibraryId: libraryId });
+        return fetchPage(this.source, { around: path, aroundLibraryId: libraryId });
     }
 
     /// 範囲を差し替える。版が変わるので、選択の起点とビューアの位置が捨てられる。
@@ -403,7 +398,7 @@ interface TimelineChunk {
 }
 
 async function fetchPage(
-    libraryIds: readonly string[],
+    source: TimelineSource,
     query: { before?: string; after?: string; month?: string; around?: string; aroundLibraryId?: string },
     signal?: AbortSignal,
 ): Promise<TimelineChunk> {
@@ -411,7 +406,8 @@ async function fetchPage(
     const listing = unwrap(
         await api.POST("/entries", {
             body: {
-                ...timelineScope(libraryIds),
+                scope: source.scope,
+                filter: source.filter,
                 sort: "timeline_date",
                 page: {
                     kind: "cursor",
@@ -437,45 +433,60 @@ async function fetchPage(
     };
 }
 
-/// The timeline of Libraries is `listEntries` over their roots, the insides of archives included, through the images and videos.
-function timelineScope(libraryIds: readonly string[]) {
+/// What a timeline reads: a Shelf's Scope and Filter, sent to `listEntries` in timeline-date order and to `listEntryMonths` as they are.
+export interface TimelineSource {
+    scope: EntryScope;
+    filter: EntryFilter;
+}
+
+/// The timeline of Libraries: their roots, the insides of archives included, through the images and videos.
+export function librariesTimeline(libraryIds: readonly string[]): TimelineSource {
     return {
         scope: {
             starts: libraryIds.map((libraryId) => ({ libraryId, path: "/" })),
             recursive: true,
             insideArchives: true,
         },
-        filter: { kinds: ["image", "video"] as ("image" | "video")[] },
+        filter: { kinds: ["image", "video"] },
     };
+}
+
+/// The Libraries of a timeline's starts, once each, in the order of the starts.
+export function startLibraries(source: TimelineSource): string[] {
+    return [...new Set(source.scope.starts.map((start) => start.libraryId))];
+}
+
+function sourceKey(source: TimelineSource): string {
+    return JSON.stringify([source.scope, source.filter]);
 }
 
 const stores = new WeakMap<QueryClient, Map<string, TimelineStore>>();
 
-function storeKey(libraryIds: readonly string[], anchor: TimelineAnchor): string {
-    return JSON.stringify([libraryIds, anchorKey(anchor)]);
+function storeKey(source: TimelineSource, anchor: TimelineAnchor): string {
+    return JSON.stringify([sourceKey(source), anchorKey(anchor)]);
 }
 
-function storeFor(client: QueryClient, libraryIds: readonly string[], anchor: TimelineAnchor): TimelineStore {
+function storeFor(client: QueryClient, source: TimelineSource, anchor: TimelineAnchor): TimelineStore {
     let byKey = stores.get(client);
     if (!byKey) {
         byKey = new Map();
         stores.set(client, byKey);
     }
-    const key = storeKey(libraryIds, anchor);
+    const key = storeKey(source, anchor);
     let store = byKey.get(key);
     if (!store) {
-        store = new TimelineStore(libraryIds, anchor);
+        store = new TimelineStore(source, anchor);
         byKey.set(key, store);
     }
     return store;
 }
 
 /// 画面が使っている間だけ範囲を持つ。使われなくなったら捨て、次に開くときは読み直す。
-export function useTimelineStore(libraryIds: readonly string[], anchor: TimelineAnchor): TimelineStore {
+export function useTimelineStore(source: TimelineSource, anchor: TimelineAnchor): TimelineStore {
     const client = useQueryClient();
-    const key = storeKey(libraryIds, anchor);
-    // biome-ignore lint/correctness/useExhaustiveDependencies: libraryIds と anchor は key から作り直せる値で、key の変化だけを gate にする
-    const store = useMemo(() => storeFor(client, libraryIds, anchor), [client, key]);
+    const key = storeKey(source, anchor);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: source と anchor は key から作り直せる値で、key の変化だけを gate にする
+    const store = useMemo(() => storeFor(client, source, anchor), [client, key]);
     useEffect(() => {
         store.holders += 1;
         void store.ensureInitial().catch(() => {});
@@ -485,8 +496,8 @@ export function useTimelineStore(libraryIds: readonly string[], anchor: Timeline
             queueMicrotask(() => {
                 if (store.holders > 0) return;
                 const byKey = stores.get(client);
-                const registered = byKey?.get(storeKey(store.libraryIds, store.anchor));
-                if (registered === store) byKey?.delete(storeKey(store.libraryIds, store.anchor));
+                const registered = byKey?.get(storeKey(store.source, store.anchor));
+                if (registered === store) byKey?.delete(storeKey(store.source, store.anchor));
             });
         };
     }, [client, store]);
@@ -513,11 +524,13 @@ export async function refreshTimeline(client: QueryClient, libraryIds: readonly 
     ]);
 }
 
-export function timelineMonthsQuery(libraryIds: readonly string[]) {
+/// The months of a timeline with their counts. The key starts with the Libraries of the starts, which rereading after a change looks at.
+export function timelineMonthsQuery(source: TimelineSource) {
     return queryOptions({
-        queryKey: ["timeline", "months", libraryIds],
+        queryKey: ["timeline", "months", startLibraries(source), sourceKey(source)],
         queryFn: async ({ signal }): Promise<TimelineMonth[]> =>
-            unwrap(await api.POST("/entries/months", { body: timelineScope(libraryIds), signal })).months,
+            unwrap(await api.POST("/entries/months", { body: { scope: source.scope, filter: source.filter }, signal }))
+                .months,
     });
 }
 

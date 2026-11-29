@@ -19,7 +19,7 @@ interface ModeSwitchProps {
 }
 
 /// フォルダ表示、タイムライン、検索モードを行き来する、横に並べた 3 つの切り替え。
-/// タイムラインは並べる Library を変えず、検索は最後に使った条件（なければ条件のない、すべての Library）で開く。
+/// タイムラインは既定の Shelf を開き、検索は最後に使った条件（なければ条件のない、すべての Library）で開く。
 export function ModeSwitch({ libraryId, mode, compact = false }: ModeSwitchProps) {
     const navigate = useNavigate();
     const libraries = useQuery(librariesQuery);

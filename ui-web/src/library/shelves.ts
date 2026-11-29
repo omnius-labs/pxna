@@ -18,11 +18,33 @@ export interface ShelfValue {
     display: DisplayValues;
 }
 
-/// The current user's Shelves in their order. The daemon creates the default Shelf on the first read.
+/// The current user's Shelves in their order, with the id of the default Shelf while it exists. The daemon creates the default Shelf on the first read.
+export interface ShelfList {
+    shelves: Shelf[];
+    defaultShelfId?: string;
+}
+
 export const shelvesQuery = queryOptions({
     queryKey: ["shelves"],
-    queryFn: async ({ signal }) => unwrap(await api.GET("/shelves", { signal })).shelves,
+    queryFn: async ({ signal }): Promise<ShelfList> => {
+        const list = unwrap(await api.GET("/shelves", { signal }));
+        return {
+            shelves: list.shelves ?? [],
+            ...(list.defaultShelfId === undefined ? {} : { defaultShelfId: list.defaultShelfId }),
+        };
+    },
 });
+
+/// Changes the cached Shelves, keeping the default Shelf's id while a Shelf with it remains.
+function updateShelves(client: QueryClient, change: (shelves: Shelf[]) => Shelf[]) {
+    client.setQueryData<ShelfList>(shelvesQuery.queryKey, (current) => {
+        if (current === undefined) return current;
+        const shelves = change(current.shelves);
+        const keeps =
+            current.defaultShelfId !== undefined && shelves.some((shelf) => shelf.id === current.defaultShelfId);
+        return { shelves, ...(keeps ? { defaultShelfId: current.defaultShelfId } : {}) };
+    });
+}
 
 export type ShelfInput = components["schemas"]["ShelfInput"];
 
@@ -37,32 +59,31 @@ export const MAX_SHELF_NAME = 100;
 /// Creates a Shelf and puts the daemon's answer last in the cached list.
 export async function createShelf(client: QueryClient, input: ShelfInput): Promise<Shelf> {
     const shelf = unwrap(await api.POST("/shelves", { body: input }));
-    client.setQueryData<Shelf[]>(shelvesQuery.queryKey, (current) => (current ? [...current, shelf] : current));
+    updateShelves(client, (shelves) => [...shelves, shelf]);
     return shelf;
 }
 
 /// Replaces a Shelf whole and puts the daemon's answer in its place in the cached list.
 export async function replaceShelf(client: QueryClient, id: string, input: ShelfInput): Promise<Shelf> {
     const shelf = unwrap(await api.PUT("/shelves/{shelfId}", { params: { path: { shelfId: id } }, body: input }));
-    client.setQueryData<Shelf[]>(shelvesQuery.queryKey, (current) =>
-        current?.map((candidate) => (candidate.id === id ? shelf : candidate)),
-    );
+    updateShelves(client, (shelves) => shelves.map((candidate) => (candidate.id === id ? shelf : candidate)));
     return shelf;
 }
 
 /// Deletes a Shelf and removes it from the cached list.
 export async function deleteShelf(client: QueryClient, id: string): Promise<void> {
     unwrap(await api.DELETE("/shelves/{shelfId}", { params: { path: { shelfId: id } } }));
-    client.setQueryData<Shelf[]>(shelvesQuery.queryKey, (current) =>
-        current?.filter((candidate) => candidate.id !== id),
-    );
+    updateShelves(client, (shelves) => shelves.filter((candidate) => candidate.id !== id));
 }
 
 /// Orders the Shelves as given, which names every Shelf once, and caches the order the daemon returns.
 export async function reorderShelves(client: QueryClient, ids: readonly string[]): Promise<Shelf[]> {
-    const { shelves } = unwrap(await api.PUT("/shelves/order", { body: { ids: [...ids] } }));
-    client.setQueryData<Shelf[]>(shelvesQuery.queryKey, shelves);
-    return shelves;
+    const list = unwrap(await api.PUT("/shelves/order", { body: { ids: [...ids] } }));
+    client.setQueryData<ShelfList>(shelvesQuery.queryKey, {
+        shelves: list.shelves,
+        ...(list.defaultShelfId === undefined ? {} : { defaultShelfId: list.defaultShelfId }),
+    });
+    return list.shelves;
 }
 
 /// The value with `start` added as the last start, or `undefined` when the Shelf already has it.
@@ -174,4 +195,10 @@ export function unsavedShelfLocationOf(
             : { kinds: [...value.filter.kinds] as EntryKindName[] }),
         ...(layout === undefined ? {} : { layout }),
     };
+}
+
+/// Whether a Filter's kind names only images, videos, or both, which the timeline Layout lists.
+export function allowsTimeline(filter: EntryFilter): boolean {
+    const kinds = filter.kinds ?? [];
+    return kinds.length > 0 && kinds.every((kind) => kind === "image" || kind === "video");
 }

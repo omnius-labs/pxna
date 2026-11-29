@@ -147,21 +147,6 @@ it("狭い画面の Shelf は、検索語の欄を常に出し、ほかの条件
     }
 });
 
-it("タイムラインからも「検索」で、最後に使った Unsaved Shelf を開く", async () => {
-    (await render(false, "/browse/photos/sub")).history.destroy();
-    (await render(false, "/search?start=photos&q=cat&rating=good")).history.destroy();
-    const router = await render(false, "/timeline");
-    try {
-        expect(modeIs("Timeline")).toBe(true);
-        expect(switchLink("Search")?.getAttribute("href")).toBe("/search?start=photos&q=cat&rating=good");
-        const folder = switchLink("Folder");
-        // 前の検索の画面の前に開いていたフォルダへ戻る。
-        expect(folder?.getAttribute("href")).toBe("/browse/photos/sub");
-    } finally {
-        router.history.destroy();
-    }
-});
-
 it("広い画面のツールバーは、表示の名前と Library の名前を文字で出さず、パンくずを Library の直下から始める", async () => {
     // 切り替えのほかに「タイムライン」「検索」「Photos」の文字がないこと。
     const outsideSwitch = () => {
@@ -254,17 +239,6 @@ it("情報パネルは左端を左へ動かすと広がり、矢印キーでも�
         separator("Info panel width").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })),
     );
     expect(aside().style.width).toBe("404px");
-});
-
-it("タイムラインの左の領域は、端のドラッグで幅を変え、ツリーとは別に保存する", async () => {
-    await render(false, "/timeline/photos");
-    const side = () => host.querySelector<HTMLElement>("nav[aria-label=Library]")!;
-    expect(host.querySelector('[role=separator][aria-label="Tree width"]')).toBeNull();
-    expect(side().style.width).toBe("224px");
-    await drag(separator("Timeline width"), 224, 300);
-    expect(side().style.width).toBe("300px");
-    expect(window.localStorage.getItem("pxna.timelineWidth")).toBe("300");
-    expect(window.localStorage.getItem("pxna.treeWidth")).toBeNull();
 });
 
 it("Shelf の左の領域も、ツリーと同じ幅のつまみを持つ", async () => {

@@ -149,6 +149,8 @@ it("保存した Shelf は id と view だけを URL に持つ", async () => {
     expect(leaf?.fullPath).toBe("/shelves/$id");
     expect(leaf?.params).toMatchObject({ id: "s1" });
     expect(leaf?._strictSearch).toEqual({ view: "a/b.png" });
+    expect((await leafAt("/shelves/s1?month=2024-05"))?._strictSearch).toEqual({ month: "2024-05" });
+    expect((await leafAt("/shelves/s1?month=2024"))?._strictSearch).toEqual({});
 });
 
 describe("古い検索の URL の置き換え", () => {
@@ -179,5 +181,41 @@ describe("古い検索の URL の置き換え", () => {
             "/search?start=photos%2Fa&flat=1&q=cat&view=photos%2Fa%2Fb.png",
         );
         expect(await at("/browse/photos/a?q=cat&deep=1")).toBe("/search?start=photos%2Fa&q=cat");
+    });
+});
+
+describe("古いタイムラインの URL の置き換え", () => {
+    const shelves = (list: unknown) => async (path: string) =>
+        path === "/libraries"
+            ? libraries("photos", "videos")
+            : path === "/shelves"
+              ? { data: list, response: new Response(null, { status: 200 }) }
+              : found();
+    const at = async (href: string) => (await loadRouterAt(href)).state.location.href;
+
+    it("/timeline は既定の Shelf へ、月と view を残して移る", async () => {
+        mocks.get.mockImplementation(
+            shelves({
+                shelves: [{ id: "s9", name: "Mine", scope: { starts: [] }, filter: {}, display: {} }],
+                defaultShelfId: "s9",
+            }),
+        );
+        expect(await at("/timeline?month=2024-05&view=photos%2Fa.png")).toBe(
+            "/shelves/s9?view=photos%2Fa.png&month=2024-05",
+        );
+    });
+
+    it("既定の Shelf が示されなければ、同じ一覧の Unsaved Shelf へ移る", async () => {
+        mocks.get.mockImplementation(shelves({ shelves: [] }));
+        expect(await at("/timeline?month=2024-05")).toBe(
+            "/search?archives=1&kind=image&kind=video&layout=timeline&month=2024-05",
+        );
+    });
+
+    it("/timeline/{libraryId} は、その Library のルートの Unsaved Shelf へ移り、view に Library を付ける", async () => {
+        mocks.get.mockImplementation(shelves({ shelves: [] }));
+        expect(await at("/timeline/photos?month=2024-05&view=%2Fa%2Fb.png")).toBe(
+            "/search?start=photos&archives=1&kind=image&kind=video&layout=timeline&view=photos%2Fa%2Fb.png&month=2024-05",
+        );
     });
 });

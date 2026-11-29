@@ -4,8 +4,6 @@ import { type ReactNode, useState } from "react";
 import {
     INFO_PANEL_WIDTH,
     INFO_PANEL_WIDTH_KEY,
-    TIMELINE_WIDTH,
-    TIMELINE_WIDTH_KEY,
     TREE_WIDTH,
     TREE_WIDTH_KEY,
     usePanelWidth,
@@ -25,10 +23,6 @@ interface AppShellProps {
     location?: BrowseLocation;
     /// The open Shelf. It is highlighted in the left area, its name replaces the breadcrumb, and on a narrow screen its field row is below the header.
     shelf?: ShelfChrome;
-    /// タイムラインか。パンくずの代わりに「タイムライン」と出す。
-    timeline?: boolean;
-    /// The left area of the timeline screen, in place of the tree and the Shelves. On a narrow screen it is in the drawer, and the argument closes the drawer.
-    sidebar?: (close: () => void) => ReactNode;
     /// ツールバーの右に並べる操作。
     actions?: ReactNode;
     children?: ReactNode;
@@ -40,16 +34,7 @@ interface AppShellProps {
 
 /// ツールバー、左のツリー、右の内容、下のステータスバーを持つ画面の外枠。
 /// 狭い画面では、ツリーをドロワーに畳み、ステータスバーを出さない。
-export function AppShell({
-    location,
-    shelf,
-    timeline = false,
-    sidebar,
-    actions,
-    children,
-    panel,
-    footer,
-}: AppShellProps) {
+export function AppShell({ location, shelf, actions, children, panel, footer }: AppShellProps) {
     const narrow = useNarrowScreen();
     const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -67,13 +52,10 @@ export function AppShell({
     }
 
     const treeWidth = usePanelWidth(TREE_WIDTH_KEY, TREE_WIDTH);
-    const timelineWidth = usePanelWidth(TIMELINE_WIDTH_KEY, TIMELINE_WIDTH);
     const panelWidth = usePanelWidth(INFO_PANEL_WIDTH_KEY, INFO_PANEL_WIDTH);
-    const leftWidth = timeline ? timelineWidth : treeWidth;
+    const leftWidth = treeWidth;
     const closeDrawer = () => setDrawerOpen(false);
-    const left = sidebar ? (
-        <div className="h-full overflow-y-auto">{sidebar(closeDrawer)}</div>
-    ) : (
+    const left = (
         <div className="flex h-full flex-col">
             <section aria-label={t("appShell.libraryNav")} className="flex min-h-0 flex-1 flex-col pt-1">
                 <h2 className="px-3 py-1 text-xs font-semibold text-muted-foreground">{t("appShell.libraryNav")}</h2>
@@ -82,7 +64,19 @@ export function AppShell({
                 </div>
             </section>
             <div className="max-h-[40%] shrink-0 overflow-y-auto border-t">
-                <ShelfList currentId={shelf?.id} onOpen={closeDrawer} />
+                <ShelfList
+                    currentId={shelf?.id}
+                    months={
+                        shelf?.months && {
+                            ...shelf.months,
+                            onSelectMonth: (month) => {
+                                closeDrawer();
+                                shelf.months?.onSelectMonth(month);
+                            },
+                        }
+                    }
+                    onOpen={closeDrawer}
+                />
             </div>
         </div>
     );
@@ -93,7 +87,6 @@ export function AppShell({
                 <NarrowHeader
                     location={location}
                     shelf={shelf}
-                    timeline={timeline}
                     actions={actions}
                     onOpenTree={() => setDrawerOpen(true)}
                 />
@@ -101,12 +94,8 @@ export function AppShell({
                 <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
                     <SheetContent side="left" className="w-72 p-0">
                         <SheetHeader className="border-b">
-                            <SheetTitle>
-                                {timeline ? t("appShell.libraryAndMonth") : t("appShell.navigation")}
-                            </SheetTitle>
-                            <SheetDescription className="sr-only">
-                                {timeline ? t("appShell.timelineDescription") : t("appShell.browseDescription")}
-                            </SheetDescription>
+                            <SheetTitle>{t("appShell.navigation")}</SheetTitle>
+                            <SheetDescription className="sr-only">{t("appShell.browseDescription")}</SheetDescription>
                         </SheetHeader>
                         <nav aria-label={t("appShell.libraryNav")} className="min-h-0 flex-1 overflow-hidden">
                             {left}
@@ -119,7 +108,7 @@ export function AppShell({
 
     return (
         <div className="flex h-dvh flex-col bg-background text-sm text-foreground">
-            <Toolbar location={location} shelf={shelf} timeline={timeline} actions={actions} />
+            <Toolbar location={location} shelf={shelf} actions={actions} />
             <div className="flex min-h-0 flex-1">
                 <nav
                     aria-label={t("appShell.libraryNav")}
@@ -129,8 +118,8 @@ export function AppShell({
                     {left}
                 </nav>
                 <ResizeHandle
-                    label={timeline ? t("appShell.timelineWidth") : t("appShell.treeWidth")}
-                    range={timeline ? TIMELINE_WIDTH : TREE_WIDTH}
+                    label={t("appShell.treeWidth")}
+                    range={TREE_WIDTH}
                     width={leftWidth.width}
                     grows="right"
                     onResize={leftWidth.resize}

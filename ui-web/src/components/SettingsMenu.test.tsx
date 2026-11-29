@@ -44,12 +44,12 @@ afterEach(async () => {
     restoreObserver();
 });
 
-async function open(narrow: boolean, timeline = false) {
+async function open(narrow: boolean) {
     restore = stubMatchMedia(narrow);
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
-                <SettingsMenu timeline={timeline} />
+                <SettingsMenu />
             </QueryClientProvider>,
         ),
     );
@@ -134,12 +134,45 @@ it("writes the whole preferences once after the edits stop", async () => {
     });
 });
 
-it("タイムラインでは一覧の表示と並べ替えを出さず、タイルサイズはいつも出す", async () => {
-    await open(false, true);
-    expect(document.querySelector('[aria-label="List view"]')).toBeNull();
+it("offers the timeline Layout only when the screen allows it, and shows no sort while it is chosen", async () => {
+    restore = stubMatchMedia(false);
+    const onSet = vi.fn();
+    const menu = (allowTimeline: boolean, view: "grid" | "timeline") =>
+        act(async () =>
+            root.render(
+                <QueryClientProvider client={client}>
+                    <SettingsMenu
+                        values={{
+                            set: { view, tileSize: 3, thumbnailShape: "crop" },
+                            sort: { key: "name", order: "asc" },
+                            allowTimeline,
+                            onSet,
+                            onSort: vi.fn(),
+                        }}
+                    />
+                </QueryClientProvider>,
+            ),
+        );
+    const openMenu = () =>
+        act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click());
+    await menu(false, "grid");
+    await openMenu();
+    expect(() => item("List view", "Timeline")).toThrow();
+    await act(async () => root.render(null));
+    await menu(true, "grid");
+    await openMenu();
+    await act(async () => item("List view", "Timeline").click());
+    expect(onSet).toHaveBeenLastCalledWith({ view: "timeline" });
+    await act(async () => root.render(null));
+    await menu(true, "timeline");
+    await openMenu();
     expect(document.querySelector('[aria-label="Sort key"]')).toBeNull();
-    expect(document.querySelector('[aria-label="Sort order"]')).toBeNull();
     expect(document.querySelector('[role="slider"]')).not.toBeNull();
+});
+
+it("offers no timeline Layout in folder view", async () => {
+    await open(false);
+    expect(() => item("List view", "Timeline")).toThrow();
 });
 
 it("言語を選ぶとブラウザに保存し、画面の言語を切り替える", async () => {

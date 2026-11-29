@@ -2,7 +2,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { fetchEntryDetails, fetchFolderPage, fetchListingPage, fetchShelfPage } from "./entries";
-import { timelineMonthsQuery } from "./timeline";
+import { librariesTimeline, refreshTimeline, startLibraries, TimelineStore, timelineMonthsQuery } from "./timeline";
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../api/client", async (original) => ({
@@ -146,7 +146,7 @@ it("reads the metadata of several paths as places of their Library", async () =>
 
 it("counts the months of the timeline over the roots of its Libraries with the insides of archives", async () => {
     post.mockResolvedValue(ok({ months: [{ month: "2026-01", count: 2 }] }));
-    const months = await new QueryClient().fetchQuery(timelineMonthsQuery(["a", "b"]));
+    const months = await new QueryClient().fetchQuery(timelineMonthsQuery(librariesTimeline(["a", "b"])));
     expect(post.mock.calls[0]?.[0]).toBe("/entries/months");
     expect(post.mock.calls[0]?.[1].body).toEqual({
         scope: {
@@ -160,4 +160,42 @@ it("counts the months of the timeline over the roots of its Libraries with the i
         filter: { kinds: ["image", "video"] },
     });
     expect(months).toEqual([{ month: "2026-01", count: 2 }]);
+});
+
+it("reads a Shelf's timeline and its months with its Scope and Filter as they are", async () => {
+    const source = {
+        scope: {
+            starts: [
+                { libraryId: "a", path: "/trips" },
+                { libraryId: "b", path: "/" },
+                { libraryId: "a", path: "/x" },
+            ],
+            recursive: true,
+        },
+        filter: { query: "sea", kinds: ["image" as const] },
+    };
+    expect(startLibraries(source)).toEqual(["a", "b"]);
+    post.mockResolvedValue(
+        ok({
+            items: [],
+            page: { kind: "cursor" },
+            warnings: { cutOffStarts: [], walkedStarts: [], missingStarts: [] },
+        }),
+    );
+    await new TimelineStore(source, { kind: "month", month: "2026-01" }).ensureInitial();
+    expect(post.mock.calls[0]?.[1].body).toEqual({
+        scope: source.scope,
+        filter: source.filter,
+        sort: "timeline_date",
+        page: { kind: "cursor", month: "2026-01", limit: 200 },
+    });
+    post.mockResolvedValue(ok({ months: [] }));
+    const client = new QueryClient();
+    await client.fetchQuery(timelineMonthsQuery(source));
+    expect(post.mock.calls[1]?.[1].body).toEqual({ scope: source.scope, filter: source.filter });
+    // A change to one of the Libraries of the starts rereads the months.
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    await refreshTimeline(client, ["b"]);
+    const predicate = invalidate.mock.calls[0]?.[0]?.predicate;
+    expect(predicate?.(client.getQueryCache().find({ queryKey: timelineMonthsQuery(source).queryKey })!)).toBe(true);
 });

@@ -313,7 +313,6 @@ export const en = {
         uploadFailed: "Could not start the upload.",
     },
     timelineSidebar: {
-        minLibrary: "At least one Library must be listed.",
         yearsAndMonths: "Years and months",
         monthsFailed: "Could not load the years and months.",
         empty: "There are no images or videos.",
@@ -351,12 +350,9 @@ export const en = {
     },
     appShell: {
         navigation: "Library and Shelf",
-        libraryAndMonth: "Libraries and months",
         libraryNav: "Library",
-        timelineDescription: "Choose the Libraries to list and the years and months to show.",
         browseDescription: "Choose a folder in a Library or a Shelf to go to it.",
         treeWidth: "Tree width",
-        timelineWidth: "Timeline width",
         infoWidth: "Info panel width",
         infoPanel: "Info panel",
     },

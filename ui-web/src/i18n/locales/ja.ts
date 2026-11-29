@@ -311,7 +311,6 @@ export const ja = {
         uploadFailed: "アップロードを始められませんでした。",
     },
     timelineSidebar: {
-        minLibrary: "少なくとも 1 つの Library を並べます。",
         yearsAndMonths: "年と月",
         monthsFailed: "年と月を読めませんでした。",
         empty: "画像と動画がありません。",
@@ -349,12 +348,9 @@ export const ja = {
     },
     appShell: {
         navigation: "Library と Shelf",
-        libraryAndMonth: "Library と年月",
         libraryNav: "Library",
-        timelineDescription: "並べる Library と、表示する年と月を選びます。",
         browseDescription: "Library のフォルダか Shelf を選んで移ります。",
         treeWidth: "ツリーの幅",
-        timelineWidth: "タイムラインの幅",
         infoWidth: "情報パネルの幅",
         infoPanel: "情報パネル",
     },

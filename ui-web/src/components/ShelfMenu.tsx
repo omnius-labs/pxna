@@ -41,7 +41,7 @@ export function AddToShelfSubmenu({ start }: { start: ShelfStart }) {
     const client = useQueryClient();
     const shelves = useQuery(shelvesQuery);
     const add = async (id: string) => {
-        const shelf = shelves.data?.find((candidate) => candidate.id === id);
+        const shelf = shelves.data?.shelves.find((candidate) => candidate.id === id);
         if (shelf === undefined) return;
         const value = withStart(savedShelfValue(shelf), start);
         if (value === undefined) {
@@ -59,12 +59,12 @@ export function AddToShelfSubmenu({ start }: { start: ShelfStart }) {
         <ContextMenuSub>
             <ContextMenuSubTrigger>{t("shelf.addTo")}</ContextMenuSubTrigger>
             <ContextMenuSubContent>
-                {(shelves.data ?? []).map((shelf) => (
+                {(shelves.data?.shelves ?? []).map((shelf) => (
                     <ContextMenuItem key={shelf.id} onSelect={() => void add(shelf.id)}>
                         {shelf.name}
                     </ContextMenuItem>
                 ))}
-                {(shelves.data ?? []).length > 0 && <ContextMenuSeparator />}
+                {(shelves.data?.shelves ?? []).length > 0 && <ContextMenuSeparator />}
                 <ContextMenuItem onSelect={() => setPendingStart(start)}>{t("shelf.newShelf")}</ContextMenuItem>
             </ContextMenuSubContent>
         </ContextMenuSub>

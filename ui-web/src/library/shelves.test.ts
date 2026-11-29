@@ -11,6 +11,7 @@ import {
     replaceShelf,
     resolveShelfDisplay,
     type Shelf,
+    type ShelfList,
     shelfInput,
     shelvesQuery,
     startShelfValue,
@@ -140,10 +141,11 @@ describe("the Shelf commands", () => {
     let client: QueryClient;
     beforeEach(() => {
         client = new QueryClient();
-        client.setQueryData(shelvesQuery.queryKey, [shelf("a"), shelf("b")]);
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("a"), shelf("b")] });
         for (const fn of Object.values(api)) fn.mockReset();
     });
-    const ids = () => client.getQueryData<Shelf[]>(shelvesQuery.queryKey)?.map((item) => `${item.id}:${item.name}`);
+    const ids = () =>
+        client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves.map((item) => `${item.id}:${item.name}`);
 
     it("creates a Shelf with a trimmed name and puts it last", async () => {
         api.POST.mockResolvedValue(ok(shelf("c", "Cats"), 201));
@@ -192,5 +194,39 @@ describe("the Shelf commands", () => {
             { libraryId: "p", path: "/x" },
             { libraryId: "q", path: "/x" },
         ]);
+    });
+});
+
+describe("the default Shelf in the cached list", () => {
+    const shelf = (id: string): Shelf => ({
+        id,
+        name: id,
+        scope: { starts: [{ libraryId: "p", path: "/" }] },
+        filter: {},
+        display: {},
+    });
+    const ok = (data: unknown, status = 200) => ({ data, response: new Response(null, { status }) });
+    const cached = (client: QueryClient) => client.getQueryData<ShelfList>(shelvesQuery.queryKey);
+
+    it("keeps the default id after a create and a replace, takes the reorder's, and drops it with the default Shelf", async () => {
+        const client = new QueryClient();
+        client.setQueryData<ShelfList>(shelvesQuery.queryKey, {
+            shelves: [shelf("t"), shelf("b")],
+            defaultShelfId: "t",
+        });
+        api.POST.mockResolvedValue(ok(shelf("c"), 201));
+        await createShelf(client, shelfInput("c", startShelfValue({ libraryId: "p", path: "/" })));
+        expect(cached(client)?.defaultShelfId).toBe("t");
+        api.PUT.mockResolvedValueOnce(ok(shelf("t")));
+        await replaceShelf(client, "t", shelfInput("t", startShelfValue({ libraryId: "p", path: "/" })));
+        expect(cached(client)?.defaultShelfId).toBe("t");
+        api.PUT.mockResolvedValueOnce(ok({ shelves: [shelf("c"), shelf("t"), shelf("b")], defaultShelfId: "t" }));
+        await reorderShelves(client, ["c", "t", "b"]);
+        expect(cached(client)).toEqual({ shelves: [shelf("c"), shelf("t"), shelf("b")], defaultShelfId: "t" });
+        api.DELETE.mockResolvedValue(ok(undefined, 204));
+        await deleteShelf(client, "b");
+        expect(cached(client)?.defaultShelfId).toBe("t");
+        await deleteShelf(client, "t");
+        expect(cached(client)).toEqual({ shelves: [shelf("c")] });
     });
 });

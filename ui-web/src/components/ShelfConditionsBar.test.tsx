@@ -234,3 +234,20 @@ it("ends the narrow sheet and the wide bar with the save controls of the open Sh
     );
     expect(host.querySelector("section")?.textContent).toContain("Save as Shelf");
 });
+
+it("offers only images and videos among the kinds while the timeline Layout is chosen", async () => {
+    await act(async () =>
+        root.render(
+            <QueryClientProvider client={client}>
+                <ShelfConditionsBar
+                    conditions={{ tags: [], kinds: ["image"] }}
+                    onChange={onChange}
+                    defaultOpen
+                    timeline
+                />
+            </QueryClientProvider>,
+        ),
+    );
+    const disabled = (kind: string) => byId(`shelf-bar-kind-${kind}`)?.hasAttribute("disabled");
+    expect(["folder", "archive", "image", "video", "other"].map(disabled)).toEqual([true, true, false, false, true]);
+});

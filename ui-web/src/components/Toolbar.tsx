@@ -12,6 +12,7 @@ import { librariesQuery } from "../library/queries";
 import { type BrowseLocation, browseHref, pathSegments } from "../location";
 import { BrowseLink } from "./BrowseLink";
 import { ModeSwitch } from "./ModeSwitch";
+import type { ShelfMonthsProps } from "./ShelfMonths";
 import {
     Breadcrumb,
     BreadcrumbItem,
@@ -38,6 +39,8 @@ export interface ShelfChrome {
     title: string;
     /// The row a narrow screen always shows below the header: the name terms and the button of the other conditions.
     field?: ReactNode;
+    /// In the timeline Layout, the years and months shown under the Shelf in the left area.
+    months?: ShelfMonthsProps;
 }
 
 interface ToolbarProps {
@@ -45,8 +48,6 @@ interface ToolbarProps {
     location?: BrowseLocation;
     /// The open Shelf. A wide screen shows no breadcrumb, and a narrow screen shows its name in place of the current folder.
     shelf?: ShelfChrome;
-    /// タイムラインか。Library を横断するので、広い画面ではパンくずを出さず、狭い画面では今のフォルダの代わりに「タイムライン」と出す。
-    timeline?: boolean;
     /// 表示の操作など、ツールバーの右に並べる操作。
     actions?: ReactNode;
     /// 狭い画面でだけ使う、ツリーのドロワーを開く操作。
@@ -55,7 +56,7 @@ interface ToolbarProps {
 
 /// 広い画面のツールバー。表示の切り替え、パンくず、操作、ユーザのメニューを並べる。
 /// 今の表示は切り替えの強調で、今の Library はツリーで分かるので、表示の名前と Library の名前は文字で出さない。
-export function Toolbar({ location, shelf, timeline = false, actions }: ToolbarProps) {
+export function Toolbar({ location, shelf, actions }: ToolbarProps) {
     const libraryId = location?.libraryId;
     return (
         <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
@@ -65,8 +66,8 @@ export function Toolbar({ location, shelf, timeline = false, actions }: ToolbarP
                 </div>
                 <span className="font-heading text-sm font-semibold tracking-tight">Pxna</span>
             </div>
-            {(libraryId !== undefined || timeline || shelf) && (
-                <ModeSwitch libraryId={libraryId} mode={shelf ? "search" : timeline ? "timeline" : "folder"} />
+            {(libraryId !== undefined || shelf) && (
+                <ModeSwitch libraryId={libraryId} mode={shelf ? "search" : "folder"} />
             )}
             {location !== undefined && !shelf && <PathBreadcrumb location={location} />}
             <div className="ml-auto flex items-center gap-1">
@@ -79,15 +80,14 @@ export function Toolbar({ location, shelf, timeline = false, actions }: ToolbarP
 
 /// 狭い画面のヘッダー。ドロワーを開く操作、1 つ上のフォルダへの操作、今のフォルダの名前と、操作を並べる。
 /// In a Shelf, the header shows the Shelf's name and the row below it holds the name terms and the other conditions.
-export function NarrowHeader({ location, shelf, timeline = false, actions, onOpenTree }: ToolbarProps) {
+export function NarrowHeader({ location, shelf, actions, onOpenTree }: ToolbarProps) {
     const navigate = useNavigate();
     const parent = location === undefined ? undefined : parentLocation(location);
     const libraryId = location?.libraryId;
     const libraryName = useLibraryName(libraryId);
     const segments = location === undefined ? [] : pathSegments(location.path);
-    const title = shelf ? shelf.title : timeline ? t("common.timeline") : (segments.at(-1) ?? libraryName);
-    const trail =
-        shelf || timeline ? "" : segments.length > 0 ? [libraryName, ...segments.slice(0, -1)].join(" / ") : "";
+    const title = shelf ? shelf.title : (segments.at(-1) ?? libraryName);
+    const trail = shelf ? "" : segments.length > 0 ? [libraryName, ...segments.slice(0, -1)].join(" / ") : "";
 
     return (
         <>
@@ -95,7 +95,7 @@ export function NarrowHeader({ location, shelf, timeline = false, actions, onOpe
                 <Button variant="ghost" size="icon" aria-label={t("appShell.navigation")} onClick={onOpenTree}>
                     <Menu />
                 </Button>
-                {!timeline && !shelf && (
+                {!shelf && (
                     <Button
                         variant="ghost"
                         size="icon"
@@ -110,12 +110,8 @@ export function NarrowHeader({ location, shelf, timeline = false, actions, onOpe
                     <p className="truncate text-sm font-semibold">{title}</p>
                     {trail !== "" && <p className="truncate text-[11px] text-muted-foreground">{trail}</p>}
                 </div>
-                {(libraryId !== undefined || timeline || shelf) && (
-                    <ModeSwitch
-                        libraryId={libraryId}
-                        mode={shelf ? "search" : timeline ? "timeline" : "folder"}
-                        compact
-                    />
+                {(libraryId !== undefined || shelf) && (
+                    <ModeSwitch libraryId={libraryId} mode={shelf ? "search" : "folder"} compact />
                 )}
                 {actions}
                 <UserMenu />

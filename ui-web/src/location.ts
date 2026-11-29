@@ -39,6 +39,8 @@ export interface UnsavedShelfLocation {
     layout?: ShelfLayout;
     /// The Entry open in the viewer, as the Library id followed by the Library-relative path without the leading `/`.
     view?: string;
+    /// In the timeline Layout, the month being viewed (`YYYY-MM`).
+    month?: string;
 }
 
 /// 評価での絞り込みの値。
@@ -49,8 +51,7 @@ export function parseRatingFilter(value: unknown): RatingFilter | undefined {
     return value === "good" || value === "bad" || value === "none" ? value : undefined;
 }
 
-/// web が URL で表すタイムラインの位置。`month` は見ている月（`YYYY-MM`）、`view` はビューアで開いている Entry の鍵（先頭の `/` を除く）である。
-/// タイムラインは Library を横断するので、並べる Library は URL に載せず、表示設定に保存する。
+/// The earlier timeline URL, which the router replaces with the default Shelf or an Unsaved Shelf of the same listing.
 export interface TimelineLocation {
     month?: string;
     view?: string;
@@ -156,6 +157,7 @@ export function unsavedShelfHref(location: UnsavedShelfLocation): string {
     for (const kind of location.kinds ?? []) params.append("kind", kind);
     if (location.layout !== undefined) params.set("layout", location.layout);
     if (location.view !== undefined) params.set("view", location.view);
+    if (location.month !== undefined && isMonth(location.month)) params.set("month", location.month);
     const search = params.size === 0 ? "" : `?${params.toString()}`;
     return `/search${search}`;
 }
@@ -179,6 +181,7 @@ export const UNSAVED_SHELF_KEYS = [
     "kind",
     "layout",
     "view",
+    "month",
 ] as const;
 export type UnsavedShelfQuery = Partial<Record<(typeof UNSAVED_SHELF_KEYS)[number], SearchParam>>;
 
@@ -221,16 +224,19 @@ export function unsavedShelfLocation(search: UnsavedShelfQuery): UnsavedShelfLoc
     if (isLayout(layout)) location.layout = layout;
     const view = single(search.view);
     if (view !== undefined) location.view = view;
+    const month = single(search.month);
+    if (month !== undefined && isMonth(month)) location.month = month;
     return location;
 }
 
 /// An Unsaved Shelf over every Library with no conditions.
 export const EMPTY_UNSAVED_SHELF: UnsavedShelfLocation = { tags: [] };
 
-/// The URL of a saved Shelf. Its conditions are the daemon's, so only the viewer is in the query.
-export function shelfHref(id: string, view?: string): string {
+/// The URL of a saved Shelf. Its conditions are the daemon's, so only the viewer and, in the timeline Layout, the month are in the query.
+export function shelfHref(id: string, view?: string, month?: string): string {
     const params = new URLSearchParams();
     if (view !== undefined) params.set("view", view);
+    if (month !== undefined && isMonth(month)) params.set("month", month);
     const search = params.size === 0 ? "" : `?${params.toString()}`;
     return `/shelves/${encodeURIComponent(id)}${search}`;
 }
@@ -255,14 +261,6 @@ export function timelineHref(location: TimelineLocation): string {
     if (location.view !== undefined) params.set("view", location.view);
     const search = params.size === 0 ? "" : `?${params.toString()}`;
     return `/timeline${search}`;
-}
-
-/// ルータが復号したクエリから、タイムラインの位置を作る。月の形が違えば月を持たないものとして扱う。
-export function timelineLocation(search: { month?: string; view?: string }): TimelineLocation {
-    const location: TimelineLocation = {};
-    if (search.month !== undefined && isMonth(search.month)) location.month = search.month;
-    if (search.view !== undefined) location.view = search.view;
-    return location;
 }
 
 /// `YYYY-MM` の形で、月が 01 から 12 か。
