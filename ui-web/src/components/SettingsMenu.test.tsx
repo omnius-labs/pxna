@@ -4,15 +4,21 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import {
+    type FolderSetting,
+    folderSettingsQuery,
+    UNREAD_FOLDER_SETTINGS,
+    useFolderDisplay,
+} from "../library/folderSettings";
 import { DEFAULT_PREFERENCES, preferencesQuery } from "../library/preferences";
-import { seedPreferences, stubMatchMedia, stubResizeObserver } from "../testing/preferences";
-import { SettingsMenu } from "./SettingsMenu";
+import { seedFolderSettings, seedPreferences, stubMatchMedia, stubResizeObserver } from "../testing/preferences";
+import { folderViewMenuValues, SettingsMenu } from "./SettingsMenu";
 
-const mocks = vi.hoisted(() => ({ put: vi.fn() }));
+const mocks = vi.hoisted(() => ({ put: vi.fn(), delete: vi.fn() }));
 
 vi.mock("../api/client", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../api/client")>()),
-    api: { PUT: mocks.put },
+    api: { PUT: mocks.put, DELETE: mocks.delete },
 }));
 
 let host: HTMLDivElement;
@@ -24,10 +30,17 @@ let restoreObserver: () => void = () => {};
 beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     mocks.put.mockReset();
-    mocks.put.mockImplementation(async (_path: string, options: { body: unknown }) => ({
-        data: options.body,
-        response: { ok: true },
-    }));
+    mocks.put.mockImplementation(
+        async (path: string, options: { body: { display?: unknown }; params?: { query: { path: string } } }) => ({
+            data:
+                path === "/preferences"
+                    ? options.body
+                    : { libraryId: "p", path: options.params?.query.path, display: options.body.display },
+            response: { ok: true },
+        }),
+    );
+    mocks.delete.mockReset();
+    mocks.delete.mockResolvedValue({ response: { ok: true, status: 204 } });
     restoreObserver = stubResizeObserver();
     client = new QueryClient();
     seedPreferences(client);
@@ -148,6 +161,8 @@ it("offers the timeline Layout only when the screen allows it, and shows no sort
                             allowTimeline,
                             onSet,
                             onSort: vi.fn(),
+                            archiveOpen: "folder",
+                            onArchiveOpen: vi.fn(),
                         }}
                     />
                 </QueryClientProvider>,
@@ -212,6 +227,7 @@ it("shows a screen's own values and sends their changes to its handlers instead 
     restore = stubMatchMedia(false);
     const onSet = vi.fn();
     const onSort = vi.fn();
+    const onArchiveOpen = vi.fn();
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
@@ -221,6 +237,8 @@ it("shows a screen's own values and sends their changes to its handlers instead 
                         sort: { key: "size", order: "desc" },
                         onSet,
                         onSort,
+                        archiveOpen: "folder",
+                        onArchiveOpen,
                     }}
                 />
             </QueryClientProvider>,
@@ -233,7 +251,142 @@ it("shows a screen's own values and sends their changes to its handlers instead 
     expect(onSet).toHaveBeenLastCalledWith({ view: "list" });
     await act(async () => item("Sort order", "Ascending").click());
     expect(onSort).toHaveBeenLastCalledWith({ order: "asc" });
+    await act(async () => item("Open archives", "In viewer").click());
+    expect(onArchiveOpen).toHaveBeenLastCalledWith("viewer");
     await new Promise((done) => setTimeout(done, 600));
     expect(mocks.put).not.toHaveBeenCalled();
     expect(cached()).toEqual(DEFAULT_PREFERENCES);
+});
+
+it("changes how an archive opens in the display preferences without a screen's values", async () => {
+    await open(false);
+    expect(item("Open archives", "As folder").getAttribute("data-state")).toBe("on");
+    await act(async () => item("Open archives", "In viewer").click());
+    expect(cached().archiveOpen).toBe("viewer");
+});
+
+/// Folder view of `path` in the Library `p`, as the folder view screen gives the menu its values.
+function FolderView({ path }: { path: string }) {
+    const display = useFolderDisplay("p", path);
+    return <SettingsMenu values={folderViewMenuValues(display, (folder) => `Photos${folder}`)} />;
+}
+
+async function openFolder(path: string, settings: FolderSetting[] = []) {
+    restore = stubMatchMedia(false);
+    client.clear();
+    seedFolderSettings(client, settings);
+    seedPreferences(client);
+    await renderFolder(path);
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click());
+}
+const renderFolder = (path: string) =>
+    act(async () =>
+        root.render(
+            <QueryClientProvider client={client}>
+                <FolderView path={path} />
+            </QueryClientProvider>,
+        ),
+    );
+const switchElement = () => document.querySelector<HTMLButtonElement>('[role="switch"]');
+const resetButton = () =>
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Reset");
+const folderSettings = () => client.getQueryData(folderSettingsQuery.queryKey)!;
+const folderSources = () => [...document.querySelectorAll("[data-folder-source]")].map((note) => note.textContent);
+
+it("starts the switch on in a folder with its own settings, and decides it again in another folder", async () => {
+    await openFolder("/a", [{ libraryId: "p", path: "/a", display: { wide: { view: "list" } } }]);
+    expect(switchElement()?.getAttribute("aria-checked")).toBe("true");
+    expect(resetButton()).toBeDefined();
+    expect(item("List view", "List").getAttribute("data-state")).toBe("on");
+    expect(item("List view", "Grid").disabled).toBe(false);
+    await renderFolder("/a/b");
+    expect(switchElement()?.getAttribute("aria-checked")).toBe("false");
+    expect(resetButton()).toBeUndefined();
+    // The subfolder takes the Layout from /a, so it is named, and it cannot be changed while the switch is off.
+    expect(folderSources()).toEqual(["Set by Photos/a"]);
+    expect(item("List view", "Grid").disabled).toBe(true);
+    await act(async () => switchElement()!.click());
+    expect(item("List view", "Grid").disabled).toBe(false);
+    expect(folderSources()).toEqual(["Set by Photos/a"]);
+});
+
+it("saves only the changed value in the folder's settings while the switch is on", async () => {
+    await openFolder("/a", [{ libraryId: "p", path: "/a", display: { wide: { view: "list" } } }]);
+    await act(async () => item("Thumbnail shape", "Fit").click());
+    await act(async () => item("Open archives", "In viewer").click());
+    expect(folderSettings().settings).toEqual([
+        {
+            libraryId: "p",
+            path: "/a",
+            display: { wide: { view: "list", thumbnailShape: "fit" }, archiveOpen: "viewer" },
+        },
+    ]);
+    await vi.waitFor(() => expect(mocks.put).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    expect(mocks.put).toHaveBeenCalledWith("/libraries/{libraryId}/entries/folder-settings", {
+        params: { path: { libraryId: "p" }, query: { path: "/a" } },
+        body: { display: { wide: { view: "list", thumbnailShape: "fit" }, archiveOpen: "viewer" } },
+        keepalive: true,
+    });
+    expect(cached()).toEqual(DEFAULT_PREFERENCES);
+});
+
+it("sends changes to the display preferences while the switch is off, but not a value that a folder sets", async () => {
+    await openFolder("/a/b", [{ libraryId: "p", path: "/a", display: { wide: { tileSize: 5 } } }]);
+    expect(document.querySelector('[role="slider"]')?.getAttribute("aria-valuenow")).toBe("5");
+    expect(document.querySelector('[role="slider"]')?.closest("[data-disabled]")).not.toBeNull();
+    await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "+" }));
+        window.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -100 }));
+    });
+    await act(async () => item("Thumbnail shape", "Fit").click());
+    expect(cached().wide).toEqual({ ...DEFAULT_PREFERENCES.wide, thumbnailShape: "fit" });
+    expect(folderSettings().settings).toEqual([{ libraryId: "p", path: "/a", display: { wide: { tileSize: 5 } } }]);
+});
+
+it("removes the folder's settings with Reset and turns the switch off", async () => {
+    await openFolder("/a", [{ libraryId: "p", path: "/a", display: { archiveOpen: "viewer" } }]);
+    await act(async () => resetButton()!.click());
+    expect(mocks.delete).toHaveBeenCalledWith("/libraries/{libraryId}/entries/folder-settings", {
+        params: { path: { libraryId: "p" }, query: { path: "/a" } },
+    });
+    expect(folderSettings().settings).toEqual([]);
+    expect(switchElement()?.getAttribute("aria-checked")).toBe("false");
+    expect(resetButton()).toBeUndefined();
+});
+
+it("offers no switch while the folder settings are unread, and sends the changes to the display preferences", async () => {
+    restore = stubMatchMedia(false);
+    client.setQueryData(folderSettingsQuery.queryKey, UNREAD_FOLDER_SETTINGS);
+    await renderFolder("/a");
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click());
+    expect(switchElement()).toBeNull();
+    await act(async () => item("Open archives", "In viewer").click());
+    expect(cached().archiveOpen).toBe("viewer");
+    expect(folderSettings()).toEqual(UNREAD_FOLDER_SETTINGS);
+});
+
+it("selects no way of opening archives while a Shelf leaves it unset, and either choice sets it", async () => {
+    restore = stubMatchMedia(false);
+    const onArchiveOpen = vi.fn();
+    await act(async () =>
+        root.render(
+            <QueryClientProvider client={client}>
+                <SettingsMenu
+                    values={{
+                        set: { view: "grid", tileSize: 3, thumbnailShape: "crop" },
+                        sort: { key: "name", order: "asc" },
+                        onSet: vi.fn(),
+                        onSort: vi.fn(),
+                        archiveOpen: undefined,
+                        onArchiveOpen,
+                    }}
+                />
+            </QueryClientProvider>,
+        ),
+    );
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click());
+    expect(item("Open archives", "As folder").getAttribute("data-state")).toBe("off");
+    expect(item("Open archives", "In viewer").getAttribute("data-state")).toBe("off");
+    await act(async () => item("Open archives", "As folder").click());
+    expect(onArchiveOpen).toHaveBeenLastCalledWith("folder");
 });

@@ -74,12 +74,12 @@ The daemon, the API, and the URLs do not change; opening an archive in the viewe
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Read, resolve, and write the folder settings | - | Not started |
-| [2](#s-2) | Resolve the values of folder view and route its changes | 1 | Not started |
-| [3](#s-3) | Save folder settings from the settings menu | 2 | Not started |
-| [4](#s-4) | Open archives by how archives open | 1 | Not started |
-| [5](#s-5) | Offer "フォルダとして開く" | 4 | Not started |
-| [6](#s-6) | Confirm in a browser and update the current state | 3, 5 | Not started |
+| [1](#s-1) | Read, resolve, and write the folder settings | - | Done |
+| [2](#s-2) | Resolve the values of folder view and route its changes | 1 | Done |
+| [3](#s-3) | Save folder settings from the settings menu | 2 | Done |
+| [4](#s-4) | Open archives by how archives open | 1 | Done |
+| [5](#s-5) | Offer "フォルダとして開く" | 4 | Done |
+| [6](#s-6) | Confirm in a browser and update the current state | 3, 5 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Read, Resolve, and Write the Folder Settings

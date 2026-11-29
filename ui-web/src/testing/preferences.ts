@@ -1,10 +1,17 @@
 import type { QueryClient } from "@tanstack/react-query";
 
+import { type FolderSetting, folderSettingsQuery } from "../library/folderSettings";
 import { DEFAULT_PREFERENCES, type Preferences, preferencesQuery } from "../library/preferences";
 
-/// 表示設定を取得済みの状態にする。認証済みの route が、表示設定を取りに行かないようにする。
+/// 表示設定とフォルダの設定を取得済みの状態にする。認証済みの route が、どちらも取りに行かないようにする。
 export function seedPreferences(client: QueryClient, preferences: Preferences = DEFAULT_PREFERENCES): void {
     client.setQueryData(preferencesQuery.queryKey, preferences);
+    if (client.getQueryData(folderSettingsQuery.queryKey) === undefined) seedFolderSettings(client);
+}
+
+/// Puts the folder settings into the cache as read.
+export function seedFolderSettings(client: QueryClient, settings: FolderSetting[] = []): void {
+    client.setQueryData(folderSettingsQuery.queryKey, { settings, unread: false });
 }
 
 /// jsdom にない `matchMedia` を、画面の幅が狭いかどうかを固定したスタブにする。返す関数で元に戻す。

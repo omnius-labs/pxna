@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { ArchiveOpening } from "./folderSettings";
 import type { Selection } from "./selection";
 
 export type EntryEditing = { type: "create"; parent: string } | { type: "rename"; path: string; folder: boolean };
@@ -22,6 +23,8 @@ export interface EntryActionState {
     crossLibrary?: boolean;
     /// 選んだ Entry の親フォルダを、フォルダ表示で開く。
     reveal?: () => void;
+    /// How archives open on this screen. An archive that opens in the viewer offers opening it as a folder.
+    archives?: Pick<ArchiveOpening, "opensInViewer" | "openAsFolder">;
 }
 export const EntryActionContext = createContext<EntryActionState | undefined>(undefined);
 export const useEntryActions = () => useContext(EntryActionContext);

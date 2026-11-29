@@ -10,7 +10,7 @@ import { InfoPanel, InfoPanelToggle } from "../components/InfoPanel";
 import { List } from "../components/List";
 import { LoadFailure } from "../components/LoadFailure";
 import { EntryNameDialog } from "../components/NameDialog";
-import { SettingsMenu } from "../components/SettingsMenu";
+import { folderViewMenuValues, SettingsMenu } from "../components/SettingsMenu";
 import { StatusBar } from "../components/StatusBar";
 import { UploadButton } from "../components/UploadButton";
 import { Viewer } from "../components/Viewer";
@@ -19,6 +19,7 @@ import { useClipboard } from "../library/clipboard";
 import { type Entry, entryKind, isFolderLike } from "../library/entries";
 import { canMutate } from "../library/entryActions";
 import { rememberFolder } from "../library/folderReturn";
+import { folderSettingLabel, useArchiveOpening, useFolderDisplay } from "../library/folderSettings";
 import { useInfoPanel } from "../library/infoPanel";
 import { usePreferences } from "../library/preferences";
 import { folderQuery, librariesQuery } from "../library/queries";
@@ -44,8 +45,15 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
     const { libraryId } = location;
     const navigate = useNavigate();
     const libraries = useQuery(librariesQuery);
-    const libraryReadonly = libraries.data?.find((library) => library.id === libraryId)?.readonly ?? true;
-    const { set, narrow, sort, updateSort, updateSet } = usePreferences();
+    const library = libraries.data?.find((item) => item.id === libraryId);
+    const libraryReadonly = library?.readonly ?? true;
+    // The viewer's own values stay in the display preferences; the listing's values are resolved over the folder settings.
+    const { set: preferenceSet, narrow, updateSet } = usePreferences();
+    const display = useFolderDisplay(libraryId, location.path);
+    const archives = useArchiveOpening();
+    const set = display.values;
+    const sort = display.values.sort;
+    const folderLabel = (path: string) => folderSettingLabel(library?.name ?? libraryId, path);
     const infoPanel = useInfoPanel();
 
     const folder = useQuery(folderQuery(libraryId, location.path));
@@ -197,7 +205,9 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
     // フォルダと archive はその中へ移り、画像と動画はビューアで開く。
     // ビューアを開くときは履歴に積み、同じフォルダの中で移ったり閉じたりするときは積まない。
     const open = (entry: Entry) => {
-        if (isFolderLike(entry)) {
+        if (entryKind(entry) === "archive") {
+            void archives.open(location.libraryId, entry.path);
+        } else if (isFolderLike(entry)) {
             void navigate({ href: browseHref({ libraryId: location.libraryId, path: entry.path }) });
         } else if (entryKind(entry) === "image" || entryKind(entry) === "video") {
             void navigate({ href: browseHref({ ...location, view: relativePath(location.path, entry.path) }) });
@@ -216,6 +226,7 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
             value={{
                 libraryId,
                 folderPath: location.path,
+                archives,
                 libraryReadonly,
                 narrow,
                 canCreate,
@@ -238,7 +249,7 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
                         <EntryToolbar />
                         <UploadButton />
                         {!narrow && <InfoPanelToggle open={infoPanel.open} onToggle={infoPanel.toggle} />}
-                        <SettingsMenu />
+                        <SettingsMenu values={folderViewMenuValues(display, folderLabel)} />
                     </>
                 }
                 panel={infoPanel.open ? <InfoPanel libraryId={libraryId} selection={selection} /> : undefined}
@@ -271,7 +282,8 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
                         shape={set.thumbnailShape}
                         narrow={narrow}
                         sort={sort}
-                        onSort={updateSort}
+                        onSort={(next) => display.change({ sort: next })}
+                        sortSetBy={display.locked.sort ? folderLabel(display.sources.sort ?? "/") : undefined}
                         selection={selection}
                         onSelectionChange={setSelection}
                         onTotal={setTotalCount}
@@ -310,8 +322,8 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
                     location={location}
                     source={{ kind: "folder", libraryId, path: location.path }}
                     sort={sort}
-                    originalImage={set.originalImage}
-                    filmstripSize={set.filmstripSize}
+                    originalImage={preferenceSet.originalImage}
+                    filmstripSize={preferenceSet.filmstripSize}
                     onDisplaySetChange={updateSet}
                     narrow={narrow}
                     libraryReadonly={libraryReadonly}

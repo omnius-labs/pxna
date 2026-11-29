@@ -15,6 +15,7 @@ export const ja = {
         newFolder: "新しいフォルダ",
         searchInFolder: "このフォルダ内を検索",
         showInFolder: "フォルダで表示",
+        openAsFolder: "フォルダとして開く",
         folder: "フォルダ",
         search: "検索",
         timeline: "タイムライン",
@@ -106,6 +107,8 @@ export const ja = {
         renameNotSync: "名前の変更が同期で完了しませんでした。",
         deleteFailed: "削除できませんでした。",
         preferencesSaveFailed: "表示設定を保存できませんでした。",
+        folderSettingsSaveFailed: "フォルダの設定を保存できませんでした。",
+        folderSettingsResetFailed: "フォルダの設定をリセットできませんでした。",
     },
     nameDialog: {
         created: "フォルダを作成しました。",
@@ -164,6 +167,12 @@ export const ja = {
         sort: "並べ替え",
         sortKey: "並べ替えのキー",
         sortOrder: "並べ替えの向き",
+        archiveOpen: "アーカイブの開き方",
+        archiveAsFolder: "フォルダとして",
+        archiveInViewer: "ビューアで",
+        saveForFolder: "このフォルダ以下に保存",
+        reset: "リセット",
+        fromFolder: "{{folder}} の設定",
     },
     deleteDialog: {
         done: "削除しました。",
@@ -298,6 +307,7 @@ export const ja = {
     },
     preferences: {
         loadFailed: "表示設定を読めなかったため、既定値で表示します。",
+        folderSettingsLoadFailed: "フォルダの設定を読めなかったため、適用せずに表示します。",
         loading: "読み込み中",
     },
     transfer: {

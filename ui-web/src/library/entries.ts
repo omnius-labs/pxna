@@ -189,6 +189,26 @@ export async function fetchFolderPage(
     );
 }
 
+/// The Library-relative path of the first image or video among the direct children of an archive in `sort`, or `undefined` when there is none.
+/// One request with a Filter of images and videos finds it, in the same order as the archive's listing.
+export async function firstViewableEntry(
+    libraryId: string,
+    path: string,
+    sort: SortPreference,
+): Promise<string | undefined> {
+    const page = requireStarts(
+        await listEntries({
+            scope: { starts: [{ libraryId, path }], recursive: false },
+            filter: { kinds: ["image", "video"] },
+            options: { foldersFirst: true },
+            sort: sort.key,
+            order: sort.order,
+            page: { kind: "offset", offset: 0, limit: 1 },
+        }),
+    );
+    return page.items?.[0]?.entry.path;
+}
+
 /// A page of a Shelf. The Scope and the Filter go to `listEntries` as they are, and each Entry's path becomes the key with its Library (`scopedKey`).
 /// A `locate` names its Entry by its Library and its Library-relative path.
 export async function fetchShelfPage(
