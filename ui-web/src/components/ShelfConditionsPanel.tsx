@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { t } from "i18next";
-import { ChevronDown, ChevronUp, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 
+import { CONDITIONS_HEIGHT, CONDITIONS_HEIGHT_KEY, useConditionsFolded } from "../library/conditionsPanel";
 import { ENTRY_KIND_LABELS } from "../library/entries";
+import { usePanelWidth } from "../library/panelWidth";
 import { librariesQuery } from "../library/queries";
 import { tagVocabularyQuery } from "../library/ratingTags";
-import { narrowingConditionCount } from "../library/shelves";
 import { isTypingTarget } from "../library/shortcuts";
 import { useDebouncedParam } from "../library/useDebouncedParam";
 import {
@@ -16,19 +17,19 @@ import {
     type ShelfStart,
     type UnsavedShelfLocation,
 } from "../location";
+import { ResizeHandle } from "./ResizeHandle";
 import { Tree } from "./Tree";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet";
 
-/// The conditions of a Shelf as the bar edits them. The viewer's Entry and the Layout are not conditions and are left as they are.
+/// The conditions of a Shelf as the panel edits them. The viewer's Entry and the Layout are not conditions and are left as they are.
 type Conditions = UnsavedShelfLocation;
 
 interface ConditionsProps {
     conditions: Conditions;
-    /// Called with the changed conditions. The bar does not know whether the Shelf is saved.
+    /// Called with the changed conditions. The panel does not know whether the Shelf is saved.
     onChange: (next: Conditions) => void;
     /// The timeline Layout is chosen, which lists images and videos only, so no other kind is offered.
     timeline?: boolean;
@@ -54,25 +55,6 @@ function startLabel(start: ShelfStart, names: ReadonlyMap<string, string>): stri
 function useLibraryNames(): Map<string, string> {
     const libraries = useQuery(librariesQuery);
     return new Map((libraries.data ?? []).map((library) => [library.id, library.name]));
-}
-
-/// The text of the folded row: the conditions in effect, in the order of the bar.
-export function conditionsSummary(conditions: Conditions, names: ReadonlyMap<string, string>): string {
-    const starts = conditions.starts ?? [];
-    const parts = [
-        starts.length === 0
-            ? t("shelf.everyLibrary")
-            : starts.length === 1 && starts[0] !== undefined
-              ? startLabel(starts[0], names)
-              : t("shelf.startsCount", { count: starts.length }),
-    ];
-    if (conditions.flat) parts.push(t("shelf.noSubfolders"));
-    if (conditions.archives) parts.push(t("shelf.insideArchives"));
-    if (conditions.query) parts.push(`“${conditions.query}”`);
-    if (conditions.rating !== undefined) parts.push(t(`rating.${conditions.rating}`));
-    for (const tag of conditions.tags) parts.push(`#${tag}`);
-    if (conditions.kinds !== undefined) parts.push(conditions.kinds.map((kind) => ENTRY_KIND_LABELS[kind]).join(", "));
-    return parts.join(" · ");
 }
 
 /// The field of name terms. Terms go into the conditions when input stops for 300 ms.
@@ -104,7 +86,7 @@ function StartsPicker({ conditions, onChange }: ConditionsProps) {
                 <Button
                     variant="outline"
                     size="sm"
-                    className="max-w-64 justify-between"
+                    className="w-full justify-between"
                     aria-label={t("shelf.chooseStarts")}
                 >
                     <span className="min-w-0 truncate">
@@ -117,7 +99,7 @@ function StartsPicker({ conditions, onChange }: ConditionsProps) {
                     <ChevronDown />
                 </Button>
             </PopoverTrigger>
-            <PopoverContent align="start" className="flex w-80 flex-col gap-2 p-2">
+            <PopoverContent align="start" className="flex w-[min(20rem,calc(100vw-2rem))] flex-col gap-2 p-2">
                 <Button
                     variant="ghost"
                     size="sm"
@@ -246,16 +228,16 @@ function KindsField({ conditions, onChange, idPrefix, timeline }: ConditionsProp
     );
 }
 
-/// The conditions other than the name terms, in the order of the bar.
+/// The starts, "Include subfolders", and "Also look inside archives". The Unsaved Shelf's `flat` is the opposite of including subfolders.
 function OtherConditions({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
     return (
         <>
             <StartsPicker conditions={conditions} onChange={onChange} />
             <CheckField
                 id={`${idPrefix}-flat`}
-                label={t("shelf.noSubfolders")}
-                checked={!!conditions.flat}
-                onCheckedChange={(checked) => onChange({ ...conditions, flat: checked || undefined })}
+                label={t("shelf.includeSubfolders")}
+                checked={!conditions.flat}
+                onCheckedChange={(checked) => onChange({ ...conditions, flat: checked ? undefined : true })}
             />
             <CheckField
                 id={`${idPrefix}-archives`}
@@ -277,38 +259,40 @@ function FilterConditions({ conditions, onChange, idPrefix, timeline }: Conditio
     );
 }
 
-/// The conditions bar above a Shelf's listing on a wide screen. It folds into one row that names the conditions in effect.
-/// `/` pressed outside input fields and dialogs unfolds it and focuses the name terms.
-/// The save controls of the open Shelf, shown at the end of the bar and of the narrow sheet: "保存" and "元に戻す", or "Shelf として保存".
+/// The save controls of the open Shelf, shown at the end of the panel: "保存" and "元に戻す", or "Shelf として保存".
 type SaveControls = { actions?: ReactNode };
 
-export function ShelfConditionsBar({
+/// The conditions panel at the bottom of the Shelf tab, below the list of Shelves, and at the bottom of the narrow drawer.
+/// A handle on its top edge changes the height, by dragging or with the up and down arrow keys, and the heading folds it.
+/// The height and whether it is folded are saved per device.
+/// `/` pressed outside input fields and dialogs unfolds it and focuses the name terms.
+export function ShelfConditionsPanel({
     conditions,
     onChange,
-    defaultOpen,
+    unfold,
     actions,
     timeline,
-}: ConditionsProps & SaveControls & { defaultOpen: boolean }) {
-    const [open, setOpen] = useState(defaultOpen);
-    const names = useLibraryNames();
+}: ConditionsProps & SaveControls & { unfold: boolean }) {
+    const height = usePanelWidth(CONDITIONS_HEIGHT_KEY, CONDITIONS_HEIGHT);
+    const { folded, set: setFolded, unfoldNow } = useConditionsFolded(unfold);
     const input = useRef<HTMLInputElement>(null);
-    const [focusPending, setFocusPending] = useState(defaultOpen);
-    // The same bar stays while the URL of an Unsaved Shelf changes, so opening one with no conditions, as the create button does,
-    // unfolds it again. Correct it while drawing, because correcting it in an effect redraws twice.
-    const [seenDefaultOpen, setSeenDefaultOpen] = useState(defaultOpen);
-    if (defaultOpen !== seenDefaultOpen) {
-        setSeenDefaultOpen(defaultOpen);
-        if (defaultOpen) {
-            setOpen(true);
+    const [focusPending, setFocusPending] = useState(unfold);
+    // `unfold` turns on when an Unsaved Shelf with no conditions is opened while the same panel stays, as the create button does.
+    // Correct it while drawing, because correcting it in an effect redraws twice.
+    const [seenUnfold, setSeenUnfold] = useState(unfold);
+    if (unfold !== seenUnfold) {
+        setSeenUnfold(unfold);
+        if (unfold) {
             setFocusPending(true);
+            if (folded) unfoldNow();
         }
     }
     useEffect(() => {
-        if (open && focusPending) {
+        if (!folded && focusPending) {
             input.current?.focus();
             setFocusPending(false);
         }
-    }, [open, focusPending]);
+    }, [folded, focusPending]);
     useEffect(() => {
         const keyDown = (event: KeyboardEvent) => {
             if (
@@ -321,99 +305,51 @@ export function ShelfConditionsBar({
             )
                 return;
             event.preventDefault();
-            setOpen(true);
+            setFolded(false);
             setFocusPending(true);
             input.current?.focus();
         };
         window.addEventListener("keydown", keyDown);
         return () => window.removeEventListener("keydown", keyDown);
-    }, []);
+    }, [setFolded]);
 
-    if (!open) {
-        return (
-            <section
-                aria-label={t("shelf.conditions")}
-                className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5"
-            >
-                <p className="min-w-0 flex-1 truncate text-muted-foreground">{conditionsSummary(conditions, names)}</p>
-                {actions}
-                <Button variant="ghost" size="sm" onClick={() => setOpen(true)} aria-expanded={false}>
-                    {t("shelf.edit")}
-                    <ChevronDown />
-                </Button>
-            </section>
-        );
-    }
     return (
-        <section
-            aria-label={t("shelf.conditions")}
-            className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 py-2"
-        >
-            <OtherConditions conditions={conditions} onChange={onChange} idPrefix="shelf-bar" />
-            <div className="w-56">
-                <TermsField conditions={conditions} onChange={onChange} input={input} />
-            </div>
-            <FilterConditions conditions={conditions} onChange={onChange} idPrefix="shelf-bar" timeline={timeline} />
-            <div className="ml-auto flex items-center gap-2">{actions}</div>
-            <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setOpen(false)}
-                aria-expanded={true}
-                aria-label={t("shelf.fold")}
-            >
-                <ChevronUp />
-            </Button>
+        <section aria-label={t("shelf.conditions")} className="flex max-h-[60dvh] shrink-0 flex-col border-t">
+            {!folded && (
+                <ResizeHandle
+                    label={t("shelf.conditionsHeight")}
+                    range={CONDITIONS_HEIGHT}
+                    width={height.width}
+                    orientation="horizontal"
+                    grows="up"
+                    onResize={height.resize}
+                    onCommit={height.commit}
+                />
+            )}
+            <h2 className="text-xs font-semibold text-muted-foreground">
+                <button
+                    type="button"
+                    aria-expanded={!folded}
+                    className="flex w-full items-center gap-1 px-3 py-1 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    onClick={() => setFolded(!folded)}
+                >
+                    {folded ? <ChevronRight className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                    {t("shelf.conditions")}
+                </button>
+            </h2>
+            {!folded && (
+                <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-3" style={{ height: height.width }}>
+                    <OtherConditions conditions={conditions} onChange={onChange} idPrefix="shelf-panel" />
+                    <TermsField conditions={conditions} onChange={onChange} input={input} />
+                    <FilterConditions
+                        conditions={conditions}
+                        onChange={onChange}
+                        idPrefix="shelf-panel"
+                        timeline={timeline}
+                    />
+                    {actions !== undefined && <div className="flex items-center gap-2 border-t pt-3">{actions}</div>}
+                </div>
+            )}
         </section>
-    );
-}
-
-/// The row a narrow screen shows below the header: the name terms, and a button that opens the other conditions in a sheet and shows how many of them narrow the listing.
-export function ShelfConditionsRow({ conditions, onChange, actions, timeline }: ConditionsProps & SaveControls) {
-    const [open, setOpen] = useState(false);
-    const count = narrowingConditionCount(conditions);
-    return (
-        <div className="flex items-center gap-2">
-            <div className="min-w-0 flex-1">
-                <TermsField conditions={conditions} onChange={onChange} />
-            </div>
-            <Button
-                variant="outline"
-                size="icon"
-                className="relative shrink-0"
-                aria-label={count > 0 ? t("shelf.conditionsCount", { count }) : t("shelf.conditions")}
-                onClick={() => setOpen(true)}
-            >
-                <SlidersHorizontal />
-                {count > 0 && (
-                    <span
-                        aria-hidden="true"
-                        className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground"
-                    >
-                        {count}
-                    </span>
-                )}
-            </Button>
-            <Sheet open={open} onOpenChange={setOpen}>
-                <SheetContent side="bottom" className="max-h-[80dvh] overflow-y-auto">
-                    <SheetHeader className="border-b">
-                        <SheetTitle>{t("shelf.conditions")}</SheetTitle>
-                        <SheetDescription className="sr-only">{t("shelf.conditionsDescription")}</SheetDescription>
-                    </SheetHeader>
-                    <div className="flex flex-col gap-4 p-4">
-                        <OtherConditions conditions={conditions} onChange={onChange} idPrefix="shelf-sheet" />
-                        <FilterConditions
-                            conditions={conditions}
-                            onChange={onChange}
-                            idPrefix="shelf-sheet"
-                            timeline={timeline}
-                        />
-                        {actions !== undefined && (
-                            <div className="flex items-center gap-2 border-t pt-4">{actions}</div>
-                        )}
-                    </div>
-                </SheetContent>
-            </Sheet>
-        </div>
     );
 }

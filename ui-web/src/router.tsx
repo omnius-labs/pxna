@@ -13,6 +13,7 @@ import { currentUserQuery, fetchSetupInitialized } from "./auth/session";
 import { AuthedOutlet } from "./components/PreferencesGate";
 import { lastFolderLocation } from "./library/folderReturn";
 import { folderQuery, librariesQuery } from "./library/queries";
+import { shelfToOpen } from "./library/shelfReturn";
 import { shelvesQuery } from "./library/shelves";
 import {
     browseHref,
@@ -33,7 +34,7 @@ import { BrowsePage } from "./pages/BrowsePage";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
 import { SetupPage } from "./pages/SetupPage";
-import { SavedShelfPage, UnsavedShelfPage } from "./pages/ShelfPage";
+import { SavedShelfPage, ShelvesPage, UnsavedShelfPage } from "./pages/ShelfPage";
 
 export interface RouterContext {
     queryClient: QueryClient;
@@ -212,6 +213,19 @@ const searchRoute = createRoute({
     component: UnsavedShelfPage,
 });
 
+/// The Shelf tab's entrance, as `/` is the Library tab's: it opens the Shelf last opened, or else the default Shelf, or else the first Shelf.
+/// With no Shelf, or when the list cannot be read, it shows the Shelf tab with an empty listing, and the list shows the failure.
+const shelvesRoute = createRoute({
+    getParentRoute: () => authedRoute,
+    path: "shelves",
+    beforeLoad: async ({ context }) => {
+        const list = await context.queryClient.fetchQuery({ ...shelvesQuery, retry: false }).catch(() => undefined);
+        const id = list === undefined ? undefined : shelfToOpen(list);
+        if (id !== undefined) throw redirect({ href: shelfHref(id), replace: true });
+    },
+    component: ShelvesPage,
+});
+
 const shelfRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: "shelves/$id",
@@ -336,6 +350,7 @@ const routeTree = rootRoute.addChildren([
         homeRoute,
         browseRoute,
         searchRoute,
+        shelvesRoute,
         shelfRoute,
         legacySearchRoute,
         timelineRoute,

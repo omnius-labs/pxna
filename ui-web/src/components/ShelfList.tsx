@@ -34,7 +34,9 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 interface ShelfListProps {
     /// The id of the open Shelf, which is highlighted.
     currentId?: string;
-    /// Called after a Shelf or the create button is pressed, so that the narrow screen's drawer closes.
+    /// Whether an Unsaved Shelf is open, which is shown as a row "検索" above the Shelves.
+    unsaved?: boolean;
+    /// Called after a Shelf is pressed, so that the narrow screen's drawer closes. The create button does not call it, because the drawer holds the conditions to enter.
     onOpen?: () => void;
     /// The years and months of the open Shelf in the timeline Layout, under its row, or under the row "検索" of an open Unsaved Shelf.
     months?: ShelfMonthsProps;
@@ -50,9 +52,9 @@ export function movedOrder(ids: readonly string[], moved: string, target: string
     return next;
 }
 
-/// The Shelves under the tree in the left area, in the order the daemon returns them, with the button that creates one.
+/// The list of Shelves in the Shelf tab, in the order the daemon returns them, with the button that creates one.
 /// On a wide screen, each Shelf has a context menu to rename and delete it, and can be dragged to reorder.
-export function ShelfList({ currentId, onOpen, months }: ShelfListProps) {
+export function ShelfList({ currentId, unsaved, onOpen, months }: ShelfListProps) {
     const shelves = useQuery(shelvesQuery);
     const client = useQueryClient();
     const navigate = useNavigate();
@@ -61,11 +63,11 @@ export function ShelfList({ currentId, onOpen, months }: ShelfListProps) {
     const [deleting, setDeleting] = useState<Shelf>();
     const [dragged, setDragged] = useState<string>();
 
-    const follow = (event: MouseEvent<HTMLElement>, href: string) => {
+    const follow = (event: MouseEvent<HTMLElement>, href: string, close = true) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         void navigate({ href });
-        onOpen?.();
+        if (close) onOpen?.();
     };
     const drop = async (event: DragEvent<HTMLLIElement>, target: string) => {
         event.preventDefault();
@@ -84,7 +86,7 @@ export function ShelfList({ currentId, onOpen, months }: ShelfListProps) {
     return (
         <section aria-label={t("shelf.list")} className="flex flex-col py-1">
             <div className="flex items-center justify-between pr-1">
-                <h2 className="px-3 py-1 text-xs font-semibold text-muted-foreground">{t("shelf.heading")}</h2>
+                <h2 className="px-3 py-1 text-xs font-semibold text-muted-foreground">{t("shelf.list")}</h2>
                 <Button
                     asChild
                     variant="ghost"
@@ -93,12 +95,12 @@ export function ShelfList({ currentId, onOpen, months }: ShelfListProps) {
                     aria-label={t("shelf.create")}
                     title={t("shelf.create")}
                 >
-                    <a href={createHref} onClick={(event) => follow(event, createHref)}>
+                    <a href={createHref} onClick={(event) => follow(event, createHref, false)}>
                         <Plus />
                     </a>
                 </Button>
             </div>
-            {months !== undefined && currentId === undefined && (
+            {unsaved === true && currentId === undefined && (
                 <div>
                     <p
                         aria-current="page"
@@ -107,7 +109,7 @@ export function ShelfList({ currentId, onOpen, months }: ShelfListProps) {
                         <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span className="truncate">{t("shelf.unsaved")}</span>
                     </p>
-                    <ShelfMonths {...months} />
+                    {months !== undefined && <ShelfMonths {...months} />}
                 </div>
             )}
             {shelves.isError ? (

@@ -1773,7 +1773,7 @@ The container passes build and smoke tests in native CI for amd64 and arm64.
 The library-local trash and the content hash for ratings and tags are not implemented; they are M25 and M26 in §12.2.
 The documents describe browsing through the tree and the Shelves (§2, §6.5).
 The daemon stores and serves the Shelves and the folder settings, creates the default Shelf, and keeps both in step with its own renames, moves, and deletes. The web client lists, opens, saves, and arranges the Shelves, and reads, writes, and applies the folder settings.
-Neither stores nor reads a Shelf type or excluded places yet, which M35 adds, and the web client's left area and search are still those of M30, which M36 replaces.
+Neither stores nor reads a Shelf type or excluded places yet, which M35 adds. The web client's left area has the tabs and the conditions panel, but its Shelf types, Shelf nodes, and search remain as M30 built them, which the rest of M36 replaces.
 The code reads a Scope through `listEntries` in every order and counts its months, with the Scope and the Filter in a POST body in the shapes a Shelf holds, and the web client reads a folder, the tree, a Shelf, and the timeline through it.
 The code serves the contract in the structure of [API Design](./design/api.md#15-current-state-and-remaining-work), whose §15.1 records what it covers.
 The local AI assistance of §2 is a deferred item in §11.2.
