@@ -29,7 +29,10 @@ vi.mock("../api/client", async (original) => {
 });
 /// The listings asked for: the folder and the offset of each page.
 const listed = () =>
-    list.mock.calls.map(([options]) => ({ path: options.body.scope.starts[0].path, offset: options.body.page.offset }));
+    list.mock.calls.map(([options]) => ({
+        path: options.body.scope.locations[0].path,
+        offset: options.body.page.offset,
+    }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 // jsdom は layout を計算しないので、viewport と scroll だけを固定する。
 vi.mock("@tanstack/react-virtual", async () => {
@@ -122,7 +125,7 @@ async function harness(
         throw new Error(route);
     });
     list.mockImplementation(async (options) => {
-        const [{ libraryId, path }] = options.body.scope.starts;
+        const [{ libraryId, path }] = options.body.scope.locations;
         const entries = libraryId === "ro" ? [] : (children.get(path) ?? []);
         const offset = options.body.page.offset ?? 0;
         if (blockLaterPages && offset > 0) return new Promise(() => {});
@@ -289,7 +292,7 @@ it("「このフォルダ内を検索」は、そのフォルダを起点に条�
     try {
         await h.menu("tree");
         await h.select("Search in this folder");
-        expect(navigate).toHaveBeenLastCalledWith({ href: "/search?start=ops%2Ftree" });
+        expect(navigate).toHaveBeenLastCalledWith({ href: "/search?location=ops%2Ftree" });
     } finally {
         await h.dispose();
     }

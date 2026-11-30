@@ -162,7 +162,7 @@ export function List({
                 <ListingNotices
                     truncated={listing.truncated}
                     indexing={expectIndex && listing.indexed === false}
-                    missing={listing.missingStarts}
+                    missing={listing.missingLocations}
                 />
                 {!narrow && (
                     // biome-ignore lint/a11y/useFocusableInteractive: CSS グリッドによる疑似テーブルのヘッダ行。ネイティブ table への置換は別課題

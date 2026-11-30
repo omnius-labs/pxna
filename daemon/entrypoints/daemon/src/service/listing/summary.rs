@@ -39,15 +39,15 @@ type SummaryFuture = BoxFuture<'static, std::result::Result<Arc<SummarySnapshot>
 pub struct SummaryOptions(ListOptions);
 
 impl SummaryOptions {
-    /// The summary that `listEntries` returns with `fields` of `summary`: the direct children of its one start, in name or kind order, through a name
+    /// The summary that `listEntries` returns with `fields` of `summary`: the direct children of its one location, in name or kind order, through a name
     /// condition and, for the tree, the kinds of folders and archives. Anything else is `InvalidInput`.
     pub fn from_entries(request: &models::EntryListRequest) -> Result<Self> {
         let invalid = |message: &str| Error::new(ErrorKind::InvalidInput).with_message(message.to_string());
-        let [_] = request.scope.starts.as_slice() else {
-            return Err(invalid("a summary lists one start"));
+        let [_] = request.scope.locations.as_slice() else {
+            return Err(invalid("a summary lists one location"));
         };
         if request.scope.recursive.unwrap_or(false) {
-            return Err(invalid("a summary lists the direct children of its start"));
+            return Err(invalid("a summary lists the direct children of its location"));
         }
         let filter = request.filter.as_ref();
         if filter.is_some_and(|filter| filter.rating.is_some() || filter.tags.as_ref().is_some_and(|tags| !tags.is_empty())) {

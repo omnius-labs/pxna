@@ -5,26 +5,26 @@ use omnius_pxna_interface::models;
 
 use crate::{config::LibraryConfig, prelude::*, service::library::LibraryRelativePath};
 
-/// How many starts a Scope has at most.
-pub const MAX_STARTS: usize = 64;
+/// How many locations a Scope has at most.
+pub const MAX_LOCATIONS: usize = 64;
 
-/// One start of a Scope: a Library and a Library-relative path, as the client named it.
+/// One location of a Scope: a Library and a Library-relative path, as the client named it.
 ///
-/// The path is kept as it was given, because the response names the starts that were cut off, walked, or missing by it.
-/// Two starts are equal when their Library ids and the paths as given are.
+/// The path is kept as it was given, because the response names the locations that were cut off, walked, or missing by it.
+/// Two locations are equal when their Library ids and the paths as given are.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScopeStart {
+pub struct ScopeLocation {
     library_id: String,
     given_path: String,
     path: LibraryRelativePath,
 }
 
-impl ScopeStart {
+impl ScopeLocation {
     /// A Library id that is not of the form a configured one has and a path that is not a Library-relative path are `InvalidInput`.
-    /// Whether the Library is configured is not checked: a start in a Library that is not is a missing start.
+    /// Whether the Library is configured is not checked: a location in a Library that is not is a missing location.
     pub fn new(library_id: &str, path: &str) -> Result<Self> {
         if !LibraryConfig::is_valid_id(library_id) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("start has no valid library id: {library_id:?}")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("location has no valid library id: {library_id:?}")));
         }
         Ok(Self {
             library_id: library_id.to_string(),
@@ -33,12 +33,12 @@ impl ScopeStart {
         })
     }
 
-    /// The start a request names: its Library id and its path as sent.
-    pub fn from_request(start: &models::LibraryPath) -> Result<Self> {
-        Self::new(&start.library_id, &start.path)
+    /// The location a request names: its Library id and its path as sent.
+    pub fn from_request(location: &models::LibraryPath) -> Result<Self> {
+        Self::new(&location.library_id, &location.path)
     }
 
-    /// The Library id and the path as they were given, which a response names the start by.
+    /// The Library id and the path as they were given, which a response names the location by.
     pub fn to_response(&self) -> models::LibraryPath {
         models::LibraryPath::new(self.library_id.clone(), self.given_path.clone())
     }
@@ -57,38 +57,38 @@ impl ScopeStart {
     }
 }
 
-/// The starts of a listing, and whether it reads the descendants of the starts and the insides of archives.
+/// The locations of a listing, and whether it reads the descendants of the locations and the insides of archives.
 #[derive(Debug, Clone)]
 pub struct Scope {
-    starts: Vec<ScopeStart>,
+    locations: Vec<ScopeLocation>,
     recursive: bool,
     inside_archives: bool,
 }
 
 impl Scope {
-    /// None and more than `MAX_STARTS` starts are `InvalidInput`.
-    pub fn new(starts: Vec<ScopeStart>, recursive: bool, inside_archives: bool) -> Result<Self> {
-        if starts.is_empty() || starts.len() > MAX_STARTS {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("a scope has 1-{MAX_STARTS} starts: {}", starts.len())));
+    /// None and more than `MAX_LOCATIONS` locations are `InvalidInput`.
+    pub fn new(locations: Vec<ScopeLocation>, recursive: bool, inside_archives: bool) -> Result<Self> {
+        if locations.is_empty() || locations.len() > MAX_LOCATIONS {
+            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("a scope has 1-{MAX_LOCATIONS} locations: {}", locations.len())));
         }
         Ok(Self {
-            starts,
+            locations,
             recursive,
             inside_archives,
         })
     }
 
-    /// The Scope a request names: its starts, in the order sent, and its choices.
+    /// The Scope a request names: its locations, in the order sent, and its choices.
     pub fn from_request(scope: &models::EntryScope) -> Result<Self> {
         Self::new(
-            scope.starts.iter().map(ScopeStart::from_request).collect::<Result<_>>()?,
+            scope.locations.iter().map(ScopeLocation::from_request).collect::<Result<_>>()?,
             scope.recursive.unwrap_or(false),
             scope.inside_archives.unwrap_or(false),
         )
     }
 
-    pub fn starts(&self) -> &[ScopeStart] {
-        &self.starts
+    pub fn locations(&self) -> &[ScopeLocation] {
+        &self.locations
     }
 
     pub fn recursive(&self) -> bool {
@@ -100,16 +100,16 @@ impl Scope {
     }
 }
 
-/// Test helpers: the tests name a start by the compact text `library/path`, which is the Library id and the path as given, the path with its leading `/` or none.
+/// Test helpers: the tests name a location by the compact text `library/path`, which is the Library id and the path as given, the path with its leading `/` or none.
 #[cfg(test)]
-impl ScopeStart {
+impl ScopeLocation {
     /// Splits `value` at its first `/` into the Library id and the path, which is empty when there is none.
     pub fn parse(value: &str) -> Result<Self> {
         let (library_id, path) = value.find('/').map_or((value, ""), |index| value.split_at(index));
         Self::new(library_id, path)
     }
 
-    /// The text `parse` was given, which `parse` reads back as this start.
+    /// The text `parse` was given, which `parse` reads back as this location.
     pub fn value(&self) -> String {
         format!("{}{}", self.library_id, self.given_path)
     }
@@ -117,22 +117,22 @@ impl ScopeStart {
 
 #[cfg(test)]
 impl Scope {
-    /// A Scope of the starts named by `ScopeStart::parse`.
+    /// A Scope of the locations named by `ScopeLocation::parse`.
     pub fn parse(values: &[String], recursive: bool, inside_archives: bool) -> Result<Self> {
-        Self::new(values.iter().map(|value| ScopeStart::parse(value)).collect::<Result<_>>()?, recursive, inside_archives)
+        Self::new(values.iter().map(|value| ScopeLocation::parse(value)).collect::<Result<_>>()?, recursive, inside_archives)
     }
 }
 
-/// Where a resolved start is: its Library, its Library-relative path, and the archive files on the way to it.
+/// Where a resolved location is: its Library, its Library-relative path, and the archive files on the way to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartPlace {
+pub struct LocationPlace {
     library_id: String,
     segments: Vec<String>,
-    /// The Library-relative path of each archive file on the start's path, outermost first, the start itself included when it is an archive.
+    /// The Library-relative path of each archive file on the location's path, outermost first, the location itself included when it is an archive.
     archive_files: Vec<Vec<String>>,
 }
 
-impl StartPlace {
+impl LocationPlace {
     pub fn new(library_id: &str, segments: &[String], archive_files: Vec<Vec<String>>) -> Self {
         Self {
             library_id: library_id.to_string(),
@@ -143,7 +143,7 @@ impl StartPlace {
 
     /// The archive files on a resolved path are the archive segments of its `NestedPath`: every segment but the last, each the path of an archive file
     /// inside the one before it, and the first a host path under the Library root.
-    fn of_resolved(start: &ScopeStart, folder: &ResolvedStoragePath, library_root: &Path) -> Result<Self> {
+    fn of_resolved(location: &ScopeLocation, folder: &ResolvedStoragePath, library_root: &Path) -> Result<Self> {
         let segments = folder.path().iter().collect::<Vec<_>>();
         let mut archive_files = Vec::new();
         let mut current = Vec::<String>::new();
@@ -158,14 +158,14 @@ impl StartPlace {
             }
             archive_files.push(current.clone());
         }
-        Ok(Self::new(start.library_id(), start.path().segments(), archive_files))
+        Ok(Self::new(location.library_id(), location.path().segments(), archive_files))
     }
 
-    /// Whether the Entries of this start are the Entries of `lower` too, so that `lower` adds nothing to a listing that has this start.
+    /// Whether the Entries of this location are the Entries of `lower` too, so that `lower` adds nothing to a listing that has this location.
     ///
-    /// A start covers itself, and a recursive one covers every start of its Library whose path is at or under its own, unless an archive boundary lies between them
-    /// and the Scope does not read the insides of archives, since the upper start then lists that archive as one Entry. An archive boundary lies between a start
-    /// and one under it when an archive file on the lower start's path, the lower start itself when it is an archive, is strictly under the upper start's path.
+    /// A location covers itself, and a recursive one covers every location of its Library whose path is at or under its own, unless an archive boundary lies between them
+    /// and the Scope does not read the insides of archives, since the upper location then lists that archive as one Entry. An archive boundary lies between a location
+    /// and one under it when an archive file on the lower location's path, the lower location itself when it is an archive, is strictly under the upper location's path.
     pub fn covers(&self, lower: &Self, scope: &Scope) -> bool {
         if self.library_id != lower.library_id || !lower.segments.starts_with(&self.segments) {
             return false;
@@ -180,29 +180,29 @@ impl StartPlace {
     }
 }
 
-/// A start that exists, with what the listing of it is built from.
-pub struct ResolvedStart {
-    start: ScopeStart,
-    place: StartPlace,
+/// A location that exists, with what the listing of it is built from.
+pub struct ResolvedLocation {
+    location: ScopeLocation,
+    place: LocationPlace,
     folder: ResolvedStoragePath,
     entry: NestedFsEntry,
 }
 
-impl ResolvedStart {
-    pub fn new(start: ScopeStart, folder: ResolvedStoragePath, entry: NestedFsEntry, library_root: &Path) -> Result<Self> {
+impl ResolvedLocation {
+    pub fn new(location: ScopeLocation, folder: ResolvedStoragePath, entry: NestedFsEntry, library_root: &Path) -> Result<Self> {
         Ok(Self {
-            place: StartPlace::of_resolved(&start, &folder, library_root)?,
-            start,
+            place: LocationPlace::of_resolved(&location, &folder, library_root)?,
+            location,
             folder,
             entry,
         })
     }
 
-    pub fn start(&self) -> &ScopeStart {
-        &self.start
+    pub fn location(&self) -> &ScopeLocation {
+        &self.location
     }
 
-    pub fn place(&self) -> &StartPlace {
+    pub fn place(&self) -> &LocationPlace {
         &self.place
     }
 
@@ -215,33 +215,33 @@ impl ResolvedStart {
     }
 }
 
-/// What resolving one start came to.
-pub enum StartResolution {
-    Found(Box<ResolvedStart>),
-    /// The start's folder or Library does not exist, or it names a file that is neither a folder nor an archive.
-    Missing(ScopeStart),
+/// What resolving one location came to.
+pub enum LocationResolution {
+    Found(Box<ResolvedLocation>),
+    /// The location's folder or Library does not exist, or it names a file that is neither a folder nor an archive.
+    Missing(ScopeLocation),
 }
 
-/// The starts of a Scope that exist and add Entries, in the order they were given, and the starts that are missing.
+/// The locations of a Scope that exist and add Entries, in the order they were given, and the locations that are missing.
 pub struct ResolvedScope {
-    starts: Vec<ResolvedStart>,
-    missing: Vec<ScopeStart>,
+    locations: Vec<ResolvedLocation>,
+    missing: Vec<ScopeLocation>,
 }
 
 impl ResolvedScope {
-    /// Drops, among the resolved starts only, each start that another one covers, keeping the covering start at its own position and, of two identical starts, the first.
-    /// A missing start covers nothing, and is named whatever covers its path.
-    pub fn new(resolutions: Vec<StartResolution>, scope: &Scope) -> Self {
+    /// Drops, among the resolved locations only, each location that another one covers, keeping the covering location at its own position and, of two identical locations, the first.
+    /// A missing location covers nothing, and is named whatever covers its path.
+    pub fn new(resolutions: Vec<LocationResolution>, scope: &Scope) -> Self {
         let mut found = Vec::new();
-        let mut missing = Vec::<ScopeStart>::new();
+        let mut missing = Vec::<ScopeLocation>::new();
         for resolution in resolutions {
             match resolution {
-                StartResolution::Found(start) => found.push(*start),
-                StartResolution::Missing(start) if !missing.contains(&start) => missing.push(start),
-                StartResolution::Missing(_) => {}
+                LocationResolution::Found(location) => found.push(*location),
+                LocationResolution::Missing(location) if !missing.contains(&location) => missing.push(location),
+                LocationResolution::Missing(_) => {}
             }
         }
-        let places = found.iter().map(|start| start.place().clone()).collect::<Vec<_>>();
+        let places = found.iter().map(|location| location.place().clone()).collect::<Vec<_>>();
         let kept = (0..places.len())
             .map(|index| {
                 !places
@@ -250,16 +250,16 @@ impl ResolvedScope {
                     .any(|(other, place)| other != index && place.covers(&places[index], scope) && (other < index || !places[index].covers(place, scope)))
             })
             .collect::<Vec<_>>();
-        let starts = found.into_iter().zip(kept).filter_map(|(start, kept)| kept.then_some(start)).collect();
-        Self { starts, missing }
+        let locations = found.into_iter().zip(kept).filter_map(|(location, kept)| kept.then_some(location)).collect();
+        Self { locations, missing }
     }
 
-    pub fn starts(&self) -> &[ResolvedStart] {
-        &self.starts
+    pub fn locations(&self) -> &[ResolvedLocation] {
+        &self.locations
     }
 
-    /// The missing starts as they were given, in the order they were given, one of identical starts.
-    pub fn missing(&self) -> &[ScopeStart] {
+    /// The missing locations as they were given, in the order they were given, one of identical locations.
+    pub fn missing(&self) -> &[ScopeLocation] {
         &self.missing
     }
 }
@@ -268,13 +268,13 @@ impl ResolvedScope {
 mod tests {
     use super::*;
 
-    fn parse(value: &str) -> Result<ScopeStart> {
-        ScopeStart::parse(value)
+    fn parse(value: &str) -> Result<ScopeLocation> {
+        ScopeLocation::parse(value)
     }
 
     fn scope(recursive: bool, inside_archives: bool) -> Scope {
         Scope {
-            starts: Vec::new(),
+            locations: Vec::new(),
             recursive,
             inside_archives,
         }
@@ -284,16 +284,16 @@ mod tests {
         path.split('/').filter(|part| !part.is_empty()).map(str::to_string).collect()
     }
 
-    /// The place of a start at `path` of `library`, with the Library-relative paths of the archive files on its way.
-    fn place(library: &str, path: &str, archive_files: &[&str]) -> StartPlace {
-        StartPlace::new(library, &segments(path), archive_files.iter().map(|file| segments(file)).collect())
+    /// The place of a location at `path` of `library`, with the Library-relative paths of the archive files on its way.
+    fn place(library: &str, path: &str, archive_files: &[&str]) -> LocationPlace {
+        LocationPlace::new(library, &segments(path), archive_files.iter().map(|file| segments(file)).collect())
     }
 
     #[test]
-    fn a_start_value_is_a_library_id_and_a_path_test() -> testresult::TestResult {
-        let start = parse("photos/2025/trip")?;
+    fn a_location_value_is_a_library_id_and_a_path_test() -> testresult::TestResult {
+        let location = parse("photos/2025/trip")?;
         assert_eq!(
-            (start.library_id(), start.path().segments(), start.value().as_str()),
+            (location.library_id(), location.path().segments(), location.value().as_str()),
             ("photos", &["2025".to_string(), "trip".to_string()][..], "photos/2025/trip")
         );
         let root = parse("photos")?;
@@ -309,25 +309,25 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_start_value_is_invalid_input_test() {
+    fn a_malformed_location_value_is_invalid_input_test() {
         for value in ["", "/photos", "/", "photos/../..", "photos/a\\b", "photos/C:/x", "photos/a\0b"] {
             assert_eq!(*parse(value).unwrap_err().kind(), ErrorKind::InvalidInput, "{value:?}");
         }
     }
 
     #[test]
-    fn a_start_is_built_from_a_library_id_and_a_path_kept_as_given_test() -> testresult::TestResult {
-        let start = ScopeStart::new("photos", "/a/../b/./")?;
+    fn a_location_is_built_from_a_library_id_and_a_path_kept_as_given_test() -> testresult::TestResult {
+        let location = ScopeLocation::new("photos", "/a/../b/./")?;
         assert_eq!(
-            (start.library_id(), start.given_path(), start.path().segments()),
+            (location.library_id(), location.given_path(), location.path().segments()),
             ("photos", "/a/../b/./", ["b".to_string()].as_slice())
         );
-        assert_eq!(start.value(), "photos/a/../b/./");
-        // A path with or without its leading `/`, and the root as `/` or as nothing, are the same place and different starts as given.
-        assert_eq!(ScopeStart::new("photos", "/")?.path().segments(), ScopeStart::new("photos", "")?.path().segments());
-        assert_ne!(ScopeStart::new("photos", "/x")?, ScopeStart::new("photos", "/x/")?);
-        assert_ne!(ScopeStart::new("photos", "/x")?, ScopeStart::new("videos", "/x")?);
-        assert_eq!(ScopeStart::new("photos", "/x")?, ScopeStart::new("photos", "/x")?);
+        assert_eq!(location.value(), "photos/a/../b/./");
+        // A path with or without its leading `/`, and the root as `/` or as nothing, are the same place and different locations as given.
+        assert_eq!(ScopeLocation::new("photos", "/")?.path().segments(), ScopeLocation::new("photos", "")?.path().segments());
+        assert_ne!(ScopeLocation::new("photos", "/x")?, ScopeLocation::new("photos", "/x/")?);
+        assert_ne!(ScopeLocation::new("photos", "/x")?, ScopeLocation::new("videos", "/x")?);
+        assert_eq!(ScopeLocation::new("photos", "/x")?, ScopeLocation::new("photos", "/x")?);
         // `parse` reads back what `value` gives.
         for value in ["photos", "photos/", "photos/x", "photos/a/../b/./"] {
             assert_eq!(parse(value)?.value(), value);
@@ -336,32 +336,32 @@ mod tests {
     }
 
     #[test]
-    fn a_start_with_an_invalid_library_id_or_path_is_invalid_input_test() {
+    fn a_location_with_an_invalid_library_id_or_path_is_invalid_input_test() {
         let long = "a".repeat(65);
         for library_id in ["", ".", "..", "a b", "a/b", "ph\"otos", "フォト", long.as_str()] {
-            assert_eq!(*ScopeStart::new(library_id, "/").unwrap_err().kind(), ErrorKind::InvalidInput, "{library_id:?}");
+            assert_eq!(*ScopeLocation::new(library_id, "/").unwrap_err().kind(), ErrorKind::InvalidInput, "{library_id:?}");
         }
         for path in ["/..", "/a/../..", "/a\\b", "/C:/x", "/a\0b"] {
-            assert_eq!(*ScopeStart::new("photos", path).unwrap_err().kind(), ErrorKind::InvalidInput, "{path:?}");
+            assert_eq!(*ScopeLocation::new("photos", path).unwrap_err().kind(), ErrorKind::InvalidInput, "{path:?}");
         }
-        assert!(ScopeStart::new(&"a".repeat(64), "/").is_ok());
-        assert!(ScopeStart::new("A.b_c-1", "/").is_ok());
-        // A Library that is not configured is not a malformed start.
-        assert!(ScopeStart::new("nolibrary", "/x").is_ok());
+        assert!(ScopeLocation::new(&"a".repeat(64), "/").is_ok());
+        assert!(ScopeLocation::new("A.b_c-1", "/").is_ok());
+        // A Library that is not configured is not a malformed location.
+        assert!(ScopeLocation::new("nolibrary", "/x").is_ok());
     }
 
     #[test]
-    fn a_scope_of_starts_has_one_to_sixty_four_test() {
-        let starts = |count: usize| (0..count).map(|number| ScopeStart::new("photos", &format!("/{number}")).unwrap()).collect::<Vec<_>>();
-        assert_eq!(Scope::new(starts(1), true, false).unwrap().starts().len(), 1);
-        assert_eq!(Scope::new(starts(64), true, false).unwrap().starts().len(), 64);
-        assert_eq!(*Scope::new(starts(65), true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
+    fn a_scope_of_locations_has_one_to_sixty_four_test() {
+        let locations = |count: usize| (0..count).map(|number| ScopeLocation::new("photos", &format!("/{number}")).unwrap()).collect::<Vec<_>>();
+        assert_eq!(Scope::new(locations(1), true, false).unwrap().locations().len(), 1);
+        assert_eq!(Scope::new(locations(64), true, false).unwrap().locations().len(), 64);
+        assert_eq!(*Scope::new(locations(65), true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
         assert_eq!(*Scope::new(Vec::new(), true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
     }
 
     #[test]
-    fn a_missing_start_given_twice_is_named_once_as_given_test() {
-        let missing = |value: &str| StartResolution::Missing(parse(value).unwrap());
+    fn a_missing_location_given_twice_is_named_once_as_given_test() {
+        let missing = |value: &str| LocationResolution::Missing(parse(value).unwrap());
         let scope = Scope::new(vec![parse("photos").unwrap()], true, false).unwrap();
         let resolved = ResolvedScope::new(
             vec![
@@ -374,18 +374,18 @@ mod tests {
             &scope,
         );
         assert_eq!(
-            resolved.missing().iter().map(ScopeStart::value).collect::<Vec<_>>(),
+            resolved.missing().iter().map(ScopeLocation::value).collect::<Vec<_>>(),
             ["photos/gone", "nolibrary/x", "photos/gone/", "photos/x/../gone"],
-            "identical starts once, the others as they were given"
+            "identical locations once, the others as they were given"
         );
-        assert!(resolved.starts().is_empty());
+        assert!(resolved.locations().is_empty());
     }
 
     #[test]
-    fn a_scope_has_one_to_sixty_four_starts_test() {
+    fn a_scope_has_one_to_sixty_four_locations_test() {
         let values = |count: usize| (0..count).map(|number| format!("photos/{number}")).collect::<Vec<_>>();
-        assert_eq!(Scope::parse(&values(1), true, false).unwrap().starts().len(), 1);
-        assert_eq!(Scope::parse(&values(64), true, false).unwrap().starts().len(), 64);
+        assert_eq!(Scope::parse(&values(1), true, false).unwrap().locations().len(), 1);
+        assert_eq!(Scope::parse(&values(64), true, false).unwrap().locations().len(), 64);
         assert_eq!(*Scope::parse(&values(65), true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
         assert_eq!(*Scope::parse(&[], true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
         assert_eq!(
@@ -394,7 +394,7 @@ mod tests {
         );
         let scope = Scope::parse(&["b/x".to_string(), "a".to_string()], true, true).unwrap();
         assert_eq!(
-            scope.starts().iter().map(ScopeStart::value).collect::<Vec<_>>(),
+            scope.locations().iter().map(ScopeLocation::value).collect::<Vec<_>>(),
             ["b/x", "a"],
             "the order is the order given"
         );
@@ -402,22 +402,22 @@ mod tests {
     }
 
     #[test]
-    fn a_start_covers_itself_and_the_starts_under_it_test() {
+    fn a_location_covers_itself_and_the_locations_under_it_test() {
         let recursive = scope(true, false);
         let upper = place("a", "/x", &[]);
         assert!(upper.covers(&upper, &recursive));
         assert!(upper.covers(&place("a", "/x/y", &[]), &recursive));
         assert!(upper.covers(&place("a", "/x/y/z", &[]), &recursive));
         assert!(!upper.covers(&place("a", "/xy", &[]), &recursive), "/xy is not under /x");
-        assert!(!upper.covers(&place("a", "/", &[]), &recursive), "a start does not cover the one above it");
+        assert!(!upper.covers(&place("a", "/", &[]), &recursive), "a location does not cover the one above it");
         assert!(!upper.covers(&place("a", "/other", &[]), &recursive));
-        assert!(!upper.covers(&place("b", "/x/y", &[]), &recursive), "another Library is another start");
+        assert!(!upper.covers(&place("b", "/x/y", &[]), &recursive), "another Library is another location");
         assert!(place("a", "/", &[]).covers(&place("a", "/x/y", &[]), &recursive));
         assert!(place("a", "/", &[]).covers(&place("a", "/", &[]), &recursive));
     }
 
     #[test]
-    fn a_start_of_a_listing_of_direct_children_covers_only_itself_test() {
+    fn a_location_of_a_listing_of_direct_children_covers_only_itself_test() {
         let flat = scope(false, false);
         let upper = place("a", "/x", &[]);
         assert!(upper.covers(&upper, &flat));
@@ -427,31 +427,31 @@ mod tests {
     }
 
     #[test]
-    fn an_archive_boundary_stops_a_start_from_covering_without_the_insides_test() {
-        let archive_start = place("a", "/pack.7z", &["/pack.7z"]);
+    fn an_archive_boundary_stops_a_location_from_covering_without_the_insides_test() {
+        let archive_location = place("a", "/pack.7z", &["/pack.7z"]);
         let inside = place("a", "/pack.7z/dir", &["/pack.7z"]);
         let nested = place("a", "/pack.7z/nested.7z/dir", &["/pack.7z", "/pack.7z/nested.7z"]);
         let root = place("a", "/", &[]);
         let without = scope(true, false);
         let with = scope(true, true);
 
-        // The root lists the archive as one Entry without the insides, so a start that is the archive or is inside it adds what the root does not list.
-        assert!(!root.covers(&archive_start, &without));
+        // The root lists the archive as one Entry without the insides, so a location that is the archive or is inside it adds what the root does not list.
+        assert!(!root.covers(&archive_location, &without));
         assert!(!root.covers(&inside, &without));
         assert!(!root.covers(&nested, &without));
-        assert!(root.covers(&archive_start, &with));
+        assert!(root.covers(&archive_location, &with));
         assert!(root.covers(&inside, &with));
         assert!(root.covers(&nested, &with));
 
-        // The same archive twice is the same start, and a start inside the archive below the archive start has no boundary between them.
-        assert!(archive_start.covers(&archive_start, &without));
-        assert!(archive_start.covers(&inside, &without));
-        assert!(archive_start.covers(&inside, &with));
-        // A nested archive is a boundary under the archive start.
-        assert!(!archive_start.covers(&nested, &without));
-        assert!(archive_start.covers(&nested, &with));
+        // The same archive twice is the same location, and a location inside the archive below the archive location has no boundary between them.
+        assert!(archive_location.covers(&archive_location, &without));
+        assert!(archive_location.covers(&inside, &without));
+        assert!(archive_location.covers(&inside, &with));
+        // A nested archive is a boundary under the archive location.
+        assert!(!archive_location.covers(&nested, &without));
+        assert!(archive_location.covers(&nested, &with));
         assert!(inside.covers(&place("a", "/pack.7z/dir/deeper", &["/pack.7z"]), &without));
-        // A folder start below a folder start has no boundary even when an archive is elsewhere in the Library.
+        // A folder location below a folder location has no boundary even when an archive is elsewhere in the Library.
         assert!(place("a", "/x", &[]).covers(&place("a", "/x/y", &[]), &without));
     }
 }

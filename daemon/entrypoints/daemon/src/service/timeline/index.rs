@@ -237,17 +237,17 @@ pub struct TimelinePage {
     pub next: Option<TimelineCursor>,
 }
 
-/// One start of a reading: a Library with its root or a path in it.
+/// One location of a reading: a Library with its root or a path in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TimelineStart {
+pub struct TimelineLocation {
     library: String,
     /// The Library-relative path with its leading `/` and without a trailing one, or `/` for the root.
     path: String,
-    /// Whether the start is an archive or a path inside one, which reads every row under it.
+    /// Whether the location is an archive or a path inside one, which reads every row under it.
     in_archive: bool,
 }
 
-impl TimelineStart {
+impl TimelineLocation {
     pub fn new(library: &str, path: &str, in_archive: bool) -> Self {
         let trimmed = path.trim_matches('/');
         Self {
@@ -261,32 +261,32 @@ impl TimelineStart {
         self.path == "/"
     }
 
-    /// Whether this start is an archive or inside one and `other` is in the same Library at or under its path, so that reading this start with the descendants
+    /// Whether this location is an archive or inside one and `other` is in the same Library at or under its path, so that reading this location with the descendants
     /// reads every row of `other` too.
     pub fn reads_every_row_under(&self, other: &Self) -> bool {
         self.in_archive && self.library == other.library && (other.path == self.path || other.path.starts_with(&format!("{}/", self.path)))
     }
 }
 
-/// What a reading of the index keeps from the starts' rows: the Scope's starts and choices, and the kinds of the Filter.
+/// What a reading of the index keeps from the locations' rows: the Scope's locations and choices, and the kinds of the Filter.
 ///
-/// A start that is the root of a Library reads the Library's rows, and any other start the rows under its path. Starts are not expected to
-/// overlap, since the caller drops the starts that another start covers; a start given twice is read once.
+/// A location that is the root of a Library reads the Library's rows, and any other location the rows under its path. Locations are not expected to
+/// overlap, since the caller drops the locations that another location covers; a location given twice is read once.
 #[derive(Debug, Clone)]
 pub struct TimelineReading {
-    starts: Vec<TimelineStart>,
-    /// Whether the descendants of the starts are read, and not only their direct children.
+    locations: Vec<TimelineLocation>,
+    /// Whether the descendants of the locations are read, and not only their direct children.
     recursive: bool,
-    /// Whether the archives found under the starts are read. A start that is in an archive reads that archive's inside regardless.
+    /// Whether the archives found under the locations are read. A location that is in an archive reads that archive's inside regardless.
     inside_archives: bool,
     /// The kinds to keep. None given keeps both images and videos.
     kinds: Vec<TimelineKind>,
 }
 
 impl TimelineReading {
-    pub fn new(starts: Vec<TimelineStart>, recursive: bool, inside_archives: bool, kinds: Vec<TimelineKind>) -> Self {
+    pub fn new(locations: Vec<TimelineLocation>, recursive: bool, inside_archives: bool, kinds: Vec<TimelineKind>) -> Self {
         Self {
-            starts,
+            locations,
             recursive,
             inside_archives,
             kinds,
@@ -297,58 +297,58 @@ impl TimelineReading {
     /// Every row of the Libraries `ids`, of both kinds, the insides of archives included.
     fn of_libraries(ids: &[String]) -> Self {
         Self {
-            starts: ids.iter().map(|id| TimelineStart::new(id, "/", false)).collect(),
+            locations: ids.iter().map(|id| TimelineLocation::new(id, "/", false)).collect(),
             recursive: true,
             inside_archives: true,
             kinds: Vec::new(),
         }
     }
 
-    /// The Libraries of the starts, which may repeat.
+    /// The Libraries of the locations, which may repeat.
     pub fn libraries(&self) -> impl Iterator<Item = &str> {
-        self.starts.iter().map(|start| start.library.as_str())
+        self.locations.iter().map(|location| location.library.as_str())
     }
 
-    /// Whether every start is the root of a Library and the descendants are read, so that the counts held per Library can answer.
+    /// Whether every location is the root of a Library and the descendants are read, so that the counts held per Library can answer.
     fn is_whole_libraries(&self) -> bool {
-        self.recursive && self.starts.iter().all(TimelineStart::is_root)
+        self.recursive && self.locations.iter().all(TimelineLocation::is_root)
     }
 
-    /// The queries that read this: the Library roots together, which the date order serves, and every other start by its path.
+    /// The queries that read this: the Library roots together, which the date order serves, and every other location by its path.
     ///
-    /// A start that is a root reads by the date order only when the descendants are read, since direct children are found by the path.
+    /// A location that is a root reads by the date order only when the descendants are read, since direct children are found by the path.
     fn sources(&self) -> Result<Vec<TimelineSource>> {
-        if self.starts.is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("at least one start is needed"));
+        if self.locations.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("at least one location is needed"));
         }
         let mut roots = Vec::<String>::new();
-        let mut paths = Vec::<&TimelineStart>::new();
-        for start in &self.starts {
-            if start.is_root() && self.recursive {
-                if !roots.contains(&start.library) {
-                    roots.push(start.library.clone());
+        let mut paths = Vec::<&TimelineLocation>::new();
+        for location in &self.locations {
+            if location.is_root() && self.recursive {
+                if !roots.contains(&location.library) {
+                    roots.push(location.library.clone());
                 }
-            } else if !paths.contains(&start) {
-                paths.push(start);
+            } else if !paths.contains(&location) {
+                paths.push(location);
             }
         }
         let mut sources = Vec::new();
         if !roots.is_empty() {
             sources.push(TimelineSource::new(roots, None, self, false));
         }
-        for start in paths {
-            sources.push(TimelineSource::new(vec![start.library.clone()], Some(&start.path), self, start.in_archive));
+        for location in paths {
+            sources.push(TimelineSource::new(vec![location.library.clone()], Some(&location.path), self, location.in_archive));
         }
         Ok(sources)
     }
 }
 
-/// One query's worth of a reading: the Libraries it reads, the range of paths under a start, and the conditions on the rows.
+/// One query's worth of a reading: the Libraries it reads, the range of paths under a location, and the conditions on the rows.
 struct TimelineSource {
     libraries: Vec<String>,
-    /// The lower and upper bounds of the paths under the start's path, which the start itself is not among. None for a whole Library.
+    /// The lower and upper bounds of the paths under the location's path, which the location itself is not among. None for a whole Library.
     range: Option<(String, String)>,
-    /// With direct children only, the position in a path, counting from 1, where the part after the start's path begins.
+    /// With direct children only, the position in a path, counting from 1, where the part after the location's path begins.
     direct_from: Option<i64>,
     /// Whether only rows whose path is their local file's are read, which leaves out the insides of archives.
     outside_only: bool,
@@ -365,7 +365,7 @@ impl TimelineSource {
             // `/` is followed by `0` in the order of bytes, so the paths under `path` are exactly those from `path/` up to `path0`.
             range: path.map(|path| (format!("{path}/"), format!("{path}0"))),
             direct_from: (!reading.recursive).then(|| path.map_or(2, |path| path.chars().count() as i64 + 2)),
-            // A start in an archive reads every row under it, whether or not the Scope reads the insides of archives.
+            // A location in an archive reads every row under it, whether or not the Scope reads the insides of archives.
             outside_only: !reading.inside_archives && !in_archive,
             kinds: if kinds.len() >= 2 { Vec::new() } else { kinds },
         }
@@ -1059,8 +1059,8 @@ ON CONFLICT (library_id, path) DO UPDATE SET
     }
 
     #[cfg(test)]
-    /// The page of the rows of `reading`'s starts as one sequence, newest timeline date first, with the Entries of the same timeline date
-    /// ordered by Library id and then by path. Starts that overlap list a row once. `reading` has at least one start.
+    /// The page of the rows of `reading`'s locations as one sequence, newest timeline date first, with the Entries of the same timeline date
+    /// ordered by Library id and then by path. Locations that overlap list a row once. `reading` has at least one location.
     ///
     /// Each source reads at most `limit` rows from `anchor` and the merge keeps the first `limit` of them, which are the first `limit` of
     /// the whole sequence, since a row that fewer than `limit` rows precede in the sequence is preceded by fewer in every source holding it.
@@ -1080,7 +1080,7 @@ ON CONFLICT (library_id, path) DO UPDATE SET
                 TimelineListedRow::merge(rows, limit)
             }
             TimelineAnchor::Around { library, path } => {
-                // The named row must be one that the starts read, with their conditions applied.
+                // The named row must be one that the locations read, with their conditions applied.
                 let mut center = None;
                 for source in &sources {
                     if let Some(row) = source.row(&self.db, library, path).await? {
@@ -1128,11 +1128,11 @@ ON CONFLICT (library_id, path) DO UPDATE SET
             .collect()
     }
 
-    /// The number of rows of `reading` in each month, newest month first, without the months that have none. `reading` has at least one start.
+    /// The number of rows of `reading` in each month, newest month first, without the months that have none. `reading` has at least one location.
     ///
-    /// When every start is a Library root and the descendants are read, these are the sums of the counts held per Library, month, kind, and
+    /// When every location is a Library root and the descendants are read, these are the sums of the counts held per Library, month, kind, and
     /// inside-archive, over the kinds kept and, unless the insides of archives are read, over rows outside archives. Otherwise the rows that
-    /// the same reading returns are counted, which costs the rows under the starts, so the starts must not overlap, since a row two starts read
+    /// the same reading returns are counted, which costs the rows under the locations, so the locations must not overlap, since a row two locations read
     /// would be counted twice.
     pub async fn count_months(&self, reading: &TimelineReading) -> Result<Vec<(String, u64)>> {
         let sources = reading.sources()?;
@@ -1200,7 +1200,7 @@ ON CONFLICT (library_id, path) DO UPDATE SET
     /// cursor より新しい Entry の条件。引数は `OLDER_THAN_CURSOR` と同じ順に bind する。
     const NEWER_THAN_CURSOR: &'static str = "(date > ? OR (date = ? AND (library_id, path) < (?, ?)))";
 
-    /// The rows of `reading` older than `cursor`, or the newest rows without one, newest first, at most `limit`. `reading` has at least one start.
+    /// The rows of `reading` older than `cursor`, or the newest rows without one, newest first, at most `limit`. `reading` has at least one location.
     pub async fn older_rows(&self, reading: &TimelineReading, cursor: Option<&TimelineCursor>, limit: usize) -> Result<Vec<TimelineListedRow>> {
         self.older(&reading.sources()?, cursor, limit).await
     }
@@ -1928,12 +1928,12 @@ END
         Ok(())
     }
 
-    fn start(library: &str, path: &str) -> TimelineStart {
-        TimelineStart::new(library, path, false)
+    fn location(library: &str, path: &str) -> TimelineLocation {
+        TimelineLocation::new(library, path, false)
     }
 
-    fn archive_start(library: &str, path: &str) -> TimelineStart {
-        TimelineStart::new(library, path, true)
+    fn archive_location(library: &str, path: &str) -> TimelineLocation {
+        TimelineLocation::new(library, path, true)
     }
 
     /// The Library and the path of every row of a page, as `library:path`.
@@ -1941,8 +1941,8 @@ END
         page.rows.iter().map(|listed| format!("{}:{}", listed.library, listed.row.path)).collect()
     }
 
-    fn reading(starts: Vec<TimelineStart>, recursive: bool, inside_archives: bool, kinds: Vec<TimelineKind>) -> TimelineReading {
-        TimelineReading::new(starts, recursive, inside_archives, kinds)
+    fn reading(locations: Vec<TimelineLocation>, recursive: bool, inside_archives: bool, kinds: Vec<TimelineKind>) -> TimelineReading {
+        TimelineReading::new(locations, recursive, inside_archives, kinds)
     }
 
     /// Two Libraries with folders, an archive that holds a nested archive, images, and videos. `a` and `b` have rows of the same path and
@@ -1991,7 +1991,7 @@ END
     async fn library_roots_are_read_together_by_the_date_order_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
-        let roots = vec![start("b", "/"), start("a", "/")];
+        let roots = vec![location("b", "/"), location("a", "/")];
 
         let all = read_all(&index, &reading(roots.clone(), true, true, vec![])).await?;
         assert_eq!(
@@ -2033,10 +2033,10 @@ END
     }
 
     #[tokio::test]
-    async fn a_folder_start_reads_the_rows_under_its_path_test() -> TestResult {
+    async fn a_folder_location_reads_the_rows_under_its_path_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
-        let folder = vec![start("a", "/f")];
+        let folder = vec![location("a", "/f")];
 
         assert_eq!(
             read_all(&index, &reading(folder.clone(), true, false, vec![])).await?,
@@ -2062,20 +2062,23 @@ END
             );
         }
         assert_eq!(read_all(&index, &reading(folder, false, true, vec![TimelineKind::Video])).await?, strings(&["a:/f/q.mp4"]));
-        // The direct children of a root, and a start given with a trailing `/` in another Library.
+        // The direct children of a root, and a location given with a trailing `/` in another Library.
         assert_eq!(
-            read_all(&index, &reading(vec![start("a", "/")], false, true, vec![])).await?,
+            read_all(&index, &reading(vec![location("a", "/")], false, true, vec![])).await?,
             strings(&["a:/top1.jpg", "a:/top2.mp4"])
         );
-        assert_eq!(read_all(&index, &reading(vec![start("b", "/f/")], true, false, vec![])).await?, strings(&["b:/f/p1.jpg"]));
+        assert_eq!(
+            read_all(&index, &reading(vec![location("b", "/f/")], true, false, vec![])).await?,
+            strings(&["b:/f/p1.jpg"])
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn an_archive_start_reads_every_row_under_it_test() -> TestResult {
+    async fn an_archive_location_reads_every_row_under_it_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
-        let archive = vec![archive_start("a", "/f/pack.zip")];
+        let archive = vec![archive_location("a", "/f/pack.zip")];
         let everything = strings(&["a:/f/pack.zip/i1.jpg", "a:/f/pack.zip/nested.7z/n1.jpg", "a:/f/pack.zip/dir/i2.mp4"]);
 
         for inside_archives in [false, true] {
@@ -2092,43 +2095,43 @@ END
         );
         // A path inside an archive.
         assert_eq!(
-            read_all(&index, &reading(vec![archive_start("a", "/f/pack.zip/dir")], true, false, vec![])).await?,
+            read_all(&index, &reading(vec![archive_location("a", "/f/pack.zip/dir")], true, false, vec![])).await?,
             strings(&["a:/f/pack.zip/dir/i2.mp4"])
         );
-        // A folder start and an archive start under it read disjoint rows when the Scope does not read the insides of archives.
-        let both = vec![start("a", "/f"), archive_start("a", "/f/pack.zip")];
+        // A folder location and an archive location under it read disjoint rows when the Scope does not read the insides of archives.
+        let both = vec![location("a", "/f"), archive_location("a", "/f/pack.zip")];
         assert_eq!(read_all(&index, &reading(both, true, false, vec![])).await?.len(), 3 + 3);
         Ok(())
     }
 
     #[tokio::test]
-    async fn starts_of_both_shapes_are_merged_and_a_repeated_start_is_read_once_test() -> TestResult {
+    async fn locations_of_both_shapes_are_merged_and_a_repeated_location_is_read_once_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
-        let starts = vec![start("b", "/"), start("a", "/g"), start("a", "/f"), start("a", "/g")];
+        let locations = vec![location("b", "/"), location("a", "/g"), location("a", "/f"), location("a", "/g")];
         assert_eq!(
-            read_all(&index, &reading(starts, true, false, vec![])).await?,
+            read_all(&index, &reading(locations, true, false, vec![])).await?,
             strings(&["b:/top1.jpg", "a:/f/p1.jpg", "b:/f/p1.jpg", "a:/f/q.mp4", "a:/f/sub/p2.jpg", "a:/g/x.jpg"])
         );
-        // Starts that overlap list a row once.
-        let overlapping = vec![start("a", "/"), start("a", "/f")];
+        // Locations that overlap list a row once.
+        let overlapping = vec![location("a", "/"), location("a", "/f")];
         assert_eq!(read_all(&index, &reading(overlapping, true, true, vec![])).await?.len(), 10);
         assert!(
             index.read(&reading(vec![], true, true, vec![]), &TimelineAnchor::Newest, 10).await.is_err(),
-            "a reading has a start"
+            "a reading has a location"
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn cursors_join_without_a_repeat_or_a_gap_over_every_shape_of_start_test() -> TestResult {
+    async fn cursors_join_without_a_repeat_or_a_gap_over_every_shape_of_location_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
         let readings = [
-            reading(vec![start("b", "/"), start("a", "/f"), start("a", "/g")], true, true, vec![]),
-            reading(vec![start("b", "/"), start("a", "/")], true, false, vec![]),
-            reading(vec![archive_start("a", "/f/pack.zip"), start("b", "/")], true, false, vec![TimelineKind::Image]),
-            reading(vec![start("a", "/f"), start("b", "/f")], false, true, vec![]),
+            reading(vec![location("b", "/"), location("a", "/f"), location("a", "/g")], true, true, vec![]),
+            reading(vec![location("b", "/"), location("a", "/")], true, false, vec![]),
+            reading(vec![archive_location("a", "/f/pack.zip"), location("b", "/")], true, false, vec![TimelineKind::Image]),
+            reading(vec![location("a", "/f"), location("b", "/f")], false, true, vec![]),
         ];
         for reading in &readings {
             let all = read_all(&index, reading).await?;
@@ -2163,7 +2166,7 @@ END
     async fn month_and_around_start_where_the_reading_has_rows_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
-        let all = reading(vec![start("a", "/"), start("b", "/")], true, true, vec![]);
+        let all = reading(vec![location("a", "/"), location("b", "/")], true, true, vec![]);
 
         let page = index.read(&all, &TimelineAnchor::Month("2024-02".to_string()), 5).await?;
         assert_eq!(listed(&page), strings(&["b:/y.zip/z.jpg"]));
@@ -2189,8 +2192,8 @@ END
         );
         assert!(page.previous.is_some() && page.next.is_some());
 
-        // The named Entry must be one the starts read, with their conditions applied.
-        let folder = reading(vec![start("a", "/f")], true, false, vec![TimelineKind::Image]);
+        // The named Entry must be one the locations read, with their conditions applied.
+        let folder = reading(vec![location("a", "/f")], true, false, vec![TimelineKind::Image]);
         assert_eq!(
             listed(&index.read(&folder, &around("a", "/f/sub/p2.jpg"), 3).await?),
             strings(&["a:/f/p1.jpg", "a:/f/sub/p2.jpg"])
@@ -2198,14 +2201,14 @@ END
         for (library, path) in [
             ("a", "/f/q.mp4"),           // another kind
             ("a", "/f/pack.zip/i1.jpg"), // inside an archive the Scope does not read
-            ("a", "/top1.jpg"),          // outside the start
+            ("a", "/top1.jpg"),          // outside the location
             ("b", "/f/p1.jpg"),          // in another Library
             ("a", "/missing.jpg"),       // not a row
         ] {
             let error = index.read(&folder, &around(library, path), 3).await.unwrap_err();
             assert_eq!(*error.kind(), ErrorKind::NotFound, "{library}{path}");
         }
-        let archive = reading(vec![archive_start("a", "/f/pack.zip")], true, false, vec![]);
+        let archive = reading(vec![archive_location("a", "/f/pack.zip")], true, false, vec![]);
         assert_eq!(index.read(&archive, &around("a", "/f/pack.zip/nested.7z/n1.jpg"), 1).await?.rows.len(), 1);
         Ok(())
     }
@@ -2225,44 +2228,44 @@ END
     }
 
     #[tokio::test]
-    async fn the_months_over_starts_equal_the_rows_every_way_of_reading_test() -> TestResult {
+    async fn the_months_over_locations_equal_the_rows_every_way_of_reading_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
         let kinds = [vec![], vec![TimelineKind::Image], vec![TimelineKind::Video], vec![TimelineKind::Image, TimelineKind::Video]];
-        let start_sets = [
-            vec![start("a", "/"), start("b", "/")],
-            vec![start("b", "/")],
-            vec![start("a", "/f")],
-            vec![start("a", "/f"), start("a", "/g"), start("b", "/f")],
-            vec![start("b", "/"), start("a", "/f")],
-            vec![archive_start("a", "/f/pack.zip")],
-            vec![archive_start("a", "/f/pack.zip/dir"), start("b", "/")],
+        let location_sets = [
+            vec![location("a", "/"), location("b", "/")],
+            vec![location("b", "/")],
+            vec![location("a", "/f")],
+            vec![location("a", "/f"), location("a", "/g"), location("b", "/f")],
+            vec![location("b", "/"), location("a", "/f")],
+            vec![archive_location("a", "/f/pack.zip")],
+            vec![archive_location("a", "/f/pack.zip/dir"), location("b", "/")],
         ];
         let mut distinct = std::collections::HashSet::new();
-        for starts in &start_sets {
+        for locations in &location_sets {
             for recursive in [true, false] {
                 for inside_archives in [false, true] {
                     for kinds in &kinds {
-                        let reading = reading(starts.clone(), recursive, inside_archives, kinds.clone());
+                        let reading = reading(locations.clone(), recursive, inside_archives, kinds.clone());
                         let months = index.count_months(&reading).await?;
-                        assert_eq!(months, months_of_rows(&index, &reading).await?, "{starts:?} {recursive} {inside_archives} {kinds:?}");
+                        assert_eq!(months, months_of_rows(&index, &reading).await?, "{locations:?} {recursive} {inside_archives} {kinds:?}");
                         distinct.insert(months);
                     }
                 }
             }
         }
         assert!(distinct.len() > 6, "the readings differ in what they count");
-        // A folder start and an archive start under it are disjoint only when the insides of archives are not read, which is when neither covers the other.
+        // A folder location and an archive location under it are disjoint only when the insides of archives are not read, which is when neither covers the other.
         for recursive in [true, false] {
-            let reading = reading(vec![start("a", "/f"), archive_start("a", "/f/pack.zip")], recursive, false, vec![]);
+            let reading = reading(vec![location("a", "/f"), archive_location("a", "/f/pack.zip")], recursive, false, vec![]);
             assert_eq!(index.count_months(&reading).await?, months_of_rows(&index, &reading).await?);
         }
         assert_eq!(
-            index.count_months(&reading(vec![start("a", "/"), start("b", "/")], true, true, vec![])).await?,
+            index.count_months(&reading(vec![location("a", "/"), location("b", "/")], true, true, vec![])).await?,
             [("2024-03".to_string(), 12), ("2024-02".to_string(), 1)]
         );
         assert_eq!(
-            index.count_months(&reading(vec![start("a", "/f")], false, false, vec![])).await?,
+            index.count_months(&reading(vec![location("a", "/f")], false, false, vec![])).await?,
             [("2024-03".to_string(), 2)],
             "the direct children of a folder"
         );
@@ -2279,27 +2282,27 @@ END
             .execute(&index.db)
             .await?;
 
-        let roots = reading(vec![start("b", "/")], true, true, vec![]);
+        let roots = reading(vec![location("b", "/")], true, true, vec![]);
         assert_eq!(
             index.count_months(&roots).await?,
             [("2024-03".to_string(), 2), ("2024-02".to_string(), 101)],
             "summed, not counted"
         );
-        let images = reading(vec![start("b", "/")], true, true, vec![TimelineKind::Image]);
+        let images = reading(vec![location("b", "/")], true, true, vec![TimelineKind::Image]);
         assert_eq!(index.count_months(&images).await?, [("2024-03".to_string(), 2), ("2024-02".to_string(), 101)]);
-        let videos = reading(vec![start("b", "/")], true, true, vec![TimelineKind::Video]);
+        let videos = reading(vec![location("b", "/")], true, true, vec![TimelineKind::Video]);
         assert!(index.count_months(&videos).await?.is_empty(), "b has no video");
-        let outside = reading(vec![start("b", "/")], true, false, vec![]);
+        let outside = reading(vec![location("b", "/")], true, false, vec![]);
         assert_eq!(
             index.count_months(&outside).await?,
             [("2024-03".to_string(), 2)],
             "the insides of archives are left out by their count"
         );
-        // A folder start of the same Library is counted from the rows.
-        let folder = reading(vec![start("b", "/f")], true, true, vec![]);
+        // A folder location of the same Library is counted from the rows.
+        let folder = reading(vec![location("b", "/f")], true, true, vec![]);
         assert_eq!(index.count_months(&folder).await?, [("2024-03".to_string(), 1)]);
         // Direct children of a root are counted from the rows as well.
-        let direct = reading(vec![start("b", "/")], false, true, vec![]);
+        let direct = reading(vec![location("b", "/")], false, true, vec![]);
         assert_eq!(index.count_months(&direct).await?, [("2024-03".to_string(), 1)]);
         Ok(())
     }

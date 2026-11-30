@@ -3,7 +3,7 @@ use axum_extra::extract::CookieJar;
 use headers::Host;
 use http::Method;
 
-use omnius_pxna_engine::model::{DisplayLayout, DisplayValueSet, DisplayValues, FolderSetting, Shelf, ShelfFilter, ShelfInput, ShelfScope, ShelfStart};
+use omnius_pxna_engine::model::{DisplayLayout, DisplayValueSet, DisplayValues, FolderSetting, Shelf, ShelfFilter, ShelfInput, ShelfLocation, ShelfScope};
 use omnius_pxna_interface::{apis, models};
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     prelude::*,
     service::{
         library::LibraryRelativePath,
-        listing::{ListOptions, MAX_STARTS, Scope},
+        listing::{ListOptions, MAX_LOCATIONS, Scope},
     },
 };
 
@@ -23,9 +23,9 @@ impl apis::shelves::Shelves for ApiServer {
     type Claims = Claims;
 
     async fn list_shelves(&self, method: &Method, host: &Host, cookies: &CookieJar, claims: &Self::Claims) -> std::result::Result<apis::shelves::ListShelvesResponse, ()> {
-        let starts = self.default_shelf_starts().await;
+        let locations = self.default_shelf_locations().await;
         let listed = async {
-            let shelves = self.state.shelves.list(&claims.user.id, &starts).await?;
+            let shelves = self.state.shelves.list(&claims.user.id, &locations).await?;
             let default_id = self.state.shelves.default_shelf_id(&claims.user.id).await?;
             Ok::<_, Error>(ShelfModel::list_to_model(shelves, default_id))
         }
@@ -173,9 +173,9 @@ impl apis::shelves::Shelves for ApiServer {
 }
 
 impl ApiServer {
-    /// Where the default Shelf starts: the roots of the configured Libraries that `timelineLibraries` of the display preferences names, or of every one
+    /// Where the default Shelf locations: the roots of the configured Libraries that `timelineLibraries` of the display preferences names, or of every one
     /// when none is saved or none of the saved ones is configured, in the order of the configuration. Preferences that cannot be read count as none saved.
-    async fn default_shelf_starts(&self) -> Vec<ShelfStart> {
+    async fn default_shelf_locations(&self) -> Vec<ShelfLocation> {
         let named = match self.state.preferences.get().await {
             Ok(preferences) => preferences.timeline_libraries.unwrap_or_default(),
             Err(error) => {
@@ -188,8 +188,8 @@ impl ApiServer {
         libraries
             .iter()
             .filter(|library| !any_named || named.contains(&library.id))
-            .take(MAX_STARTS)
-            .map(|library| ShelfStart {
+            .take(MAX_LOCATIONS)
+            .map(|library| ShelfLocation {
                 library_id: library.id.clone(),
                 path: "/".to_string(),
             })
@@ -282,28 +282,28 @@ struct ShelfModel;
 
 impl ShelfModel {
     /// The Shelf a request saves. Its Scope and Filter are checked as the body of `listEntryMonths` is, so that a saved Shelf can be sent as it is held,
-    /// and each start's path is turned into normal form. Whether a start names anything is not checked.
+    /// and each location's path is turned into normal form. Whether a location names anything is not checked.
     fn input_from_model(model: &models::ShelfInput) -> Result<ShelfInput> {
         let mut request = models::EntryMonthsRequest::new(model.scope.clone());
         request.filter = model.filter.clone();
         ListOptions::from_entry_months(&request)?;
         Scope::from_request(&model.scope)?;
 
-        let starts = model
+        let locations = model
             .scope
-            .starts
+            .locations
             .iter()
-            .map(|start| {
-                Ok(ShelfStart {
-                    library_id: start.library_id.clone(),
-                    path: LibraryRelativePath::parse(&start.path)?.absolute(),
+            .map(|location| {
+                Ok(ShelfLocation {
+                    library_id: location.library_id.clone(),
+                    path: LibraryRelativePath::parse(&location.path)?.absolute(),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(ShelfInput {
             name: model.name.clone(),
             scope: ShelfScope {
-                starts,
+                locations,
                 recursive: model.scope.recursive.unwrap_or(false),
                 inside_archives: model.scope.inside_archives.unwrap_or(false),
             },
@@ -327,8 +327,13 @@ impl ShelfModel {
     }
 
     fn to_model(shelf: Shelf) -> models::Shelf {
-        let starts = shelf.scope.starts.into_iter().map(|start| models::LibraryPath::new(start.library_id, start.path)).collect();
-        let mut scope = models::EntryScope::new(starts);
+        let locations = shelf
+            .scope
+            .locations
+            .into_iter()
+            .map(|location| models::LibraryPath::new(location.library_id, location.path))
+            .collect();
+        let mut scope = models::EntryScope::new(locations);
         scope.recursive = Some(shelf.scope.recursive);
         scope.inside_archives = Some(shelf.scope.inside_archives);
 
@@ -462,7 +467,7 @@ mod tests {
     }
 
     fn shelf(name: &str) -> Value {
-        json!({"name": name, "scope": {"starts": [{"libraryId": "photos", "path": "/photos"}]}})
+        json!({"name": name, "scope": {"locations": [{"libraryId": "photos", "path": "/photos"}]}})
     }
 
     /// The path of the folder settings of `path`, relative to `/api/v1`.
@@ -478,12 +483,12 @@ mod tests {
         shelves.iter().filter_map(|shelf| shelf["name"].as_str()).collect()
     }
 
-    fn start_libraries(shelf: &Value) -> Vec<&str> {
-        shelf["scope"]["starts"]
+    fn location_libraries(shelf: &Value) -> Vec<&str> {
+        shelf["scope"]["locations"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|start| start["libraryId"].as_str())
+            .filter_map(|location| location["libraryId"].as_str())
             .collect()
     }
 
@@ -503,7 +508,7 @@ mod tests {
         let default = &shelves[0];
         assert_eq!(
             default["scope"],
-            json!({"starts": [place("photos", "/"), place("videos", "/")], "recursive": true, "insideArchives": true})
+            json!({"locations": [place("photos", "/"), place("videos", "/")], "recursive": true, "insideArchives": true})
         );
         assert_eq!(default["filter"], json!({"kinds": ["image", "video"]}));
         assert_eq!(default["display"], json!({"wide": {"view": "timeline"}, "narrow": {"view": "timeline"}}));
@@ -521,7 +526,7 @@ mod tests {
         let default = listed.body["shelves"][0]["id"].as_str().ok_or("id")?.to_string();
         assert_eq!(listed.body["defaultShelfId"], json!(default));
 
-        let other = client.create(json!({"name": "Other", "scope": {"starts": [place("photos", "/a")]}})).await?;
+        let other = client.create(json!({"name": "Other", "scope": {"locations": [place("photos", "/a")]}})).await?;
         let reordered = client.send(Method::PUT, "/shelves/order", Some(json!({"ids": [other["id"], default]}))).await?;
         assert_eq!(reordered.status, StatusCode::OK, "{}", reordered.body);
         assert_eq!(reordered.body["defaultShelfId"], json!(default), "reordering names it too");
@@ -544,7 +549,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_default_shelf_starts_follow_the_preferences_and_the_configuration_test() -> TestResult {
+    async fn the_default_shelf_locations_follow_the_preferences_and_the_configuration_test() -> TestResult {
         for (saved, expected) in [
             (vec!["videos"], vec!["videos"]),
             (vec!["videos", "gone", "photos"], vec!["photos", "videos"]),
@@ -552,7 +557,7 @@ mod tests {
         ] {
             let client = Client::new().await?;
             save_timeline_libraries(&client, &saved).await?;
-            assert_eq!(start_libraries(&client.shelves().await?[0]), expected, "{saved:?}");
+            assert_eq!(location_libraries(&client.shelves().await?[0]), expected, "{saved:?}");
         }
         Ok(())
     }
@@ -563,7 +568,7 @@ mod tests {
         let db = DatabaseBootstrap::connect(&client.fixture.server.state.conf.core.state_dir).await?;
         sqlx::query("INSERT INTO preferences (id, value) VALUES (1, 'broken')").execute(&db).await?;
         assert_eq!(client.send(Method::GET, "/preferences", None).await?.status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(start_libraries(&client.shelves().await?[0]), ["photos", "videos"]);
+        assert_eq!(location_libraries(&client.shelves().await?[0]), ["photos", "videos"]);
         Ok(())
     }
 
@@ -574,7 +579,7 @@ mod tests {
         assert!(client.shelves().await?.is_empty());
 
         let root = PathBuf::from(&client.fixture._dir.path()).join("library");
-        let ids = (0..MAX_STARTS + 6).map(|index| format!("lib{index:02}")).collect::<Vec<_>>();
+        let ids = (0..MAX_LOCATIONS + 6).map(|index| format!("lib{index:02}")).collect::<Vec<_>>();
         let libraries = ids
             .iter()
             .map(|id| LibraryConfig {
@@ -587,7 +592,7 @@ mod tests {
         client.restart(|conf| conf.libraries = libraries).await?;
         let shelves = client.shelves().await?;
         assert_eq!(names(&shelves), ["Timeline"]);
-        assert_eq!(start_libraries(&shelves[0]), ids[..MAX_STARTS].iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(location_libraries(&shelves[0]), ids[..MAX_LOCATIONS].iter().map(String::as_str).collect::<Vec<_>>());
         Ok(())
     }
 
@@ -598,7 +603,7 @@ mod tests {
         let full = json!({
             "name": "  Trips  ",
             "scope": {
-                "starts": [place("photos", "/photos/../a/./b/"), place("photos", "/a/b"), place("gone", "/missing")],
+                "locations": [place("photos", "/photos/../a/./b/"), place("photos", "/a/b"), place("gone", "/missing")],
                 "recursive": true,
             },
             "filter": {"query": "sea", "rating": "none", "tags": [" trip "], "kinds": ["folder", "other"]},
@@ -614,11 +619,11 @@ mod tests {
         assert_eq!(
             created["scope"],
             json!({
-                "starts": [place("photos", "/a/b"), place("photos", "/a/b"), place("gone", "/missing")],
+                "locations": [place("photos", "/a/b"), place("photos", "/a/b"), place("gone", "/missing")],
                 "recursive": true,
                 "insideArchives": false,
             }),
-            "a start that names nothing and a start given twice are saved, in normal form"
+            "a location that names nothing and a location given twice are saved, in normal form"
         );
         assert_eq!(created["filter"], full["filter"]);
         assert_eq!(created["display"], full["display"]);
@@ -655,11 +660,11 @@ mod tests {
     #[tokio::test]
     async fn another_users_shelves_are_not_served_test() -> TestResult {
         let client = Client::new().await?;
-        let start = ShelfStart {
+        let location = ShelfLocation {
             library_id: "photos".to_string(),
             path: "/".to_string(),
         };
-        let theirs = client.fixture.server.state.shelves.create("usr_other", &ShelfInput::default_shelf(&[start])).await?;
+        let theirs = client.fixture.server.state.shelves.create("usr_other", &ShelfInput::default_shelf(&[location])).await?;
         let mine = client.shelves().await?;
         assert_eq!(mine.len(), 1);
         assert_ne!(mine[0]["id"], json!(theirs.id));
@@ -676,17 +681,17 @@ mod tests {
         let client = Client::new().await?;
         let saved = client.create(shelf("saved")).await?;
         let path = format!("/shelves/{}", saved["id"].as_str().ok_or("id")?);
-        let start = place("photos", "/");
+        let location = place("photos", "/");
         let refused = [
-            json!({"scope": {"starts": []}}),
-            json!({"scope": {"starts": vec![start.clone(); MAX_STARTS + 1]}}),
-            json!({"scope": {"starts": [place("..", "/")]}}),
-            json!({"scope": {"starts": [place("a/b", "/")]}}),
-            json!({"scope": {"starts": [place("photos", "/..")]}}),
-            json!({"scope": {"starts": [place("photos", "a\\b")]}}),
-            json!({"scope": {"starts": [start]}, "filter": {"rating": "great"}}),
-            json!({"scope": {"starts": [start]}, "filter": {"tags": ["   "]}}),
-            json!({"scope": {"starts": [start]}, "filter": {"kinds": ["movie"]}}),
+            json!({"scope": {"locations": []}}),
+            json!({"scope": {"locations": vec![location.clone(); MAX_LOCATIONS + 1]}}),
+            json!({"scope": {"locations": [place("..", "/")]}}),
+            json!({"scope": {"locations": [place("a/b", "/")]}}),
+            json!({"scope": {"locations": [place("photos", "/..")]}}),
+            json!({"scope": {"locations": [place("photos", "a\\b")]}}),
+            json!({"scope": {"locations": [location]}, "filter": {"rating": "great"}}),
+            json!({"scope": {"locations": [location]}, "filter": {"tags": ["   "]}}),
+            json!({"scope": {"locations": [location]}, "filter": {"kinds": ["movie"]}}),
         ];
         for body in refused {
             let months = client.send(Method::POST, "/entries/months", Some(body.clone())).await?;
@@ -788,8 +793,8 @@ mod tests {
     }
 
     impl Tree {
-        /// Makes the files and folders under `photos`, then saves settings of tile size 1, 2, ... for `settings` and a Shelf that starts at `starts`.
-        async fn new(files: &[&str], settings: &[(&str, &str)], starts: &[(&str, &str)]) -> TestResult<Self> {
+        /// Makes the files and folders under `photos`, then saves settings of tile size 1, 2, ... for `settings` and a Shelf of `locations`.
+        async fn new(files: &[&str], settings: &[(&str, &str)], locations: &[(&str, &str)]) -> TestResult<Self> {
             let mut client = Client::new().await?;
             client.restart(|conf| conf.libraries[1].readonly = false).await?;
             let libraries = &client.fixture.server.state.conf.libraries;
@@ -803,9 +808,9 @@ mod tests {
             for (index, (library_id, path)) in settings.iter().enumerate() {
                 tree.save_setting(library_id, path, index + 1).await?;
             }
-            let starts = starts.iter().map(|(library_id, path)| place(library_id, path)).collect::<Vec<_>>();
+            let locations = locations.iter().map(|(library_id, path)| place(library_id, path)).collect::<Vec<_>>();
             // The default Shelf is left uncreated, so the only Shelf is this one.
-            tree.client.create(json!({"name": "s", "scope": {"starts": starts}})).await?;
+            tree.client.create(json!({"name": "s", "scope": {"locations": locations}})).await?;
             Ok(tree)
         }
 
@@ -844,18 +849,18 @@ mod tests {
                 .collect())
         }
 
-        async fn starts(&self) -> TestResult<Vec<(String, String)>> {
+        async fn locations(&self) -> TestResult<Vec<(String, String)>> {
             let response = self.client.send(Method::GET, "/shelves", None).await?;
             let shelf = response.body["shelves"][0].clone();
             assert_eq!(shelf["name"], "s", "{}", response.body);
-            Ok(shelf["scope"]["starts"]
+            Ok(shelf["scope"]["locations"]
                 .as_array()
-                .ok_or("starts")?
+                .ok_or("locations")?
                 .iter()
-                .map(|start| {
+                .map(|location| {
                     (
-                        start["libraryId"].as_str().unwrap_or_default().to_string(),
-                        start["path"].as_str().unwrap_or_default().to_string(),
+                        location["libraryId"].as_str().unwrap_or_default().to_string(),
+                        location["path"].as_str().unwrap_or_default().to_string(),
                     )
                 })
                 .collect())
@@ -874,7 +879,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn settings_and_starts_follow_a_rename_and_a_move_within_a_library_test() -> TestResult {
+    async fn settings_and_locations_follow_a_rename_and_a_move_within_a_library_test() -> TestResult {
         let at = [("photos", "/a"), ("photos", "/a/sub"), ("photos", "/ab")];
         let tree = Tree::new(&["a/sub/x.png", "ab/y.png", "into/z.png"], &at, &at).await?;
 
@@ -884,7 +889,7 @@ mod tests {
         )
         .await?;
         assert_eq!(tree.settings().await?, rows(&[("photos", "/ab", 3), ("photos", "/b", 1), ("photos", "/b/sub", 2)]));
-        assert_eq!(tree.starts().await?, places(&[("photos", "/b"), ("photos", "/b/sub"), ("photos", "/ab")]));
+        assert_eq!(tree.locations().await?, places(&[("photos", "/b"), ("photos", "/b/sub"), ("photos", "/ab")]));
 
         tree.mutate(
             "move",
@@ -895,12 +900,12 @@ mod tests {
             tree.settings().await?,
             rows(&[("photos", "/ab", 3), ("photos", "/into/b", 1), ("photos", "/into/b/sub", 2)])
         );
-        assert_eq!(tree.starts().await?, places(&[("photos", "/into/b"), ("photos", "/into/b/sub"), ("photos", "/ab")]));
+        assert_eq!(tree.locations().await?, places(&[("photos", "/into/b"), ("photos", "/into/b/sub"), ("photos", "/ab")]));
         Ok(())
     }
 
     #[tokio::test]
-    async fn settings_and_starts_follow_a_move_across_libraries_test() -> TestResult {
+    async fn settings_and_locations_follow_a_move_across_libraries_test() -> TestResult {
         let at = [("photos", "/a"), ("photos", "/a/sub"), ("photos", "/a/empty"), ("photos", "/a/pack.7z/dir")];
         let tree = Tree::new(&["a/sub/x.png"], &at, &at).await?;
         std::fs::create_dir_all(tree.photos.join("a/empty"))?;
@@ -919,20 +924,20 @@ mod tests {
             rows(&[("videos", "/a", 1), ("videos", "/a/empty", 3), ("videos", "/a/pack.7z/dir", 4), ("videos", "/a/sub", 2)])
         );
         assert_eq!(
-            tree.starts().await?,
+            tree.locations().await?,
             places(&[("videos", "/a"), ("videos", "/a/sub"), ("videos", "/a/empty"), ("videos", "/a/pack.7z/dir")])
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn settings_and_starts_follow_a_move_of_several_folders_test() -> TestResult {
+    async fn settings_and_locations_follow_a_move_of_several_folders_test() -> TestResult {
         let at = [("photos", "/a"), ("photos", "/b")];
         let tree = Tree::new(&["a/x.png", "b/y.png", "into/z.png"], &at, &at).await?;
 
         tree.mutate("move", json!({"sources": [{"libraryId": "photos", "path": "/a", "view": "folder"}, {"libraryId": "photos", "path": "/b", "view": "folder"}], "destination": {"libraryId": "photos", "folderPath": "/into"}})).await?;
         assert_eq!(tree.settings().await?, rows(&[("photos", "/into/a", 1), ("photos", "/into/b", 2)]));
-        assert_eq!(tree.starts().await?, places(&[("photos", "/into/a"), ("photos", "/into/b")]));
+        assert_eq!(tree.locations().await?, places(&[("photos", "/into/a"), ("photos", "/into/b")]));
         Ok(())
     }
 
@@ -953,7 +958,7 @@ mod tests {
             assert!(tree.photos.join("dst/sub/x.png").is_file() && !tree.photos.join("src").exists());
             let kept = if conflict_target_has_settings { 5 } else { 1 };
             assert_eq!(tree.settings().await?, rows(&[("photos", "/dst", kept), ("photos", "/dst/sub", 2)]));
-            assert_eq!(tree.starts().await?, places(&[("photos", "/dst"), ("photos", "/dst/sub")]));
+            assert_eq!(tree.locations().await?, places(&[("photos", "/dst"), ("photos", "/dst/sub")]));
         }
         Ok(())
     }
@@ -967,7 +972,7 @@ mod tests {
             .await?;
         assert!(tree.photos.join("a/x.png").is_file() && tree.photos.join("into/b/y.png").is_file());
         assert_eq!(tree.settings().await?, rows(&[("photos", "/a", 1), ("photos", "/into/b", 2)]));
-        assert_eq!(tree.starts().await?, places(&[("photos", "/a"), ("photos", "/into/b")]));
+        assert_eq!(tree.locations().await?, places(&[("photos", "/a"), ("photos", "/into/b")]));
         Ok(())
     }
 
@@ -987,12 +992,12 @@ mod tests {
         assert!(tree.photos.join("a/kept").is_dir() && !tree.photos.join("a/done").exists());
         assert!(tree.videos.join("a/kept/y.png").is_file());
         assert_eq!(tree.settings().await?, rows(&[("photos", "/a", 1), ("photos", "/a/kept", 3), ("videos", "/a/done", 2)]));
-        assert_eq!(tree.starts().await?, places(&[("photos", "/a"), ("videos", "/a/done"), ("photos", "/a/kept")]));
+        assert_eq!(tree.locations().await?, places(&[("photos", "/a"), ("videos", "/a/done"), ("photos", "/a/kept")]));
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_move_that_replaces_an_archive_drops_its_settings_and_keeps_its_starts_test() -> TestResult {
+    async fn a_move_that_replaces_an_archive_drops_its_settings_and_keeps_its_locations_test() -> TestResult {
         // A file takes the place of one archive, and a folder moved entry by entry takes the place of another.
         let tree = Tree::new(
             &["new.7z", "pack.7z/x.png", "into/pack.7z"],
@@ -1017,14 +1022,14 @@ mod tests {
         assert!(tree.photos.join("into/pack.7z/x.png").is_file());
         assert_eq!(tree.settings().await?, rows(&[("photos", "/into/pack.7z", 4), ("photos", "/photos/a.7z", 3)]));
         assert_eq!(
-            tree.starts().await?,
+            tree.locations().await?,
             places(&[("photos", "/photos/a.7z"), ("photos", "/into/pack.7z"), ("photos", "/photos/a.7z")])
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_delete_removes_settings_and_keeps_starts_test() -> TestResult {
+    async fn a_delete_removes_settings_and_keeps_locations_test() -> TestResult {
         let at = [("photos", "/a"), ("photos", "/a/sub"), ("photos", "/b"), ("photos", "/ab")];
         let tree = Tree::new(&["a/sub/x.png", "ab/y.png"], &at, &at).await?;
         std::fs::create_dir_all(tree.photos.join("b"))?;
@@ -1033,7 +1038,7 @@ mod tests {
             .await?;
         tree.mutate("delete", json!({"targets": [{"libraryId": "photos", "path": "/b", "view": "folder"}]})).await?;
         assert_eq!(tree.settings().await?, rows(&[("photos", "/ab", 4)]));
-        assert_eq!(tree.starts().await?, places(&at));
+        assert_eq!(tree.locations().await?, places(&at));
         Ok(())
     }
 

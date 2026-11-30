@@ -130,12 +130,12 @@ describe("/ の復元", () => {
 
 it("Unsaved Shelf の値を文字列として検証し、繰り返したキーは配列にする", async () => {
     const leaf = await leafAt(
-        "/search?q=1e3&start=a&start=b%2Fc&tag=x&tag=y&flat=1&kind=image&layout=list&view=a%2Fb.png",
+        "/search?q=1e3&location=a&location=b%2Fc&tag=x&tag=y&flat=1&kind=image&layout=list&view=a%2Fb.png",
     );
     expect(leaf?.fullPath).toBe("/search");
     expect(leaf?.search).toEqual({
         q: "1e3",
-        start: ["a", "b/c"],
+        location: ["a", "b/c"],
         tag: ["x", "y"],
         flat: "1",
         kind: "image",
@@ -161,26 +161,33 @@ describe("古い検索の URL の置き換え", () => {
 
     it("lib と path は、その Library のその場所を起点にする", async () => {
         expect(await at("/search?lib=a&path=%2Fx&q=cat&view=a%2Fx%2Fb.png")).toBe(
-            "/search?start=a%2Fx&q=cat&view=a%2Fx%2Fb.png",
+            "/search?location=a%2Fx&q=cat&view=a%2Fx%2Fb.png",
         );
     });
 
     it("複数の lib は、それぞれのルートを起点にし、path を使わない", async () => {
-        expect(await at("/search?lib=a&lib=b&path=%2Fx&rating=good")).toBe("/search?start=a&start=b&rating=good");
+        expect(await at("/search?lib=a&lib=b&path=%2Fx&rating=good")).toBe("/search?location=a&location=b&rating=good");
+    });
+
+    it("start は location に置き換え、location より前に並べる", async () => {
+        expect(await at("/search?start=a%2Fx&start=b&location=c&q=cat")).toBe(
+            "/search?location=a%2Fx&location=b&location=c&q=cat",
+        );
+        expect(await at("/search?start=a&location=a")).toBe("/search?location=a");
     });
 
     it("/search/{libraryId} は、その Library の path を起点にし、起点からの view を鍵へ直す", async () => {
         expect(await at("/search/photos?q=cat&path=%2Fa&flat=1&tag=x&view=b.png")).toBe(
-            "/search?start=photos%2Fa&flat=1&q=cat&tag=x&view=photos%2Fa%2Fb.png",
+            "/search?location=photos%2Fa&flat=1&q=cat&tag=x&view=photos%2Fa%2Fb.png",
         );
-        expect(await at("/search/photos?q=cat")).toBe("/search?start=photos&q=cat");
+        expect(await at("/search/photos?q=cat")).toBe("/search?location=photos&q=cat");
     });
 
     it("q を持つフォルダ表示は、そのフォルダを起点にし、deep=1 がなければ直下だけを探す", async () => {
         expect(await at("/browse/photos/a?q=cat&view=b.png")).toBe(
-            "/search?start=photos%2Fa&flat=1&q=cat&view=photos%2Fa%2Fb.png",
+            "/search?location=photos%2Fa&flat=1&q=cat&view=photos%2Fa%2Fb.png",
         );
-        expect(await at("/browse/photos/a?q=cat&deep=1")).toBe("/search?start=photos%2Fa&q=cat");
+        expect(await at("/browse/photos/a?q=cat&deep=1")).toBe("/search?location=photos%2Fa&q=cat");
     });
 });
 
@@ -196,7 +203,7 @@ describe("古いタイムラインの URL の置き換え", () => {
     it("/timeline は既定の Shelf へ、月と view を残して移る", async () => {
         mocks.get.mockImplementation(
             shelves({
-                shelves: [{ id: "s9", name: "Mine", scope: { starts: [] }, filter: {}, display: {} }],
+                shelves: [{ id: "s9", name: "Mine", scope: { locations: [] }, filter: {}, display: {} }],
                 defaultShelfId: "s9",
             }),
         );
@@ -215,7 +222,7 @@ describe("古いタイムラインの URL の置き換え", () => {
     it("/timeline/{libraryId} は、その Library のルートの Unsaved Shelf へ移り、view に Library を付ける", async () => {
         mocks.get.mockImplementation(shelves({ shelves: [] }));
         expect(await at("/timeline/photos?month=2024-05&view=%2Fa%2Fb.png")).toBe(
-            "/search?start=photos&archives=1&kind=image&kind=video&layout=timeline&view=photos%2Fa%2Fb.png&month=2024-05",
+            "/search?location=photos&archives=1&kind=image&kind=video&layout=timeline&view=photos%2Fa%2Fb.png&month=2024-05",
         );
     });
 });

@@ -21,7 +21,7 @@ vi.mock("sonner", () => ({ toast }));
 const books: Shelf = {
     id: "b",
     name: "Books",
-    scope: { starts: [{ libraryId: "photos", path: "/books" }], recursive: true },
+    scope: { locations: [{ libraryId: "photos", path: "/books" }], recursive: true },
     filter: { kinds: ["archive"] },
     display: {},
 };
@@ -47,7 +47,7 @@ afterEach(async () => {
     host.remove();
 });
 
-async function open(start = { libraryId: "photos", path: "/comics" }) {
+async function open(location = { libraryId: "photos", path: "/comics" }) {
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
@@ -56,7 +56,7 @@ async function open(start = { libraryId: "photos", path: "/comics" }) {
                         <span data-target>folder</span>
                     </ContextMenuTrigger>
                     <ContextMenuContent>
-                        <AddToShelfSubmenu start={start} />
+                        <AddToShelfSubmenu location={location} />
                     </ContextMenuContent>
                 </ContextMenu>
                 <NewShelfDialogHost />
@@ -87,10 +87,10 @@ it("lists the Shelves and ends with New Shelf…", async () => {
     expect(items()).toEqual(["Add to Shelf…", "Books", "New Shelf…"]);
 });
 
-it("adds the folder as the last start of the chosen Shelf, replacing it whole", async () => {
+it("adds the folder as the last location of the chosen Shelf, replacing it whole", async () => {
     const saved = {
         ...books,
-        scope: { ...books.scope, starts: [...books.scope.starts, { libraryId: "photos", path: "/comics" }] },
+        scope: { ...books.scope, locations: [...books.scope.locations, { libraryId: "photos", path: "/comics" }] },
     };
     api.PUT.mockResolvedValue(ok(saved));
     await open();
@@ -99,11 +99,11 @@ it("adds the folder as the last start of the chosen Shelf, replacing it whole", 
         params: { path: { shelfId: "b" } },
         body: { name: "Books", scope: saved.scope, filter: books.filter, display: {} },
     });
-    expect(client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves[0]?.scope.starts).toHaveLength(2);
+    expect(client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves[0]?.scope.locations).toHaveLength(2);
     expect(toast.success).toHaveBeenCalledWith("Added to “Books”.");
 });
 
-it("sends nothing for a start the Shelf already has, and shows a toast when adding fails", async () => {
+it("sends nothing for a location the Shelf already has, and shows a toast when adding fails", async () => {
     await open({ libraryId: "photos", path: "/books" });
     await choose("Books");
     expect(api.PUT).not.toHaveBeenCalled();
@@ -116,7 +116,7 @@ it("sends nothing for a start the Shelf already has, and shows a toast when addi
     expect(client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves[0]).toEqual(books);
 });
 
-it("creates a Shelf whose only start is the folder from New Shelf…", async () => {
+it("creates a Shelf whose only location is the folder from New Shelf…", async () => {
     const created: Shelf = { ...books, id: "c", name: "Comics" };
     api.POST.mockResolvedValueOnce(failed()).mockResolvedValueOnce(ok(created, 201));
     await open();
@@ -137,7 +137,7 @@ it("creates a Shelf whose only start is the folder from New Shelf…", async () 
     expect(api.POST).toHaveBeenLastCalledWith("/shelves", {
         body: {
             name: "Comics",
-            scope: { starts: [{ libraryId: "photos", path: "/comics" }], recursive: true },
+            scope: { locations: [{ libraryId: "photos", path: "/comics" }], recursive: true },
             filter: {},
             display: {},
         },

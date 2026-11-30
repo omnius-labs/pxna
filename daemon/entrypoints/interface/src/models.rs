@@ -2823,7 +2823,7 @@ pub struct EntryListOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_hidden: Option<bool>,
 
-    /// `full` returns `items` with their Entries; `summary` returns `summaries` for the direct children of one start. Defaults to `full`.
+    /// `full` returns `items` with their Entries; `summary` returns `summaries` for the direct children of one location. Defaults to `full`.
     /// Note: inline enums are not fully supported by openapi-generator
     #[serde(rename = "fields")]
     #[validate(custom(function = "check_xss_string"))]
@@ -3777,7 +3777,7 @@ pub struct EntryPageInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_count: Option<u64>,
 
-    /// Opaque identifier of the merged listing. It changes when the listing of any start is rebuilt.
+    /// Opaque identifier of the merged listing. It changes when the listing of any location is rebuilt.
     #[serde(rename = "snapshot")]
     #[validate(custom(function = "check_xss_string"))]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3987,7 +3987,7 @@ pub struct EntryPageRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<u64>,
 
-    /// The Entry to find, named as a start is named. Not with `offset`.
+    /// The Entry to find, named as a location is named. Not with `offset`.
     #[serde(rename = "locate")]
     #[validate(nested)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4014,7 +4014,7 @@ pub struct EntryPageRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub month: Option<String>,
 
-    /// The Entry to start around, named as a start is named. The page has it near its middle, and an Entry that is not in the sequence is 404.
+    /// The Entry to start around, named as a location is named. The page has it near its middle, and an Entry that is not in the sequence is 404.
     #[serde(rename = "around")]
     #[validate(nested)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4416,20 +4416,20 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<EntryRespons
     }
 }
 
-/// The starts of a listing and how far it reads from them.
+/// The locations of a listing and how far it reads from them.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct EntryScope {
-    #[serde(rename = "starts")]
+    #[serde(rename = "locations")]
     #[validate(length(min = 1, max = 64), nested)]
-    pub starts: Vec<models::LibraryPath>,
+    pub locations: Vec<models::LibraryPath>,
 
-    /// Whether to include descendants below each start. Defaults to `false`.
+    /// Whether to include descendants below each location. Defaults to `false`.
     #[serde(rename = "recursive")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recursive: Option<bool>,
 
-    /// Whether the Scope reads the archives found under its starts like folders, down to the nesting limit. It changes nothing without `recursive`. Defaults to `false`.
+    /// Whether the Scope reads the archives found under its locations like folders, down to the nesting limit. It changes nothing without `recursive`. Defaults to `false`.
     #[serde(rename = "insideArchives")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inside_archives: Option<bool>,
@@ -4437,9 +4437,9 @@ pub struct EntryScope {
 
 impl EntryScope {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
-    pub fn new(starts: Vec<models::LibraryPath>) -> EntryScope {
+    pub fn new(locations: Vec<models::LibraryPath>) -> EntryScope {
         EntryScope {
-            starts,
+            locations,
             recursive: None,
             inside_archives: None,
         }
@@ -4452,7 +4452,7 @@ impl EntryScope {
 impl std::fmt::Display for EntryScope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
-            // Skipping starts in query parameter serialization
+            // Skipping locations in query parameter serialization
             self.recursive.as_ref().map(|recursive| ["recursive".to_string(), recursive.to_string()].join(",")),
             self.inside_archives
                 .as_ref()
@@ -4474,7 +4474,7 @@ impl std::str::FromStr for EntryScope {
         #[derive(Default)]
         #[allow(dead_code)]
         struct IntermediateRep {
-            pub starts: Vec<Vec<models::LibraryPath>>,
+            pub locations: Vec<Vec<models::LibraryPath>>,
             pub recursive: Vec<bool>,
             pub inside_archives: Vec<bool>,
         }
@@ -4494,7 +4494,7 @@ impl std::str::FromStr for EntryScope {
             if let Some(key) = key_result {
                 #[allow(clippy::match_single_binding)]
                 match key {
-                    "starts" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryScope".to_string()),
+                    "locations" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryScope".to_string()),
                     #[allow(clippy::redundant_clone)]
                     "recursive" => intermediate_rep.recursive.push(<bool as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     #[allow(clippy::redundant_clone)]
@@ -4511,7 +4511,7 @@ impl std::str::FromStr for EntryScope {
 
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(EntryScope {
-            starts: intermediate_rep.starts.into_iter().next().ok_or_else(|| "starts missing in EntryScope".to_string())?,
+            locations: intermediate_rep.locations.into_iter().next().ok_or_else(|| "locations missing in EntryScope".to_string())?,
             recursive: intermediate_rep.recursive.into_iter().next(),
             inside_archives: intermediate_rep.inside_archives.into_iter().next(),
         })
@@ -4836,29 +4836,29 @@ impl std::str::FromStr for EntryView {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct EntryWarnings {
-    /// Starts, as they were given, whose recursive traversal was cut off at the entry limit.
-    #[serde(rename = "cutOffStarts")]
+    /// Locations, as they were given, whose recursive traversal was cut off at the entry limit.
+    #[serde(rename = "cutOffLocations")]
     #[validate(nested)]
-    pub cut_off_starts: Vec<models::LibraryPath>,
+    pub cut_off_locations: Vec<models::LibraryPath>,
 
-    /// Starts, as they were given, that the name index would answer from a local folder but that were walked because the index of their Library is not usable.
-    #[serde(rename = "walkedStarts")]
+    /// Locations, as they were given, that the name index would answer from a local folder but that were walked because the index of their Library is not usable.
+    #[serde(rename = "walkedLocations")]
     #[validate(nested)]
-    pub walked_starts: Vec<models::LibraryPath>,
+    pub walked_locations: Vec<models::LibraryPath>,
 
-    /// Starts, as they were given, that were skipped because their folder or Library does not exist or they name a file that is neither a folder nor an archive.
-    #[serde(rename = "missingStarts")]
+    /// Locations, as they were given, that were skipped because their folder or Library does not exist or they name a file that is neither a folder nor an archive.
+    #[serde(rename = "missingLocations")]
     #[validate(nested)]
-    pub missing_starts: Vec<models::LibraryPath>,
+    pub missing_locations: Vec<models::LibraryPath>,
 }
 
 impl EntryWarnings {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
-    pub fn new(cut_off_starts: Vec<models::LibraryPath>, walked_starts: Vec<models::LibraryPath>, missing_starts: Vec<models::LibraryPath>) -> EntryWarnings {
+    pub fn new(cut_off_locations: Vec<models::LibraryPath>, walked_locations: Vec<models::LibraryPath>, missing_locations: Vec<models::LibraryPath>) -> EntryWarnings {
         EntryWarnings {
-            cut_off_starts,
-            walked_starts,
-            missing_starts,
+            cut_off_locations,
+            walked_locations,
+            missing_locations,
         }
     }
 }
@@ -4869,11 +4869,11 @@ impl EntryWarnings {
 impl std::fmt::Display for EntryWarnings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
-            // Skipping cutOffStarts in query parameter serialization
+            // Skipping cutOffLocations in query parameter serialization
 
-            // Skipping walkedStarts in query parameter serialization
+            // Skipping walkedLocations in query parameter serialization
 
-            // Skipping missingStarts in query parameter serialization
+            // Skipping missingLocations in query parameter serialization
 
         ];
 
@@ -4892,9 +4892,9 @@ impl std::str::FromStr for EntryWarnings {
         #[derive(Default)]
         #[allow(dead_code)]
         struct IntermediateRep {
-            pub cut_off_starts: Vec<Vec<models::LibraryPath>>,
-            pub walked_starts: Vec<Vec<models::LibraryPath>>,
-            pub missing_starts: Vec<Vec<models::LibraryPath>>,
+            pub cut_off_locations: Vec<Vec<models::LibraryPath>>,
+            pub walked_locations: Vec<Vec<models::LibraryPath>>,
+            pub missing_locations: Vec<Vec<models::LibraryPath>>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -4912,9 +4912,9 @@ impl std::str::FromStr for EntryWarnings {
             if let Some(key) = key_result {
                 #[allow(clippy::match_single_binding)]
                 match key {
-                    "cutOffStarts" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryWarnings".to_string()),
-                    "walkedStarts" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryWarnings".to_string()),
-                    "missingStarts" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryWarnings".to_string()),
+                    "cutOffLocations" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryWarnings".to_string()),
+                    "walkedLocations" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryWarnings".to_string()),
+                    "missingLocations" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryWarnings".to_string()),
                     _ => return std::result::Result::Err("Unexpected key while parsing EntryWarnings".to_string()),
                 }
             }
@@ -4925,21 +4925,21 @@ impl std::str::FromStr for EntryWarnings {
 
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(EntryWarnings {
-            cut_off_starts: intermediate_rep
-                .cut_off_starts
+            cut_off_locations: intermediate_rep
+                .cut_off_locations
                 .into_iter()
                 .next()
-                .ok_or_else(|| "cutOffStarts missing in EntryWarnings".to_string())?,
-            walked_starts: intermediate_rep
-                .walked_starts
+                .ok_or_else(|| "cutOffLocations missing in EntryWarnings".to_string())?,
+            walked_locations: intermediate_rep
+                .walked_locations
                 .into_iter()
                 .next()
-                .ok_or_else(|| "walkedStarts missing in EntryWarnings".to_string())?,
-            missing_starts: intermediate_rep
-                .missing_starts
+                .ok_or_else(|| "walkedLocations missing in EntryWarnings".to_string())?,
+            missing_locations: intermediate_rep
+                .missing_locations
                 .into_iter()
                 .next()
-                .ok_or_else(|| "missingStarts missing in EntryWarnings".to_string())?,
+                .ok_or_else(|| "missingLocations missing in EntryWarnings".to_string())?,
         })
     }
 }
@@ -7276,7 +7276,7 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<LibraryList>
     }
 }
 
-/// A place in a Library: a start of a Scope, an Entry, or a folder. A listing keeps the path of a start as it was given, so its response names a start by the path it was sent with. A saved Shelf and the folder settings return their paths in normal form.
+/// A place in a Library: a location of a Scope, an Entry, or a folder. A listing keeps the path of a location as it was given, so its response names a location by the path it was sent with. A saved Shelf and the folder settings return their paths in normal form.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct LibraryPath {
@@ -10135,7 +10135,7 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<SetupStatus>
     }
 }
 
-/// A saved Shelf. Its Scope and Filter can be sent to `listEntries` as they are. The path of each start is returned in normal form, with `.` and `..` resolved.
+/// A saved Shelf. Its Scope and Filter can be sent to `listEntries` as they are. The path of each location is returned in normal form, with `.` and `..` resolved.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct Shelf {

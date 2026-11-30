@@ -60,8 +60,8 @@ import {
 } from "../library/shelves";
 import { clipboardCommand, isTypingTarget } from "../library/shortcuts";
 import {
+    locationLibraries,
     refreshTimeline,
-    startLibraries,
     startTimelineScan,
     type TimelineAnchor,
     type TimelineSource,
@@ -369,7 +369,7 @@ interface ShelfScreenProps {
     value: ShelfValue;
     /// The conditions the bar shows.
     conditions: UnsavedShelfLocation;
-    /// Whether the listing is requested. An Unsaved Shelf whose only condition is its starts is not.
+    /// Whether the listing is requested. An Unsaved Shelf whose only condition is its locations is not.
     requested: boolean;
     onConditionsChange: (next: UnsavedShelfLocation) => void;
     /// A change from the settings menu or the list's sort headings, which goes into the Shelf instead of the display preferences.
@@ -548,13 +548,13 @@ function ShelfScreen({
     };
     const changeView = (name: string | undefined) => void navigate({ href: viewHref(name), replace: true });
 
-    // The parent folder shown while a Shelf reads descendants or has starts in several Libraries: relative to the start when there is one start, or else the Library name followed by the Library-relative path.
-    const starts = value.scope.starts;
+    // The parent folder shown while a Shelf reads descendants or has locations in several Libraries: relative to the location when there is one location, or else the Library name followed by the Library-relative path.
+    const locations = value.scope.locations;
     const place = (() => {
-        const severalLibraries = new Set(starts.map((start) => start.libraryId)).size > 1;
+        const severalLibraries = new Set(locations.map((location) => location.libraryId)).size > 1;
         if (!value.scope.recursive && !severalLibraries) return undefined;
         const names = new Map(libraryList.map((library) => [library.id, library.name]));
-        const only = starts.length === 1 ? starts[0] : undefined;
+        const only = locations.length === 1 ? locations[0] : undefined;
         return (entry: Entry) => {
             const address = entryAddress(CROSS_LIBRARY_SCOPE, entry.path);
             if (only !== undefined) return entryPlace(only.path, { ...entry, path: address.path });
@@ -788,7 +788,7 @@ function useShelfTimeline({
 }): ShelfTimelineState {
     const navigate = useNavigate();
     const client = useQueryClient();
-    const libraryIds = useMemo(() => startLibraries(source), [source]);
+    const libraryIds = useMemo(() => locationLibraries(source), [source]);
     // The screen makes `monthHref` anew on each render, so the effect below reads the latest one through a ref.
     const hrefRef = useRef(monthHref);
     hrefRef.current = monthHref;

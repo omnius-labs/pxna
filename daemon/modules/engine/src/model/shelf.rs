@@ -38,16 +38,16 @@ pub struct DisplayValues {
     pub archive_open: Option<ArchiveOpen>,
 }
 
-/// One start of a Shelf: a Library and a Library-relative path in normal form.
+/// One location of a Shelf: a Library and a Library-relative path in normal form.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShelfStart {
+pub struct ShelfLocation {
     pub library_id: String,
     pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfScope {
-    pub starts: Vec<ShelfStart>,
+    pub locations: Vec<ShelfLocation>,
     pub recursive: bool,
     pub inside_archives: bool,
 }
@@ -134,8 +134,8 @@ impl ShelfInput {
         })
     }
 
-    /// The default Shelf over `starts`: the timeline of the images and videos under them, including those inside archives.
-    pub fn default_shelf(starts: &[ShelfStart]) -> Self {
+    /// The default Shelf over `locations`: the timeline of the images and videos under them, including those inside archives.
+    pub fn default_shelf(locations: &[ShelfLocation]) -> Self {
         let set = DisplayValueSet {
             view: Some(DisplayLayout::Timeline),
             ..DisplayValueSet::default()
@@ -143,7 +143,7 @@ impl ShelfInput {
         Self {
             name: "Timeline".to_string(),
             scope: ShelfScope {
-                starts: starts.to_vec(),
+                locations: locations.to_vec(),
                 recursive: true,
                 inside_archives: true,
             },

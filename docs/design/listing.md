@@ -33,7 +33,7 @@ If you want to know what works now, read §9 first.
 
 This document covers the span from receiving the inside of a folder or archive that a checked `NestedPath` points to, to returning the Entries of the requested range as a response.
 `listEntries` returns detail listings, and with `fields` of `summary` the summary listing that the advance display of direct children's names and kinds uses.
-`listEntries` reads a Scope through a Filter (§5), and merges the listings of its starts into one sequence (§5.3); search is such a listing whose Filter has a name condition.
+`listEntries` reads a Scope through a Filter (§5), and merges the listings of its locations into one sequence (§5.3); search is such a listing whose Filter has a name condition.
 A recursive listing with conditions, or one whose Scope reads the insides of archives, is answered from the name index without walking the file system (§5.1, §5.2).
 
 The client jumps to any position by the scrollbar even for a large folder, and reads only the page at that position ([Client Design §3.5](./client.md#35-loading-listings)).
@@ -57,7 +57,7 @@ The boundaries with other concerns are as follows.
   It is updated by the walk of aggregation and by the daemon's own changes, so external changes appear in search at the next aggregation (§5.1).
 - A recursive walk does not descend into archives.
   The insides of the archives in a Scope come from the name index, which aggregation fills (§5.1), so a request never opens every archive in its range.
-  Only when an archive or a path inside one is a start does a listing walk the inside of that archive (§5.2).
+  Only when an archive or a path inside one is a location does a listing walk the inside of that archive (§5.2).
 - Search by file contents is not done, and search by metadata (such as EXIF) is deferred ([design.md §11.2](../design.md#searching-by-embedded-metadata)).
   Matching is by name alone, so the walk does not need to read Entry contents.
 - The continuation of a cut-off recursive walk is not returned.
@@ -80,8 +80,8 @@ A listing is a sequence of Entries determined by the target (Library and `path`)
 With this value the client decides the overall height of the listing from the first page.
 
 `listEntries` takes a Scope in place of the target, and a Filter in place of `query` and `foldersOnly`, whose kind chooses the kinds of Entries and which also carries the rating and tag conditions (§5).
-It is one POST request to `/entries` whose JSON body carries everything: `scope` holds the starts, each an object of a Library id and a Library-relative path with its leading `/` (`/` for the root), with `recursive` and `insideArchives`, `filter` holds the name, rating, and tag conditions and the kinds, each kind one of `folder`, `archive`, `image`, `video`, and `other`, and the sort and the page sit beside them.
-A Scope has at most 64 starts, and more, or a start whose Library id is not of the form a configured Library id has or whose path is not a Library-relative path, is `InvalidInput`.
+It is one POST request to `/entries` whose JSON body carries everything: `scope` holds the locations, each an object of a Library id and a Library-relative path with its leading `/` (`/` for the root), with `recursive` and `insideArchives`, `filter` holds the name, rating, and tag conditions and the kinds, each kind one of `folder`, `archive`, `image`, `video`, and `other`, and the sort and the page sit beside them.
+A Scope has at most 64 locations, and more, or a location whose Library id is not of the form a configured Library id has or whose path is not a Library-relative path, is `InvalidInput`.
 `sort` also takes the timeline date, `timeline_date`, which is read in descending order only: without `order` it is descending, and an ascending `order` with it is `InvalidInput`.
 The sort of `listEntries` is a parameter of its own, so the sorts of the folder listings do not gain the timeline date.
 Hidden Entries are always excluded from it.
@@ -93,7 +93,7 @@ Hidden Entries are always excluded from it.
 At the first request for a listing, the server scans the target and keeps the resulting sequence of Entries in memory as a snapshot.
 For later page requests, it responds from the snapshot without rescanning.
 
-A snapshot is built for each combination of target, `recursive`, `includeHidden`, and, for `listEntries`, whether the insides of archives are read, because a walk and an answer from the name index hold different Entries for the same start (§5.2).
+A snapshot is built for each combination of target, `recursive`, `includeHidden`, and, for `listEntries`, whether the insides of archives are read, because a walk and an answer from the name index hold different Entries for the same location (§5.2).
 The target's version is held to check the freshness of the snapshot (§4.3).
 The order by `sort`, `order`, and `foldersFirst` is computed only once per order inside the snapshot and kept.
 `foldersOnly` and `query` are applied to the order on every request.
@@ -112,7 +112,7 @@ A page is specified by `offset` and `limit`, and cut out from the sequence after
 If `offset` exceeds the count, an empty page is returned.
 
 The response has the page's Entries, the `offset` the page was cut at, `totalCount`, the snapshot's id, and whether the recursion was cut off (`truncated`, §6).
-A response of `listEntries` lists the starts that were cut off (`cutOffStarts`) in place of `truncated`, and also the starts that were walked (`walkedStarts`) and the missing starts (`missingStarts`), each as it was given (§5.3).
+A response of `listEntries` lists the locations that were cut off (`cutOffLocations`) in place of `truncated`, and also the locations that were walked (`walkedLocations`) and the missing locations (`missingLocations`), each as it was given (§5.3).
 The response of `listEntries` has one schema for both kinds of page: `totalCount`, `offset`, and the snapshot's id are present in the orders cut from snapshots, and the cursors of §4.6 in timeline-date order.
 The snapshot's id is a value newly assigned each time a snapshot is built, and it changes if rebuilt even when the version is the same.
 
@@ -170,41 +170,41 @@ The server finds the Entry's position in the sequence a page is cut from (§4.2)
 The page starts at the largest multiple of `limit` that is not greater than the position, so a page found by `locate` is the page that the same `limit` and an `offset` would return, and the two kinds of page can be joined.
 Every response cut by `offset` carries the `offset` it was cut at, which is how the client learns which page it received.
 
-`locate` names the Entry by its Library id and its Library-relative path, as a start is named, in the summary listing too.
-For `listEntries`, whose starts can be in several Libraries, `locate` names the Entry as a start is named: an object of its Library id and its Library-relative path.
+`locate` names the Entry by its Library id and its Library-relative path, as a location is named, in the summary listing too.
+For `listEntries`, whose locations can be in several Libraries, `locate` names the Entry as a location is named: an object of its Library id and its Library-relative path.
 `locate` together with `offset` is `InvalidInput`, and so is `locate` in timeline-date order, where `around` takes its place (§4.6).
 
 The position is the Entry's place after `foldersOnly`, `includeHidden`, `query`, and the rating and tag conditions are applied, or after the Filter for `listEntries`, so an Entry that these leave out is not in the sequence.
 A path that names no Entry of the sequence is `NotFound`.
-Over several starts, the position is the number of Entries that precede the Entry in the merged order (§5.3), counted from the per-start listings without cutting the pages before it. The merged sequence is not a snapshot of its own, so the page is the one that the same `offset` returns over the same per-start snapshots, conditions, and order, and its id is the joined id of §5.3.
+Over several locations, the position is the number of Entries that precede the Entry in the merged order (§5.3), counted from the per-location listings without cutting the pages before it. The merged sequence is not a snapshot of its own, so the page is the one that the same `offset` returns over the same per-location snapshots, conditions, and order, and its id is the joined id of §5.3.
 The cost is one pass over the matching Entries, as for a page at the end of the listing.
 
 A `locate` request checks freshness as any request does (§4.3), so it may be answered from a rebuilt snapshot, and the client sees that from the id (§4.2).
 
 ### 4.6 Pages in Timeline-Date Order
 
-When `listEntries` is sorted by timeline date, its pages are not cut by `offset` but read in the order of the timeline index, from its rows, or, for a start with a name, rating, or tag condition, from the order of its matches that the start's snapshot keeps ([Timeline Design §7](./timeline.md#7-reading)).
+When `listEntries` is sorted by timeline date, its pages are not cut by `offset` but read in the order of the timeline index, from its rows, or, for a location with a name, rating, or tag condition, from the order of its matches that the location's snapshot keeps ([Timeline Design §7](./timeline.md#7-reading)).
 A page is pointed at by a cursor, the timeline date, Library id, and Library-relative path of the Entry at its edge, given as `after` or `before`, and the Entries after or before it are returned; the response carries the cursors of the pages on both sides, and a side with nothing further has none.
 In place of a cursor, `month` starts at the newest Entry of that month, or of the next older month that has Entries, and `around` returns a page with the named Entry near its middle, named in the same form as `locate`.
 Without any of them the page starts at the newest Entry.
 At most one of `after`, `before`, `month`, and `around` is given, and they are accepted only in this order, where `offset`, `locate`, and `foldersFirst` are not.
-An archive start reads every row under it in this order, the archives nested in it included ([Timeline Design §9.1](./timeline.md#read-every-row-under-an-archive-start)).
+An archive location reads every row under it in this order, the archives nested in it included ([Timeline Design §9.1](./timeline.md#read-every-row-under-an-archive-location)).
 A cursor keeps its meaning only with the same Scope and Filter.
 
 The response has neither `totalCount` nor `offset`, so the client does not reserve the overall height and reads the continuation as it scrolls ([Client Design §5.1](./client.md#the-timeline-does-not-reserve-the-overall-height-and-reads-the-continuation)).
 Its Entries come from the index as of the last aggregation, and an Entry added by aggregation within the range already read appears when the client reads again.
 In this order the kinds are images and videos only: a Filter that names no kind reads both, and one that names another kind is `InvalidInput`.
-The missing starts are named in this order too (§5.3).
-Without a name, rating, or tag condition, the response names no starts cut off or walked, because the timeline index has no recursion limit and no walk; while aggregation runs, it returns what the finished part holds, and the progress comes from the timeline's status ([Timeline Design §9.1](./timeline.md#show-results-from-the-part-where-aggregation-has-finished)).
-With one, the candidates are the matches of the name index, so the starts cut off or walked are named as in §5.3 ([Timeline Design §7](./timeline.md#7-reading)).
+The missing locations are named in this order too (§5.3).
+Without a name, rating, or tag condition, the response names no locations cut off or walked, because the timeline index has no recursion limit and no walk; while aggregation runs, it returns what the finished part holds, and the progress comes from the timeline's status ([Timeline Design §9.1](./timeline.md#show-results-from-the-part-where-aggregation-has-finished)).
+With one, the candidates are the matches of the name index, so the locations cut off or walked are named as in §5.3 ([Timeline Design §7](./timeline.md#7-reading)).
 
 ## 5. Name Search
 
 A recursive listing reads a Scope through a Filter.
-The Scope is one or more starts, each a Library and a Library-relative path, together with whether the descendants of the starts are read and whether the insides of archives are read.
+The Scope is one or more locations, each a Library and a Library-relative path, together with whether the descendants of the locations are read and whether the insides of archives are read.
 When the insides are read, an archive is read like a folder, down to `max_nested_depth` ([Storage Layer Design §7.2](./storage.md#72-defaults)).
 The Filter is a name condition, a rating condition, tag conditions, and a kind that chooses among folders, archives, images, videos, and other files, symbolic links among the other files, as the name index holds them (§5.1).
-A recursive listing whose Filter names no kind returns every kind except folders, and, when the Scope reads the insides of archives, except the archives it reads like folders too (§8.1); a start walked because its Library's index is not usable reads none, so it returns archives like other files (§5.2).
+A recursive listing whose Filter names no kind returns every kind except folders, and, when the Scope reads the insides of archives, except the archives it reads like folders too (§8.1); a location walked because its Library's index is not usable reads none, so it returns archives like other files (§5.2).
 The rating and tag conditions are described in [Rating and Tag Design §7.1](./rating-tags.md#71-filtering-listings).
 
 When `query` is specified, only Entries whose names match the condition are returned.
@@ -263,7 +263,7 @@ Its size is proportional to the number of Entries, the Entries inside archives i
 
 A term of 3 or more characters is matched against a trigram index of the normalized names, and a shorter term is matched by comparing the normalized names of the candidates directly.
 SQLite's trigram tokenizer matches no rows for a substring shorter than 3 characters ([SQLite FTS5 trigram](../knowledge/sqlite-fts5-trigram.md) in [knowledge.md](../knowledge.md)).
-When all terms are shorter than 3 characters, the candidates are all rows under the start.
+When all terms are shorter than 3 characters, the candidates are all rows under the location.
 Names are stored already normalized by the rules of §5, so the trigram index compares them as they are and does not fold case or remove diacritics itself.
 The meaning of a match is the same as in a walk.
 
@@ -273,14 +273,14 @@ A listing is answered from the name index when all of the following hold.
 
 - `recursive` is true and `includeHidden` is false
 - At least one of a name condition, a rating condition, or a tag condition is given, or the Scope reads the insides of archives
-- The start is a local folder, not an archive or a path inside one
+- The location is a local folder, not an archive or a path inside one
 - The index of that Library is usable (§5.1)
 
-These hold for each start of a Scope, so one start can be answered from the index while another is walked.
-Otherwise the listing of the start walks the file system as before.
-A start that is an archive or a path inside one always reads that archive's inside, whether or not the Scope reads the insides of archives, which applies only to archives found under the starts; in the orders cut from snapshots it is walked inside that archive, which is small and gives exact results, and in timeline-date order it is read from the timeline index ([Timeline Design §7](./timeline.md#7-reading)).
-The walk of such a start reads the archives nested inside it like folders, down to `max_nested_depth`, when the Scope reads the insides of archives, and otherwise lists them as Entries, as a walk lists the archives under a folder; the inside of a nested archive that cannot be opened is not read, and the walk goes on, as the name index holds such an archive without contents (§5.1).
-The response lists the starts that were walked because the index of their Library is not usable.
+These hold for each location of a Scope, so one location can be answered from the index while another is walked.
+Otherwise the listing of the location walks the file system as before.
+A location that is an archive or a path inside one always reads that archive's inside, whether or not the Scope reads the insides of archives, which applies only to archives found under the locations; in the orders cut from snapshots it is walked inside that archive, which is small and gives exact results, and in timeline-date order it is read from the timeline index ([Timeline Design §7](./timeline.md#7-reading)).
+The walk of such a location reads the archives nested inside it like folders, down to `max_nested_depth`, when the Scope reads the insides of archives, and otherwise lists them as Entries, as a walk lists the archives under a folder; the inside of a nested archive that cannot be opened is not read, and the walk goes on, as the name index holds such an archive without contents (§5.1).
+The response lists the locations that were walked because the index of their Library is not usable.
 When only the last condition fails, the walked result may be cut off by the walk's count and has none of the Entries inside archives, so it returns archives like other files, and the client shows that the index is being built ([Client Design §3.6](./client.md#36-shelves-and-search)).
 A walk taken for one of the other reasons is the intended answer and is not marked.
 
@@ -288,54 +288,54 @@ The snapshot holds only the matching Entries, sorted by the same rules as other 
 The index holds names and kinds only, so the attributes that a detail listing returns are read from the file system for the matching Entries, with the same workers and limits as the detail batch.
 A match whose Entry no longer exists is dropped at this point, so the results do not include Entries deleted since the last aggregation.
 Beyond the index query, the cost of a search is therefore proportional to the number of matches, not to the size of the Library.
-With a good, bad, or tag condition, the candidates are the paths under the start in the user's ratings and tags, kept only if the name index holds them, and then the name terms are applied.
+With a good, bad, or tag condition, the candidates are the paths under the location in the user's ratings and tags, kept only if the name index holds them, and then the name terms are applied.
 Ratings and tags are a small part of a Library, so starting from them is cheaper than starting from the names.
-With the unrated condition, the candidates are the image and video rows of the index under the start, minus the rated paths, so without name terms the number of matches can reach the limit of §6.
+With the unrated condition, the candidates are the image and video rows of the index under the location, minus the rated paths, so without name terms the number of matches can reach the limit of §6.
 A rated path whose Entry has been deleted externally is not in the index and does not appear in the results.
 The version of ratings and tags is part of the combination, so a snapshot with a rating or tag condition is rebuilt from the index when they are written ([Rating and Tag Design §7.1](./rating-tags.md#71-filtering-listings)).
 
-### 5.3 Listing Several Starts
+### 5.3 Listing Several Locations
 
-`listEntries` returns the Entries of every start of a Scope as one sequence, each with its Library id.
-For each start, the listing with the Scope's choices and the Filter is built by the rules of §4, §5, and the two sections above, and the server merges these listings in the order of the sort.
-The starts may be in one Library or in several, and any folder of a Library can be a start.
-An Entry is listed once even when starts overlap: a start that another start already covers adds nothing, the same start given twice included, and an Entry reached from two starts is kept at its first start.
-A start inside an archive is covered by another start only when the Scope reads the insides of archives, since otherwise the other start lists that archive as one Entry.
-Entries are told apart by Library and path, so two Entries compare as equal only when they have the same path in different Libraries, and those are ordered by the position of their start in the Scope.
-A start whose folder or Library no longer exists, that names a file that is neither a folder nor an archive, or whose path passes through such a file, is a missing start: it is skipped, the other starts are listed, and the response lists the missing starts as they were given, in every sort, the timeline date included.
-A start that is an archive that cannot be opened, or a path inside one, is not missing, and fails the request as reading that archive fails.
-When every start is missing, the result is empty and every start is named; a start given twice is named once.
-Coverage is decided from the Scope alone, before any listing is built: a start inside an archive under a recursive start is dropped when the Scope reads the insides of archives, even while that start is walked because its Library's index is not usable, and the archive's insides are then missing from the result until the index is usable, while the covering start is named among the walked starts.
-A start goes missing when its folder is deleted, through Pxna or outside it, or moved or renamed outside Pxna, or when its Library no longer exists ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
+`listEntries` returns the Entries of every location of a Scope as one sequence, each with its Library id.
+For each location, the listing with the Scope's choices and the Filter is built by the rules of §4, §5, and the two sections above, and the server merges these listings in the order of the sort.
+The locations may be in one Library or in several, and any folder of a Library can be a location.
+An Entry is listed once even when locations overlap: a location that another location already covers adds nothing, the same location given twice included, and an Entry reached from two locations is kept at its first location.
+A location inside an archive is covered by another location only when the Scope reads the insides of archives, since otherwise the other location lists that archive as one Entry.
+Entries are told apart by Library and path, so two Entries compare as equal only when they have the same path in different Libraries, and those are ordered by the position of their location in the Scope.
+A location whose folder or Library no longer exists, that names a file that is neither a folder nor an archive, or whose path passes through such a file, is a missing location: it is skipped, the other locations are listed, and the response lists the missing locations as they were given, in every sort, the timeline date included.
+A location that is an archive that cannot be opened, or a path inside one, is not missing, and fails the request as reading that archive fails.
+When every location is missing, the result is empty and every location is named; a location given twice is named once.
+Coverage is decided from the Scope alone, before any listing is built: a location inside an archive under a recursive location is dropped when the Scope reads the insides of archives, even while that location is walked because its Library's index is not usable, and the archive's insides are then missing from the result until the index is usable, while the covering location is named among the walked locations.
+A location goes missing when its folder is deleted, through Pxna or outside it, or moved or renamed outside Pxna, or when its Library no longer exists ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
 
 The merged sequence is not kept as a snapshot of its own.
-Each start's listing comes from the snapshot of §4.1 for that combination, which is shared with folder listings of the same target.
-The response's snapshot id joins the identifiers of the per-start listings, including the version of ratings and tags while a rating or tag condition is given ([Rating and Tag Design §7.1](./rating-tags.md#71-filtering-listings)).
+Each location's listing comes from the snapshot of §4.1 for that combination, which is shared with folder listings of the same target.
+The response's snapshot id joins the identifiers of the per-location listings, including the version of ratings and tags while a rating or tag condition is given ([Rating and Tag Design §7.1](./rating-tags.md#71-filtering-listings)).
 When any one of them is rebuilt, the id changes, and the client rereads as with other listings (§4.2).
-Each page request merges the per-start orders again from the head, so the cost of cutting a page grows with `offset` and the number of starts, but no memory beyond the per-start snapshots is held.
+Each page request merges the per-location orders again from the head, so the cost of cutting a page grows with `offset` and the number of locations, but no memory beyond the per-location snapshots is held.
 In timeline-date order the pages come from the timeline index instead (§4.6).
 
 `totalCount` is the number of Entries in the merged sequence.
-The recursion limit of §6 applies to each start separately, and the response lists the starts that were cut off.
+The recursion limit of §6 applies to each location separately, and the response lists the locations that were cut off.
 
 ## 6. Recursion Limit
 
 A recursive walk is cut off when the Entries put in the snapshot reach `recursive_max_entries`.
-A cut-off snapshot lists only the Entries already walked and sets `truncated` in the response, or, for `listEntries`, names its start among the starts cut off (§5.3).
+A cut-off snapshot lists only the Entries already walked and sets `truncated` in the response, or, for `listEntries`, names its location among the locations cut off (§5.3).
 Which Entries become already walked is decided by the storage layer's walk order and has nothing to do with the sort order.
 
 The limit is there to hold down memory and the wait until the first page.
 In a recursive listing from the Library root, the snapshot would hold the Entries of the whole Library.
 Without the limit, one search would use memory and wait time proportional to the size of the Library.
 
-In a Scope of several starts, the limit is counted for each start separately, so the memory and the wait until the first page can reach as many times the single-start amount as there are starts (§5.3).
+In a Scope of several locations, the limit is counted for each location separately, so the memory and the wait until the first page can reach as many times the single-location amount as there are locations (§5.3).
 The Entries inside archives count toward the limit like any other Entries.
 
 For a listing answered from the name index, the same `recursive_max_entries` limits the number of matching Entries put in the snapshot (§5.2).
 Matching Entries are a part of the Entries underneath, so a search from the Library root is not cut off unless the conditions themselves match that many.
 There is no walk to bound, and the query is stopped when all requests waiting for it disconnect, as with a scan (§4.1).
 
-When the client receives `truncated`, or a start that was cut off from `listEntries`, it indicates that the result is partial and urges narrowing the Libraries or moving the start down ([Client Design §3.6](./client.md#36-shelves-and-search)).
+When the client receives `truncated`, or a location that was cut off from `listEntries`, it indicates that the result is partial and urges narrowing the Libraries or moving the location down ([Client Design §3.6](./client.md#36-shelves-and-search)).
 
 ## 7. Configuration
 
@@ -347,7 +347,7 @@ Counts and times allow only positive values and are validated at daemon startup.
 | `[listing] snapshot_idle_secs` | 600 | Time until an unused snapshot is discarded |
 | `[listing] snapshot_max_age_secs` | 300 | Time from building a snapshot until it is considered stale |
 | `[listing] snapshot_capacity_entries` | 500000 | Upper limit on the total number of Entries held by all snapshots |
-| `[listing] recursive_max_entries` | 200000 | The count at which the recursive listing of one start is cut off (§6) |
+| `[listing] recursive_max_entries` | 200000 | The count at which the recursive listing of one location is cut off (§6) |
 | `[listing] summary_index_capacity_bytes` | 268435456 | Upper limit on the total persistent payload of the browse index |
 
 `recursive_max_entries` must be smaller than `snapshot_capacity_entries`.
@@ -429,7 +429,7 @@ It is faster, but the number of requests still grows with the position, and requ
 
 **Rejected alternative 3**
 A separate API that returns only the position, `totalCount`, and the snapshot's id.
-The listing responses would not change, but the client needs a second request for the page, which can come from a rebuilt snapshot in between, and every listing parameter (sorting, filters, starts) would have to be defined twice, so we rejected it.
+The listing responses would not change, but the client needs a second request for the page, which can come from a rebuilt snapshot in between, and every listing parameter (sorting, filters, locations) would have to be defined twice, so we rejected it.
 
 #### Check Snapshot Freshness by the Target's Version and Our Own Changes
 
@@ -456,7 +456,7 @@ It also needs no stat on every request, but external changes would not be visibl
 
 **Decision**
 Name search is the name condition of a Filter, and search underneath is a Scope whose descendants are read.
-`listEntries` applies the name condition to the listing of each start of a Scope and merges them (§5.3); search opens an Unsaved Shelf over it.
+`listEntries` applies the name condition to the listing of each location of a Scope and merges them (§5.3); search opens an Unsaved Shelf over it.
 Search has no mechanism of its own apart from listings.
 
 **Reason**
@@ -474,39 +474,39 @@ The first results appear immediately, but the order changes as they arrive, so v
 Keeping a search API (`searchEntries`) that waits until the scan finishes or `limit` items are reached and returns in scan order.
 The previous implementation took this form, and no server change is needed, but there is no way to fetch the continuation and sorting is left to the client, so we rejected it.
 
-#### List Several Starts by Merging Per-Start Listings on the Server
+#### List Several Locations by Merging Per-Location Listings on the Server
 
 **Decision**
-`listEntries` accepts a Scope of several starts in one or several Libraries, builds the listing of each start with the snapshots of §4.1, and merges them on the server.
-The recursion limit is counted for each start (§5.3, §6).
-The merged sequence has no snapshot of its own, and the response lists by value the starts that were cut off, the starts that were walked because the index was not usable, and the missing starts.
+`listEntries` accepts a Scope of several locations in one or several Libraries, builds the listing of each location with the snapshots of §4.1, and merges them on the server.
+The recursion limit is counted for each location (§5.3, §6).
+The merged sequence has no snapshot of its own, and the response lists by value the locations that were cut off, the locations that were walked because the index was not usable, and the missing locations.
 
 **Reason**
-The client's virtual scrolling needs one sequence with `totalCount` and pages at any position ([Client Design §3.5](./client.md#35-loading-listings)), and only the server can cut such a page out of several starts without reading all of them.
-Per-start snapshots are shared with folder listings, and the name index also answers per Library (§5.2), so building the merged sequence on them needs no second kind of snapshot.
-Counting the limit per start keeps each start's result the same as when it is listed alone.
-The cost is that a Scope of many large starts can hold as many truncated snapshots and wait as many walks as there are starts while the name index is not usable.
-Merging again for every page keeps the memory that of the per-start snapshots, and the starts named in the response tell the client which part of the result is partial, so it can say which folder to narrow or which Library is still being indexed.
+The client's virtual scrolling needs one sequence with `totalCount` and pages at any position ([Client Design §3.5](./client.md#35-loading-listings)), and only the server can cut such a page out of several locations without reading all of them.
+Per-location snapshots are shared with folder listings, and the name index also answers per Library (§5.2), so building the merged sequence on them needs no second kind of snapshot.
+Counting the limit per location keeps each location's result the same as when it is listed alone.
+The cost is that a Scope of many large locations can hold as many truncated snapshots and wait as many walks as there are locations while the name index is not usable.
+Merging again for every page keeps the memory that of the per-location snapshots, and the locations named in the response tell the client which part of the result is partial, so it can say which folder to narrow or which Library is still being indexed.
 
 **Rejected alternative 1**
-A method in which the client calls the single-start listing of each start and joins the results.
+A method in which the client calls the single-location listing of each location and joins the results.
 No server change would be needed, but there is no overall order or `totalCount` for the joined sequence, so a page in the middle could not be read without reading everything before it, and we rejected it.
 
 **Rejected alternative 2**
-A method that counts the recursion limit over all the starts together.
-The memory bound would stay that of one listing, but a start walked later would lose its results depending on the order of the walk, so we rejected it.
+A method that counts the recursion limit over all the locations together.
+The memory bound would stay that of one listing, but a location walked later would lose its results depending on the order of the walk, so we rejected it.
 
 **Rejected alternative 3**
-Choosing several Libraries with the root of each as the start, and a folder as the start only for one Library, as `listSearchEntries` did.
-The request was simpler, but a Shelf names folders spread over several Libraries, such as the output folders of an image generator next to a shelf of books, so it gave way to a Scope of starts.
+Choosing several Libraries with the root of each as the location, and a folder as the location only for one Library, as `listSearchEntries` did.
+The request was simpler, but a Shelf names folders spread over several Libraries, such as the output folders of an image generator next to a shelf of books, so it gave way to a Scope of locations.
 
 **Rejected alternative 4**
 Keeping the merged sequence as a snapshot of its own.
-A page deep in the sequence would cost no more than the first, but every Entry would be held twice, in the per-start snapshots and in the merged one, so we rejected it.
+A page deep in the sequence would cost no more than the first, but every Entry would be held twice, in the per-location snapshots and in the merged one, so we rejected it.
 
 **Rejected alternative 5**
-Telling only whether any start was cut off or walked.
-The response would be smaller, but the client could not say which start made the result partial, so we rejected it.
+Telling only whether any location was cut off or walked.
+The response would be smaller, but the client could not say which location made the result partial, so we rejected it.
 
 <a id="name-index"></a>
 #### Answer Recursive Searches from a Library-Wide Name Index Updated by Aggregation
@@ -530,8 +530,8 @@ Freshness would stay as exact as now and nothing new would follow external chang
 At an average of 10 Entries per folder, that is about a million stats per search at the assumed scale, which takes minutes, so we rejected it.
 
 **Rejected alternative 2**
-A method that walks when the range under the start is small and uses the index when it is large.
-Small searches would always be current, but the same terms would give different results depending only on the start, and both paths would have to be tested for agreement, so we rejected it.
+A method that walks when the range under the location is small and uses the index when it is large.
+Small searches would always be current, but the same terms would give different results depending only on the location, and both paths would have to be tested for agreement, so we rejected it.
 
 **Rejected alternative 3**
 The previous method of scanning at request time for every recursive search.
@@ -569,7 +569,7 @@ Japanese terms are often 1 or 2 characters, and the trigram index cannot match t
 A search with only such terms costs as much as rejected alternative 1 and no more.
 
 **Rejected alternative 1**
-A method that compares the normalized names of all rows under the start for every term.
+A method that compares the normalized names of all rows under the location for every term.
 It needs the least disk, but every search reads all the rows, so we rejected it.
 
 **Rejected alternative 2**
@@ -622,7 +622,7 @@ Pairs that do not become the same under lowercase mapping, like German ß and ss
 **Decision**
 A recursive walk is cut off when the Entries put in the snapshot reach `recursive_max_entries`, and responds with only the Entries already walked and sets `truncated` (§6).
 For a listing answered from the name index, the same limit counts matching Entries.
-The limit is counted per start of a Scope, and the Entries inside archives count like any other.
+The limit is counted per location of a Scope, and the Entries inside archives count like any other.
 
 **Reason**
 Even in a recursive listing from the Library root, memory and the wait until the first page stay within the limit.
@@ -692,7 +692,7 @@ It keeps the checks of maximum age and version and does not become a cache that 
 
 **Decision**
 The name index also holds the Entries inside archives, down to `max_nested_depth`, and aggregation's walk fills it with them.
-A Scope says whether a listing reads the insides of the archives under its starts; when it does not, such an archive is one Entry, while a start that is an archive is always read inside (§5.2).
+A Scope says whether a listing reads the insides of the archives under its locations; when it does not, such an archive is one Entry, while a location that is an archive is always read inside (§5.2).
 This replaces the rule of §2.1 that neither a recursive walk nor the name index descends into archives.
 
 **Reason**
@@ -736,7 +736,7 @@ The timeline date is read newest first only, the order the timeline Layout shows
 The grid and the list therefore reserve the overall height, and the timeline Layout reads the continuation.
 
 **Reason**
-A listing cut from a snapshot is bounded by the folder's size for direct children and by the recursion limit per start for a recursive listing, so its overall height can be reserved and the scrollbar can jump anywhere, which a large folder needs ([Client Design §3.5](./client.md#35-loading-listings)).
+A listing cut from a snapshot is bounded by the folder's size for direct children and by the recursion limit per location for a recursive listing, so its overall height can be reserved and the scrollbar can jump anywhere, which a large folder needs ([Client Design §3.5](./client.md#35-loading-listings)).
 A sequence in timeline-date order can reach millions of Entries with the insides of archives, which exceeds the height a browser can reserve, and a cursor follows its index without skipping rows, at the same cost anywhere for a Library root, while an `offset` costs time in proportion to the rows it skips ([Timeline Design §9.1](./timeline.md#point-at-a-pages-position-with-a-cursor)).
 Jumping in time is done by month, in the web client's list of years and months and in the iOS app's sheet of them.
 The two forms meet in one API, so a client switches a Shelf's Layout by changing the sort and keeps one store that reads either form.
@@ -753,21 +753,21 @@ The client's loading would be one form, but positions in the timeline index shif
 
 **Decision**
 `listEntries` and `listEntryMonths` are POST requests whose JSON body carries the Scope and the Filter, and for `listEntries` also the sort and the page (§3).
-A start, `locate`, `around`, and every start the response names are objects of a Library id and a Library-relative path, and the Scope and the Filter have the shapes a saved Shelf holds them in ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
+A location, `locate`, `around`, and every location the response names are objects of a Library id and a Library-relative path, and the Scope and the Filter have the shapes a saved Shelf holds them in ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
 A saved Shelf is read by sending its Scope and Filter, not its id.
 
 **Reason**
-A Shelf holds its starts as objects, so a client sends the Scope and the Filter of a Shelf as it saved them, and the contract types every start and Entry it names instead of leaving a string for the server to split.
+A Shelf holds its locations as objects, so a client sends the Scope and the Filter of a Shelf as it saved them, and the contract types every location and Entry it names instead of leaving a string for the server to split.
 Sending the Scope and the Filter reads a saved Shelf and an Unsaved Shelf the same way, so the server has one path and a Shelf being edited can be read before it is saved.
 The `Origin` check that a POST meets applies only to requests with a session cookie, which the web client sends from the same origin with its `Origin`, and not to bearer requests ([design.md §8.5](../design.md#85-csrf)), so a read by POST is answered as a read by GET was.
 
 **Rejected alternative 1**
-A GET request whose query carries each start as one value of a Library id followed by a Library-relative path.
-A read would stay a GET, but every start would be a string the server parses and a client builds from each saved Shelf, so we rejected it.
+A GET request whose query carries each location as one value of a Library id followed by a Library-relative path.
+A read would stay a GET, but every location would be a string the server parses and a client builds from each saved Shelf, so we rejected it.
 
 **Rejected alternative 2**
-A GET request whose query carries the Library ids and the paths of the starts as two parameters repeated in the same order.
-A start would need no parsing, but a start would be two values matched by position, so we rejected it.
+A GET request whose query carries the Library ids and the paths of the locations as two parameters repeated in the same order.
+A location would need no parsing, but a location would be two values matched by position, so we rejected it.
 
 **Rejected alternative 3**
 A GET request whose query carries the Scope and the Filter as JSON in one value.
@@ -857,49 +857,49 @@ A Scope chooses whether a listing reads the insides of archives (§5), so every 
 Telling the insides apart by the timeline index, where an Entry inside an archive has a path that differs from its local file.
 No column would be added, but the two indexes are separate files, and only images and videos have timeline rows, so we rejected it.
 
-#### Walk a Start That Is an Archive
+#### Walk a Location That Is an Archive
 
 **Decision**
-A start that is an archive or a path inside one reads that archive's inside whether or not the Scope reads the insides of archives (§5.2).
+A location that is an archive or a path inside one reads that archive's inside whether or not the Scope reads the insides of archives (§5.2).
 In the orders cut from snapshots, the grid's and the list's, it is listed by walking inside that archive, even when the name index holds it; in timeline-date order it is read from the timeline index.
 The archives nested inside it are read like folders when the Scope reads the insides of archives, and are listed as Entries otherwise.
 
 **Reason**
-Naming an archive as a start can only mean reading its pages, so the Scope's choice is for the archives found under folder starts, and the archives nested inside the start are found under it.
+Naming an archive as a location can only mean reading its pages, so the Scope's choice is for the archives found under folder locations, and the archives nested inside the location are found under it.
 One archive is small, and the walk reads its current contents, which the index has only as of the last aggregation.
 It is how a listing of an archive's inside worked before the index held archives.
 Timeline-date order needs the timeline dates, which only aggregation reads by opening each image, so a walk could not order the archive's Entries by them.
 
 **Rejected alternative 1**
-Answering such a start from the name index in every order.
+Answering such a location from the name index in every order.
 It would need no extraction, but the results would be as old as the last aggregation for a range that is cheap to read now, so we rejected it.
 
 **Rejected alternative 2**
-Requiring the Scope to read the insides of archives before an archive start reads its inside.
-One rule would cover every archive, but an archive start without it would list nothing, which no owner means by naming the archive, so we rejected it.
+Requiring the Scope to read the insides of archives before an archive location reads its inside.
+One rule would cover every archive, but an archive location without it would list nothing, which no owner means by naming the archive, so we rejected it.
 
-#### List an Entry Once When Starts Overlap
+#### List an Entry Once When Locations Overlap
 
 **Decision**
-An Entry reached from several starts of a Scope is listed once, and a start that another start already covers adds nothing (§5.3).
+An Entry reached from several locations of a Scope is listed once, and a location that another location already covers adds nothing (§5.3).
 
 **Reason**
 A Shelf is a set of Entries, and the owner may name a folder and one of its subfolders without thinking about the overlap; listing an Entry twice would count it twice in `totalCount` and show it twice.
 
 **Rejected alternative**
-Rejecting a Scope whose starts overlap as `InvalidInput`.
-The rule would be explicit, but a Shelf could break when a folder is moved under another of its starts, so we rejected it.
+Rejecting a Scope whose locations overlap as `InvalidInput`.
+The rule would be explicit, but a Shelf could break when a folder is moved under another of its locations, so we rejected it.
 
-#### List a Shelf Without Its Missing Starts
+#### List a Shelf Without Its Missing Locations
 
 **Decision**
-`listEntries` skips a start whose folder or Library no longer exists, returns the rest, and names the missing starts in the response (§5.3).
+`listEntries` skips a location whose folder or Library no longer exists, returns the rest, and names the missing locations in the response (§5.3).
 
 **Reason**
 A Shelf of several folders is still useful when one of them is gone, and naming the missing ones lets the client lead the owner to fix the Shelf.
 
 **Rejected alternative**
-Answering `NotFound` when any start is missing.
+Answering `NotFound` when any location is missing.
 The failure would be plain, but one folder renamed outside Pxna would make the whole Shelf unreadable, so we rejected it.
 
 #### Count the Entries Inside Archives Toward the Name Index's Targets
@@ -934,38 +934,38 @@ It would group the listing with Shelves, but an Unsaved Shelf calls it as well, 
 **Decision**
 `listEntries` returns one schema, `EntryListing`, in every order (§4.2).
 `totalCount`, `offset`, and `snapshot` are present in the orders cut from snapshots, and `previous` and `next` in timeline-date order; each item, a `ScopedEntry`, carries the Entry and its Library id, and in timeline-date order its timeline date and its source.
-`cutOffStarts`, `walkedStarts`, and `missingStarts` are present in every order, and there is no `indexed`: `walkedStarts` names the starts walked because the index of their Library is not usable (§5.2).
+`cutOffLocations`, `walkedLocations`, and `missingLocations` are present in every order, and there is no `indexed`: `walkedLocations` names the locations walked because the index of their Library is not usable (§5.2).
 
 **Reason**
 A client switches a Shelf's Layout by changing the sort and keeps one store ("List the Entries of a Scope Through One API" above), so it decodes one type and reads the fields its order gives.
-The search API's `indexed` is false for a walk that is the intended answer too, so a client could not tell from it which starts the notice of §5.2 is for.
+The search API's `indexed` is false for a walk that is the intended answer too, so a client could not tell from it which locations the notice of §5.2 is for.
 
 **Rejected alternative**
 Two schemas joined by `oneOf`.
 Each order's fields would be required in its own schema, but every client would branch on the shape of the response to a request it made itself, so we rejected it.
 
-#### Treat a Start That Names a Plain File as Missing
+#### Treat a Location That Names a Plain File as Missing
 
 **Decision**
-A start in a Library that is not configured, or that names a file that is neither a folder nor an archive, is a missing start like a deleted folder (§5.3).
-A start whose Library id is not of the form a configured Library id has, or whose path is not a Library-relative path, is `InvalidInput` (§3).
+A location in a Library that is not configured, or that names a file that is neither a folder nor an archive, is a missing location like a deleted folder (§5.3).
+A location whose Library id is not of the form a configured Library id has, or whose path is not a Library-relative path, is `InvalidInput` (§3).
 
 **Reason**
-A Shelf's start can turn into a plain file outside Pxna, as when a folder is replaced by a file of the same name, and a Library can be removed from the configuration; either way the start no longer reads anything, as a deleted folder does.
-Such a start cannot come from a saved start, since the configuration accepts only Library ids of that form, so it is an error of the client.
+A Shelf's location can turn into a plain file outside Pxna, as when a folder is replaced by a file of the same name, and a Library can be removed from the configuration; either way the location no longer reads anything, as a deleted folder does.
+Such a location cannot come from a saved location, since the configuration accepts only Library ids of that form, so it is an error of the client.
 
 **Rejected alternative**
-`InvalidInput` for a start that names a plain file.
-It would be explicit, but one file replaced outside Pxna would make the whole Shelf unreadable, which "List a Shelf Without Its Missing Starts" above avoids for folders, so we rejected it.
+`InvalidInput` for a location that names a plain file.
+It would be explicit, but one file replaced outside Pxna would make the whole Shelf unreadable, which "List a Shelf Without Its Missing Locations" above avoids for folders, so we rejected it.
 
-#### Accept at Most 64 Starts
+#### Accept at Most 64 Locations
 
 **Decision**
-A Scope has at most 64 starts, and more is `InvalidInput` (§3).
+A Scope has at most 64 locations, and more is `InvalidInput` (§3).
 
 **Reason**
-Each start can build a snapshot up to the recursion limit (§6), so a bound keeps the memory and the wait of one request bounded.
-The starts of a Shelf are folders the owner picks one by one, and 64 leaves room for them.
+Each location can build a snapshot up to the recursion limit (§6), so a bound keeps the memory and the wait of one request bounded.
+The locations of a Shelf are folders the owner picks one by one, and 64 leaves room for them.
 
 **Rejected alternative**
 No limit.
@@ -1030,7 +1030,7 @@ They were measured only at about 1 million Entries ([2026-11-07-name-index](../m
 They have not been measured at the 10 million Entries the design assumes.
 The Entries inside archives count toward those 10 million and toward the targets per Entry, because they are held in the same rows as other Entries (§5.1).
 How many Entries the archives add depends on the owner's Library; as an estimate, 5,000 books of 200 pages add 1 million Entries, which at the measured 167 bytes per Entry is about 170 MB.
-A search with only terms of 2 characters or fewer compares every row under the start (§5.1), so the record estimates that a cold one from the root of a 10-million-Entry Library takes longer than 5 seconds.
+A search with only terms of 2 characters or fewer compares every row under the location (§5.1), so the record estimates that a cold one from the root of a 10-million-Entry Library takes longer than 5 seconds.
 
 **Why not decide now**
 At 1 million Entries every target holds, and the only case expected to miss one at 10 million is a search with only short terms.
@@ -1046,18 +1046,18 @@ When a user reports that a search or the first full aggregation of a Library is 
 
 The summary listing, the detail-fetching batch, and the persistent browse index are implemented in [summary.rs](../../daemon/entrypoints/daemon/src/service/listing/summary.rs) and below. The existing detail listing and required metadata are kept, and the summary listing holds names and kinds in separate columns. If the persistent side cannot be used, it returns to enumeration.
 
-The listing of one start is a `ListingSnapshot` held by `ListingSnapshots` in [snapshot.rs](../../daemon/entrypoints/daemon/src/service/listing/snapshot.rs), whose orders `listEntries` merges and cuts pages from.
+The listing of one location is a `ListingSnapshot` held by `ListingSnapshots` in [snapshot.rs](../../daemon/entrypoints/daemon/src/service/listing/snapshot.rs), whose orders `listEntries` merges and cuts pages from.
 Sorting and name matching, the per-level walk that does not descend into hidden folders, and cutting off recursion are handled by [listing.rs](../../daemon/entrypoints/daemon/src/service/listing.rs).
 A listing with `query` uses the same snapshots.
 
 The `[listing]` configuration, checking freshness by the target's version and elapsed time, sharing the scan among concurrent requests, stopping the scan when all requests have disconnected, and discarding by capacity and expiry work according to the rules of §4 through §7.
 `LibraryBrowser` reads snapshots, and `LibraryMutation` and `OperationService` discard ancestors' snapshots after the daemon's own changes.
 
-The merge of whole Libraries in [search.rs](../../daemon/entrypoints/daemon/src/service/listing/search.rs), which the search API answered through, is kept only for the tests of the name index; `listEntries` merges its starts the same way (§5.3), and accepts rating and tag conditions in the Filter.
+The merge of whole Libraries in [search.rs](../../daemon/entrypoints/daemon/src/service/listing/search.rs), which the search API answered through, is kept only for the tests of the name index; `listEntries` merges its locations the same way (§5.3), and accepts rating and tag conditions in the Filter.
 
-`listEntries` answers the orders cut from snapshots over a Scope and a Filter at `POST /entries` ([entries.rs](../../daemon/entrypoints/daemon/src/interface/features/entries.rs)), whose JSON body carries `scope` and `filter` in the shapes a Shelf holds them and the sort and the page beside them: up to 64 starts in one or more Libraries, each an object of a Library id and a path, `recursive` and `insideArchives`, the Filter's name, rating, tag, and kind, the sorts by name, kind, size, modification time, and timeline date, and pages by `offset` or by `locate` as an object of a Library id and a path, or by cursor in timeline-date order. `ScopeStart`, `Scope`, and `ResolvedScope` in [scope.rs](../../daemon/entrypoints/daemon/src/service/listing/scope.rs) build each start from its Library id and path, keep the path as given so that the response names the starts cut off, walked, and missing by it, and drop the starts that other starts cover, and `LibraryBrowser::resolve_scope` turns an unknown Library, a path that does not exist, and a plain file into missing starts. Each start has its own snapshot, keyed also by whether the insides are read; `ListOptions` carries the kinds, which a walk applies when it cuts a page and the name index applies in its query, so a recursive listing without a kind returns no folder and no archive that it read like a folder. An archive start is walked inside, and descends into nested archives down to `max_nested_depth` only with the insides ([listing.rs](../../daemon/entrypoints/daemon/src/service/listing.rs)). [merge.rs](../../daemon/entrypoints/daemon/src/service/listing/merge.rs) merges the per-start listings, which the search API uses too, and `ScopeResults` builds the response with `cutOffStarts`, `walkedStarts`, and `missingStarts`. `/capabilities` does not announce `listEntries`.
+`listEntries` answers the orders cut from snapshots over a Scope and a Filter at `POST /entries` ([entries.rs](../../daemon/entrypoints/daemon/src/interface/features/entries.rs)), whose JSON body carries `scope` and `filter` in the shapes a Shelf holds them and the sort and the page beside them: up to 64 locations in one or more Libraries, each an object of a Library id and a path, `recursive` and `insideArchives`, the Filter's name, rating, tag, and kind, the sorts by name, kind, size, modification time, and timeline date, and pages by `offset` or by `locate` as an object of a Library id and a path, or by cursor in timeline-date order. `ScopeLocation`, `Scope`, and `ResolvedScope` in [scope.rs](../../daemon/entrypoints/daemon/src/service/listing/scope.rs) build each location from its Library id and path, keep the path as given so that the response names the locations cut off, walked, and missing by it, and drop the locations that other locations cover, and `LibraryBrowser::resolve_scope` turns an unknown Library, a path that does not exist, and a plain file into missing locations. Each location has its own snapshot, keyed also by whether the insides are read; `ListOptions` carries the kinds, which a walk applies when it cuts a page and the name index applies in its query, so a recursive listing without a kind returns no folder and no archive that it read like a folder. An archive location is walked inside, and descends into nested archives down to `max_nested_depth` only with the insides ([listing.rs](../../daemon/entrypoints/daemon/src/service/listing.rs)). [merge.rs](../../daemon/entrypoints/daemon/src/service/listing/merge.rs) merges the per-location listings, which the search API uses too, and `ScopeResults` builds the response with `cutOffLocations`, `walkedLocations`, and `missingLocations`. `/capabilities` does not announce `listEntries`.
 
-`listEntries` reads timeline-date order through `ScopeTimeline` in [scope.rs](../../daemon/entrypoints/daemon/src/service/timeline/scope.rs) (§4.6): `ListOptions::from_entries` accepts `sort=timeline_date`, which records the order and keeps the name order that the snapshots of a start with a condition are built and matched with, and answers `InvalidInput` for an ascending `order`, `offset`, and `foldersFirst`; the route answers `InvalidInput` for `locate`, for an anchor with another sort, for more than one of `after`, `before`, `month`, and `around`, and for a malformed one, and `NotFound` for an `around` outside the sequence. `ScopeTimeline` resolves the Scope as the other orders do and rejects a kind other than images and videos. Without a name, rating, or tag condition it reads the starts together from the timeline index: Library roots by the date order, every other start by the range of its path, with the kinds, `recursive`, and the insides left out by the local file, except that a start that is an archive or inside one reads every row under it. With one, each start's snapshot keeps the order of its matches by the dates of their rows (`ListingSnapshot::timeline`, keyed as the name index's answer is, one per snapshot), so the Entries are the snapshot's and the starts cut off and walked are named. The response is the same `EntryListing` with `previous` and `next` and the timeline fields of `ScopedEntry`, and `listEntryMonths` at `POST /entries/months` takes the Scope and the Filter of the same body and returns `TimelineMonths`. The `Origin` check of [design.md §8.5](../design.md#85-csrf) applies to both when the request carries a session cookie.
+`listEntries` reads timeline-date order through `ScopeTimeline` in [scope.rs](../../daemon/entrypoints/daemon/src/service/timeline/scope.rs) (§4.6): `ListOptions::from_entries` accepts `sort=timeline_date`, which records the order and keeps the name order that the snapshots of a location with a condition are built and matched with, and answers `InvalidInput` for an ascending `order`, `offset`, and `foldersFirst`; the route answers `InvalidInput` for `locate`, for an anchor with another sort, for more than one of `after`, `before`, `month`, and `around`, and for a malformed one, and `NotFound` for an `around` outside the sequence. `ScopeTimeline` resolves the Scope as the other orders do and rejects a kind other than images and videos. Without a name, rating, or tag condition it reads the locations together from the timeline index: Library roots by the date order, every other location by the range of its path, with the kinds, `recursive`, and the insides left out by the local file, except that a location that is an archive or inside one reads every row under it. With one, each location's snapshot keeps the order of its matches by the dates of their rows (`ListingSnapshot::timeline`, keyed as the name index's answer is, one per snapshot), so the Entries are the snapshot's and the locations cut off and walked are named. The response is the same `EntryListing` with `previous` and `next` and the timeline fields of `ScopedEntry`, and `listEntryMonths` at `POST /entries/months` takes the Scope and the Filter of the same body and returns `TimelineMonths`. The `Origin` check of [design.md §8.5](../design.md#85-csrf) applies to both when the request carries a session cookie.
 
 `locate` and the response's `offset` of §4.5 are implemented in [listing.rs](../../daemon/entrypoints/daemon/src/service/listing.rs) for the detail listing, in [summary.rs](../../daemon/entrypoints/daemon/src/service/listing/summary.rs) for the summary listing, and in [search.rs](../../daemon/entrypoints/daemon/src/service/listing/search.rs) for the search. The page is cut at a multiple of `limit` after the conditions are applied. The routes answer `InvalidInput` for `locate` with `offset`, for `locate` and `locateLibraryId` not given together in a search, and for a `locateLibraryId` outside `libraryIds`, and `NotFound` for an Entry outside the sequence. The web client asks with `locate` when the viewer URL or "Show in folder" names an Entry it has not read (Client Design §3.5).
 
@@ -1077,9 +1077,9 @@ Only the dependencies must be respected.
 | L1 | Implement the name index, its update by aggregation and by the daemon's own changes, and answering recursive listings with name, rating, and tag conditions from it (§5.1, §5.2) | None | Done |
 | L2 | Implement `locate` and the response's `offset` in the three listing APIs (§4.5) | None | Done |
 | L3 | Hold the insides of archives in the name index, replace an archive's rows by `ArchiveIdentity`, and keep walks out of archives while it is not usable (§5.1, §5.2) | L1 | Done |
-| L4 | Implement `listEntries` over a Scope and a Filter with pages by `offset` and by cursor, the starts cut off, walked, and missing, and `locate` in the form of a start (§3, §4.5, §4.6, §5.3) | L2, L3 | Done |
+| L4 | Implement `listEntries` over a Scope and a Filter with pages by `offset` and by cursor, the locations cut off, walked, and missing, and `locate` in the form of a location (§3, §4.5, §4.6, §5.3) | L2, L3 | Done |
 | L5 | Remove the search API that `listEntries` replaces (§8.1) once no client calls it | L4 | Done |
-| L6 | Carry the Scope and the Filter of `listEntries` and `listEntryMonths` in a POST body, with starts and Entries as objects of a Library id and a Library-relative path (§3, §8.1) | L4 | Done |
+| L6 | Carry the Scope and the Filter of `listEntries` and `listEntryMonths` in a POST body, with locations and Entries as objects of a Library id and a Library-relative path (§3, §8.1) | L4 | Done |
 
 L1 corresponds to M19, L2 to M24, L3 to M27, L4 to M28, L5 to part of M34, and L6 to part of M29 of [design.md §12.2](../design.md#122-roadmap).
 

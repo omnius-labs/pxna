@@ -148,9 +148,9 @@ mod tests {
 
         // The timeline is read through `listEntries`: the roots of the Libraries, with the insides of archives, in timeline-date order.
         let timeline = |libraries: &[&str], page: serde_json::Value| {
-            let starts = libraries.iter().map(|id| json!({"libraryId": id, "path": "/"})).collect::<Vec<_>>();
+            let locations = libraries.iter().map(|id| json!({"libraryId": id, "path": "/"})).collect::<Vec<_>>();
             json!({
-                "scope": {"starts": starts, "recursive": true, "insideArchives": true},
+                "scope": {"locations": locations, "recursive": true, "insideArchives": true},
                 "filter": {"kinds": ["image", "video"]},
                 "sort": "timeline_date",
                 "page": page,

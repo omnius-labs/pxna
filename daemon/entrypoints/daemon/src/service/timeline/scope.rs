@@ -7,8 +7,8 @@ use crate::{
     prelude::*,
     service::{
         library::LibraryBrowser,
-        listing::{ListOptions, MarkSelection, ResolvedScope, Scope, ScopeStart, SnapshotTimeline, TimelineMatch},
-        timeline::{TimelineAnchor, TimelineCursor, TimelineIndex, TimelineKind, TimelineListedRow, TimelineReading, TimelineService, TimelineStart},
+        listing::{ListOptions, MarkSelection, ResolvedScope, Scope, ScopeLocation, SnapshotTimeline, TimelineMatch},
+        timeline::{TimelineAnchor, TimelineCursor, TimelineIndex, TimelineKind, TimelineListedRow, TimelineLocation, TimelineReading, TimelineService},
     },
 };
 
@@ -46,8 +46,8 @@ impl RowSequence {
     }
 }
 
-/// One of the sequences that a Scope's timeline is merged from: the rows of the starts without a condition, read together from the timeline index,
-/// or the order of the matches that the snapshot of a start with a condition keeps. Each is in timeline-date order.
+/// One of the sequences that a Scope's timeline is merged from: the rows of the locations without a condition, read together from the timeline index,
+/// or the order of the matches that the snapshot of a location with a condition keeps. Each is in timeline-date order.
 pub enum TimelineSequence {
     Rows(RowSequence),
     Snapshot(SnapshotTimeline),
@@ -112,7 +112,7 @@ impl TimelineSequence {
     }
 }
 
-/// A page of a Scope in timeline-date order, with what the response says about the starts.
+/// A page of a Scope in timeline-date order, with what the response says about the locations.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScopeTimelinePage {
     /// The Entries newest first, each with its Library, timeline date, and the date's source.
@@ -121,26 +121,26 @@ pub struct ScopeTimelinePage {
     pub previous: Option<TimelineCursor>,
     /// The cursor of the page after this one, which is none when there is no Entry older than the last.
     pub next: Option<TimelineCursor>,
-    /// The starts with a condition whose matches reached `recursive_max_entries`, as they were given.
-    pub cut_off_starts: Vec<ScopeStart>,
-    /// The starts with a condition that the name index would answer from a local folder, which were walked because the index was not usable.
-    pub walked_starts: Vec<ScopeStart>,
-    /// The starts that do not exist, as they were given.
-    pub missing_starts: Vec<ScopeStart>,
+    /// The locations with a condition whose matches reached `recursive_max_entries`, as they were given.
+    pub cut_off_locations: Vec<ScopeLocation>,
+    /// The locations with a condition that the name index would answer from a local folder, which were walked because the index was not usable.
+    pub walked_locations: Vec<ScopeLocation>,
+    /// The locations that do not exist, as they were given.
+    pub missing_locations: Vec<ScopeLocation>,
 }
 
-/// What the starts of a Scope came to: the sequences to merge, and the starts to name.
+/// What the locations of a Scope came to: the sequences to merge, and the locations to name.
 struct ScopeSequences {
     sequences: Vec<TimelineSequence>,
-    cut_off_starts: Vec<ScopeStart>,
-    walked_starts: Vec<ScopeStart>,
-    missing_starts: Vec<ScopeStart>,
+    cut_off_locations: Vec<ScopeLocation>,
+    walked_locations: Vec<ScopeLocation>,
+    missing_locations: Vec<ScopeLocation>,
 }
 
 /// Reads the Entries of a Scope through a Filter in timeline-date order and counts their months.
 ///
-/// The starts without a name, rating, or tag condition are read from the rows of the timeline index, which hold what the last aggregation found. With one,
-/// each start is read from the order of its snapshot's matches, which holds the Entries as the file system had them when the snapshot was built.
+/// The locations without a name, rating, or tag condition are read from the rows of the timeline index, which hold what the last aggregation found. With one,
+/// each location is read from the order of its snapshot's matches, which holds the Entries as the file system had them when the snapshot was built.
 pub struct ScopeTimeline<'a> {
     library: &'a LibraryBrowser,
     timeline: &'a TimelineService,
@@ -209,9 +209,9 @@ impl<'a> ScopeTimeline<'a> {
             entries,
             previous,
             next,
-            cut_off_starts: prepared.cut_off_starts,
-            walked_starts: prepared.walked_starts,
-            missing_starts: prepared.missing_starts,
+            cut_off_locations: prepared.cut_off_locations,
+            walked_locations: prepared.walked_locations,
+            missing_locations: prepared.missing_locations,
         })
     }
 
@@ -227,7 +227,7 @@ impl<'a> ScopeTimeline<'a> {
         Ok(months.into_iter().rev().collect())
     }
 
-    /// Resolves the Scope, which drops the starts that other starts cover and names the missing ones, and makes the sequences to merge.
+    /// Resolves the Scope, which drops the locations that other locations cover and names the missing ones, and makes the sequences to merge.
     async fn prepare(&self, scope: &Scope, selections: &HashMap<String, MarkSelection>, options: &ListOptions) -> Result<ScopeSequences> {
         let kinds = options
             .kinds()
@@ -241,49 +241,55 @@ impl<'a> ScopeTimeline<'a> {
         let resolved = self.library.resolve_scope(scope).await?;
         let mut prepared = ScopeSequences {
             sequences: Vec::new(),
-            cut_off_starts: Vec::new(),
-            walked_starts: Vec::new(),
-            missing_starts: resolved.missing().to_vec(),
+            cut_off_locations: Vec::new(),
+            walked_locations: Vec::new(),
+            missing_locations: resolved.missing().to_vec(),
         };
         if options.has_conditions() {
             for source in self.library.scope_sources(&resolved, selections, options).await? {
                 let timeline = self.timeline.snapshot_timeline(source.snapshot(), source.library_id(), source.options()).await?;
                 prepared.sequences.push(TimelineSequence::Snapshot(timeline));
-                if let Some(start) = source.start() {
+                if let Some(location) = source.location() {
                     if source.is_cut_off() {
-                        prepared.cut_off_starts.push(start.clone());
+                        prepared.cut_off_locations.push(location.clone());
                     }
                     if source.is_walked() {
-                        prepared.walked_starts.push(start.clone());
+                        prepared.walked_locations.push(location.clone());
                     }
                 }
             }
-        } else if !resolved.starts().is_empty() {
-            let starts = Self::reading_starts(&resolved, options.recursive());
-            let reading = TimelineReading::new(starts, options.recursive(), options.inside_archives(), kinds);
+        } else if !resolved.locations().is_empty() {
+            let locations = Self::reading_locations(&resolved, options.recursive());
+            let reading = TimelineReading::new(locations, options.recursive(), options.inside_archives(), kinds);
             prepared.sequences.push(TimelineSequence::Rows(self.timeline.rows(reading)?));
         }
         Ok(prepared)
     }
 
-    /// The starts of `resolved` that the rows are read from. A recursive start that is an archive or inside one reads every row under it, whether or not the
-    /// Scope reads the insides of archives, so another start at or under its path adds nothing, and `resolve_scope` keeps such a start when the Scope does not read
-    /// the insides. Of identical starts the first is kept, as `resolve_scope` does.
-    fn reading_starts(resolved: &ResolvedScope, recursive: bool) -> Vec<TimelineStart> {
-        let starts = resolved
-            .starts()
+    /// The locations of `resolved` that the rows are read from. A recursive location that is an archive or inside one reads every row under it, whether or not the
+    /// Scope reads the insides of archives, so another location at or under its path adds nothing, and `resolve_scope` keeps such a location when the Scope does not read
+    /// the insides. Of identical locations the first is kept, as `resolve_scope` does.
+    fn reading_locations(resolved: &ResolvedScope, recursive: bool) -> Vec<TimelineLocation> {
+        let locations = resolved
+            .locations()
             .iter()
-            .map(|start| TimelineStart::new(start.start().library_id(), &start.start().path().absolute(), start.folder().archive_identity().is_some()))
+            .map(|location| {
+                TimelineLocation::new(
+                    location.location().library_id(),
+                    &location.location().path().absolute(),
+                    location.folder().archive_identity().is_some(),
+                )
+            })
             .collect::<Vec<_>>();
-        let mut kept = Vec::<TimelineStart>::new();
-        for (index, start) in starts.iter().enumerate() {
+        let mut kept = Vec::<TimelineLocation>::new();
+        for (index, location) in locations.iter().enumerate() {
             let covered = recursive
-                && starts
+                && locations
                     .iter()
                     .enumerate()
-                    .any(|(other, upper)| other != index && upper.reads_every_row_under(start) && (!start.reads_every_row_under(upper) || other < index));
+                    .any(|(other, upper)| other != index && upper.reads_every_row_under(location) && (!location.reads_every_row_under(upper) || other < index));
             if !covered {
-                kept.push(start.clone());
+                kept.push(location.clone());
             }
         }
         kept
@@ -438,7 +444,7 @@ mod tests {
     /// The parameters of `listEntries` that the Filter and the Scope's choices come from.
     fn options(recursive: bool, inside_archives: bool, query: Option<&str>, rating: Option<&str>, kinds: &[&str]) -> TestResult<ListOptions> {
         let scope = models::EntryScope {
-            starts: vec![models::LibraryPath::new("photos".to_string(), "/".to_string())],
+            locations: vec![models::LibraryPath::new("photos".to_string(), "/".to_string())],
             recursive: Some(recursive),
             inside_archives: Some(inside_archives),
         };
@@ -451,8 +457,8 @@ mod tests {
         Ok(ListOptions::from_entries(&request)?)
     }
 
-    fn scope(starts: &[&str], options: &ListOptions) -> TestResult<Scope> {
-        let values = starts.iter().map(|start| start.to_string()).collect::<Vec<_>>();
+    fn scope(locations: &[&str], options: &ListOptions) -> TestResult<Scope> {
+        let values = locations.iter().map(|location| location.to_string()).collect::<Vec<_>>();
         Ok(Scope::parse(&values, options.recursive(), options.inside_archives())?)
     }
 
@@ -460,18 +466,18 @@ mod tests {
         page.entries.iter().map(|found| format!("{}:{}", found.library, found.entry.path)).collect()
     }
 
-    /// The starts as the text they were parsed from.
-    fn values(starts: &[ScopeStart]) -> Vec<String> {
-        starts.iter().map(ScopeStart::value).collect()
+    /// The locations as the text they were parsed from.
+    fn values(locations: &[ScopeLocation]) -> Vec<String> {
+        locations.iter().map(ScopeLocation::value).collect()
     }
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
     }
 
-    async fn page(state: &DaemonState, starts: &[&str], options: &ListOptions, anchor: &TimelineAnchor, limit: usize) -> Result<ScopeTimelinePage> {
+    async fn page(state: &DaemonState, locations: &[&str], options: &ListOptions, anchor: &TimelineAnchor, limit: usize) -> Result<ScopeTimelinePage> {
         let scope = Scope::parse(
-            &starts.iter().map(|start| start.to_string()).collect::<Vec<_>>(),
+            &locations.iter().map(|location| location.to_string()).collect::<Vec<_>>(),
             options.recursive(),
             options.inside_archives(),
         )?;
@@ -480,9 +486,9 @@ mod tests {
             .await
     }
 
-    async fn months(state: &DaemonState, starts: &[&str], options: &ListOptions) -> Result<Vec<(String, u64)>> {
+    async fn months(state: &DaemonState, locations: &[&str], options: &ListOptions) -> Result<Vec<(String, u64)>> {
         let scope = Scope::parse(
-            &starts.iter().map(|start| start.to_string()).collect::<Vec<_>>(),
+            &locations.iter().map(|location| location.to_string()).collect::<Vec<_>>(),
             options.recursive(),
             options.inside_archives(),
         )?;
@@ -490,16 +496,16 @@ mod tests {
     }
 
     /// Every Entry of the Scope, read page by page by the cursors, and the months of what was read, which must join without a repeat or a gap.
-    async fn read_all(state: &DaemonState, starts: &[&str], options: &ListOptions, limit: usize) -> TestResult<(Vec<String>, Vec<(String, u64)>)> {
+    async fn read_all(state: &DaemonState, locations: &[&str], options: &ListOptions, limit: usize) -> TestResult<(Vec<String>, Vec<(String, u64)>)> {
         let mut seen = Vec::new();
         let mut dates = Vec::new();
-        let mut page = page(state, starts, options, &TimelineAnchor::Newest, limit).await?;
+        let mut page = page(state, locations, options, &TimelineAnchor::Newest, limit).await?;
         assert_eq!(page.previous, None);
         loop {
             seen.extend(listed(&page));
             dates.extend(page.entries.iter().map(|found| found.date.text()));
             let Some(next) = page.next.clone() else { break };
-            page = self::page(state, starts, options, &TimelineAnchor::After(next), limit).await?;
+            page = self::page(state, locations, options, &TimelineAnchor::After(next), limit).await?;
         }
         let mut months = Vec::<(String, u64)>::new();
         for date in dates {
@@ -512,17 +518,17 @@ mod tests {
     }
 
     /// Reads the sequence backward from its last Entry by `before`, which must give the same sequence.
-    async fn read_back(state: &DaemonState, starts: &[&str], options: &ListOptions, limit: usize) -> TestResult<Vec<String>> {
-        let all = page(state, starts, options, &TimelineAnchor::Newest, 1000).await?;
+    async fn read_back(state: &DaemonState, locations: &[&str], options: &ListOptions, limit: usize) -> TestResult<Vec<String>> {
+        let all = page(state, locations, options, &TimelineAnchor::Newest, 1000).await?;
         let Some(last) = all.entries.last() else { return Ok(Vec::new()) };
         let mut back = vec![format!("{}:{}", last.library, last.entry.path)];
-        let mut page = page(state, starts, options, &TimelineAnchor::Before(last.cursor()), limit).await?;
+        let mut page = page(state, locations, options, &TimelineAnchor::Before(last.cursor()), limit).await?;
         loop {
             let mut current = listed(&page);
             current.extend(back);
             back = current;
             let Some(previous) = page.previous.clone() else { break };
-            page = self::page(state, starts, options, &TimelineAnchor::Before(previous), limit).await?;
+            page = self::page(state, locations, options, &TimelineAnchor::Before(previous), limit).await?;
         }
         Ok(back)
     }
@@ -547,7 +553,7 @@ mod tests {
             "newest first, the same timeline date by Library id, and no Entry inside an archive"
         );
         assert!(all.previous.is_none() && all.next.is_none());
-        assert!(all.cut_off_starts.is_empty() && all.walked_starts.is_empty() && all.missing_starts.is_empty());
+        assert!(all.cut_off_locations.is_empty() && all.walked_locations.is_empty() && all.missing_locations.is_empty());
         let first = &all.entries[0];
         assert_eq!(first.library, "photos");
         assert_eq!(first.date.source.as_str(), "modified");
@@ -596,13 +602,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn folder_archive_and_direct_children_starts_read_their_rows_test() -> TestResult {
+    async fn folder_archive_and_direct_children_locations_read_their_rows_test() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
-        let read = |starts: &'static [&'static str], recursive: bool, inside: bool, kinds: &'static [&'static str]| async move {
+        let read = |locations: &'static [&'static str], recursive: bool, inside: bool, kinds: &'static [&'static str]| async move {
             let options = options(recursive, inside, None, None, kinds)?;
-            let found = page(state, starts, &options, &TimelineAnchor::Newest, 100).await?;
-            TestResult::Ok((listed(&found), values(&found.missing_starts)))
+            let found = page(state, locations, &options, &TimelineAnchor::Newest, 100).await?;
+            TestResult::Ok((listed(&found), values(&found.missing_locations)))
         };
 
         let folder = read(&["photos/photos"], true, false, &[]).await?.0;
@@ -621,7 +627,7 @@ mod tests {
             "the direct children of a root"
         );
 
-        // An archive start reads every row under it, the Entries of the nested archives included, with or without insideArchives.
+        // An archive location reads every row under it, the Entries of the nested archives included, with or without insideArchives.
         let sorted = |mut found: Vec<String>| {
             found.sort();
             found
@@ -663,7 +669,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_and_covered_starts_are_named_or_add_nothing_test() -> TestResult {
+    async fn missing_and_covered_locations_are_named_or_add_nothing_test() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
         let options = options(true, false, None, None, &[])?;
@@ -676,21 +682,21 @@ mod tests {
             100,
         )
         .await?;
-        assert_eq!(listed(&with), listed(&base), "starts that `photos` covers add nothing");
-        assert_eq!(values(&with.missing_starts), strings(&["nope/x", "photos/gone", "photos/photos/notes.txt"]));
-        // Every start missing is an empty sequence that names them.
+        assert_eq!(listed(&with), listed(&base), "locations that `photos` covers add nothing");
+        assert_eq!(values(&with.missing_locations), strings(&["nope/x", "photos/gone", "photos/photos/notes.txt"]));
+        // Every location missing is an empty sequence that names them.
         let none = page(state, &["nope"], &options, &TimelineAnchor::Newest, 10).await?;
         assert!(none.entries.is_empty() && none.previous.is_none() && none.next.is_none());
-        assert_eq!(values(&none.missing_starts), strings(&["nope"]));
+        assert_eq!(values(&none.missing_locations), strings(&["nope"]));
         assert!(months(state, &["nope"], &options).await?.is_empty());
 
-        // A start inside an archive is covered by a recursive start above it only with the insides.
+        // A location inside an archive is covered by a recursive location above it only with the insides.
         let archive = "photos/photos/pack.7z";
         let without = page(state, &["photos", archive], &options, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(
             without.entries.len(),
             base.entries.len() + 2,
-            "the archive start adds its insides to a root that leaves them out"
+            "the archive location adds its insides to a root that leaves them out"
         );
         let inside = self::options(true, true, None, None, &[])?;
         let root = page(state, &["photos"], &inside, &TimelineAnchor::Newest, 100).await?;
@@ -700,16 +706,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_under_an_archive_start_adds_neither_rows_nor_months_test() -> TestResult {
+    async fn a_location_under_an_archive_location_adds_neither_rows_nor_months_test() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
-        // Without the insides of archives resolve_scope keeps a start inside an archive, but an archive start reads every row under it already.
+        // Without the insides of archives resolve_scope keeps a location inside an archive, but an archive location reads every row under it already.
         let archive = "photos/photos/pack.7z";
         let nested = "photos/photos/pack.7z/nested.7z";
         let folder = "photos/photos/pack.7z/dir";
         for (recursive, inside) in [(true, false), (true, true), (false, false)] {
             let options = options(recursive, inside, None, None, &[])?;
-            for starts in [
+            for locations in [
                 vec![archive],
                 vec![archive, nested],
                 vec![nested, archive],
@@ -718,13 +724,13 @@ mod tests {
                 vec!["photos/photos", archive, nested],
                 vec![nested, nested, folder],
             ] {
-                let all = page(state, &starts, &options, &TimelineAnchor::Newest, 100).await?;
-                let (seen, counted) = read_all(state, &starts, &options, 1).await?;
-                assert_eq!(seen, listed(&all), "{starts:?} {recursive} {inside}");
-                assert_eq!(months(state, &starts, &options).await?, counted, "{starts:?} {recursive} {inside}");
+                let all = page(state, &locations, &options, &TimelineAnchor::Newest, 100).await?;
+                let (seen, counted) = read_all(state, &locations, &options, 1).await?;
+                assert_eq!(seen, listed(&all), "{locations:?} {recursive} {inside}");
+                assert_eq!(months(state, &locations, &options).await?, counted, "{locations:?} {recursive} {inside}");
             }
         }
-        // The rows under the archive are read once whatever starts lie under it, and a start that is not under it still adds its own.
+        // The rows under the archive are read once whatever locations lie under it, and a location that is not under it still adds its own.
         let options = options(true, false, None, None, &[])?;
         let under = page(state, &[archive, nested, folder], &options, &TimelineAnchor::Newest, 100).await?;
         let alone = page(state, &[archive], &options, &TimelineAnchor::Newest, 100).await?;
@@ -741,7 +747,7 @@ mod tests {
         let fixture = aggregated().await?;
         let state = &fixture.state;
         let mut checked = 0;
-        for starts in [
+        for locations in [
             vec!["photos", "videos"],
             vec!["videos"],
             vec!["photos/photos"],
@@ -753,9 +759,13 @@ mod tests {
                 for kinds in [&[][..], &["image"], &["video"], &["image", "video"]] {
                     for query in [None, Some("png"), Some("x")] {
                         let options = options(recursive, inside, query, None, kinds)?;
-                        let (seen, counted) = read_all(state, &starts, &options, 2).await?;
-                        assert_eq!(months(state, &starts, &options).await?, counted, "{starts:?} {recursive} {inside} {kinds:?} {query:?}");
-                        assert_eq!(read_back(state, &starts, &options, 3).await?, seen);
+                        let (seen, counted) = read_all(state, &locations, &options, 2).await?;
+                        assert_eq!(
+                            months(state, &locations, &options).await?,
+                            counted,
+                            "{locations:?} {recursive} {inside} {kinds:?} {query:?}"
+                        );
+                        assert_eq!(read_back(state, &locations, &options, 3).await?, seen);
                         checked += seen.len();
                     }
                 }
@@ -766,7 +776,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_condition_orders_the_matches_of_each_start_with_the_snapshots_entries_test() -> TestResult {
+    async fn a_condition_orders_the_matches_of_each_location_with_the_snapshots_entries_test() -> TestResult {
         let clock = Arc::new(omnius_core_base::clock::FakeClockUtc::new(Utc::now()));
         let fixture = aggregated_with_clock(clock.clone()).await?;
         let state = &fixture.state;
@@ -776,7 +786,7 @@ mod tests {
         let before = page(state, &["photos", "videos"], &named, &TimelineAnchor::Newest, 100).await?;
         let rows = page(state, &["photos", "videos"], &plain, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(listed(&before), listed(&rows), "the matches of a name are the images the rows list, in the same order");
-        assert!(before.walked_starts.is_empty() && before.cut_off_starts.is_empty());
+        assert!(before.walked_locations.is_empty() && before.cut_off_locations.is_empty());
 
         // The Entry of a match is read from the file system by the snapshot, so it is newer than its row, which is as old as the last aggregation.
         let path = fixture.dir.path().join("library/photos/p1.png");
@@ -784,7 +794,7 @@ mod tests {
         write(&path, 100, (2024, 3, 15))?;
         let rebuilt = page(state, &["photos", "videos"], &named, &TimelineAnchor::Newest, 100).await?;
         let sizes = |found: &ScopeTimelinePage| found.entries.iter().map(|found| found.entry.metadata.size).collect::<Vec<_>>();
-        assert_eq!(sizes(&rebuilt)[0], 1, "the snapshot of the start is reused until it expires");
+        assert_eq!(sizes(&rebuilt)[0], 1, "the snapshot of the location is reused until it expires");
         clock.advance(std::time::Duration::from_secs(ListingConfig::default().snapshot_max_age_secs + 1));
         let current = page(state, &["photos", "videos"], &named, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(sizes(&current)[0], 100, "the Entry of the snapshot, and not the row's size 1");
@@ -794,7 +804,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_starts_with_a_condition_that_were_walked_or_cut_off_are_named_test() -> TestResult {
+    async fn the_locations_with_a_condition_that_were_walked_or_cut_off_are_named_test() -> TestResult {
         let listing = ListingConfig {
             recursive_max_entries: 3,
             ..Default::default()
@@ -811,22 +821,22 @@ mod tests {
         // The index of `photos` is not usable, and nothing is aggregated, so the matches are found by a walk but have no row to be dated by.
         let before = page(state, &["photos/big", "videos"], &named, &TimelineAnchor::Newest, 100).await?;
         assert!(before.entries.is_empty(), "a match without a row is not returned");
-        assert_eq!(values(&before.walked_starts), strings(&["photos/big", "videos"]));
-        assert_eq!(values(&before.cut_off_starts), strings(&["photos/big"]));
+        assert_eq!(values(&before.walked_locations), strings(&["photos/big", "videos"]));
+        assert_eq!(values(&before.cut_off_locations), strings(&["photos/big"]));
         assert!(months(state, &["photos/big", "videos"], &named).await?.is_empty());
 
         aggregate(state, "photos").await?;
         aggregate(state, "videos").await?;
         let after = page(state, &["photos/big", "videos"], &named, &TimelineAnchor::Newest, 100).await?;
-        assert!(after.walked_starts.is_empty());
-        assert_eq!(values(&after.cut_off_starts), strings(&["photos/big"]), "the limit counts the matches of the index too");
-        assert_eq!(after.entries.len(), 3 + 1, "the matches up to the limit of the start, and the other start's");
+        assert!(after.walked_locations.is_empty());
+        assert_eq!(values(&after.cut_off_locations), strings(&["photos/big"]), "the limit counts the matches of the index too");
+        assert_eq!(after.entries.len(), 3 + 1, "the matches up to the limit of the location, and the other location's");
         assert_eq!(months(state, &["photos/big", "videos"], &named).await?, [("2024-03".to_string(), 4)]);
         // Without a condition the rows have no limit and no walk.
         let plain = options(true, false, None, None, &[])?;
         let rows = page(state, &["photos/big", "videos"], &plain, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(rows.entries.len(), 7);
-        assert!(rows.cut_off_starts.is_empty() && rows.walked_starts.is_empty());
+        assert!(rows.cut_off_locations.is_empty() && rows.walked_locations.is_empty());
         Ok(())
     }
 

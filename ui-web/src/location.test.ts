@@ -63,7 +63,7 @@ describe("Unsaved Shelf location", () => {
     it.each<UnsavedShelfLocation>([
         { tags: [] },
         {
-            starts: [
+            locations: [
                 { libraryId: "photos", path: "/a b/日本語" },
                 { libraryId: "other", path: "/" },
             ],
@@ -74,7 +74,7 @@ describe("Unsaved Shelf location", () => {
             tags: [],
         },
         {
-            starts: [{ libraryId: "my.lib-1_x", path: "/1e3" }],
+            locations: [{ libraryId: "my.lib-1_x", path: "/1e3" }],
             query: "1e3",
             rating: "none",
             tags: ["1e3", "旅行 2026"],
@@ -89,7 +89,7 @@ describe("Unsaved Shelf location", () => {
     it("writes every key of the query in a readable form", () => {
         expect(
             unsavedShelfHref({
-                starts: [
+                locations: [
                     { libraryId: "p", path: "/" },
                     { libraryId: "q", path: "/a/b" },
                 ],
@@ -103,17 +103,17 @@ describe("Unsaved Shelf location", () => {
                 view: "p/c.jpg",
             }),
         ).toBe(
-            "/search?start=p&start=q%2Fa%2Fb&flat=1&archives=1&q=alpha&rating=good&tag=x&tag=y&kind=image&kind=video&layout=timeline&view=p%2Fc.jpg",
+            "/search?location=p&location=q%2Fa%2Fb&flat=1&archives=1&q=alpha&rating=good&tag=x&tag=y&kind=image&kind=video&layout=timeline&view=p%2Fc.jpg",
         );
         expect(unsavedShelfHref({ query: "  ", tags: [] })).toBe("/search");
     });
 
     it("drops empty and repeated values and ignores unknown ones", async () => {
         const router = await loadRouterAt(
-            "/search?start=&start=p%2Fa&start=p%2Fa%2F&rating=great&tag=%20&kind=folder&kind=book&layout=shelf&flat=yes",
+            "/search?location=&location=p%2Fa&location=p%2Fa%2F&rating=great&tag=%20&kind=folder&kind=book&layout=shelf&flat=yes",
         );
         expect(unsavedShelfLocation(router.state.location.search as never)).toEqual({
-            starts: [{ libraryId: "p", path: "/a" }],
+            locations: [{ libraryId: "p", path: "/a" }],
             tags: [],
             kinds: ["folder"],
         });

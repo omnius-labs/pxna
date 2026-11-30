@@ -6,6 +6,7 @@ import {
     createShelf,
     deleteShelf,
     hasFilterConditions,
+    locationShelfValue,
     narrowingConditionCount,
     reorderShelves,
     replaceShelf,
@@ -14,10 +15,9 @@ import {
     type ShelfList,
     shelfInput,
     shelvesQuery,
-    startShelfValue,
     unsavedShelfLocationOf,
     unsavedShelfValue,
-    withStart,
+    withLocation,
 } from "./shelves";
 
 const api = vi.hoisted(() => ({ POST: vi.fn(), PUT: vi.fn(), DELETE: vi.fn() }));
@@ -27,10 +27,10 @@ vi.mock("../api/client", async (original) => ({
 }));
 
 describe("the value of an Unsaved Shelf", () => {
-    it("starts at the root of every Library without starts, and reads descendants unless flat", () => {
+    it("starts at the root of every Library without locations, and reads descendants unless flat", () => {
         expect(unsavedShelfValue({ tags: [] }, ["a", "b"])).toEqual({
             scope: {
-                starts: [
+                locations: [
                     { libraryId: "a", path: "/" },
                     { libraryId: "b", path: "/" },
                 ],
@@ -46,7 +46,7 @@ describe("the value of an Unsaved Shelf", () => {
         expect(
             unsavedShelfValue(
                 {
-                    starts: [{ libraryId: "a", path: "/x" }],
+                    locations: [{ libraryId: "a", path: "/x" }],
                     flat: true,
                     archives: true,
                     query: " cat ",
@@ -58,17 +58,17 @@ describe("the value of an Unsaved Shelf", () => {
                 ["a", "b"],
             ),
         ).toEqual({
-            scope: { starts: [{ libraryId: "a", path: "/x" }], recursive: false, insideArchives: true },
+            scope: { locations: [{ libraryId: "a", path: "/x" }], recursive: false, insideArchives: true },
             filter: { query: "cat", rating: "none", tags: ["t"], kinds: ["image"] },
             display: { wide: { view: "list" }, narrow: { view: "list" } },
         });
     });
 
-    it("writes every Library's root back as no starts, and a saved Shelf's starts as they are", () => {
+    it("writes every Library's root back as no locations, and a saved Shelf's locations as they are", () => {
         const value = unsavedShelfValue({ query: "x", tags: [] }, ["a", "b"]);
         expect(unsavedShelfLocationOf(value, ["a", "b"], undefined)).toEqual({ query: "x", tags: [] });
         expect(unsavedShelfLocationOf(value, undefined, "grid")).toEqual({
-            starts: [
+            locations: [
                 { libraryId: "a", path: "/" },
                 { libraryId: "b", path: "/" },
             ],
@@ -78,7 +78,7 @@ describe("the value of an Unsaved Shelf", () => {
         });
     });
 
-    it("counts a Filter condition, not a start or a scope, as a condition of the request", () => {
+    it("counts a Filter condition, not a location or a scope, as a condition of the request", () => {
         expect(hasFilterConditions({})).toBe(false);
         expect(hasFilterConditions({ query: "  " })).toBe(false);
         for (const filter of [
@@ -94,7 +94,7 @@ describe("the value of an Unsaved Shelf", () => {
         expect(narrowingConditionCount({ query: "x", archives: true, tags: [] })).toBe(0);
         expect(
             narrowingConditionCount({
-                starts: [
+                locations: [
                     { libraryId: "a", path: "/" },
                     { libraryId: "b", path: "/" },
                 ],
@@ -133,7 +133,7 @@ describe("the Shelf commands", () => {
     const shelf = (id: string, name = id): Shelf => ({
         id,
         name,
-        scope: { starts: [{ libraryId: "p", path: "/" }] },
+        scope: { locations: [{ libraryId: "p", path: "/" }] },
         filter: {},
         display: {},
     });
@@ -149,11 +149,11 @@ describe("the Shelf commands", () => {
 
     it("creates a Shelf with a trimmed name and puts it last", async () => {
         api.POST.mockResolvedValue(ok(shelf("c", "Cats"), 201));
-        await createShelf(client, shelfInput("  Cats ", startShelfValue({ libraryId: "p", path: "/x" })));
+        await createShelf(client, shelfInput("  Cats ", locationShelfValue({ libraryId: "p", path: "/x" })));
         expect(api.POST).toHaveBeenCalledWith("/shelves", {
             body: {
                 name: "Cats",
-                scope: { starts: [{ libraryId: "p", path: "/x" }], recursive: true },
+                scope: { locations: [{ libraryId: "p", path: "/x" }], recursive: true },
                 filter: {},
                 display: {},
             },
@@ -163,7 +163,7 @@ describe("the Shelf commands", () => {
 
     it("replaces a Shelf in its place, deletes one, and caches the order the daemon returns", async () => {
         api.PUT.mockResolvedValueOnce(ok(shelf("a", "Albums")));
-        await replaceShelf(client, "a", shelfInput("Albums", startShelfValue({ libraryId: "p", path: "/" })));
+        await replaceShelf(client, "a", shelfInput("Albums", locationShelfValue({ libraryId: "p", path: "/" })));
         expect(api.PUT).toHaveBeenLastCalledWith(
             "/shelves/{shelfId}",
             expect.objectContaining({ params: { path: { shelfId: "a" } } }),
@@ -187,10 +187,10 @@ describe("the Shelf commands", () => {
         expect(ids()).toEqual(["a:a", "b:b"]);
     });
 
-    it("adds a start once", () => {
-        const value = startShelfValue({ libraryId: "p", path: "/x" });
-        expect(withStart(value, { libraryId: "p", path: "/x" })).toBeUndefined();
-        expect(withStart(value, { libraryId: "q", path: "/x" })?.scope.starts).toEqual([
+    it("adds a location once", () => {
+        const value = locationShelfValue({ libraryId: "p", path: "/x" });
+        expect(withLocation(value, { libraryId: "p", path: "/x" })).toBeUndefined();
+        expect(withLocation(value, { libraryId: "q", path: "/x" })?.scope.locations).toEqual([
             { libraryId: "p", path: "/x" },
             { libraryId: "q", path: "/x" },
         ]);
@@ -201,7 +201,7 @@ describe("the default Shelf in the cached list", () => {
     const shelf = (id: string): Shelf => ({
         id,
         name: id,
-        scope: { starts: [{ libraryId: "p", path: "/" }] },
+        scope: { locations: [{ libraryId: "p", path: "/" }] },
         filter: {},
         display: {},
     });
@@ -215,10 +215,10 @@ describe("the default Shelf in the cached list", () => {
             defaultShelfId: "t",
         });
         api.POST.mockResolvedValue(ok(shelf("c"), 201));
-        await createShelf(client, shelfInput("c", startShelfValue({ libraryId: "p", path: "/" })));
+        await createShelf(client, shelfInput("c", locationShelfValue({ libraryId: "p", path: "/" })));
         expect(cached(client)?.defaultShelfId).toBe("t");
         api.PUT.mockResolvedValueOnce(ok(shelf("t")));
-        await replaceShelf(client, "t", shelfInput("t", startShelfValue({ libraryId: "p", path: "/" })));
+        await replaceShelf(client, "t", shelfInput("t", locationShelfValue({ libraryId: "p", path: "/" })));
         expect(cached(client)?.defaultShelfId).toBe("t");
         api.PUT.mockResolvedValueOnce(ok({ shelves: [shelf("c"), shelf("t"), shelf("b")], defaultShelfId: "t" }));
         await reorderShelves(client, ["c", "t", "b"]);

@@ -207,12 +207,12 @@ it("フォルダ表示で / を押すと、最初は条件のない Unsaved Shel
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
         });
         await wait(() => expect(h.router.state.location.href).toBe("/search"));
-        rememberUnsavedShelf({ starts: [{ libraryId: "photos", path: "/videos" }], query: "cat", tags: [] });
+        rememberUnsavedShelf({ locations: [{ libraryId: "photos", path: "/videos" }], query: "cat", tags: [] });
         await act(async () => h.router.navigate({ href: "/browse/photos/videos" }));
         await act(async () => {
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
         });
-        await wait(() => expect(h.router.state.location.href).toBe("/search?start=photos%2Fvideos&q=cat"));
+        await wait(() => expect(h.router.state.location.href).toBe("/search?location=photos%2Fvideos&q=cat"));
     } finally {
         await h.dispose();
     }
@@ -309,7 +309,7 @@ it("opens an archive in the viewer at its first image in its own sort when its f
         await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos/book.zip?view=002.png"));
         expect(post).toHaveBeenCalledWith("/entries", {
             body: {
-                scope: { starts: [{ libraryId: "photos", path: "/videos/book.zip" }], recursive: false },
+                scope: { locations: [{ libraryId: "photos", path: "/videos/book.zip" }], recursive: false },
                 filter: { kinds: ["image", "video"] },
                 options: { foldersFirst: true },
                 sort: "name",

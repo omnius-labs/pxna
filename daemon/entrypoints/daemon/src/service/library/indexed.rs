@@ -47,15 +47,15 @@ impl IndexedListing {
         self.names.is_usable(library).await
     }
 
-    /// The Entries under `start` that match `conditions`, at most `max_entries` of them. `None` means the index could not answer, so the caller walks.
+    /// The Entries under `location` that match `conditions`, at most `max_entries` of them. `None` means the index could not answer, so the caller walks.
     ///
     /// The limit counts matches that still exist: the index is read in batches, and an Entry that has gone does not take a place.
-    pub async fn entries(&self, library: &LibraryConfig, start: &str, conditions: &IndexConditions, max_entries: usize) -> Result<Option<ListingEntries>> {
+    pub async fn entries(&self, library: &LibraryConfig, location: &str, conditions: &IndexConditions, max_entries: usize) -> Result<Option<ListingEntries>> {
         let terms = conditions.terms().to_vec();
         let inside_archives = conditions.inside_archives();
         let query = |kinds| NameQuery {
             library: library.id.clone(),
-            start: start.to_string(),
+            location: location.to_string(),
             terms: terms.clone(),
             kinds,
             inside_archives,
@@ -76,7 +76,7 @@ impl IndexedListing {
                 None => false,
             },
             IndexCandidates::Paths(paths) => {
-                let under = paths.into_iter().filter(|path| Self::is_under(start, path)).collect::<Vec<_>>();
+                let under = paths.into_iter().filter(|path| Self::is_under(location, path)).collect::<Vec<_>>();
                 match self.names.lookup(&library.id, &under, &terms, rated_kinds, inside_archives).await {
                     Some(hits) => {
                         for batch in hits.chunks(READ_BATCH) {
@@ -128,12 +128,12 @@ impl IndexedListing {
         true
     }
 
-    /// Whether `path` is inside the folder `start`, not the folder itself.
-    fn is_under(start: &str, path: &str) -> bool {
-        if start == "/" {
+    /// Whether `path` is inside the folder `location`, not the folder itself.
+    fn is_under(location: &str, path: &str) -> bool {
+        if location == "/" {
             return path.len() > 1 && path.starts_with('/');
         }
-        path.strip_prefix(start).is_some_and(|rest| rest.starts_with('/'))
+        path.strip_prefix(location).is_some_and(|rest| rest.starts_with('/'))
     }
 
     /// The entry as a detail listing returns it, or `None` for an Entry that has gone or cannot be read.
@@ -321,7 +321,7 @@ mod tests {
         assert!(!no_condition.indexed);
 
         let in_archive = search(&state, Some("inside"), None, &[], true, "/pack.7z").await?;
-        assert!(!in_archive.indexed, "a start that is an archive is always walked");
+        assert!(!in_archive.indexed, "a location that is an archive is always walked");
         assert_eq!(paths(&in_archive), set(&["/pack.7z/inside.txt"]));
 
         let below = search(&state, Some("inner"), None, &[], true, "/sub").await?;
@@ -331,7 +331,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_only_finds_what_is_under_it_test() -> TestResult {
+    async fn a_location_only_finds_what_is_under_it_test() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "a/target.txt", b"1")?;
@@ -670,7 +670,7 @@ mod tests {
         let (listed, _) = scoped(&state, "/", Some("pack"), None, &[], none, true).await?;
         assert!(listed.is_empty(), "and one that is read is not listed");
 
-        // A start below the root is answered from the index too.
+        // A location below the root is answered from the index too.
         let (listed, indexed) = scoped(&state, "/sub", None, None, &[], none, true).await?;
         assert_eq!((listed, indexed), (set(&["/sub/inner.png"]), true));
         Ok(())

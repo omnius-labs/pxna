@@ -72,7 +72,7 @@ pub struct SnapshotKey {
     path: String,
     recursive: bool,
     include_hidden: bool,
-    /// Whether the Scope reads the insides of archives, since a walk and an answer from the name index hold different Entries for the same start.
+    /// Whether the Scope reads the insides of archives, since a walk and an answer from the name index hold different Entries for the same location.
     inside_archives: bool,
     /// Set for a listing answered from the name index, which holds only the matches of these conditions.
     conditions: Option<IndexKey>,
@@ -152,7 +152,7 @@ impl ListingSnapshot {
     }
 
     /// The timeline-date order of the Entries that match `options`, as the rows of `index` date them, built when it is first asked for and kept while the key of `options`
-    /// stays the same. An Entry without a row, which is not an image or video or has not been aggregated yet, is left out. `library` is the Library of the snapshot's start.
+    /// stays the same. An Entry without a row, which is not an image or video or has not been aggregated yet, is left out. `library` is the Library of the snapshot's location.
     pub async fn timeline(self: &Arc<Self>, library: &str, options: &ListOptions, index: &TimelineIndex) -> Result<SnapshotTimeline> {
         let key = options.timeline_key(self.entries.read_archives);
         let mut kept = self.timeline.lock().await;

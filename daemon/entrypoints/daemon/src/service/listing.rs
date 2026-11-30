@@ -59,7 +59,7 @@ pub struct ListOptions {
     inside_archives: bool,
     /// Whether this is a `listEntries` listing, which applies the kinds of a Filter. The folder listing and the search API return every kind.
     scoped: bool,
-    /// Whether the listing is read in timeline-date order, which `sort` does not name: it keeps the name order the snapshots of a start with a condition are built and matched with.
+    /// Whether the listing is read in timeline-date order, which `sort` does not name: it keeps the name order the snapshots of a location with a condition are built and matched with.
     timeline: bool,
     offset: u64,
     limit: usize,
@@ -235,7 +235,7 @@ impl ListOptions {
     }
 
     /// The conditions the name index answers this listing from, if it is a listing the index can answer: a recursive one without hidden Entries,
-    /// with a name, rating, or tag condition, or whose Scope reads the insides of archives. Whether the start is local and the index is usable is for the caller to check.
+    /// with a name, rating, or tag condition, or whose Scope reads the insides of archives. Whether the location is local and the index is usable is for the caller to check.
     pub fn index_conditions(&self) -> Option<IndexConditions> {
         if !self.recursive || self.include_hidden || (self.filter.terms.is_empty() && !self.marks.is_active() && !self.inside_archives()) {
             return None;
@@ -361,11 +361,11 @@ impl ListOptions {
 
 /// Where the name index starts looking for the Entries that match a listing's conditions.
 pub enum IndexCandidates<'a> {
-    /// There is no rating or tag condition: every Entry under the start whose name matches.
+    /// There is no rating or tag condition: every Entry under the location whose name matches.
     Names,
     /// These paths only, which are the good, bad, or tagged ones. They may be anywhere in the Library.
     Paths(Vec<String>),
-    /// The images and videos under the start that are not in `rated` and, if given, are in `tagged`.
+    /// The images and videos under the location that are not in `rated` and, if given, are in `tagged`.
     Unrated { rated: &'a HashSet<String>, tagged: Option<&'a HashSet<String>> },
 }
 
@@ -587,7 +587,7 @@ pub struct ListingEntries {
     read_archives: bool,
 }
 
-/// Whether a recursive walk reads the archives it meets like folders, which only the walk of an archive start does, for a Scope that reads their insides.
+/// Whether a recursive walk reads the archives it meets like folders, which only the walk of an archive location does, for a Scope that reads their insides.
 pub enum ArchiveWalk {
     /// An archive is one Entry and nothing inside it is listed.
     Skip,
@@ -1194,8 +1194,8 @@ pub(crate) mod tests {
         )?;
         Ok(())
     }
-    /// Walks the archive `pack.7z` of `root/library` as an archive start is walked, and returns every path it lists and whether it read archives like folders.
-    async fn walk_archive_start(root: &Path, max_nested_depth: usize, descend: bool) -> Result<(Vec<String>, bool)> {
+    /// Walks the archive `pack.7z` of `root/library` as an archive location is walked, and returns every path it lists and whether it read archives like folders.
+    async fn walk_archive_location(root: &Path, max_nested_depth: usize, descend: bool) -> Result<(Vec<String>, bool)> {
         let rng = ChaCha20Rng::seed_from_u64(1);
         let provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, rng, 16)));
         let options = ArchiveOptions {
@@ -1220,21 +1220,21 @@ pub(crate) mod tests {
         Ok((paths, scanned.read_archives))
     }
     #[tokio::test]
-    async fn a_walk_of_an_archive_start_lists_a_nested_archive_as_one_entry_without_the_insides_test() -> testresult::TestResult {
+    async fn a_walk_of_an_archive_location_lists_a_nested_archive_as_one_entry_without_the_insides_test() -> testresult::TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("library"))?;
         write_nested_archives(&dir.path().join("library"))?;
-        let (paths, read_archives) = walk_archive_start(dir.path(), 4, false).await?;
+        let (paths, read_archives) = walk_archive_location(dir.path(), 4, false).await?;
         assert_eq!(paths, ["/pack.7z/a.txt", "/pack.7z/dir", "/pack.7z/dir/b.png", "/pack.7z/nested.7z"]);
         assert!(!read_archives);
         Ok(())
     }
     #[tokio::test]
-    async fn a_walk_of_an_archive_start_reads_nested_archives_with_the_insides_test() -> testresult::TestResult {
+    async fn a_walk_of_an_archive_location_reads_nested_archives_with_the_insides_test() -> testresult::TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("library"))?;
         write_nested_archives(&dir.path().join("library"))?;
-        let (paths, read_archives) = walk_archive_start(dir.path(), 4, true).await?;
+        let (paths, read_archives) = walk_archive_location(dir.path(), 4, true).await?;
         assert_eq!(
             paths,
             [
@@ -1256,11 +1256,11 @@ pub(crate) mod tests {
         std::fs::create_dir(dir.path().join("library"))?;
         write_nested_archives(&dir.path().join("library"))?;
         // `pack.7z` is the first archive file and `nested.7z` the second, so `deeper.7z` would be the third.
-        let (paths, _) = walk_archive_start(dir.path(), 2, true).await?;
+        let (paths, _) = walk_archive_location(dir.path(), 2, true).await?;
         assert!(paths.contains(&"/pack.7z/nested.7z/c.png".to_string()));
         assert!(paths.contains(&"/pack.7z/nested.7z/deeper.7z".to_string()), "the archive at the limit is an Entry");
         assert!(!paths.contains(&"/pack.7z/nested.7z/deeper.7z/d.txt".to_string()), "and is not read: {paths:?}");
-        let (paths, _) = walk_archive_start(dir.path(), 1, true).await?;
+        let (paths, _) = walk_archive_location(dir.path(), 1, true).await?;
         assert!(paths.contains(&"/pack.7z/nested.7z".to_string()));
         assert!(!paths.contains(&"/pack.7z/nested.7z/c.png".to_string()), "{paths:?}");
         Ok(())
@@ -1281,7 +1281,7 @@ pub(crate) mod tests {
         Ok(paths)
     }
     #[tokio::test]
-    async fn a_walk_under_a_local_folder_reads_no_archive_and_an_archive_start_reads_its_insides_test() -> testresult::TestResult {
+    async fn a_walk_under_a_local_folder_reads_no_archive_and_an_archive_location_reads_its_insides_test() -> testresult::TestResult {
         let (_dir, state) = crate::service::mutation::tests::state().await?;
         let library = &state.conf.libraries[0].path;
         write_nested_archives(library)?;
@@ -1291,7 +1291,7 @@ pub(crate) mod tests {
         for inside_archives in [false, true] {
             assert_eq!(listed_paths(&state, "/", inside_archives).await?, ["/pack.7z", "/top.txt"], "insides {inside_archives}");
         }
-        // An archive start is always walked inside, and reads the archives nested in it only with the insides.
+        // An archive location is always walked inside, and reads the archives nested in it only with the insides.
         assert_eq!(
             listed_paths(&state, "/pack.7z", false).await?,
             ["/pack.7z/a.txt", "/pack.7z/dir/b.png", "/pack.7z/nested.7z"]

@@ -26,7 +26,7 @@ interface TreeProps {
     libraryIds?: readonly string[];
     /// フォルダを選んだとき。あれば、フォルダ表示へ移らずに呼び、メニューとドロップを出さない。
     onSelect?: (location: BrowseLocation) => void;
-    /// Checkboxes on every folder and archive, for choosing a Shelf's starts. Pressing a row toggles its checkbox instead of opening it, and no menu or drop is offered.
+    /// Checkboxes on every folder and archive, for choosing a Shelf's locations. Pressing a row toggles its checkbox instead of opening it, and no menu or drop is offered.
     checks?: TreeChecks;
 }
 

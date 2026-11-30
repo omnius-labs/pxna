@@ -146,7 +146,7 @@ it("links to search with no conditions first, then to the Unsaved Shelf last use
 });
 
 it("広い画面の Shelf は、左の領域にツリーと Shelf の一覧を残し、条件を一覧の上のバーに置く", async () => {
-    const router = await render(false, "/search?start=photos%2Fsub");
+    const router = await render(false, "/search?location=photos%2Fsub");
     try {
         expect(host.querySelector("nav[aria-label=Library] [role=tree]")).not.toBeNull();
         expect(host.querySelector("nav[aria-label=Library] section[aria-label=Shelves]")).not.toBeNull();
@@ -163,7 +163,7 @@ it("広い画面の Shelf は、左の領域にツリーと Shelf の一覧を�
 });
 
 it("狭い画面の Shelf は、検索語の欄を常に出し、ほかの条件をシートへ置いて、絞り込んでいる数をボタンに出す", async () => {
-    const router = await render(true, "/search?start=photos&flat=1&tag=x&tag=y");
+    const router = await render(true, "/search?location=photos&flat=1&tag=x&tag=y");
     try {
         expect(host.querySelector('header input[type="search"]')).toBeNull();
         expect(host.querySelector('input[type="search"]')).not.toBeNull();
@@ -270,7 +270,7 @@ it("情報パネルは左端を左へ動かすと広がり、矢印キーでも�
 });
 
 it("Shelf の左の領域も、ツリーと同じ幅のつまみを持つ", async () => {
-    await render(false, "/search?start=photos");
+    await render(false, "/search?location=photos");
     expect([...host.querySelectorAll("[role=separator]")].map((item) => item.getAttribute("aria-label"))).toEqual([
         "Tree width",
         "Info panel width",

@@ -9,10 +9,10 @@ import { EntryMenu, EntryToolbar } from "./EntryMenu";
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
-// The submenu itself is checked by its own tests; here it only shows which start it was given.
+// The submenu itself is checked by its own tests; here it only shows which location it was given.
 vi.mock("./ShelfMenu", () => ({
-    AddToShelfSubmenu: ({ start }: { start: { libraryId: string; path: string } }) => (
-        <div role="menuitem" tabIndex={-1} data-start={`${start.libraryId}:${start.path}`}>
+    AddToShelfSubmenu: ({ location }: { location: { libraryId: string; path: string } }) => (
+        <div role="menuitem" tabIndex={-1} data-location={`${location.libraryId}:${location.path}`}>
             Add to Shelf…
         </div>
     ),
@@ -279,7 +279,7 @@ it("フォルダ表示の空き領域のメニューは、そのフォルダを�
     try {
         expect(menu.items()).toContain("Search in this folder");
         await menu.select("Search in this folder");
-        expect(navigate).toHaveBeenCalledWith({ href: "/search?start=ops%2Fa%2Fb" });
+        expect(navigate).toHaveBeenCalledWith({ href: "/search?location=ops%2Fa%2Fb" });
     } finally {
         await menu.dispose();
     }
@@ -311,7 +311,7 @@ it.each([
     ],
     ["a folder in a Shelf", true, { path: "/photos/trips/a", name: "a", kind: "folder" as const }, "photos:/trips/a"],
     ["a file", false, { path: "/c.png", name: "c.png", kind: "file" as const, file: { archive: false } }, undefined],
-])("offers Add to Shelf… on %s with its Library and path", async (_, crossLibrary, entry, start) => {
+])("offers Add to Shelf… on %s with its Library and path", async (_, crossLibrary, entry, location) => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const host = document.createElement("div");
     document.body.append(host);
@@ -334,7 +334,7 @@ it.each([
                 .querySelector('[data-slot="context-menu-trigger"]')!
                 .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })),
         );
-        expect(document.querySelector("[data-start]")?.getAttribute("data-start")).toBe(start);
+        expect(document.querySelector("[data-location]")?.getAttribute("data-location")).toBe(location);
     } finally {
         await act(async () => root.unmount());
         host.remove();

@@ -552,7 +552,7 @@ mod tests {
         if !tags.is_empty() {
             filter.insert("tags".to_string(), json!(tags));
         }
-        let mut body = json!({"scope": {"starts": [{"libraryId": "photos", "path": path}], "recursive": recursive}, "filter": filter, "page": {"kind": "offset"}});
+        let mut body = json!({"scope": {"locations": [{"libraryId": "photos", "path": path}], "recursive": recursive}, "filter": filter, "page": {"kind": "offset"}});
         if let Some(sort) = sort {
             body["sort"] = json!(sort);
         }
@@ -630,7 +630,7 @@ mod tests {
         );
 
         // The summary of direct children takes no rating or tag condition, only a name condition.
-        let summary = |filter: serde_json::Value| json!({"scope": {"starts": [{"libraryId": "photos", "path": "/"}]}, "filter": filter, "options": {"fields": "summary"}, "page": {"kind": "offset"}});
+        let summary = |filter: serde_json::Value| json!({"scope": {"locations": [{"libraryId": "photos", "path": "/"}]}, "filter": filter, "options": {"fields": "summary"}, "page": {"kind": "offset"}});
         let marked = send(
             &router,
             Method::POST,
@@ -654,7 +654,7 @@ mod tests {
         let headers = &[("authorization", token.as_str())];
 
         for filter in [json!({"rating": "great"}), json!({"tags": [" "]}), json!({"tags": ["a\nb"]})] {
-            let body = json!({"scope": {"starts": [{"libraryId": "photos", "path": "/"}]}, "filter": filter});
+            let body = json!({"scope": {"locations": [{"libraryId": "photos", "path": "/"}]}, "filter": filter});
             let response = send(&router, Method::POST, "/api/v1/entries", headers, Some(body)).await?;
             assert!(response.status.is_client_error(), "{filter}: {}", response.status);
         }

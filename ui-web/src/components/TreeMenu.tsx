@@ -73,7 +73,7 @@ export function TreeMenu({
                     onSelect={() =>
                         void navigate({
                             href: unsavedShelfHref({
-                                starts: [{ libraryId: node.libraryId, path: node.path }],
+                                locations: [{ libraryId: node.libraryId, path: node.path }],
                                 tags: [],
                             }),
                         })
@@ -81,7 +81,7 @@ export function TreeMenu({
                 >
                     {t("common.searchInFolder")}
                 </ContextMenuItem>
-                <AddToShelfSubmenu start={{ libraryId: node.libraryId, path: node.path }} />
+                <AddToShelfSubmenu location={{ libraryId: node.libraryId, path: node.path }} />
                 {node.path !== "/" && (
                     <>
                         <ContextMenuItem

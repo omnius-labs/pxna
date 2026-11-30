@@ -2,7 +2,7 @@ import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { api, unwrap } from "../api/client";
 import type { components } from "../api/schema";
-import type { EntryKindName, ShelfLayout, ShelfStart, UnsavedShelfLocation } from "../location";
+import type { EntryKindName, ShelfLayout, ShelfLocation, UnsavedShelfLocation } from "../location";
 import type { Preferences, SortPreference } from "./preferences";
 
 export type Shelf = components["schemas"]["Shelf"];
@@ -86,18 +86,20 @@ export async function reorderShelves(client: QueryClient, ids: readonly string[]
     return list.shelves;
 }
 
-/// The value with `start` added as the last start, or `undefined` when the Shelf already has it.
-export function withStart(value: ShelfValue, start: ShelfStart): ShelfValue | undefined {
+/// The value with `location` added as the last location, or `undefined` when the Shelf already has it.
+export function withLocation(value: ShelfValue, location: ShelfLocation): ShelfValue | undefined {
     if (
-        value.scope.starts.some((candidate) => candidate.libraryId === start.libraryId && candidate.path === start.path)
+        value.scope.locations.some(
+            (candidate) => candidate.libraryId === location.libraryId && candidate.path === location.path,
+        )
     )
         return undefined;
-    return { ...value, scope: { ...value.scope, starts: [...value.scope.starts, { ...start }] } };
+    return { ...value, scope: { ...value.scope, locations: [...value.scope.locations, { ...location }] } };
 }
 
-/// The value of a Shelf whose only start is `start`, reading its descendants, with no Filter or display values.
-export function startShelfValue(start: ShelfStart): ShelfValue {
-    return { scope: { starts: [{ ...start }], recursive: true }, filter: {}, display: {} };
+/// The value of a Shelf whose only location is `location`, reading its descendants, with no Filter or display values.
+export function locationShelfValue(location: ShelfLocation): ShelfValue {
+    return { scope: { locations: [{ ...location }], recursive: true }, filter: {}, display: {} };
 }
 
 /// The value of a saved Shelf.
@@ -105,10 +107,10 @@ export function savedShelfValue(shelf: Shelf): ShelfValue {
     return { scope: shelf.scope, filter: shelf.filter, display: shelf.display };
 }
 
-/// The value of an Unsaved Shelf. Without starts, it starts at the root of every Library in `libraryIds`.
+/// The value of an Unsaved Shelf. Without locations, it starts at the root of every Library in `libraryIds`.
 export function unsavedShelfValue(location: UnsavedShelfLocation, libraryIds: readonly string[]): ShelfValue {
-    const starts: ShelfStart[] = location.starts
-        ? location.starts.map((start) => ({ ...start }))
+    const locations: ShelfLocation[] = location.locations
+        ? location.locations.map((location) => ({ ...location }))
         : libraryIds.map((libraryId) => ({ libraryId, path: "/" }));
     const query = location.query?.trim() ?? "";
     const filter: EntryFilter = {
@@ -119,13 +121,13 @@ export function unsavedShelfValue(location: UnsavedShelfLocation, libraryIds: re
     };
     const layout = location.layout;
     return {
-        scope: { starts, recursive: !location.flat, insideArchives: !!location.archives },
+        scope: { locations, recursive: !location.flat, insideArchives: !!location.archives },
         filter,
         display: layout === undefined ? {} : { wide: { view: layout }, narrow: { view: layout } },
     };
 }
 
-/// Whether the Filter has any condition. An Unsaved Shelf whose only condition is its starts is not requested.
+/// Whether the Filter has any condition. An Unsaved Shelf whose only condition is its locations is not requested.
 export function hasFilterConditions(filter: EntryFilter): boolean {
     return (
         (filter.query?.trim() ?? "") !== "" ||
@@ -138,7 +140,7 @@ export function hasFilterConditions(filter: EntryFilter): boolean {
 /// The number of conditions besides the name terms that narrow the listing, which the narrow screen's conditions button shows.
 export function narrowingConditionCount(location: UnsavedShelfLocation): number {
     return (
-        (location.starts === undefined ? 0 : 1) +
+        (location.locations === undefined ? 0 : 1) +
         (location.flat ? 1 : 0) +
         (location.rating === undefined ? 0 : 1) +
         location.tags.length +
@@ -170,21 +172,21 @@ export function resolveShelfDisplay(
 }
 
 /// The location of a Shelf value, for writing a changed condition back into an Unsaved Shelf's URL.
-/// Starts at the root of every Library in `libraryIds` are written as no starts, so Libraries added later are listed too.
-/// A saved Shelf, which passes no `libraryIds`, keeps its starts as they are, because its starts were fixed when it was saved.
+/// Locations at the root of every Library in `libraryIds` are written as no locations, so Libraries added later are listed too.
+/// A saved Shelf, which passes no `libraryIds`, keeps its locations as they are, because its locations were fixed when it was saved.
 export function unsavedShelfLocationOf(
     value: ShelfValue,
     libraryIds: readonly string[] | undefined,
     layout: ShelfLayout | undefined,
 ): UnsavedShelfLocation {
-    const starts = value.scope.starts;
+    const locations = value.scope.locations;
     const everyRoot =
         libraryIds !== undefined &&
-        starts.length === libraryIds.length &&
-        starts.every((start, index) => start.path === "/" && start.libraryId === libraryIds[index]);
+        locations.length === libraryIds.length &&
+        locations.every((location, index) => location.path === "/" && location.libraryId === libraryIds[index]);
     const query = value.filter.query?.trim();
     return {
-        ...(everyRoot ? {} : { starts: starts.map((start) => ({ ...start })) }),
+        ...(everyRoot ? {} : { locations: locations.map((location) => ({ ...location })) }),
         ...(value.scope.recursive === false ? { flat: true } : {}),
         ...(value.scope.insideArchives ? { archives: true } : {}),
         ...(query ? { query } : {}),

@@ -13,7 +13,7 @@ import {
     ENTRY_KIND_NAMES,
     type EntryKindName,
     parseRatingFilter,
-    type ShelfStart,
+    type ShelfLocation,
     type UnsavedShelfLocation,
 } from "../location";
 import { Tree } from "./Tree";
@@ -42,13 +42,13 @@ const ratingOptions = () =>
         { value: "none", label: t("rating.none") },
     ] as const;
 
-function sameStart(a: ShelfStart, b: ShelfStart): boolean {
+function sameLocation(a: ShelfLocation, b: ShelfLocation): boolean {
     return a.libraryId === b.libraryId && a.path === b.path;
 }
 
-/// The label of a start: the Library name followed by the Library-relative path.
-function startLabel(start: ShelfStart, names: ReadonlyMap<string, string>): string {
-    return `${names.get(start.libraryId) ?? start.libraryId}${start.path === "/" ? "" : start.path}`;
+/// The label of a location: the Library name followed by the Library-relative path.
+function locationLabel(location: ShelfLocation, names: ReadonlyMap<string, string>): string {
+    return `${names.get(location.libraryId) ?? location.libraryId}${location.path === "/" ? "" : location.path}`;
 }
 
 function useLibraryNames(): Map<string, string> {
@@ -58,13 +58,13 @@ function useLibraryNames(): Map<string, string> {
 
 /// The text of the folded row: the conditions in effect, in the order of the bar.
 export function conditionsSummary(conditions: Conditions, names: ReadonlyMap<string, string>): string {
-    const starts = conditions.starts ?? [];
+    const locations = conditions.locations ?? [];
     const parts = [
-        starts.length === 0
+        locations.length === 0
             ? t("shelf.everyLibrary")
-            : starts.length === 1 && starts[0] !== undefined
-              ? startLabel(starts[0], names)
-              : t("shelf.startsCount", { count: starts.length }),
+            : locations.length === 1 && locations[0] !== undefined
+              ? locationLabel(locations[0], names)
+              : t("shelf.locationsCount", { count: locations.length }),
     ];
     if (conditions.flat) parts.push(t("shelf.noSubfolders"));
     if (conditions.archives) parts.push(t("shelf.insideArchives"));
@@ -93,11 +93,12 @@ function TermsField({ conditions, onChange, input }: ConditionsProps & { input?:
     );
 }
 
-/// The starts, chosen in a popover with the tree of every Library. No checked start means the root of every Library.
-function StartsPicker({ conditions, onChange }: ConditionsProps) {
+/// The locations, chosen in a popover with the tree of every Library. No checked location means the root of every Library.
+function LocationsPicker({ conditions, onChange }: ConditionsProps) {
     const names = useLibraryNames();
-    const starts = conditions.starts ?? [];
-    const change = (next: ShelfStart[]) => onChange({ ...conditions, starts: next.length === 0 ? undefined : next });
+    const locations = conditions.locations ?? [];
+    const change = (next: ShelfLocation[]) =>
+        onChange({ ...conditions, locations: next.length === 0 ? undefined : next });
     return (
         <Popover>
             <PopoverTrigger asChild>
@@ -105,14 +106,14 @@ function StartsPicker({ conditions, onChange }: ConditionsProps) {
                     variant="outline"
                     size="sm"
                     className="max-w-64 justify-between"
-                    aria-label={t("shelf.chooseStarts")}
+                    aria-label={t("shelf.chooseLocations")}
                 >
                     <span className="min-w-0 truncate">
-                        {starts.length === 0
+                        {locations.length === 0
                             ? t("shelf.everyLibrary")
-                            : starts.length === 1 && starts[0] !== undefined
-                              ? startLabel(starts[0], names)
-                              : t("shelf.startsCount", { count: starts.length })}
+                            : locations.length === 1 && locations[0] !== undefined
+                              ? locationLabel(locations[0], names)
+                              : t("shelf.locationsCount", { count: locations.length })}
                     </span>
                     <ChevronDown />
                 </Button>
@@ -122,21 +123,21 @@ function StartsPicker({ conditions, onChange }: ConditionsProps) {
                     variant="ghost"
                     size="sm"
                     className="justify-start"
-                    disabled={starts.length === 0}
+                    disabled={locations.length === 0}
                     onClick={() => change([])}
                 >
-                    {t("shelf.clearStarts")}
+                    {t("shelf.clearLocations")}
                 </Button>
                 <div className="h-72 overflow-hidden rounded border">
                     <Tree
                         checks={{
                             isChecked: (libraryId, path) =>
-                                starts.some((start) => sameStart(start, { libraryId, path })),
+                                locations.some((location) => sameLocation(location, { libraryId, path })),
                             onToggle: (libraryId, path, checked) =>
                                 change(
                                     checked
-                                        ? [...starts, { libraryId, path }]
-                                        : starts.filter((start) => !sameStart(start, { libraryId, path })),
+                                        ? [...locations, { libraryId, path }]
+                                        : locations.filter((location) => !sameLocation(location, { libraryId, path })),
                                 ),
                         }}
                     />
@@ -250,7 +251,7 @@ function KindsField({ conditions, onChange, idPrefix, timeline }: ConditionsProp
 function OtherConditions({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
     return (
         <>
-            <StartsPicker conditions={conditions} onChange={onChange} />
+            <LocationsPicker conditions={conditions} onChange={onChange} />
             <CheckField
                 id={`${idPrefix}-flat`}
                 label={t("shelf.noSubfolders")}

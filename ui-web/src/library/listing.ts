@@ -3,7 +3,7 @@ import { t } from "i18next";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ApiError } from "../api/client";
 import { describeError } from "../i18n/errors";
-import { CROSS_LIBRARY_SCOPE, entryAddress, relativePath, type ShelfStart } from "../location";
+import { CROSS_LIBRARY_SCOPE, entryAddress, relativePath, type ShelfLocation } from "../location";
 import { type Entry, type FolderListing, fetchEntryDetails, fetchListingPage, fetchShelfPage } from "./entries";
 import { refreshFolderSettings } from "./folderSettings";
 import type { SortPreference } from "./preferences";
@@ -28,8 +28,8 @@ export interface Listing {
     truncated: boolean;
     /// Whether the name index answered a Shelf. It is undefined until a Shelf's page arrives and for listings of folders.
     indexed?: boolean;
-    /// The starts of a Shelf that name nothing, as the latest page named them.
-    missingStarts?: readonly ShelfStart[];
+    /// The locations of a Shelf that name nothing, as the latest page named them.
+    missingLocations?: readonly ShelfLocation[];
     totalCount: number | undefined;
     readonly version: number;
     snapshot: string | undefined;
@@ -91,7 +91,7 @@ export class ListingSnapshotChanged extends Error {
 class FolderListingStore implements Listing {
     truncated = false;
     indexed: boolean | undefined;
-    missingStarts: readonly ShelfStart[] | undefined;
+    missingLocations: readonly ShelfLocation[] | undefined;
     totalCount: number | undefined;
     snapshot: string | undefined;
     private pages = new Map<number, FolderListing>();
@@ -125,7 +125,7 @@ class FolderListingStore implements Listing {
     covers(libraryId: string): boolean {
         return this.source.kind === "folder"
             ? this.source.libraryId === libraryId
-            : this.source.scope.starts.some((start) => start.libraryId === libraryId);
+            : this.source.scope.locations.some((location) => location.libraryId === libraryId);
     }
 
     subscribe = (listener: () => void) => {
@@ -154,7 +154,7 @@ class FolderListingStore implements Listing {
         return index < 0 ? undefined : pageIndex * PAGE_SIZE + index;
     };
     /// Names the Entry with `locate` and keeps the returned page as the page at its `offset`.
-    /// It sends the path relative to the start of the listing, and returns no position when the server does not find it.
+    /// It sends the path relative to the location of the listing, and returns no position when the server does not find it.
     locateRemote = async (path: string, signal: AbortSignal): Promise<number | undefined> => {
         const address = entryAddress(sourceScope(this.source), path);
         let page: FolderListing;
@@ -299,7 +299,7 @@ class FolderListingStore implements Listing {
         this.totalCount = page.totalCount;
         this.truncated = page.truncated;
         this.indexed = page.indexed;
-        this.missingStarts = page.missingStarts;
+        this.missingLocations = page.missingLocations;
         this.pages.set(index, page);
         for (const entry of page.entries) this.pathPages.set(entry.path, index);
         this.emit();
@@ -330,10 +330,10 @@ class FolderListingStore implements Listing {
         this.detailScheduled = true;
         queueMicrotask(() => {
             this.detailScheduled = false;
-            this.startDetails();
+            this.locationDetails();
         });
     }
-    private startDetails() {
+    private locationDetails() {
         if (this.detailJob) return;
         const index = this.desiredDetailPages().find(
             (page) => this.pages.get(page)?.summary && !this.detailPages.has(page),

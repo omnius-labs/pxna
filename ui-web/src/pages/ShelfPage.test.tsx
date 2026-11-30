@@ -178,7 +178,7 @@ const trips: Shelf = {
     id: "s1",
     name: "Trips",
     scope: {
-        starts: [
+        locations: [
             { libraryId: "photos", path: "/trips" },
             { libraryId: "videos", path: "/" },
         ],
@@ -247,8 +247,8 @@ afterEach(() => {
     grid.tileSize = undefined;
 });
 
-it.each(["/search", "/search?start=photos%2Fa&flat=1&archives=1"])(
-    "an Unsaved Shelf whose only condition is its starts is not requested and prompts for input: %s",
+it.each(["/search", "/search?location=photos%2Fa&flat=1&archives=1"])(
+    "an Unsaved Shelf whose only condition is its locations is not requested and prompts for input: %s",
     async (href) => {
         const h = await harness(href);
         try {
@@ -275,12 +275,12 @@ it.each(["rating=good", "tag=trip", "kind=image", "q=clip"])(
 
 it("makes the Scope and the Filter of an Unsaved Shelf from its query", async () => {
     const h = await harness(
-        "/search?start=photos%2Fvideos&flat=1&archives=1&q=clip&rating=good&tag=a&tag=b&kind=video",
+        "/search?location=photos%2Fvideos&flat=1&archives=1&q=clip&rating=good&tag=a&tag=b&kind=video",
     );
     try {
         expect(grid.source).toEqual({
             kind: "shelf",
-            scope: { starts: [{ libraryId: "photos", path: "/videos" }], recursive: false, insideArchives: true },
+            scope: { locations: [{ libraryId: "photos", path: "/videos" }], recursive: false, insideArchives: true },
             filter: { query: "clip", rating: "good", tags: ["a", "b"], kinds: ["video"] },
         });
         expect(grid.place).toBeUndefined();
@@ -290,13 +290,13 @@ it("makes the Scope and the Filter of an Unsaved Shelf from its query", async ()
     }
 });
 
-it("starts at the root of every Library without a start, and shows the Library name in the parent folder", async () => {
+it("starts at the root of every Library without a location, and shows the Library name in the parent folder", async () => {
     const h = await harness("/search?q=clip");
     try {
         expect(grid.source).toMatchObject({
             kind: "shelf",
             scope: {
-                starts: [
+                locations: [
                     { libraryId: "photos", path: "/" },
                     { libraryId: "videos", path: "/" },
                 ],
@@ -312,8 +312,8 @@ it("starts at the root of every Library without a start, and shows the Library n
     }
 });
 
-it("shows the parent folder relative to the start when there is one start", async () => {
-    const h = await harness("/search?start=photos%2Fa&q=x");
+it("shows the parent folder relative to the location when there is one location", async () => {
+    const h = await harness("/search?location=photos%2Fa&q=x");
     try {
         const place = grid.place as (entry: Entry) => string;
         expect(place(testEntry("/photos/a/x.png"))).toBe(".");
@@ -323,8 +323,8 @@ it("shows the parent folder relative to the start when there is one start", asyn
     }
 });
 
-it("shows the parent folder of a flat Shelf with starts in several Libraries", async () => {
-    const h = await harness("/search?start=photos%2Fa&start=videos&flat=1&q=x");
+it("shows the parent folder of a flat Shelf with locations in several Libraries", async () => {
+    const h = await harness("/search?location=photos%2Fa&location=videos&flat=1&q=x");
     try {
         const place = grid.place as (entry: Entry) => string;
         expect(place(testEntry("/photos/a/x.png"))).toBe("Photos/a");
@@ -339,7 +339,7 @@ it("lists a saved Shelf with its Scope and Filter as the daemon returned them, a
         expect(grid.source).toEqual({ kind: "shelf", scope: trips.scope, filter: trips.filter });
         expect(h.host.querySelector("[data-grid]")).not.toBeNull();
         expect(grid.tileSize).toBe(5);
-        expect(h.host.querySelector("section[aria-label=Conditions]")?.textContent).toContain("2 starts");
+        expect(h.host.querySelector("section[aria-label=Conditions]")?.textContent).toContain("2 locations");
     } finally {
         await h.dispose();
     }
@@ -374,7 +374,7 @@ it("applies a changed condition of a saved Shelf to the listing at once", async 
         const bar = () => h.host.querySelector("section[aria-label=Conditions]")!;
         await act(async () => bar().querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click());
         await act(async () => bar().querySelector<HTMLButtonElement>("#shelf-bar-flat")!.click());
-        expect(grid.source).toMatchObject({ scope: { starts: trips.scope.starts, recursive: false } });
+        expect(grid.source).toMatchObject({ scope: { locations: trips.scope.locations, recursive: false } });
         expect(h.router.state.location.href).toBe("/shelves/s1");
     } finally {
         await h.dispose();
@@ -382,21 +382,21 @@ it("applies a changed condition of a saved Shelf to the listing at once", async 
 });
 
 it("opens the viewer, moves, and closes it while keeping the conditions", async () => {
-    const h = await harness("/search?start=photos&q=clip");
+    const h = await harness("/search?location=photos&q=clip");
     try {
         await act(async () =>
             h.host.querySelector("[data-grid]")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })),
         );
         await wait(() =>
-            expect(h.router.state.location.href).toBe("/search?start=photos&q=clip&view=photos%2Fvideos%2Fclip.mp4"),
+            expect(h.router.state.location.href).toBe("/search?location=photos&q=clip&view=photos%2Fvideos%2Fclip.mp4"),
         );
         expect(h.host.querySelector("[data-viewer]")?.textContent).toBe("photos/videos/clip.mp4");
         await act(async () => h.host.querySelector<HTMLButtonElement>("[data-next]")!.click());
         await wait(() =>
-            expect(h.router.state.location.href).toBe("/search?start=photos&q=clip&view=photos%2Fvideos%2Fnext.mp4"),
+            expect(h.router.state.location.href).toBe("/search?location=photos&q=clip&view=photos%2Fvideos%2Fnext.mp4"),
         );
         await act(async () => h.host.querySelector<HTMLButtonElement>("[data-close]")!.click());
-        await wait(() => expect(h.router.state.location.href).toBe("/search?start=photos&q=clip"));
+        await wait(() => expect(h.router.state.location.href).toBe("/search?location=photos&q=clip"));
     } finally {
         await h.dispose();
     }
@@ -449,7 +449,7 @@ it("opens an archive of a Shelf by the Shelf's setting before its folder's, in t
             "/entries",
             expect.objectContaining({
                 body: expect.objectContaining({
-                    scope: { starts: [{ libraryId: "videos", path: "/book.zip" }], recursive: false },
+                    scope: { locations: [{ libraryId: "videos", path: "/book.zip" }], recursive: false },
                     filter: { kinds: ["image", "video"] },
                 }),
             }),
@@ -465,7 +465,7 @@ it("opens an archive of a Shelf by the Shelf's setting before its folder's, in t
 });
 
 it("drops the selection when a condition changes and keeps it when only the viewer changes", async () => {
-    const h = await harness("/search?start=photos&q=clip");
+    const h = await harness("/search?location=photos&q=clip");
     const choose = async () => {
         await act(async () => h.host.querySelector<HTMLButtonElement>("[data-grid]")!.click());
         expect(h.host.querySelector("footer")?.textContent).toBe("1");
@@ -476,15 +476,15 @@ it("drops the selection when a condition changes and keeps it when only the view
     };
     try {
         await choose();
-        await go("/search?start=photos&flat=1&q=clip");
+        await go("/search?location=photos&flat=1&q=clip");
         expect(h.host.querySelector("footer")?.textContent).toBe("0");
         await choose();
-        await go("/search?start=photos&flat=1&q=clip&view=photos%2Fvideos%2Fclip.mp4");
+        await go("/search?location=photos&flat=1&q=clip&view=photos%2Fvideos%2Fclip.mp4");
         expect(h.host.querySelector("footer")?.textContent).toBe("1");
-        await go("/search?start=photos&start=videos&flat=1&q=clip");
+        await go("/search?location=photos&location=videos&flat=1&q=clip");
         expect(h.host.querySelector("footer")?.textContent).toBe("0");
         await choose();
-        await go("/search?start=photos&start=videos&flat=1&q=clip&kind=image");
+        await go("/search?location=photos&location=videos&flat=1&q=clip&kind=image");
         expect(h.host.querySelector("footer")?.textContent).toBe("0");
     } finally {
         await h.dispose();
@@ -514,10 +514,10 @@ it("renames and deletes an Entry of a writable Library, and offers neither in a 
 });
 
 it("remembers the Unsaved Shelf it opened without the Entry in the viewer", async () => {
-    const h = await harness("/search?start=photos&q=clip&tag=a&view=photos%2Fx.png");
+    const h = await harness("/search?location=photos&q=clip&tag=a&view=photos%2Fx.png");
     try {
         expect(lastUnsavedShelfLocation()).toEqual({
-            starts: [{ libraryId: "photos", path: "/" }],
+            locations: [{ libraryId: "photos", path: "/" }],
             query: "clip",
             tags: ["a"],
         });
@@ -540,7 +540,7 @@ it("writes a changed condition of an Unsaved Shelf into its URL, replacing it an
     }
 });
 
-it("lists the missing starts with their Library names above the results", async () => {
+it("lists the missing locations with their Library names above the results", async () => {
     const h = await harness("/search?q=x", () => {});
     const host = document.createElement("div");
     document.body.append(host);
@@ -561,8 +561,8 @@ it("lists the missing starts with their Library names above the results", async 
             ),
         );
         expect(host.textContent).toContain("The index is being built");
-        expect(host.textContent).toContain("Move the starts deeper");
-        expect(host.textContent).toContain("These starts no longer exist:");
+        expect(host.textContent).toContain("Move the locations deeper");
+        expect(host.textContent).toContain("These locations no longer exist:");
         expect([...host.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["Photos/gone", "lost"]);
     } finally {
         await act(async () => root.unmount());
@@ -614,7 +614,7 @@ afterEach(() => {
 it("saves an Unsaved Shelf as a Shelf with its Scope, Filter, and display values, and moves to it", async () => {
     const created: Shelf = { ...trips, id: "s9", name: "Cats" };
     commands.POST.mockResolvedValue(ok(created, 201));
-    const h = await harness("/search?start=photos%2Fa&q=cat&layout=list");
+    const h = await harness("/search?location=photos%2Fa&q=cat&layout=list");
     try {
         await act(async () => barButton(h.host, "Save as Shelf")!.click());
         await typeName(" Cats ");
@@ -622,7 +622,7 @@ it("saves an Unsaved Shelf as a Shelf with its Scope, Filter, and display values
         expect(commands.POST).toHaveBeenCalledWith("/shelves", {
             body: {
                 name: "Cats",
-                scope: { starts: [{ libraryId: "photos", path: "/a" }], recursive: true, insideArchives: false },
+                scope: { locations: [{ libraryId: "photos", path: "/a" }], recursive: true, insideArchives: false },
                 filter: { query: "cat" },
                 display: { wide: { view: "list" }, narrow: { view: "list" } },
             },
@@ -847,9 +847,9 @@ it("rereads from the month in the URL when going back after choosing a month", a
     }
 });
 
-it("shows aggregation in the Libraries of the starts, and starts it from Refresh now", async () => {
+it("shows aggregation in the Libraries of the locations, and starts it from Refresh now", async () => {
     commands.POST.mockResolvedValue(ok({ operations: [] }));
-    const h = await harness("/search?start=photos&kind=image&layout=timeline", (client) =>
+    const h = await harness("/search?location=photos&kind=image&layout=timeline", (client) =>
         client.setQueryData(timelineStatusQuery(["photos"]).queryKey, [
             { libraryId: "photos", running: true, processedFiles: 12 },
         ] as never),

@@ -65,11 +65,11 @@ Design rationale, implementation status, defects, and external behavior are each
 | Browse index | listing | `SummaryIndex` | `[listing] summary_index_capacity_bytes` | Derived state that reuses summary listings of already browsed direct children across restarts after checking their version and expiry | search index |
 | Name index | listing | `NameIndex` | - | Derived state, updated by aggregation and the daemon's own changes, that holds the normalized names of a Library's non-hidden Entries, the insides of archives included, and answers recursive listings with conditions or over the insides of archives | search index |
 | Child probe | listing | `ChildProbe` | `probeFolderChildren` | An operation that checks the expansion hint of a visible row with a shallow enumeration that stops at the first folder-like child | recursive check |
-| Recursive listing | listing | - | `recursive=true` | A listing over a Scope that reads the descendants of its starts and returns the Entries the Filter keeps, from the name index or by walking | subtree search, global search |
+| Recursive listing | listing | - | `recursive=true` | A listing over a Scope that reads the descendants of its locations and returns the Entries the Filter keeps, from the name index or by walking | subtree search, global search |
 | Locate | listing | - | `locate` (a request parameter) | A listing request parameter that names an Entry and returns the page holding it, in place of the page at an `offset`; in `listEntries` it names the Entry by its Library id and Library-relative path. It is distinct from the web client's `Listing.locate`, which finds an Entry only among the pages already read | find position, seek |
-| Scope | listing | - | `scope` (`starts`, `recursive`, `insideArchives`) in the request of `listEntries` | The part of a listing request that names what is read: one or more starts, whether descendants are included, and whether the insides of archives are read | range, source |
-| Start | listing | - | `starts` of `scope` (an object of a Library id and a Library-relative path) | One pair of a Library and a Library-relative path in a Scope, from which a listing reads | root, source folder |
-| Missing start | listing | - | - | A start whose folder or Library no longer exists, or that names a file that is neither a folder nor an archive, which `listEntries` skips and names in its response | broken start |
+| Scope | listing | - | `scope` (`locations`, `recursive`, `insideArchives`) in the request of `listEntries` | The part of a listing request that names what is read: one or more locations, whether descendants are included, and whether the insides of archives are read | range, source |
+| [Location](./terms/listing.md#t-location) | listing | `ScopeLocation`, `ShelfLocation` | `locations` of `scope` (an object of a Library id and a Library-relative path) | One pair of a Library and a Library-relative path in a Scope, from which a listing reads | start, root, source folder |
+| Missing location | listing | - | `missingLocations` of `warnings` | A location whose folder or Library no longer exists, or that names a file that is neither a folder nor an archive, which `listEntries` skips and names in its response | missing start, broken location |
 | Filter | listing | - | `filter` (`query`, `rating`, `tags`, `kinds`) in the request of `listEntries` | The conditions by which a listing keeps Entries: name, rating, tags, and kind | criteria |
 | Activity panel | client | - | - | A list, overlaid at the bottom right of the web client, of the progress and results of Operations and uploads | transfer panel |
 | Info panel | client | - | `pxna.infoPanelOpen` (a `localStorage` key) | The web display, placed to the right of a listing, of the details and media info of the selected Entry | inspector |
@@ -90,7 +90,7 @@ Design rationale, implementation status, defects, and external behavior are each
 | Folder view | client | - | `/browse/{libraryId}/…` | The web screen that lists the direct children of the folder selected in the tree | dir mode |
 | Display preferences | client | `Preferences` | `/preferences`, `archiveOpen` | The set of values for the web client's appearance and behavior that the owner chooses and saves on the server | settings |
 | Layout | client | - | `layout` (a query of `/search`) with `grid`, `list`, `timeline` | How a listing arranges its Entries: as a grid, a list, or the timeline | view, listing display |
-| Unsaved Shelf | client | - | `/search` (web URL) and its query `start`, `flat=1`, `archives=1`, `q`, `rating`, `tag`, `kind`, `layout`, `month` | A Shelf being composed that has not been saved, which is what opening search shows | temporary search |
+| Unsaved Shelf | client | - | `/search` (web URL) and its query `location`, `flat=1`, `archives=1`, `q`, `rating`, `tag`, `kind`, `layout`, `month` | A Shelf being composed that has not been saved, which is what opening search shows | temporary search |
 | Image socket client | client | `ImageSocketClient` | - | The web client's one holder per tab of the image wants of every part, which merges them into items, keeps received images in IndexedDB, and talks to the image socket | thumbnail queue |
 | Size steps | thumbnail | - | `[thumbnail] sizes`, `display_sizes` | The fixed set of values to which the server rounds up the width and height of thumbnails and display images | - |
 | Companion | thumbnail | - | - | A thumbnail that one generation makes from the same decode as the requested image and stores as an ordinary cache entry: the smallest three size steps in both shapes, and, for a thumbnail or a sprite sheet request, the other shape at the requested size | - |
@@ -278,7 +278,7 @@ If they are treated as one setting, choosing the timeline would change the viewe
 A Scope is the part of a listing request that names what is read, and the Scope column of §2 says which concern a term belongs to (all, listing, client, and so on).
 
 **What goes wrong if they are confused**
-If the column is read as a listing's Scope, a term marked `listing` looks like something a Scope reads, and the starts of a Scope look like a concern.
+If the column is read as a listing's Scope, a term marked `listing` looks like something a Scope reads, and the locations of a Scope look like a concern.
 
 <a id="t-view-vs-kind"></a>
 #### View and kind

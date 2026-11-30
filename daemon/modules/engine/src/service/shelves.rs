@@ -14,7 +14,7 @@ use crate::prelude::*;
 /// Reads and writes each user's Shelves and folder settings, and keeps their paths in step with moves and deletes. It migrates its tables itself.
 ///
 /// The migration alters `users`, so `AuthService` must be created on the same database first.
-/// The Scope, the Filter, and the paths of the starts are checked by the caller, which gives the paths in normal form.
+/// The Scope, the Filter, and the paths of the locations are checked by the caller, which gives the paths in normal form.
 pub struct ShelfService {
     db: SqlitePool,
     clock: Arc<dyn Clock<Utc> + Send + Sync>,
@@ -32,7 +32,7 @@ struct ShelfRecord {
 }
 
 #[derive(sqlx::FromRow)]
-struct StartRecord {
+struct LocationRecord {
     shelf_id: String,
     library_id: String,
     path: String,
@@ -57,6 +57,7 @@ impl ShelfService {
     /// The migrations of the tables, in the order they are applied.
     ///
     /// The second records the default Shelf's id, and clears a record made before it, so that the next read creates the default Shelf again with its id.
+    /// The third renames the table of the locations of the Shelves, which were called starts, keeping its rows.
     fn migrations() -> Vec<MigrationRequest> {
         vec![
             MigrationRequest {
@@ -103,15 +104,24 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
 "#
                 .to_string(),
             },
+            MigrationRequest {
+                name: "2026-11-30_shelf_locations".to_string(),
+                queries: r#"
+ALTER TABLE shelf_starts RENAME TO shelf_locations;
+DROP INDEX shelf_starts_path;
+CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
+"#
+                .to_string(),
+            },
         ]
     }
 
     /// The user's Shelves in their order.
     ///
-    /// The first call that gives `default_starts` for a user creates the default Shelf over them and records it on the user, so it is not created again.
-    /// With no start, nothing is created or recorded.
-    pub async fn list(&self, user_id: &str, default_starts: &[ShelfStart]) -> Result<Vec<Shelf>> {
-        self.create_default(user_id, default_starts).await?;
+    /// The first call that gives `default_locations` for a user creates the default Shelf over them and records it on the user, so it is not created again.
+    /// With no location, nothing is created or recorded.
+    pub async fn list(&self, user_id: &str, default_locations: &[ShelfLocation]) -> Result<Vec<Shelf>> {
+        self.create_default(user_id, default_locations).await?;
         let mut transaction = self.db.begin().await?;
         let shelves = Self::read(&mut transaction, user_id).await?;
         transaction.commit().await?;
@@ -158,8 +168,11 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         if updated == 0 {
             return Err(Self::not_found());
         }
-        sqlx::query("DELETE FROM shelf_starts WHERE shelf_id = ?").bind(shelf_id).execute(&mut *transaction).await?;
-        Self::insert_starts(&mut transaction, shelf_id, &input.scope.starts).await?;
+        sqlx::query("DELETE FROM shelf_locations WHERE shelf_id = ?")
+            .bind(shelf_id)
+            .execute(&mut *transaction)
+            .await?;
+        Self::insert_locations(&mut transaction, shelf_id, &input.scope.locations).await?;
         transaction.commit().await?;
         Ok(Shelf {
             id: shelf_id.to_string(),
@@ -172,7 +185,7 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
 
     pub async fn delete(&self, user_id: &str, shelf_id: &str) -> Result<()> {
         let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("DELETE FROM shelf_starts WHERE shelf_id IN (SELECT id FROM shelves WHERE id = ? AND user_id = ?)")
+        sqlx::query("DELETE FROM shelf_locations WHERE shelf_id IN (SELECT id FROM shelves WHERE id = ? AND user_id = ?)")
             .bind(shelf_id)
             .bind(user_id)
             .execute(&mut *transaction)
@@ -263,9 +276,9 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         Ok(())
     }
 
-    /// Carries what is at or under `from` to `to` after it has been renamed or moved there: the folder settings and the Shelf starts of every user.
+    /// Carries what is at or under `from` to `to` after it has been renamed or moved there: the folder settings and the Shelf locations of every user.
     ///
-    /// The folder settings at or under `to` belonged to what the move replaced, so they are removed first. A start that named it keeps naming `to`.
+    /// The folder settings at or under `to` belonged to what the move replaced, so they are removed first. A location that named it keeps naming `to`.
     pub async fn moved(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
         if from_library == to_library && from_path == to_path {
             return Ok(());
@@ -288,7 +301,7 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         .execute(&mut *transaction)
         .await?;
         sqlx::query(
-            "UPDATE shelf_starts SET library_id = ?1, path = ?2 || substr(path, length(?4) + 1) \
+            "UPDATE shelf_locations SET library_id = ?1, path = ?2 || substr(path, length(?4) + 1) \
              WHERE library_id = ?3 AND (path = ?4 OR substr(path, 1, length(?4) + 1) = ?4 || '/')",
         )
         .bind(to_library)
@@ -301,7 +314,7 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         Ok(())
     }
 
-    /// Carries the settings of the folder `from` itself, and the Shelf starts naming it, to `to`, after its Entries have been moved there one by one.
+    /// Carries the settings of the folder `from` itself, and the Shelf locations naming it, to `to`, after its Entries have been moved there one by one.
     ///
     /// What is under it is carried as each Entry moves. Where `to` already has settings, they are kept and those of `from` are dropped.
     pub async fn moved_folder(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
@@ -321,7 +334,7 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
             .bind(from_path)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query("UPDATE shelf_starts SET library_id = ?, path = ? WHERE library_id = ? AND path = ?")
+        sqlx::query("UPDATE shelf_locations SET library_id = ?, path = ? WHERE library_id = ? AND path = ?")
             .bind(to_library)
             .bind(to_path)
             .bind(from_library)
@@ -332,7 +345,7 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         Ok(())
     }
 
-    /// Removes the folder settings of every user at or under `path`. The Shelf starts are kept, and name nothing until something is there again.
+    /// Removes the folder settings of every user at or under `path`. The Shelf locations are kept, and name nothing until something is there again.
     pub async fn forget(&self, library_id: &str, path: &str) -> Result<()> {
         sqlx::query("DELETE FROM folder_settings WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
             .bind(library_id)
@@ -342,8 +355,8 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         Ok(())
     }
 
-    async fn create_default(&self, user_id: &str, starts: &[ShelfStart]) -> Result<()> {
-        if starts.is_empty() {
+    async fn create_default(&self, user_id: &str, locations: &[ShelfLocation]) -> Result<()> {
+        if locations.is_empty() {
             return Ok(());
         }
         // Every read passes here, so a user who has the record does not take the write lock.
@@ -368,7 +381,7 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
             transaction.rollback().await?;
             return Ok(());
         }
-        let shelf = self.insert(&mut transaction, user_id, ShelfInput::default_shelf(starts)).await?;
+        let shelf = self.insert(&mut transaction, user_id, ShelfInput::default_shelf(locations)).await?;
         sqlx::query("UPDATE users SET default_shelf_id = ? WHERE id = ?")
             .bind(&shelf.id)
             .bind(user_id)
@@ -393,7 +406,7 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         .bind(Self::encode(&input.display)?)
         .execute(&mut **transaction)
         .await?;
-        Self::insert_starts(transaction, &id, &input.scope.starts).await?;
+        Self::insert_locations(transaction, &id, &input.scope.locations).await?;
         Ok(Shelf {
             id,
             name: input.name,
@@ -403,13 +416,13 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         })
     }
 
-    async fn insert_starts(transaction: &mut Transaction<'_, Sqlite>, shelf_id: &str, starts: &[ShelfStart]) -> Result<()> {
-        for (position, start) in starts.iter().enumerate() {
-            sqlx::query("INSERT INTO shelf_starts (shelf_id, position, library_id, path) VALUES (?, ?, ?, ?)")
+    async fn insert_locations(transaction: &mut Transaction<'_, Sqlite>, shelf_id: &str, locations: &[ShelfLocation]) -> Result<()> {
+        for (position, location) in locations.iter().enumerate() {
+            sqlx::query("INSERT INTO shelf_locations (shelf_id, position, library_id, path) VALUES (?, ?, ?, ?)")
                 .bind(shelf_id)
                 .bind(position as i64)
-                .bind(&start.library_id)
-                .bind(&start.path)
+                .bind(&location.library_id)
+                .bind(&location.path)
                 .execute(&mut **transaction)
                 .await?;
         }
@@ -429,18 +442,18 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
             .bind(user_id)
             .fetch_all(&mut **transaction)
             .await?;
-        let starts: Vec<StartRecord> = sqlx::query_as(
-            "SELECT shelf_starts.shelf_id, shelf_starts.library_id, shelf_starts.path FROM shelf_starts \
-             JOIN shelves ON shelves.id = shelf_starts.shelf_id WHERE shelves.user_id = ? ORDER BY shelf_starts.shelf_id, shelf_starts.position",
+        let locations: Vec<LocationRecord> = sqlx::query_as(
+            "SELECT shelf_locations.shelf_id, shelf_locations.library_id, shelf_locations.path FROM shelf_locations \
+             JOIN shelves ON shelves.id = shelf_locations.shelf_id WHERE shelves.user_id = ? ORDER BY shelf_locations.shelf_id, shelf_locations.position",
         )
         .bind(user_id)
         .fetch_all(&mut **transaction)
         .await?;
-        let mut by_shelf = HashMap::<String, Vec<ShelfStart>>::new();
-        for start in starts {
-            by_shelf.entry(start.shelf_id).or_default().push(ShelfStart {
-                library_id: start.library_id,
-                path: start.path,
+        let mut by_shelf = HashMap::<String, Vec<ShelfLocation>>::new();
+        for location in locations {
+            by_shelf.entry(location.shelf_id).or_default().push(ShelfLocation {
+                library_id: location.library_id,
+                path: location.path,
             });
         }
         records
@@ -448,7 +461,7 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
             .map(|record| {
                 Ok(Shelf {
                     scope: ShelfScope {
-                        starts: by_shelf.remove(&record.id).unwrap_or_default(),
+                        locations: by_shelf.remove(&record.id).unwrap_or_default(),
                         recursive: record.recursive,
                         inside_archives: record.inside_archives,
                     },
@@ -506,18 +519,18 @@ mod tests {
         Ok(Fixture { _dir: dir, service, owner })
     }
 
-    fn start(library_id: &str, path: &str) -> ShelfStart {
-        ShelfStart {
+    fn location(library_id: &str, path: &str) -> ShelfLocation {
+        ShelfLocation {
             library_id: library_id.to_string(),
             path: path.to_string(),
         }
     }
 
-    fn input(name: &str, starts: &[ShelfStart]) -> ShelfInput {
+    fn input(name: &str, locations: &[ShelfLocation]) -> ShelfInput {
         ShelfInput {
             name: name.to_string(),
             scope: ShelfScope {
-                starts: starts.to_vec(),
+                locations: locations.to_vec(),
                 recursive: false,
                 inside_archives: false,
             },
@@ -531,18 +544,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_default_shelf_is_created_once_from_the_given_starts_test() -> TestResult {
+    async fn the_default_shelf_is_created_once_from_the_given_locations_test() -> TestResult {
         let Fixture { _dir, service, owner } = fixture().await?;
-        let starts = [start("photos", "/"), start("videos", "/")];
+        let locations = [location("photos", "/"), location("videos", "/")];
 
-        let shelves = service.list(&owner, &starts).await?;
+        let shelves = service.list(&owner, &locations).await?;
         assert_eq!(names(&shelves), ["Timeline"]);
         let default = &shelves[0];
         assert!(default.id.starts_with("shf_"));
         assert_eq!(
             default.scope,
             ShelfScope {
-                starts: starts.to_vec(),
+                locations: locations.to_vec(),
                 recursive: true,
                 inside_archives: true
             }
@@ -551,9 +564,9 @@ mod tests {
         assert_eq!(default.display.wide.and_then(|set| set.view), Some(DisplayLayout::Timeline));
         assert_eq!(default.display.narrow.and_then(|set| set.view), Some(DisplayLayout::Timeline));
 
-        assert_eq!(service.list(&owner, &[start("other", "/")]).await?, shelves, "a later read changes nothing");
+        assert_eq!(service.list(&owner, &[location("other", "/")]).await?, shelves, "a later read changes nothing");
         service.delete(&owner, &default.id).await?;
-        assert!(service.list(&owner, &starts).await?.is_empty(), "a deleted default Shelf is not created again");
+        assert!(service.list(&owner, &locations).await?.is_empty(), "a deleted default Shelf is not created again");
         Ok(())
     }
 
@@ -561,12 +574,12 @@ mod tests {
     async fn the_default_shelf_is_named_by_its_id_while_it_exists_test() -> TestResult {
         let Fixture { _dir, service, owner } = fixture().await?;
         assert_eq!(service.default_shelf_id(&owner).await?, None, "nothing is named before the first read");
-        let shelves = service.list(&owner, &[start("photos", "/")]).await?;
+        let shelves = service.list(&owner, &[location("photos", "/")]).await?;
         let default = shelves[0].id.clone();
         assert_eq!(service.default_shelf_id(&owner).await?.as_deref(), Some(default.as_str()));
 
-        let other = service.create(&owner, &input("Other", &[start("photos", "/a")])).await?;
-        service.replace(&owner, &default, &input("Renamed", &[start("photos", "/b")])).await?;
+        let other = service.create(&owner, &input("Other", &[location("photos", "/a")])).await?;
+        service.replace(&owner, &default, &input("Renamed", &[location("photos", "/b")])).await?;
         service.reorder(&owner, &[other.id.clone(), default.clone()]).await?;
         assert_eq!(
             service.default_shelf_id(&owner).await?.as_deref(),
@@ -576,7 +589,7 @@ mod tests {
 
         service.delete(&owner, &default).await?;
         assert_eq!(service.default_shelf_id(&owner).await?, None, "a deleted default Shelf is named by nothing");
-        assert_eq!(names(&service.list(&owner, &[start("photos", "/")]).await?), ["Other"], "and is not created again");
+        assert_eq!(names(&service.list(&owner, &[location("photos", "/")]).await?), ["Other"], "and is not created again");
         Ok(())
     }
 
@@ -597,17 +610,51 @@ mod tests {
             .await?;
 
         let service = ShelfService::new(db, clock, tsid_provider).await?;
-        let shelves = service.list(&owner, &[start("photos", "/")]).await?;
+        let shelves = service.list(&owner, &[location("photos", "/")]).await?;
         assert_eq!(names(&shelves), ["Timeline"]);
         assert_eq!(service.default_shelf_id(&owner).await?.as_deref(), Some(shelves[0].id.as_str()));
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_read_with_no_start_leaves_the_default_shelf_to_a_later_read_test() -> TestResult {
+    async fn the_locations_saved_before_the_table_was_renamed_are_kept_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("sqlite.db")).create_if_missing(true);
+        let db = SqlitePool::connect_with(options).await?;
+        let clock = Arc::new(ClockUtc);
+        let tsid_provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
+        let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
+        let owner = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
+        // The state as it was before the rename: a Shelf whose locations are in `shelf_starts`.
+        SqliteMigrator::migrate(&db, ShelfService::migrations().into_iter().take(2).collect()).await?;
+        sqlx::query("INSERT INTO shelves (id, user_id, name, position, recursive, inside_archives, filter, display) VALUES ('s1', ?, 'Old', 0, 1, 0, '{}', '{}')")
+            .bind(&owner)
+            .execute(&db)
+            .await?;
+        sqlx::query("INSERT INTO shelf_starts (shelf_id, position, library_id, path) VALUES ('s1', 0, 'photos', '/b'), ('s1', 1, 'videos', '/a')")
+            .execute(&db)
+            .await?;
+
+        let service = ShelfService::new(db, clock, tsid_provider).await?;
+        assert_eq!(
+            locations_of(&service, &owner).await?,
+            [("photos".to_string(), "/b".to_string()), ("videos".to_string(), "/a".to_string())]
+        );
+        // The index follows the table, so a move still finds the locations by their path.
+        service.moved("photos", "/b", "photos", "/c").await?;
+        assert_eq!(locations_of(&service, &owner).await?[0], ("photos".to_string(), "/c".to_string()));
+        let indexes: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'shelf_locations' AND sql IS NOT NULL")
+            .fetch_all(&service.db)
+            .await?;
+        assert_eq!(indexes, ["shelf_locations_path"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_read_with_no_location_leaves_the_default_shelf_to_a_later_read_test() -> TestResult {
         let Fixture { _dir, service, owner } = fixture().await?;
         assert!(service.list(&owner, &[]).await?.is_empty());
-        assert_eq!(names(&service.list(&owner, &[start("photos", "/")]).await?), ["Timeline"]);
+        assert_eq!(names(&service.list(&owner, &[location("photos", "/")]).await?), ["Timeline"]);
         Ok(())
     }
 
@@ -619,7 +666,7 @@ mod tests {
             let reads = (0..4)
                 .map(|_| {
                     let (service, owner) = (service.clone(), owner.clone());
-                    tokio::spawn(async move { service.list(&owner, &[start("photos", "/")]).await })
+                    tokio::spawn(async move { service.list(&owner, &[location("photos", "/")]).await })
                 })
                 .collect::<Vec<_>>();
             for read in reads {
@@ -632,7 +679,7 @@ mod tests {
     #[tokio::test]
     async fn shelves_are_created_last_replaced_whole_and_deleted_test() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
-        let mut first = input("  First  ", &[start("photos", "/a"), start("photos", "/a"), start("gone", "/missing")]);
+        let mut first = input("  First  ", &[location("photos", "/a"), location("photos", "/a"), location("gone", "/missing")]);
         first.scope.recursive = true;
         first.filter = ShelfFilter {
             query: Some("sea".to_string()),
@@ -657,19 +704,19 @@ mod tests {
         let created = service.create("u1", &first).await?;
         assert_eq!(created.name, "First", "the name is trimmed");
         assert_eq!((&created.scope, &created.filter, &created.display), (&first.scope, &first.filter, &first.display));
-        let second = service.create("u1", &input("Second", &[start("photos", "/")])).await?;
+        let second = service.create("u1", &input("Second", &[location("photos", "/")])).await?;
         assert_eq!(service.list("u1", &[]).await?, vec![created.clone(), second.clone()]);
 
-        let replaced = service.replace("u1", &created.id, &input("Renamed", &[start("videos", "/b")])).await?;
+        let replaced = service.replace("u1", &created.id, &input("Renamed", &[location("videos", "/b")])).await?;
         assert_eq!(replaced.id, created.id);
         assert_eq!(replaced.filter, ShelfFilter::default(), "a replacement keeps nothing of the old value");
         assert_eq!(service.list("u1", &[]).await?, vec![replaced, second.clone()], "the position is kept");
 
         service.delete("u1", &created.id).await?;
         assert_eq!(service.list("u1", &[]).await?, vec![second]);
-        let starts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_starts").fetch_one(&service.db).await?;
-        assert_eq!(starts, 1, "a deleted Shelf's starts are gone");
-        let third = service.create("u1", &input("Third", &[start("photos", "/")])).await?;
+        let locations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_locations").fetch_one(&service.db).await?;
+        assert_eq!(locations, 1, "a deleted Shelf's locations are gone");
+        let third = service.create("u1", &input("Third", &[location("photos", "/")])).await?;
         assert_eq!(service.list("u1", &[]).await?.last(), Some(&third));
         Ok(())
     }
@@ -679,14 +726,14 @@ mod tests {
         let Fixture { _dir, service, .. } = fixture().await?;
         let mut ids = Vec::new();
         for name in ["a", "b", "c"] {
-            ids.push(service.create("u1", &input(name, &[start("photos", "/")])).await?.id);
+            ids.push(service.create("u1", &input(name, &[location("photos", "/")])).await?.id);
         }
-        let other = service.create("u2", &input("other", &[start("photos", "/")])).await?.id;
+        let other = service.create("u2", &input("other", &[location("photos", "/")])).await?.id;
 
         let reordered = service.reorder("u1", &[ids[2].clone(), ids[0].clone(), ids[1].clone()]).await?;
         assert_eq!(names(&reordered), ["c", "a", "b"]);
         assert_eq!(service.list("u1", &[]).await?, reordered);
-        service.create("u1", &input("d", &[start("photos", "/")])).await?;
+        service.create("u1", &input("d", &[location("photos", "/")])).await?;
         assert_eq!(names(&service.list("u1", &[]).await?), ["c", "a", "b", "d"]);
 
         let missing = vec![ids[0].clone(), ids[1].clone(), ids[2].clone()];
@@ -705,12 +752,12 @@ mod tests {
     #[tokio::test]
     async fn the_name_and_the_tile_size_are_limited_test() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
-        let starts = [start("photos", "/")];
+        let locations = [location("photos", "/")];
         let longest = "あ".repeat(ShelfInput::MAX_NAME_LENGTH);
-        let saved = service.create("u1", &input(&format!(" {longest} "), &starts)).await?;
+        let saved = service.create("u1", &input(&format!(" {longest} "), &locations)).await?;
         assert_eq!(saved.name, longest, "the length counts characters after trimming");
 
-        let mut oversized = input("tile", &starts);
+        let mut oversized = input("tile", &locations);
         oversized.display.wide = Some(DisplayValueSet {
             tile_size: Some(6),
             ..DisplayValueSet::default()
@@ -724,7 +771,7 @@ mod tests {
             ..DisplayValues::default()
         };
         let long = "x".repeat(ShelfInput::MAX_NAME_LENGTH + 1);
-        for invalid in [input("", &starts), input(" \t ", &starts), input(&long, &starts), oversized, undersized] {
+        for invalid in [input("", &locations), input(" \t ", &locations), input(&long, &locations), oversized, undersized] {
             assert_eq!(*service.create("u1", &invalid).await.unwrap_err().kind(), ErrorKind::InvalidInput, "{invalid:?}");
             assert_eq!(
                 *service.replace("u1", &saved.id, &invalid).await.unwrap_err().kind(),
@@ -739,17 +786,17 @@ mod tests {
     #[tokio::test]
     async fn a_user_has_at_most_the_limit_of_shelves_test() -> TestResult {
         let Fixture { _dir, service, owner } = fixture().await?;
-        let value = input("shelf", &[start("photos", "/")]);
+        let value = input("shelf", &[location("photos", "/")]);
         for _ in 0..ShelfService::MAX_SHELVES {
             service.create(&owner, &value).await?;
         }
         assert_eq!(*service.create(&owner, &value).await.unwrap_err().kind(), ErrorKind::InvalidInput);
         service.create("u2", &value).await?;
 
-        let shelves = service.list(&owner, &[start("photos", "/")]).await?;
+        let shelves = service.list(&owner, &[location("photos", "/")]).await?;
         assert_eq!(shelves.len(), ShelfService::MAX_SHELVES, "the default Shelf does not exceed the limit");
         service.delete(&owner, &shelves[0].id).await?;
-        let shelves = service.list(&owner, &[start("photos", "/")]).await?;
+        let shelves = service.list(&owner, &[location("photos", "/")]).await?;
         assert_eq!(shelves.last().map(|shelf| shelf.name.as_str()), Some("Timeline"), "it is created once there is room");
         Ok(())
     }
@@ -784,12 +831,12 @@ mod tests {
             .collect()
     }
 
-    async fn starts_of(service: &ShelfService, user_id: &str) -> TestResult<Vec<(String, String)>> {
+    async fn locations_of(service: &ShelfService, user_id: &str) -> TestResult<Vec<(String, String)>> {
         let shelves = service.list(user_id, &[]).await?;
         Ok(shelves
             .into_iter()
-            .flat_map(|shelf| shelf.scope.starts)
-            .map(|start| (start.library_id, start.path))
+            .flat_map(|shelf| shelf.scope.locations)
+            .map(|location| (location.library_id, location.path))
             .collect())
     }
 
@@ -849,8 +896,8 @@ mod tests {
             service.put_folder_setting("u1", &setting("photos", path, tile_size)).await?;
         }
         service.put_folder_setting("u2", &setting("photos", "/a", 4)).await?;
-        let starts = [start("photos", "/a"), start("photos", "/a/sub/deep"), start("photos", "/a-sibling")];
-        service.create("u1", &input("s", &starts)).await?;
+        let locations = [location("photos", "/a"), location("photos", "/a/sub/deep"), location("photos", "/a-sibling")];
+        service.create("u1", &input("s", &locations)).await?;
 
         service.moved("photos", "/a", "videos", "/moved").await?;
         assert_eq!(
@@ -859,7 +906,7 @@ mod tests {
         );
         assert_eq!(settings(&service, "u2").await?, rows(&[("videos", "/moved", 4)]), "every user's rows move");
         assert_eq!(
-            starts_of(&service, "u1").await?,
+            locations_of(&service, "u1").await?,
             places(&[("videos", "/moved"), ("videos", "/moved/sub/deep"), ("photos", "/a-sibling")])
         );
         service.moved("videos", "/moved", "videos", "/moved").await?;
@@ -868,20 +915,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_replacing_move_drops_the_destinations_settings_and_keeps_its_starts_test() -> TestResult {
+    async fn a_replacing_move_drops_the_destinations_settings_and_keeps_its_locations_test() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         service.put_folder_setting("u1", &setting("photos", "/new", 1)).await?;
         for (path, tile_size) in [("/old", 2), ("/old/only", 3)] {
             service.put_folder_setting("u1", &setting("photos", path, tile_size)).await?;
         }
-        service.create("u1", &input("s", &[start("photos", "/old"), start("photos", "/new")])).await?;
+        service.create("u1", &input("s", &[location("photos", "/old"), location("photos", "/new")])).await?;
 
         service.moved("photos", "/new", "photos", "/old").await?;
         assert_eq!(settings(&service, "u1").await?, rows(&[("photos", "/old", 1)]));
         assert_eq!(
-            starts_of(&service, "u1").await?,
+            locations_of(&service, "u1").await?,
             places(&[("photos", "/old"), ("photos", "/old")]),
-            "a start given twice is kept"
+            "a location given twice is kept"
         );
         Ok(())
     }
@@ -893,7 +940,7 @@ mod tests {
             service.put_folder_setting("u1", &setting("photos", path, tile_size)).await?;
         }
         service.put_folder_setting("u2", &setting("photos", "/src", 4)).await?;
-        service.create("u1", &input("s", &[start("photos", "/src"), start("photos", "/src/sub")])).await?;
+        service.create("u1", &input("s", &[location("photos", "/src"), location("photos", "/src/sub")])).await?;
 
         service.moved_folder("photos", "/src", "photos", "/dst").await?;
         assert_eq!(settings(&service, "u1").await?, rows(&[("photos", "/dst", 3), ("photos", "/src/sub", 2)]));
@@ -902,7 +949,7 @@ mod tests {
             rows(&[("photos", "/dst", 4)]),
             "a user without settings there gets the moved ones"
         );
-        assert_eq!(starts_of(&service, "u1").await?, places(&[("photos", "/dst"), ("photos", "/src/sub")]));
+        assert_eq!(locations_of(&service, "u1").await?, places(&[("photos", "/dst"), ("photos", "/src/sub")]));
 
         service.moved_folder("photos", "/dst", "photos", "/dst").await?;
         assert_eq!(settings(&service, "u2").await?, rows(&[("photos", "/dst", 4)]));
@@ -910,29 +957,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forgetting_a_path_removes_settings_and_keeps_starts_test() -> TestResult {
+    async fn forgetting_a_path_removes_settings_and_keeps_locations_test() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         for (path, tile_size) in [("/a", 1), ("/a/sub", 2), ("/ab", 3)] {
             service.put_folder_setting("u1", &setting("photos", path, tile_size)).await?;
         }
         service.put_folder_setting("u1", &setting("videos", "/a", 4)).await?;
-        service.create("u1", &input("s", &[start("photos", "/a"), start("photos", "/a/sub")])).await?;
+        service.create("u1", &input("s", &[location("photos", "/a"), location("photos", "/a/sub")])).await?;
 
         service.forget("photos", "/a").await?;
         assert_eq!(settings(&service, "u1").await?, rows(&[("photos", "/ab", 3), ("videos", "/a", 4)]));
-        assert_eq!(starts_of(&service, "u1").await?, places(&[("photos", "/a"), ("photos", "/a/sub")]));
+        assert_eq!(locations_of(&service, "u1").await?, places(&[("photos", "/a"), ("photos", "/a/sub")]));
         Ok(())
     }
 
     #[tokio::test]
     async fn another_users_shelf_is_not_found_test() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
-        let value = input("mine", &[start("photos", "/")]);
+        let value = input("mine", &[location("photos", "/")]);
         let mine = service.create("u1", &value).await?;
         assert!(service.list("u2", &[]).await?.is_empty());
         for (user, id) in [("u2", mine.id.as_str()), ("u1", "shf_unknown")] {
             assert_eq!(
-                *service.replace(user, id, &input("theirs", &[start("videos", "/")])).await.unwrap_err().kind(),
+                *service.replace(user, id, &input("theirs", &[location("videos", "/")])).await.unwrap_err().kind(),
                 ErrorKind::NotFound
             );
             assert_eq!(*service.delete(user, id).await.unwrap_err().kind(), ErrorKind::NotFound);

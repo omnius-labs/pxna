@@ -173,7 +173,7 @@ export function Grid({
         <ListingNotices
             truncated={listing.truncated}
             indexing={expectIndex && listing.indexed === false}
-            missing={listing.missingStarts}
+            missing={listing.missingLocations}
         />
     );
     if (totalCount === undefined && listing.pageStatus(0) === "error") {

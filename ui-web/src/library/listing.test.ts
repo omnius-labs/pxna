@@ -131,14 +131,14 @@ it("locates the page of an Entry, files it at its offset, and returns the positi
         expect(index).toBe(400);
         expect(h.current.listing?.entryAt(400)?.path).toBe("/a");
         const body = locateBody();
-        expect(body.scope.starts).toEqual([{ libraryId: "big", path: "/" }]);
+        expect(body.scope.locations).toEqual([{ libraryId: "big", path: "/" }]);
         expect(body.page).toEqual({ kind: "offset", locate: { libraryId: "big", path: "/a" }, limit: 200 });
     } finally {
         await h.dispose();
     }
 });
 
-it("converts a search Entry's path to the start of the search", async () => {
+it("converts a search Entry's path to the location of the search", async () => {
     post.mockImplementation((_, options) =>
         options.body.page.locate === undefined
             ? Promise.resolve(searchResponse())
@@ -162,7 +162,7 @@ it("converts a search Entry's path to the start of the search", async () => {
     }
 });
 
-it("locates a Shelf Entry below a start that is not the Library root", async () => {
+it("locates a Shelf Entry below a location that is not the Library root", async () => {
     post.mockImplementation((_, options) =>
         options.body.page.locate === undefined
             ? Promise.resolve(searchResponse())
@@ -170,13 +170,17 @@ it("locates a Shelf Entry below a start that is not the Library root", async () 
                   entryPage("a", [{ name: "x.png", path: "/photos/sub/x.png", kind: "file" }], { snapshot: "one" }),
               ),
     );
-    const h = await harness([0], false, shelfSource({ starts: [{ libraryId: "a", path: "/photos" }] }, { query: "x" }));
+    const h = await harness(
+        [0],
+        false,
+        shelfSource({ locations: [{ libraryId: "a", path: "/photos" }] }, { query: "x" }),
+    );
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
         const index = await locateRemote(h)("/a/photos/sub/x.png", new AbortController().signal);
         expect(index).toBe(0);
         const body = locateBody();
-        expect(body.scope.starts).toEqual([{ libraryId: "a", path: "/photos" }]);
+        expect(body.scope.locations).toEqual([{ libraryId: "a", path: "/photos" }]);
         expect(body.page.locate).toEqual({ libraryId: "a", path: "/photos/sub/x.png" });
     } finally {
         await h.dispose();
@@ -225,7 +229,7 @@ it("discards other pages when a located page has another snapshot", async () => 
 const shelfSource = (scope: Partial<EntryScope> = {}, filter: EntryFilter = {}): ListingSource => ({
     kind: "shelf",
     scope: {
-        starts: [
+        locations: [
             { libraryId: "a", path: "/" },
             { libraryId: "b", path: "/" },
         ],
@@ -234,9 +238,9 @@ const shelfSource = (scope: Partial<EntryScope> = {}, filter: EntryFilter = {}):
     },
     filter,
 });
-/// The answer of a Shelf's page: an Entry of Library `b`, with the starts of `cutOff` cut off.
+/// The answer of a Shelf's page: an Entry of Library `b`, with the locations of `cutOff` cut off.
 const searchResponse = (snapshot = "one", cutOff = [{ libraryId: "a", path: "/" }], path = "/dir/x.png") =>
-    entryPage("b", [{ name: "x.png", path, kind: "file" }], { snapshot, warnings: { cutOffStarts: cutOff } });
+    entryPage("b", [{ name: "x.png", path, kind: "file" }], { snapshot, warnings: { cutOffLocations: cutOff } });
 it("sends a Shelf's Scope and Filter as they are, and keys paths by Library", async () => {
     post.mockResolvedValue(searchResponse());
     const source = shelfSource({}, { query: "cat", rating: "good", tags: ["trip", "sea"] });
@@ -256,23 +260,27 @@ it("sends a Shelf's Scope and Filter as they are, and keys paths by Library", as
         await h.dispose();
     }
 });
-it("sends a start that is not the Library root as it is", async () => {
+it("sends a location that is not the Library root as it is", async () => {
     post.mockResolvedValue(searchResponse());
-    const h = await harness([0], false, shelfSource({ starts: [{ libraryId: "a", path: "/photos" }] }, { query: "x" }));
+    const h = await harness(
+        [0],
+        false,
+        shelfSource({ locations: [{ libraryId: "a", path: "/photos" }] }, { query: "x" }),
+    );
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
-        expect(post.mock.calls[0]![1].body.scope.starts).toEqual([{ libraryId: "a", path: "/photos" }]);
+        expect(post.mock.calls[0]![1].body.scope.locations).toEqual([{ libraryId: "a", path: "/photos" }]);
     } finally {
         await h.dispose();
     }
 });
 it("keys a page by the whole Scope and Filter so different Shelves never mix", () => {
     const sort = { key: "name", order: "asc" } as const;
-    const scope: EntryScope = { starts: [{ libraryId: "a", path: "/" }], recursive: true };
+    const scope: EntryScope = { locations: [{ libraryId: "a", path: "/" }], recursive: true };
     const keys = [
         shelfPageKey(scope, {}, sort, 0),
-        shelfPageKey({ ...scope, starts: [...scope.starts, { libraryId: "b", path: "/" }] }, {}, sort, 0),
-        shelfPageKey({ ...scope, starts: [{ libraryId: "a", path: "/x" }] }, {}, sort, 0),
+        shelfPageKey({ ...scope, locations: [...scope.locations, { libraryId: "b", path: "/" }] }, {}, sort, 0),
+        shelfPageKey({ ...scope, locations: [{ libraryId: "a", path: "/x" }] }, {}, sort, 0),
         shelfPageKey({ ...scope, recursive: false }, {}, sort, 0),
         shelfPageKey({ ...scope, insideArchives: true }, {}, sort, 0),
         shelfPageKey(scope, { query: "q" }, sort, 0),
@@ -285,7 +293,7 @@ it("keys a page by the whole Scope and Filter so different Shelves never mix", (
     ].map((key) => JSON.stringify(key));
     expect(new Set(keys).size).toBe(keys.length);
 });
-it("rereads a Shelf that has a start in a refreshed Library", async () => {
+it("rereads a Shelf that has a location in a refreshed Library", async () => {
     post.mockResolvedValue(searchResponse("old"));
     const search = await harness([0], false, shelfSource());
     try {
@@ -417,7 +425,7 @@ it("フォルダの一覧には検索の条件を付けない", async () => {
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
         expect(post.mock.calls[0]![1].body).toEqual({
-            scope: { starts: [{ libraryId: "big", path: "/" }], recursive: false },
+            scope: { locations: [{ libraryId: "big", path: "/" }], recursive: false },
             filter: {},
             options: { foldersFirst: true, includeHidden: false },
             sort: "name",

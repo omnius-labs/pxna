@@ -22,7 +22,7 @@ import {
     pathSegments,
     type RatingFilter,
     type SearchParam,
-    type ShelfStart,
+    type ShelfLocation,
     shelfHref,
     UNSAVED_SHELF_KEYS,
     type UnsavedShelfQuery,
@@ -80,8 +80,8 @@ function optionalParam(value: unknown): SearchParam {
 }
 
 /// 起点からの相対パスだった、旧来の検索の `view` を、Library を含む鍵（先頭の `/` を除く）へ直す。
-function legacySearchView(libraryId: string, start: string, view: string | undefined): string | undefined {
-    return view === undefined ? undefined : [libraryId, ...pathSegments(start), ...pathSegments(view)].join("/");
+function legacySearchView(libraryId: string, location: string, view: string | undefined): string | undefined {
+    return view === undefined ? undefined : [libraryId, ...pathSegments(location), ...pathSegments(view)].join("/");
 }
 
 const rootRoute = createRootRouteWithContext<RouterContext>()({
@@ -156,14 +156,14 @@ const browseRoute = createRoute({
             ...(reveal === undefined ? {} : { reveal }),
         };
     },
-    // An old search URL (`q` and `deep=1`) is replaced with an Unsaved Shelf whose start is that folder.
+    // An old search URL (`q` and `deep=1`) is replaced with an Unsaved Shelf whose location is that folder.
     beforeLoad: ({ params, search }) => {
         const q = search.q?.trim();
         if (!q) return;
         const path = joinPath(pathSegments(params._splat ?? ""));
         throw redirect({
             href: unsavedShelfHref({
-                starts: [{ libraryId: params.libraryId, path }],
+                locations: [{ libraryId: params.libraryId, path }],
                 query: q,
                 flat: search.deep !== "1",
                 tags: [],
@@ -175,37 +175,40 @@ const browseRoute = createRoute({
     component: BrowsePage,
 });
 
-type ShelfQuery = UnsavedShelfQuery & { lib?: SearchParam; path?: SearchParam };
+type ShelfQuery = UnsavedShelfQuery & { lib?: SearchParam; path?: SearchParam; start?: SearchParam };
 
-/// Keeps the query keys of an Unsaved Shelf and the `lib` and `path` of the earlier search URL, every value as a string or a list of strings.
+/// Keeps the query keys of an Unsaved Shelf and the `lib`, `path`, and `start` of the earlier search URLs, every value as a string or a list of strings.
 function shelfQuery(search: Record<string, unknown>): ShelfQuery {
     const result: ShelfQuery = {};
-    for (const key of [...UNSAVED_SHELF_KEYS, "lib", "path"] as const) {
+    for (const key of [...UNSAVED_SHELF_KEYS, "lib", "path", "start"] as const) {
         const value = optionalParam(search[key]);
         if (value !== undefined) result[key] = typeof value === "string" ? value : [...value];
     }
     return result;
 }
 
-/// The starts of the earlier search URL: each `lib` at `path` when one Library was named, or at its root.
-function legacyStarts(lib: SearchParam, path: SearchParam): ShelfStart[] {
+/// The locations of the earlier search URL: each `lib` at `path` when one Library was named, or at its root.
+function legacyLocations(lib: SearchParam, path: SearchParam): ShelfLocation[] {
     const libraryIds = [...new Set(paramList(lib).filter((id) => id !== ""))];
-    const start = joinPath(pathSegments(paramList(path).at(-1) ?? ""));
-    return libraryIds.map((libraryId) => ({ libraryId, path: libraryIds.length === 1 ? start : "/" }));
+    const location = joinPath(pathSegments(paramList(path).at(-1) ?? ""));
+    return libraryIds.map((libraryId) => ({ libraryId, path: libraryIds.length === 1 ? location : "/" }));
 }
 
 const searchRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: "search",
     validateSearch: shelfQuery,
-    // The earlier search URL named Libraries with `lib` and one start with `path`; they become `start`.
+    // The earlier search URLs named Libraries with `lib` and one location with `path`, and then the locations with `start`; they become `location`.
     beforeLoad: ({ search }) => {
-        if (search.lib === undefined && search.path === undefined) return;
-        const { lib, path, ...rest } = search;
-        const location = unsavedShelfLocation(rest);
-        const starts = [...legacyStarts(lib, path), ...(location.starts ?? [])];
+        if (search.lib === undefined && search.path === undefined && search.start === undefined) return;
+        const { lib, path, start, ...rest } = search;
+        const location = unsavedShelfLocation({
+            ...rest,
+            location: [...paramList(start), ...paramList(rest.location)],
+        });
+        const locations = [...legacyLocations(lib, path), ...(location.locations ?? [])];
         throw redirect({
-            href: unsavedShelfHref({ ...location, ...(starts.length === 0 ? {} : { starts }) }),
+            href: unsavedShelfHref({ ...location, ...(locations.length === 0 ? {} : { locations }) }),
             replace: true,
         });
     },
@@ -226,7 +229,7 @@ const shelfRoute = createRoute({
     component: SavedShelfPage,
 });
 
-/// The search URL from when search was per Library. It becomes an Unsaved Shelf whose start is that Library's root, or the `path` it named, and a `view` relative to the start becomes a key.
+/// The search URL from when search was per Library. It becomes an Unsaved Shelf whose location is that Library's root, or the `path` it named, and a `view` relative to the location becomes a key.
 const legacySearchRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: "search/$libraryId",
@@ -243,7 +246,7 @@ const legacySearchRoute = createRoute({
         const rating = search.rating;
         throw redirect({
             href: unsavedShelfHref({
-                starts: [{ libraryId: params.libraryId, path }],
+                locations: [{ libraryId: params.libraryId, path }],
                 query: search.q,
                 flat: search.flat === "1",
                 rating:
@@ -262,10 +265,10 @@ const timelineSearch = (search: Record<string, unknown>): { month?: string; view
     return { ...(month === undefined ? {} : { month }), ...(view === undefined ? {} : { view }) };
 };
 
-/// The listing the timeline showed: images and videos with the insides of archives, in the timeline Layout, over the given starts or every Library.
-function timelineShelf(search: { month?: string; view?: string }, starts?: ShelfStart[]) {
+/// The listing the timeline showed: images and videos with the insides of archives, in the timeline Layout, over the given locations or every Library.
+function timelineShelf(search: { month?: string; view?: string }, locations?: ShelfLocation[]) {
     return unsavedShelfHref({
-        ...(starts === undefined ? {} : { starts }),
+        ...(locations === undefined ? {} : { locations }),
         archives: true,
         tags: [],
         kinds: ["image", "video"],

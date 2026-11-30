@@ -89,7 +89,7 @@ const type = async (value: string) => {
 it("folds into one row that names the conditions in effect", async () => {
     await renderBar(
         {
-            starts: [
+            locations: [
                 { libraryId: "photos", path: "/a" },
                 { libraryId: "videos", path: "/" },
             ],
@@ -103,10 +103,10 @@ it("folds into one row that names the conditions in effect", async () => {
         false,
     );
     expect(host.querySelector("section")?.textContent).toContain(
-        "2 starts · Do not include subfolders · Also look inside archives · “cat” · Good · #trip · Image, Video",
+        "2 locations · Do not include subfolders · Also look inside archives · “cat” · Good · #trip · Image, Video",
     );
     expect(host.querySelector('input[type="search"]')).toBeNull();
-    await renderBar({ starts: [{ libraryId: "photos", path: "/a" }], tags: [] }, false);
+    await renderBar({ locations: [{ libraryId: "photos", path: "/a" }], tags: [] }, false);
     expect(host.querySelector("section p")?.textContent).toBe("Photos/a");
     await renderBar({ tags: [] }, false);
     expect(host.querySelector("section p")?.textContent).toBe("Every Library");
@@ -141,29 +141,29 @@ it("lines up the conditions in the order of the bar and reports each change", as
     expect(onChange).toHaveBeenLastCalledWith({ ...base, kinds: ["video"] });
 });
 
-it("chooses starts in several Libraries from the tree, and no checked start means every Library", async () => {
+it("chooses locations in several Libraries from the tree, and no checked location means every Library", async () => {
     await renderBar({ tags: [] });
-    await click(host.querySelector('button[aria-label="Choose the starts"]'));
+    await click(host.querySelector('button[aria-label="Choose the locations"]'));
     await click(document.querySelector('[data-place="photos:/a"]'));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: [{ libraryId: "photos", path: "/a" }] });
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], locations: [{ libraryId: "photos", path: "/a" }] });
 
-    const two: UnsavedShelfLocation = { tags: [], starts: [{ libraryId: "photos", path: "/a" }] };
+    const two: UnsavedShelfLocation = { tags: [], locations: [{ libraryId: "photos", path: "/a" }] };
     await act(async () => root.render(null));
     await renderBar(two);
-    await click(host.querySelector('button[aria-label="Choose the starts"]'));
+    await click(host.querySelector('button[aria-label="Choose the locations"]'));
     expect(document.querySelector('[data-place="photos:/a"]')?.getAttribute("aria-pressed")).toBe("true");
     await click(document.querySelector('[data-place="videos:/"]'));
     expect(onChange).toHaveBeenLastCalledWith({
         tags: [],
-        starts: [
+        locations: [
             { libraryId: "photos", path: "/a" },
             { libraryId: "videos", path: "/" },
         ],
     });
     await click(document.querySelector('[data-place="photos:/a"]'));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: undefined });
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], locations: undefined });
     await click([...document.querySelectorAll("button")].find((button) => button.textContent === "Every Library"));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: undefined });
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], locations: undefined });
 });
 
 it("puts the name terms into the conditions when input stops for 300 ms", async () => {
@@ -185,7 +185,12 @@ it("unfolds and focuses the name terms when / is pressed", async () => {
 });
 
 it("keeps the terms in the narrow row and the other conditions in a sheet whose button counts them", async () => {
-    await renderRow({ starts: [{ libraryId: "photos", path: "/" }], flat: true, query: "cat", tags: ["sea", "trip"] });
+    await renderRow({
+        locations: [{ libraryId: "photos", path: "/" }],
+        flat: true,
+        query: "cat",
+        tags: ["sea", "trip"],
+    });
     expect(host.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("cat");
     const button = host.querySelector('button[aria-label^="Conditions"]');
     expect(button?.getAttribute("aria-label")).toBe("Conditions (4)");

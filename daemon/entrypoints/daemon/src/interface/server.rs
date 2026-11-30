@@ -907,7 +907,7 @@ pub(crate) mod tests {
         let bearer = bearer(&login)?;
         let auth = [("authorization", bearer.as_str())];
         // The timeline of a Library is `listEntries` over its root, with the insides of archives, in timeline-date order.
-        let scope = json!({"starts": [{"libraryId": "photos", "path": "/"}], "recursive": true, "insideArchives": true});
+        let scope = json!({"locations": [{"libraryId": "photos", "path": "/"}], "recursive": true, "insideArchives": true});
         let timeline = |page: Value| json!({"scope": scope, "filter": {"kinds": ["image", "video"]}, "sort": "timeline_date", "page": page});
 
         assert_eq!(

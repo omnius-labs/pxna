@@ -7,8 +7,8 @@ export interface BrowseLocation {
     reveal?: string;
 }
 
-/// A start of a Shelf: a Library and a Library-relative path, `/` for the root.
-export interface ShelfStart {
+/// A location of a Shelf: a Library and a Library-relative path, `/` for the root.
+export interface ShelfLocation {
     libraryId: string;
     path: string;
 }
@@ -22,11 +22,11 @@ export type ShelfLayout = "grid" | "list" | "timeline";
 
 /// An Unsaved Shelf as its `/search` URL carries it.
 export interface UnsavedShelfLocation {
-    /// The starts, in the order given. Absent means the root of every Library, Libraries added later included.
-    starts?: readonly ShelfStart[];
-    /// Do not read the descendants of the starts.
+    /// The locations, in the order given. Absent means the root of every Library, Libraries added later included.
+    locations?: readonly ShelfLocation[];
+    /// Do not read the descendants of the locations.
     flat?: boolean;
-    /// Also read the insides of archives found under the starts.
+    /// Also read the insides of archives found under the locations.
     archives?: boolean;
     query?: string;
     /// The rating filter. `none` chooses unrated images and videos.
@@ -127,21 +127,21 @@ export function browseLocation(
     return location;
 }
 
-/// The query value of a start: the Library id followed by the Library-relative path without the leading `/`.
-export function startParam(start: ShelfStart): string {
-    return [start.libraryId, ...pathSegments(start.path)].join("/");
+/// The query value of a location: the Library id followed by the Library-relative path without the leading `/`.
+export function locationParam(location: ShelfLocation): string {
+    return [location.libraryId, ...pathSegments(location.path)].join("/");
 }
 
-/// Reads a start from its query value. An empty value names no start.
-export function parseStartParam(value: string): ShelfStart | undefined {
+/// Reads a location from its query value. An empty value names no location.
+export function parseLocationParam(value: string): ShelfLocation | undefined {
     const [libraryId, ...segments] = pathSegments(value);
     return libraryId === undefined ? undefined : { libraryId, path: joinPath(segments) };
 }
 
-/// The URL of an Unsaved Shelf. With no starts, conditions, Layout, or viewer, it carries no query.
+/// The URL of an Unsaved Shelf. With no locations, conditions, Layout, or viewer, it carries no query.
 export function unsavedShelfHref(location: UnsavedShelfLocation): string {
     const params = new URLSearchParams();
-    for (const start of location.starts ?? []) params.append("start", startParam(start));
+    for (const item of location.locations ?? []) params.append("location", locationParam(item));
     if (location.flat) params.set("flat", "1");
     if (location.archives) params.set("archives", "1");
     const query = location.query?.trim();
@@ -166,7 +166,7 @@ export function paramList(value: SearchParam): string[] {
 
 /// The query keys of an Unsaved Shelf.
 export const UNSAVED_SHELF_KEYS = [
-    "start",
+    "location",
     "flat",
     "archives",
     "q",
@@ -187,14 +187,14 @@ function isLayout(value: string | undefined): value is ShelfLayout {
 export function unsavedShelfLocation(search: UnsavedShelfQuery): UnsavedShelfLocation {
     const single = (value: SearchParam) => paramList(value).at(-1);
     const seen = new Set<string>();
-    const starts: ShelfStart[] = [];
-    for (const value of paramList(search.start)) {
-        const start = parseStartParam(value);
-        if (start === undefined) continue;
-        const key = startParam(start);
+    const locations: ShelfLocation[] = [];
+    for (const value of paramList(search.location)) {
+        const location = parseLocationParam(value);
+        if (location === undefined) continue;
+        const key = locationParam(location);
         if (seen.has(key)) continue;
         seen.add(key);
-        starts.push(start);
+        locations.push(location);
     }
     const location: UnsavedShelfLocation = {
         tags: [
@@ -205,7 +205,7 @@ export function unsavedShelfLocation(search: UnsavedShelfQuery): UnsavedShelfLoc
             ),
         ],
     };
-    if (starts.length > 0) location.starts = starts;
+    if (locations.length > 0) location.locations = locations;
     if (single(search.flat) === "1") location.flat = true;
     if (single(search.archives) === "1") location.archives = true;
     const query = single(search.q)?.trim();

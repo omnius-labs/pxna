@@ -201,7 +201,7 @@ impl FolderRange {
 pub struct NameQuery {
     pub library: String,
     /// The folder to search under, as a Library-relative path. The folder itself is not a match.
-    pub start: String,
+    pub location: String,
     /// Normalized terms. An Entry matches when its normalized name contains all of them.
     pub terms: Vec<String>,
     /// The kinds to return. Rating and tag conditions keep only images and videos, which are the only Entries that can have them, and the caller narrows the kinds to those.
@@ -666,7 +666,7 @@ impl NameIndex {
 
     // ---- Reading ----
 
-    /// Starts a search of the Entries under `query.start`. `None` means the index cannot answer.
+    /// Starts a search of the Entries under `query.location`. `None` means the index cannot answer.
     ///
     /// Terms of 3 or more characters go to the trigram table as quoted phrases, and shorter ones are compared with `instr` on the normalized name.
     pub fn search(&self, query: NameQuery) -> Option<NameCursor> {
@@ -711,8 +711,8 @@ impl NameIndex {
     }
 
     async fn run_search(db: &SqlitePool, query: NameQuery, sender: &mpsc::Sender<Result<Vec<NameHit>>>) -> Result<()> {
-        let start = EntryPath::clean(&query.start);
-        let range = FolderRange::of(&start);
+        let location = EntryPath::clean(&query.location);
+        let range = FolderRange::of(&location);
         let (long, short): (Vec<&String>, Vec<&String>) = query.terms.iter().partition(|term| term.chars().count() >= 3);
         let mut sql = if long.is_empty() {
             "SELECT f.path AS folder, e.name AS name, e.kind AS kind FROM name_entries e JOIN name_folders f ON f.id = e.parent_id WHERE ".to_string()
@@ -1911,12 +1911,12 @@ mod tests {
         index.mark_usable(LIB, 1).await;
     }
 
-    async fn searched(index: &NameIndex, start: &str, terms: &[&str], kinds: EntryKinds, inside_archives: bool) -> TestResult<BTreeSet<String>> {
+    async fn searched(index: &NameIndex, location: &str, terms: &[&str], kinds: EntryKinds, inside_archives: bool) -> TestResult<BTreeSet<String>> {
         index.flush().await;
         let mut cursor = index
             .search(NameQuery {
                 library: LIB.to_string(),
-                start: start.to_string(),
+                location: location.to_string(),
                 terms: terms.iter().map(|term| term.to_string()).collect(),
                 kinds,
                 inside_archives,
@@ -1959,7 +1959,7 @@ mod tests {
             outside.iter().map(String::as_str).chain(inside).map(str::to_string).collect()
         );
 
-        // A term is matched in the names inside archives too, whatever its length, and the start still limits the search.
+        // A term is matched in the names inside archives too, whatever its length, and the location still limits the search.
         assert_eq!(
             searched(&index, "/", &["png"], all, true).await?,
             set(&["/top.png", "/pack.zip/a.png", "/pack.zip/inner.zip/c.png"])
@@ -1967,7 +1967,7 @@ mod tests {
         assert_eq!(searched(&index, "/", &["png"], all, false).await?, set(&["/top.png"]));
         assert_eq!(searched(&index, "/", &["c."], all, true).await?, set(&["/pack.zip/inner.zip/c.png"]));
         assert_eq!(searched(&index, "/plain", &[], all, true).await?, set(&["/plain/p.txt"]));
-        // A start inside an archive finds what is under it when the insides are read.
+        // A location inside an archive finds what is under it when the insides are read.
         assert_eq!(
             searched(&index, "/pack.zip/dir", &[], all, true).await?,
             set(&["/pack.zip/dir/b.txt", "/pack.zip/dir/b.mp4"])
@@ -2436,7 +2436,7 @@ mod tests {
 
         let query = || NameQuery {
             library: LIB.to_string(),
-            start: "/".to_string(),
+            location: "/".to_string(),
             terms: vec!["match".to_string()],
             kinds: EntryKinds::all(),
             inside_archives: false,
@@ -2514,7 +2514,7 @@ mod tests {
         index.mark_usable(LIB, 1).await;
         let query = || NameQuery {
             library: LIB.to_string(),
-            start: "/".to_string(),
+            location: "/".to_string(),
             terms: vec!["a.t".to_string()],
             kinds: EntryKinds::all(),
             inside_archives: false,

@@ -66,7 +66,7 @@ impl LibraryMutation {
         self.forget_missing(&entries).await;
     }
 
-    /// 変更した Entry のうち、ファイルシステムからなくなったものの評価とタグとフォルダの設定を消す。フォルダと archive のときは、配下の行も消える。Shelf の start は残す。
+    /// 変更した Entry のうち、ファイルシステムからなくなったものの評価とタグとフォルダの設定を消す。フォルダと archive のときは、配下の行も消える。Shelf の location は残す。
     ///
     /// 移動は先に `renamed`、`moved_across`、`folder_left` が行を付け替えているので、移動元の path に移すべきものは残っていない。
     /// ファイルの操作は済んでいるので、消すのに失敗しても操作は失敗にしない。
@@ -101,7 +101,7 @@ impl LibraryMutation {
         self.moved_across(id, src, id, dst).await;
     }
 
-    /// 移動した Entry の評価とタグ、フォルダの設定、Shelf の start を、移動先の path へ付け替える。Library をまたぐ移動にも使う。
+    /// 移動した Entry の評価とタグ、フォルダの設定、Shelf の location を、移動先の path へ付け替える。Library をまたぐ移動にも使う。
     ///
     /// ファイルの操作は済んでいるので、付け替えに失敗しても操作は失敗にしない。
     pub async fn moved_across(&self, src_library: &str, src: &str, dst_library: &str, dst: &str) {
@@ -109,7 +109,14 @@ impl LibraryMutation {
             warn!(src_library, src, dst_library, dst, ?error, "rating tags: cannot carry marks to the destination");
         }
         if let Err(error) = self.shelves.moved(src_library, src, dst_library, dst).await {
-            warn!(src_library, src, dst_library, dst, ?error, "shelves: cannot carry settings and starts to the destination");
+            warn!(
+                src_library,
+                src,
+                dst_library,
+                dst,
+                ?error,
+                "shelves: cannot carry settings and locations to the destination"
+            );
         }
     }
 
@@ -133,7 +140,7 @@ impl LibraryMutation {
                 dst_library,
                 dst,
                 ?error,
-                "shelves: cannot carry a folder's settings and starts to the destination"
+                "shelves: cannot carry a folder's settings and locations to the destination"
             );
         }
     }

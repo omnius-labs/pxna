@@ -23,7 +23,7 @@ vi.mock("sonner", () => ({ toast }));
 const shelf = (id: string, name: string): Shelf => ({
     id,
     name,
-    scope: { starts: [{ libraryId: "photos", path: "/" }] },
+    scope: { locations: [{ libraryId: "photos", path: "/" }] },
     filter: {},
     display: {},
 });

@@ -164,7 +164,7 @@ export function EntryMenu({
                         onSelect={() =>
                             void navigate({
                                 href: unsavedShelfHref({
-                                    starts: [{ libraryId: actions.libraryId, path: actions.folderPath ?? "/" }],
+                                    locations: [{ libraryId: actions.libraryId, path: actions.folderPath ?? "/" }],
                                     tags: [],
                                 }),
                             })
@@ -180,7 +180,7 @@ export function EntryMenu({
                 )}
                 {entry && isFolderLike(entry) && (
                     <AddToShelfSubmenu
-                        start={
+                        location={
                             actions.crossLibrary
                                 ? entryAddress(CROSS_LIBRARY_SCOPE, entry.path)
                                 : { libraryId: actions.libraryId, path: entry.path }
