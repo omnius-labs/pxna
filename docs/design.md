@@ -94,8 +94,8 @@ The workflow has three parts.
 
 The owner browses in two ways ([§11.1](#browse-through-the-tree-and-shelves)).
 The tree of Libraries and folders is authoritative and shows the files where they are.
-A Shelf cuts across it with a saved Scope of folders, a Filter, and a Layout such as the timeline, so that books spread over several folders, or the unrated outputs of an image generator, open as one unit.
-Search opens an Unsaved Shelf.
+A Shelf cuts across it with a saved Scope of folders, a Filter, and a Shelf type, normal or timeline, so that books spread over several folders, or the unrated outputs of an image generator, open as one unit.
+Search narrows, for the moment, what the folder or the Shelf being viewed lists, and is never saved.
 The Layout, the sort, the tile size, the thumbnail shape, and how an archive opens are resolved from the display preferences, the folder settings, and the open Shelf ([§11.1](#resolve-display-settings-over-the-display-preferences-folder-settings-and-the-shelf)).
 The web client is where the owner organizes, and the iOS app is where the owner views, reads, and classifies in passing ([§11.1](#organize-on-the-web-client-and-view-on-the-phone)).
 
@@ -430,45 +430,47 @@ The operations of rate mode and the info panel are covered by [Client Design §3
 ### 6.5 Shelves and Folder Settings
 
 Shelves and folder settings are saved per user in `sqlite.db`, so every client reads and edits the same ones (§11.1 "Browse Through the Tree and Shelves").
-They are held in three tables.
+They are held in four tables.
 
 | Table | One row per | Holds |
 | --- | --- | --- |
-| `shelves` | Shelf | The user, the name, the position among the Shelves, the Scope's choices, the Filter, and the display values |
+| `shelves` | Shelf | The user, the name, the position among the Shelves, the Shelf type, the Scope's choices, the Filter, and the display values |
 | `shelf_starts` | Start of a Shelf | The Shelf, the position among its starts, the Library id, and the Library-relative path |
+| `shelf_excludes` | Excluded place of a Shelf | The Shelf, the position among its excluded places, the Library id, and the Library-relative path |
 | `folder_settings` | Folder that has settings | The user, the Library id, the Library-relative path, and the display values |
 
 The display values are the Layout, the sort, the tile size, the thumbnail shape, and how an archive opens, in the shape of the display preferences: the Layout, the tile size, and the thumbnail shape per set of the wide and narrow screens, and the sort and how an archive opens once ([Client Design §3.9](./design/client.md#39-display-preferences)).
 Any value can be left unset, which means it is taken from the layer below.
-The Layout of a Shelf can be the timeline, and that of folder settings only the grid or the list.
+The Layout of a Shelf and of folder settings is the grid or the list: a timeline Shelf lists in the timeline Layout by its Shelf type and keeps its Layout for the time its type is changed back to normal.
+A Shelf saved before the Shelf type existed takes `timeline` when the Layout of either set is the timeline, which is then left unset, and `normal` otherwise.
 A folder inside an archive has settings by its joined path, as any other folder ([§11.1](#represent-paths-inside-archives-by-joining-paths)).
-A start and a folder are stored by their Library-relative path in normal form, with `.` and `..` resolved, and are returned in that form (§11.1 "Store Starts and Folders by the Normal Form of Their Paths").
+A start, an excluded place, and a folder are stored by their Library-relative path in normal form, with `.` and `..` resolved, and are returned in that form (§11.1 "Store Starts and Folders by the Normal Form of Their Paths").
 
 The Shelves are read in full with `GET /shelves`, created with `POST /shelves`, replaced whole with `PUT /shelves/{shelfId}`, and deleted with `DELETE /shelves/{shelfId}`, and their order is replaced with `PUT /shelves/order`, which names every Shelf of the user exactly once; a new Shelf goes last (§11.1 "Replace the Order of the Shelves by Naming Every Shelf Once").
-A Shelf has an id that the daemon gives it as a TSID string, a name of 1 to 100 characters after surrounding whitespace is trimmed, a Scope and a Filter in the shapes `listEntries` takes, and the display values, and a user has at most 200 Shelves.
+A Shelf has an id that the daemon gives it as a TSID string, a name of 1 to 100 characters after surrounding whitespace is trimmed, a Shelf type of `normal` or `timeline`, a Scope, its excluded places included, and a Filter in the shapes `listEntries` takes, and the display values, and a user has at most 200 Shelves.
 `POST /shelves` answers 201 with the created Shelf, and replacing or deleting a Shelf the user does not have is `NotFound`, as is removing the settings of a folder that has none.
-A Shelf is listed by sending its Scope and Filter to `listEntries`, as an Unsaved Shelf is ([Listing and Search Design §8.1](./design/listing.md#carry-a-scope-and-a-filter-in-the-json-body-of-one-post-request)), and saving a Shelf applies the checks of that body to them, so a saved Shelf can always be sent as it is held.
-Its starts are checked for form only, and one that names nothing is a missing start when the Shelf is listed; a start given twice is kept, because `listEntries` names it once and a move can make two starts the same.
-Whether the timeline suits the Filter's kinds is the client's rule ([Client Design §3.9](./design/client.md#39-display-preferences)), and the daemon does not check it (§11.1 "Check a Shelf as the Body of listEntries, and Its Starts for Form Only").
+A Shelf is listed by sending its Scope and Filter to `listEntries`, as a folder and a search are ([Listing and Search Design §8.1](./design/listing.md#carry-a-scope-and-a-filter-in-the-json-body-of-one-post-request)), and saving a Shelf applies the checks of that body to them, so a saved Shelf can always be sent as it is held.
+Its starts and excluded places are checked for form only, and a start that names nothing is a missing start when the Shelf is listed, while an excluded place that names nothing leaves nothing out; a start or an excluded place given twice is kept, because `listEntries` reads it once and a move can make two of them the same.
+Whether a timeline Shelf's Filter names only images and videos is the client's rule ([Client Design §3.6](./design/client.md#36-shelves-and-search)), and the daemon does not check it (§11.1 "Check a Shelf as the Body of listEntries, and Its Starts for Form Only").
 The folder settings are read in full with `GET /folder-settings` when a client starts, and written one folder at a time with `PUT` and removed with `DELETE` on `/libraries/{id}/entries/folder-settings?path=`, which name the folder as a rating names its Entry ([API Design §14.1](./design/api.md#address-one-entry-under-its-library-with-the-path-in-the-query)).
 A later write replaces an earlier one without a version, as for the display preferences (§11.2 "Optimistic Locking with ETag / If-Match").
 A client resolves a folder's values itself: each unset value is taken from the nearest folder at or above it that sets it, and then from the display preferences; an open Shelf's set values win over both, and inside a Shelf only how an archive opens is taken from folder settings ([§11.1](#resolve-display-settings-over-the-display-preferences-folder-settings-and-the-shelf)).
 These requests change no Library, so they respond synchronously and follow, of the conventions of §8, only the `Origin` check of §8.5.
 
 The daemon's own changes keep both in step with the tree.
-At the point where `LibraryMutation` reassigns the rows of the indexes, a rename or move reassigns the folder settings and the Shelf starts at or under the old path to the new one, and a delete removes the folder settings at or under the path and keeps the Shelf starts.
-A move that replaces its destination first removes the folder settings at or under it, as it removes the ratings and tags there, while a Shelf start that named the destination keeps naming it.
+At the point where `LibraryMutation` reassigns the rows of the indexes, a rename or move reassigns the folder settings, the Shelf starts, and the excluded places at or under the old path to the new one, and a delete removes the folder settings at or under the path and keeps the Shelf starts and the excluded places.
+A move that replaces its destination first removes the folder settings at or under it, as it removes the ratings and tags there, while a Shelf start or an excluded place that named the destination keeps naming it.
 A move across Libraries, of several Entries, or of a folder onto an existing folder to merge them goes entry by entry instead of renaming a folder, and each file it moves is reassigned as it moves.
-A folder's own settings and the Shelf starts naming it are reassigned once the folder has left its source, so a folder that stays, because an Entry in it was skipped or failed, keeps them there.
+A folder's own settings and the Shelf starts and excluded places naming it are reassigned once the folder has left its source, so a folder that stays, because an Entry in it was skipped or failed, keeps them there.
 Moving into an existing folder merges into it and replaces nothing of it, so a destination folder that has settings keeps them and the moved folder's are dropped.
 Where such a move creates a folder, including one that takes the place of a file or an archive, it first removes the folder settings at or under it.
-It does not carry a setting or a start under a moved folder that already names nothing (§11.1 "Carry a Folder Moved Entry by Entry When It Leaves Its Source").
-Changes made outside Pxna are not followed, so a folder renamed outside loses its settings, and a Shelf start that no longer names a folder is a missing start.
+It does not carry a setting, a start, or an excluded place under a moved folder that already names nothing (§11.1 "Carry a Folder Moved Entry by Entry When It Leaves Its Source").
+Changes made outside Pxna are not followed, so a folder renamed outside loses its settings, a Shelf start that no longer names a folder is a missing start, and an excluded place that no longer names one leaves nothing out.
 `listEntries` lists a Shelf without its missing starts and names them ([Listing and Search Design §5.3](./design/listing.md#53-listing-several-starts)), and the client shows the Shelf with a notice that leads to editing it.
 
 The default Shelf is created once, by the first read of the Shelves of a user whose row in the `users` table does not yet record it; the same transaction creates the Shelf and sets that record, so two clients reading first at the same time create it once, and a deleted default Shelf is not created again.
 The record holds the default Shelf's id, and the list of Shelves names it as `defaultShelfId` while a Shelf with that id exists, so a client finds the default Shelf after it is renamed, moved, or edited; a record made before the id was recorded is cleared once, so the next read creates the default Shelf again (§11.1 "Name the Default Shelf in the List of Shelves").
-It is named Timeline, it reads descendants and the insides of archives, its Filter keeps images and videos, and its Layout is the timeline ([Client Design §5.1](./design/client.md#enter-through-the-libraries-and-the-shelves)).
+It is named Timeline, its Shelf type is timeline, it reads descendants and the insides of archives, and its Filter keeps images and videos ([Client Design §5.1](./design/client.md#enter-through-the-libraries-and-the-shelves)).
 Its starts are the roots of the Libraries in `timelineLibraries` of the display preferences that still exist, or of every Library at that moment when none is saved or none of the saved ones exists, and `timelineLibraries` is not read afterwards.
 Display preferences that cannot be read count as none saved, as they do for a client, which then runs with the defaults ([Client Design §3.9](./design/client.md#39-display-preferences)).
 Of more than 64 such Libraries, the first 64 in the order of the configuration are its starts, and a read while no Library is configured creates and records nothing, so the default Shelf is created by the first read after a Library is configured.
@@ -723,7 +725,7 @@ Completed ones are pruned after about an hour.
 
 ### 8.9 Search
 
-Search opens an Unsaved Shelf: a Scope and a Filter that are not saved, read through `listEntries` like any Shelf ([Listing and Search Design §8.1](./design/listing.md#list-the-entries-of-a-scope-through-one-api)).
+A search narrows what the folder or the Shelf being viewed lists: in folder view it is a Scope of the current folder with the search's Filter, and in a Shelf the Shelf's Scope with its Filter and the search's joined, read through `listEntries` like any Shelf and never saved ([Listing and Search Design §8.1](./design/listing.md#list-the-entries-of-a-scope-through-one-api)).
 A recursive listing over a Scope with a name, rating, or tag condition, or one that reads the insides of archives, is answered from the name index that aggregation updates, and walks the file system only while that index is not usable; other recursive listings walk ([Listing and Search Design §5.2](./design/listing.md#52-answering-recursive-listings-with-conditions)).
 The sorting of listings, snapshots, name matching, recursion limits, and the reasons for adopting these are authoritative in [Listing and Search Design](./design/listing.md).
 How the client reads listings and search is covered by [Client Design §3.5](./design/client.md#35-loading-listings) and [§3.6](./design/client.md#36-shelves-and-search).
@@ -1344,15 +1346,15 @@ It is what the scheduler already does, but it leaves the CPU use itself out of t
 
 **Decision**
 The tree of Libraries and folders is authoritative, and Shelves are the other way to browse it.
-A Shelf is a saved Scope, Filter, and Layout.
-Search is an Unsaved Shelf, and the timeline is a Layout of a Shelf.
+A Shelf is a saved Shelf type, Scope, Filter, and display values, and the timeline is a type of Shelf.
+Search narrows what a folder or a Shelf lists for the moment, and is not a Shelf.
 The daemon stores Shelves, and every client reads and edits the same ones.
 A Shelf names folders and rules, never member Entries.
 
 **Reason**
 The files in the tree are not organized, and the owner wants to browse them in units that cut across folders: the books of a shelf spread over several folders, the unrated images of several output folders of an image generator, the photos of several Libraries by date.
 Search and the timeline were each such a unit with a range selection of its own, and neither could be kept.
-One concept removes the duplication and lets a unit of work be saved.
+One concept removes the duplication and lets a unit of work be saved, and search, which is what the owner does inside a unit, narrows it without becoming a second kind of unit.
 Naming folders and rules keeps the files where they are, and keeps a Shelf apart from an album (§2.1), whose membership would have to be kept per Entry.
 The daemon stores Shelves so that a unit made on the desktop can be opened on the phone, and the other way round.
 
@@ -1367,6 +1369,10 @@ It is the simplest, but a unit such as "the unrated images" could not be saved a
 **Rejected alternative 3**
 Keeping Shelves in each client.
 No daemon change would be needed, but a Shelf made on one device would not exist on the other, so we rejected it.
+
+**Rejected alternative 4**
+Search as an Unsaved Shelf, which saving made a Shelf.
+It was the earlier form and kept one concept for both, but searching left the folder being viewed and composing a Shelf and searching were one state, so it gave way when search became a narrowing of what is viewed ([Client Design §5.1](./design/client.md#search-narrows-what-is-being-viewed-for-the-moment)).
 
 #### Resolve Display Settings over the Display Preferences, Folder Settings, and the Shelf
 
@@ -1413,10 +1419,10 @@ Either device would be enough on its own, but every Entry operation would be bui
 #### Store Shelves and Folder Settings per User in Tables of the Daemon's Database
 
 **Decision**
-Shelves, their starts, and folder settings are rows of three tables in `sqlite.db`, keyed by the user (§6.5).
+Shelves, their starts, their excluded places, and folder settings are rows of four tables in `sqlite.db`, keyed by the user (§6.5).
 
 **Reason**
-The daemon's own moves have to find the starts and folder settings at or under a path, which a table keyed by Library and path finds by one range, and a start in its own row is rewritten without touching the rest of its Shelf.
+The daemon's own moves have to find the starts, the excluded places, and the folder settings at or under a path, which a table keyed by Library and path finds by one range, and a start or an excluded place in its own row is rewritten without touching the rest of its Shelf.
 Keying by the user follows ratings and tags, so the values do not mix with others' if users are ever added ([Rating and Tag Design §8.1](./design/rating-tags.md#save-ratings-and-tags-per-user-and-allow-them-in-readonly-libraries)).
 
 **Rejected alternative**
@@ -1448,11 +1454,11 @@ The rule would be simpler, but a folder that sets one value would hide every val
 #### Move Folder Settings and Shelf Starts with the Daemon's Own Changes
 
 **Decision**
-A rename or move by the daemon reassigns the folder settings and the Shelf starts at or under the path, and a delete removes the folder settings and keeps the starts, which then are missing (§6.5).
+A rename or move by the daemon reassigns the folder settings, the Shelf starts, and the excluded places at or under the path, and a delete removes the folder settings and keeps the starts, which then are missing, and the excluded places, which then leave nothing out (§6.5).
 
 **Reason**
 The daemon knows its own changes, as it does when it reassigns the rows of its indexes, so a Shelf or a folder setting does not break when the owner reorganizes through Pxna.
-A deleted folder's settings have nothing left to apply to, while a missing start tells the owner which part of a Shelf to fix.
+A deleted folder's settings have nothing left to apply to, while a missing start tells the owner which part of a Shelf to fix, and an excluded place kept after a delete leaves out a folder that is made again at its path, as the owner set it to.
 
 **Rejected alternative**
 Leaving the Shelf starts as they are on a move.
@@ -1461,7 +1467,7 @@ Moves would touch one table fewer, but a Shelf would lose a folder the owner onl
 #### Carry a Folder Moved Entry by Entry When It Leaves Its Source
 
 **Decision**
-In a move that goes entry by entry, a folder's own settings and the Shelf starts naming it are reassigned once the folder has left its source.
+In a move that goes entry by entry, a folder's own settings and the Shelf starts and excluded places naming it are reassigned once the folder has left its source.
 A folder that stays keeps them, and a destination folder that has settings keeps its own (§6.5).
 
 **Reason**
@@ -1518,7 +1524,7 @@ The record of the default Shelf on the user's row holds its id, and `GET /shelve
 A record made before the id was recorded is cleared once by the migration that adds it, and the next read creates the default Shelf again.
 
 **Reason**
-The web client replaces `/timeline` with the URL of the default Shelf ([Client Design §3.10](./design/client.md#310-timeline-layout)), and the owner may rename, reorder, and edit it like any Shelf, so only its id says which Shelf it is.
+The web client's Shelf tab opens the default Shelf when no Shelf it opened last remains ([Client Design §3.1](./design/client.md#31-web)), and the owner may rename, reorder, and edit it like any Shelf, so only its id says which Shelf it is.
 Clearing an old record creates the default Shelf again instead of guessing which Shelf it was; there is one owner, and a second Timeline that appears is deleted like any Shelf.
 
 **Rejected alternative 1**
@@ -1526,10 +1532,6 @@ Finding the Shelf named Timeline.
 It needs no change in the daemon, but a renamed default Shelf would be lost and another Shelf of that name mistaken for it, so we rejected it.
 
 **Rejected alternative 2**
-Replacing `/timeline` with an Unsaved Shelf of the same listing every time.
-It needs no record, but an old bookmark of the timeline would not show the Timeline the owner edited, so we rejected it.
-
-**Rejected alternative 3**
 Matching an old record to the Shelf created at the time it records.
 It would keep the default Shelf of an existing installation, but it guesses from timestamps, so we rejected it.
 
@@ -1549,12 +1551,12 @@ The shape would be smaller, but a shelf of books could not ask for larger covers
 #### Check a Shelf as the Body of listEntries, and Its Starts for Form Only
 
 **Decision**
-Saving a Shelf applies to its Scope and Filter the checks that `listEntryMonths` applies to its body, and checks its starts for form only, not for whether they name a folder; whether the timeline suits the Filter's kinds is not checked (§6.5).
+Saving a Shelf applies to its Scope and Filter the checks that `listEntryMonths` applies to its body, and checks its starts and excluded places for form only, not for whether they name a folder; whether a timeline Shelf's Filter names only images and videos is not checked (§6.5).
 
 **Reason**
 A Shelf is sent to `listEntries` as it is held, so applying the same checks means a saved Shelf never fails that request by its shape, and keeps the two rules from drifting apart.
 A start that names nothing is already a missing start, which the listing names and the client leads to editing, while a check at saving would refuse to save a Shelf whose folder was removed outside Pxna until each such start was removed.
-The conditions bar changes the kinds and the Layout one at a time, and a pair that does not suit is still answered by the rules of `listEntries`.
+The conditions panel changes the kinds and the Shelf type one at a time, and a pair that does not suit is still answered by the rules of `listEntries`.
 
 **Rejected alternative 1**
 Checking at saving that every start names a folder or an archive.
@@ -1565,13 +1567,13 @@ Checks of the Shelves' own in the engine.
 They would keep the engine self-contained, but they could come to accept a Shelf that `listEntries` refuses, so we rejected it.
 
 **Rejected alternative 3**
-Refusing the timeline in a Shelf whose Filter names other kinds than images and videos.
-No such pair would be stored, but an edit that changes the kinds before the Layout could not be saved in between, so we rejected it.
+Refusing a timeline Shelf whose Filter names other kinds than images and videos.
+No such pair would be stored, but an edit that changes the kinds before the Shelf type could not be saved in between, so we rejected it.
 
 #### Store Starts and Folders by the Normal Form of Their Paths
 
 **Decision**
-A Shelf start and a folder of the folder settings are stored by their Library-relative path with `.` and `..` resolved, and returned in that form (§6.5).
+A Shelf start, an excluded place, and a folder of the folder settings are stored by their Library-relative path with `.` and `..` resolved, and returned in that form (§6.5).
 
 **Reason**
 A rename or move finds the rows at or under its path by the prefix of the path, as it finds the ratings and tags, which are stored in the same form, so a path stored as given, such as `/a/../b`, would not be found.
@@ -1771,6 +1773,7 @@ The container passes build and smoke tests in native CI for amd64 and arm64.
 The library-local trash and the content hash for ratings and tags are not implemented; they are M25 and M26 in §12.2.
 The documents describe browsing through the tree and the Shelves (§2, §6.5).
 The daemon stores and serves the Shelves and the folder settings, creates the default Shelf, and keeps both in step with its own renames, moves, and deletes. The web client lists, opens, saves, and arranges the Shelves, and reads, writes, and applies the folder settings.
+Neither stores nor reads a Shelf type or excluded places yet, which M35 adds, and the web client's left area and search are still those of M30, which M36 replaces.
 The code reads a Scope through `listEntries` in every order and counts its months, with the Scope and the Filter in a POST body in the shapes a Shelf holds, and the web client reads a folder, the tree, a Shelf, and the timeline through it.
 The code serves the contract in the structure of [API Design](./design/api.md#15-current-state-and-remaining-work), whose §15.1 records what it covers.
 The local AI assistance of §2 is a deferred item in §11.2.
@@ -1816,11 +1819,14 @@ M7 and M31 are retired numbers and are not used; M34 took over the removal of M3
 | M32 | Decide and implement the control of background work (§11.2 "Controlling Background Work"), including what the Shelves list before the owner opts in to aggregation | M27, M30 | Not started |
 | M33 | Export ratings and tags in a standard form ([Rating and Tag Design §8.2](./design/rating-tags.md#exporting-ratings-and-tags-in-a-standard-form)), leaving out or marking the Entries in the Trash | M25, M26 | Not started |
 | M34 | Replace the API contract in place with the structure of [API Design](./design/api.md#152-roadmap): one Entry namespace, one listing into one Entry page, which removes the listing and month APIs that `listEntries` replaces, `202` with an Operation for every batch command, and Problem Details for every error, moving the web client in the same changes | M28, M29 | Done |
+| M35 | Store a Shelf type and excluded places with each Shelf, carry them in the API and in the Scope of `listEntries` and `listEntryMonths`, leave the excluded places out of listings ([Listing and Search Design §9.2](./design/listing.md#92-roadmap), L7), reassign them with the daemon's own changes, and give the existing Shelves their types by their Layouts (§6.5) | M29, M34 | Not started |
+| M36 | Rebuild the web client's left area and search: the tabs, the conditions panel, the Shelf types and Shelf nodes, putting Entries in a node, and search as a narrowing of folder view and of a Shelf ([Client Design §3.1](./design/client.md#31-web), [§3.6](./design/client.md#36-shelves-and-search)) | M30, M35 | Not started |
 
 The first milestone is the state in which M1, M2, M4, and M6 are in place and you can browse a Library in a browser with the tree and the thumbnail grid.
 M3 is not included in this milestone, but may proceed in parallel.
 
 The item that still blocks the positioning in §2 is M32 (control of background work), then M25 (library-local trash), M26 (content hash for ratings and tags), and M33 (exporting ratings and tags), in that order of priority, which the dependencies of the table do not enforce; M15 (viewer touch operations), M19 (name index), M27 (the insides of archives in the name index), M28 (`listEntries` in every order and its months), M30 (the web client around the Shelves), and M34 (the API structure), which came first, are done.
+M35 and M36 (the Shelf types, the excluded places, and the left area with its tabs and search) are taken up first; they do not block the positioning in §2, and the iOS app follows the Shelf type and the excluded places in its own repository.
 M34 also needs the iOS app to follow the replaced contract, which it does in its own repository.
 
 The breakdown of M4 is in [Thumbnail Design §11.2](./design/thumbnail.md#112-roadmap), of M5 in [Storage Layer Design §10.2](./design/storage.md#102-roadmap), of M8 in [Video Playback Design §8.2](./design/video.md#82-roadmap), of M10 in [Listing and Search Design §9.2](./design/listing.md#92-roadmap), and of M11 only V4 of [Video Playback Design §8.2](./design/video.md#82-roadmap); the thumbnail output and the display preferences API are done and have no remaining work.

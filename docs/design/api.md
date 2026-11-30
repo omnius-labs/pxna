@@ -83,6 +83,7 @@ The Scope names what is read:
 | Field | Meaning |
 | --- | --- |
 | `starts` | One to 64 places, each a Library id and a Library-relative path, read as folders |
+| `excludes` | Zero to 64 places of the same form, under which nothing is read or listed ([Listing and Search Design §5.3](./listing.md#53-listing-several-starts)); none when omitted |
 | `recursive` | Whether the descendants of each start are read |
 | `insideArchives` | Whether archives under the starts are read like folders; nothing without `recursive` |
 
@@ -215,9 +216,10 @@ A folder, a search, the timeline, a Shelf, and the summary of a folder's direct 
 | --- | --- |
 | A folder | One start, `recursive=false` |
 | The tree | One start, `recursive=false`, `kinds` of `folder` and `archive`, `includeHidden` as the tree shows |
-| A search | The chosen starts, `recursive=true`, the Filter |
-| The timeline | The chosen Libraries' roots, `recursive=true`, `insideArchives=true`, `kinds` of `image` and `video`, `sort=timeline_date` |
-| A Shelf | The Shelf's Scope and Filter as saved |
+| A search in a folder | The folder as the one start, `recursive` and `insideArchives` as the search chooses, the search's Filter |
+| A Shelf | The Shelf's Scope and Filter as saved, or with a Shelf node as the one start |
+| A timeline Shelf | The Shelf's Scope and Filter, whose `kinds` are within `image` and `video`, with `sort=timeline_date` |
+| A search in a Shelf | The Shelf's Scope, and its Filter joined with the search's |
 | The summary of direct children | One start, `recursive=false`, `fields=summary`, `sort` of `name` or `kind` |
 
 A request has this shape:
@@ -226,6 +228,7 @@ A request has this shape:
 {
   "scope": {
     "starts": [{ "libraryId": "photos", "path": "/" }],
+    "excludes": [{ "libraryId": "photos", "path": "/scans/old" }],
     "recursive": true,
     "insideArchives": true
   },
@@ -437,7 +440,7 @@ The value rules and the targets are those of [Rating and Tag Design](./rating-ta
 
 ### 10.3 Shelves and Folder Settings
 
-The Shelves keep their paths and their whole-replacement rules ([design.md §6.5](../design.md#65-shelves-and-folder-settings)); a Shelf's `scope` and `filter` are the Scope and the Filter of §3.3.
+The Shelves keep their paths and their whole-replacement rules ([design.md §6.5](../design.md#65-shelves-and-folder-settings)); a Shelf's `scope` and `filter` are the Scope and the Filter of §3.3, its excluded places included, and its `type` is `normal` or `timeline`.
 
 The folder settings are data of one folder, addressed like a rating:
 
