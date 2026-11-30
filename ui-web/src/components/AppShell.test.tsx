@@ -6,15 +6,37 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { forgetUnsavedShelf } from "../library/searchReturn";
+import { entryPage } from "../testing/entryPages";
 import { stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { loadRouterAt } from "../testing/router";
 
-const mocks = vi.hoisted(() => ({ get: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 
 vi.mock("../api/client", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../api/client")>()),
-    api: { GET: mocks.get },
+    api: { GET: mocks.get, POST: mocks.post },
 }));
+
+/// Answers `GET /shelves` with the given list; every other GET is answered as an empty Library listing.
+function answerShelves(list: { shelves: { id: string; name: string }[]; defaultShelfId?: string }) {
+    mocks.get.mockImplementation(async (path: string) => ({
+        data:
+            path === "/libraries"
+                ? { libraries: [{ id: "photos", name: "Photos", readonly: false }] }
+                : path === "/shelves"
+                  ? {
+                        ...list,
+                        shelves: list.shelves.map((shelf) => ({
+                            ...shelf,
+                            scope: { starts: [{ libraryId: "photos", path: "/" }], recursive: true },
+                            filter: {},
+                            display: {},
+                        })),
+                    }
+                  : {},
+        response: { ok: true },
+    }));
+}
 
 let host: HTMLDivElement;
 let root: Root;
@@ -25,15 +47,8 @@ beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     window.localStorage.clear();
     restoreObserver = stubResizeObserver();
-    mocks.get.mockImplementation(async (path: string) => ({
-        data:
-            path === "/libraries"
-                ? { libraries: [{ id: "photos", name: "Photos", readonly: false }] }
-                : path === "/shelves"
-                  ? { shelves: [] }
-                  : {},
-        response: { ok: true },
-    }));
+    answerShelves({ shelves: [] });
+    mocks.post.mockImplementation(async () => entryPage("photos", []));
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -65,24 +80,27 @@ async function render(narrow: boolean, href = "/") {
 const trees = () => document.querySelectorAll("[role=tree]").length;
 const menuButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Library and Shelf"]');
 
+const leftNav = () => host.querySelector<HTMLElement>('nav[aria-label="Library and Shelf"]');
+
 it("puts the toolbar, the tree and the content side by side on a wide screen", async () => {
     await render(false);
     expect(host.querySelector("header")).not.toBeNull();
-    expect(host.querySelector("nav[aria-label=Library] [role=tree]")).not.toBeNull();
+    expect(leftNav()?.querySelector("[role=tree]")).not.toBeNull();
     expect(host.querySelector("main")).not.toBeNull();
     expect(menuButton()).toBeNull();
     expect(host.querySelector('input[type="search"]')).toBeNull();
 });
 
-it("folds the tree into a drawer on a narrow screen, opened by the menu button and closed with Escape", async () => {
+it("folds the left area into a drawer on a narrow screen, opened by the menu button and closed with Escape", async () => {
     await render(true);
     expect(trees()).toBe(0);
     expect(menuButton()).not.toBeNull();
 
     await act(async () => menuButton()!.click());
+    expect(document.querySelector("[role=dialog] [role=tablist]")).not.toBeNull();
     expect(document.querySelector("[role=dialog] [role=tree]")).not.toBeNull();
-    expect(document.querySelector("[role=dialog] section[aria-label=Shelves]")).not.toBeNull();
-    expect(document.querySelector('[role=dialog] a[aria-label="New Shelf"]')?.getAttribute("href")).toBe("/search");
+    // The Library tab holds the tree only; the list of Shelves is in the Shelf tab.
+    expect(document.querySelector("[role=dialog] section[aria-label=Shelves]")).toBeNull();
 
     await act(async () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -145,39 +163,342 @@ it("links to search with no conditions first, then to the Unsaved Shelf last use
     }
 });
 
-it("広い画面の Shelf は、左の領域にツリーと Shelf の一覧を残し、条件を一覧の上のバーに置く", async () => {
-    const router = await render(false, "/search?start=photos%2Fsub");
+const tabs = () => [...host.querySelectorAll<HTMLAnchorElement>("[role=tablist] [role=tab]")];
+const selectedTab = () => tabs().find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
+
+it("広い画面の左の領域は、先頭にタブ Library と Shelf を持ち、画面に合うほうを選ぶ", async () => {
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    for (const [href, expected] of [
+        ["/browse/photos/sub", "Library"],
+        ["/shelves/a", "Shelf"],
+        ["/search?start=photos", "Shelf"],
+    ] as const) {
+        const router = await render(false, href);
+        try {
+            expect(tabs().map((tab) => tab.textContent)).toEqual(["Library", "Shelf"]);
+            expect(tabs().map((tab) => tab.getAttribute("href"))).toEqual(["/", "/shelves"]);
+            expect(selectedTab()).toBe(expected);
+            expect(leftNav()?.firstElementChild?.firstElementChild).toBe(host.querySelector("[role=tablist]"));
+        } finally {
+            router.history.destroy();
+        }
+    }
+});
+
+it("Library タブはツリーだけを持ち、Shelf タブは Shelf の一覧と、その下の条件パネルを持つ", async () => {
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    let router = await render(false, "/browse/photos/sub");
     try {
-        expect(host.querySelector("nav[aria-label=Library] [role=tree]")).not.toBeNull();
-        expect(host.querySelector("nav[aria-label=Library] section[aria-label=Shelves]")).not.toBeNull();
-        const bar = host.querySelector("main section[aria-label=Conditions]");
-        expect(bar?.querySelector('input[type="search"]')).not.toBeNull();
-        expect(bar?.textContent).toContain("Photos/sub");
-        expect(bar?.textContent).toContain("Do not include subfolders");
-        expect(bar?.textContent).toContain("Also look inside archives");
-        expect(bar?.textContent).toContain("Unrated");
-        expect(bar?.textContent).toContain("Kinds");
+        expect(leftNav()?.querySelector("[role=tree]")).not.toBeNull();
+        expect(leftNav()?.querySelector("section[aria-label=Shelves]")).toBeNull();
+        expect(leftNav()?.querySelector("section[aria-label=Conditions]")).toBeNull();
+    } finally {
+        router.history.destroy();
+    }
+    router = await render(false, "/shelves/a");
+    try {
+        expect(leftNav()?.querySelector("[role=tree]")).toBeNull();
+        const list = leftNav()?.querySelector("section[aria-label=Shelves]");
+        expect(list?.textContent).toContain("Trips");
+        expect(list?.querySelector('a[aria-label="New Shelf"]')?.getAttribute("href")).toBe("/search");
+        // The panel is below the list, in the left area, and the listing has no conditions bar above it.
+        const panel = leftNav()?.querySelector("section[aria-label=Conditions]");
+        expect(panel).not.toBeNull();
+        expect(list!.compareDocumentPosition(panel!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(host.querySelector("main section[aria-label=Conditions]")).toBeNull();
+        expect(panel?.querySelector('input[type="search"]')).not.toBeNull();
+        expect(panel?.textContent).toContain("Include subfolders");
+        expect(panel?.textContent).toContain("Also look inside archives");
+        expect(panel?.textContent).toContain("Unrated");
+        expect(panel?.textContent).toContain("Kinds");
     } finally {
         router.history.destroy();
     }
 });
 
-it("狭い画面の Shelf は、検索語の欄を常に出し、ほかの条件をシートへ置いて、絞り込んでいる数をボタンに出す", async () => {
-    const router = await render(true, "/search?start=photos&flat=1&tag=x&tag=y");
+it("Unsaved Shelf は Shelf タブに行として出て、その条件は条件パネルにある", async () => {
+    const router = await render(false, "/search?start=photos%2Fsub");
     try {
-        expect(host.querySelector('header input[type="search"]')).toBeNull();
-        expect(host.querySelector('input[type="search"]')).not.toBeNull();
-        const button = host.querySelector<HTMLButtonElement>('button[aria-label^="Conditions"]');
-        expect(button?.getAttribute("aria-label")).toBe("Conditions (4)");
-        expect(button?.textContent).toBe("4");
-        expect(document.querySelector("[role=dialog]")).toBeNull();
-        await act(async () => button!.click());
-        const sheet = document.querySelector("[role=dialog]");
-        expect(sheet?.textContent).toContain("Do not include subfolders");
-        expect(sheet?.querySelector('input[type="search"]')).toBeNull();
+        expect(selectedTab()).toBe("Shelf");
+        const row = leftNav()?.querySelector("section[aria-label=Shelves] [aria-current=page]");
+        expect(row?.textContent).toBe("Search");
+        const panel = leftNav()?.querySelector("section[aria-label=Conditions]");
+        expect(panel?.textContent).toContain("Photos/sub");
     } finally {
         router.history.destroy();
     }
+});
+
+it("タブを切り替えると、タブごとに最後に開いた場所を開く", async () => {
+    answerShelves({
+        shelves: [
+            { id: "a", name: "Trips" },
+            { id: "b", name: "Cats" },
+            { id: "c", name: "Dogs" },
+        ],
+        defaultShelfId: "c",
+    });
+    const router = await render(false, "/browse/photos/sub");
+    try {
+        // Nothing is saved for the Shelf tab yet, so it opens the default Shelf.
+        await act(async () => tabs()[1]!.click());
+        await vi.waitFor(() => expect(router.state.location.pathname).toBe("/shelves/c"));
+        expect(selectedTab()).toBe("Shelf");
+        await act(async () => router.navigate({ href: "/shelves/b" }));
+        await vi.waitFor(() => expect(window.localStorage.getItem("pxna.lastShelf")).toBe('{"id":"b"}'));
+
+        // The Library tab opens the folder last opened, which the Shelf screens did not replace.
+        await act(async () => tabs()[0]!.click());
+        await vi.waitFor(() => expect(router.state.location.pathname).toBe("/browse/photos/sub"));
+        expect(selectedTab()).toBe("Library");
+        expect(window.localStorage.getItem("pxna.lastFolder")).toBe('{"libraryId":"photos","path":"/sub"}');
+
+        // The Shelf tab opens the Shelf last opened.
+        await act(async () => tabs()[1]!.click());
+        await vi.waitFor(() => expect(router.state.location.pathname).toBe("/shelves/b"));
+    } finally {
+        router.history.destroy();
+    }
+});
+
+it("最後の Shelf が消えていれば既定の Shelf、なければ先頭の Shelf、Shelf がなければ作るボタンと空の一覧を出す", async () => {
+    window.localStorage.setItem("pxna.lastShelf", '{"id":"gone"}');
+    answerShelves({
+        shelves: [
+            { id: "a", name: "Trips" },
+            { id: "b", name: "Cats" },
+        ],
+        defaultShelfId: "b",
+    });
+    let router = await render(false, "/shelves");
+    try {
+        expect(router.state.location.pathname).toBe("/shelves/b");
+    } finally {
+        router.history.destroy();
+    }
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    router = await render(false, "/shelves");
+    try {
+        expect(router.state.location.pathname).toBe("/shelves/a");
+    } finally {
+        router.history.destroy();
+    }
+    answerShelves({ shelves: [] });
+    router = await render(false, "/shelves");
+    try {
+        expect(router.state.location.pathname).toBe("/shelves");
+        expect(selectedTab()).toBe("Shelf");
+        expect(leftNav()?.querySelector('section[aria-label=Shelves] a[aria-label="New Shelf"]')).not.toBeNull();
+        expect(leftNav()?.textContent).toContain("There are no Shelves.");
+        expect(host.querySelector("main")?.textContent).toContain("Create a Shelf");
+        expect(leftNav()?.querySelector("section[aria-label=Conditions]")).toBeNull();
+    } finally {
+        router.history.destroy();
+    }
+});
+
+it("開いているタブをもう一度押しても、何も開き直さない", async () => {
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    const router = await render(false, "/shelves/a");
+    try {
+        window.localStorage.setItem("pxna.lastShelf", '{"id":"zzz"}');
+        await act(async () => tabs()[1]!.click());
+        expect(router.state.location.pathname).toBe("/shelves/a");
+    } finally {
+        router.history.destroy();
+    }
+});
+
+it("狭い画面のドロワーも、同じタブ、Shelf の一覧、条件パネルを持ち、タブを切り替えても開いたままにする", async () => {
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    const router = await render(true, "/shelves/a");
+    try {
+        expect(document.querySelector("[role=dialog]")).toBeNull();
+        // The header has no row of conditions of its own.
+        expect(host.querySelector('input[type="search"]')).toBeNull();
+        expect(host.querySelector('button[aria-label^="Conditions"]')).toBeNull();
+        await act(async () => menuButton()!.click());
+        const drawer = document.querySelector("[role=dialog]")!;
+        expect([...drawer.querySelectorAll("[role=tab]")].map((tab) => tab.textContent)).toEqual(["Library", "Shelf"]);
+        expect(drawer.querySelector("section[aria-label=Shelves]")?.textContent).toContain("Trips");
+        const panel = drawer.querySelector("section[aria-label=Conditions]");
+        expect(panel?.querySelector('input[type="search"]')).not.toBeNull();
+        expect(panel?.textContent).toContain("Include subfolders");
+
+        // Switching the tab changes the listing and keeps the drawer open on the other tab.
+        await act(async () => drawer.querySelector<HTMLElement>('[role=tab][data-tab="library"]')!.click());
+        await vi.waitFor(() => expect(router.state.location.pathname).toBe("/browse/photos"));
+        await vi.waitFor(() => expect(document.querySelector("[role=dialog] [role=tree]")).not.toBeNull());
+        expect(document.querySelector("[role=dialog] section[aria-label=Conditions]")).toBeNull();
+
+        // Choosing a Shelf closes it.
+        await act(async () =>
+            document.querySelector<HTMLElement>('[role=dialog] [role=tab][data-tab="shelf"]')!.click(),
+        );
+        await vi.waitFor(() => expect(router.state.location.pathname).toBe("/shelves/a"));
+        await act(async () => {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        expect(document.querySelector("[role=dialog]")).toBeNull();
+    } finally {
+        router.history.destroy();
+    }
+});
+
+it("狭い画面のドロワーは、タブの切り替えが遅れて完了しても開いたままにする", async () => {
+    const router = await render(true, "/browse/photos");
+    try {
+        await act(async () => menuButton()!.click());
+        // The Shelf tab's loader waits for the list of Shelves, which answers late.
+        let answer: () => void = () => {};
+        const late = new Promise<void>((done) => {
+            answer = done;
+        });
+        router.options.context.queryClient.removeQueries({ queryKey: ["shelves"] });
+        const before = mocks.get.getMockImplementation()!;
+        mocks.get.mockImplementation(async (path: string) => {
+            if (path === "/shelves") await late;
+            return before(path);
+        });
+        await act(async () =>
+            document.querySelector<HTMLElement>('[role=dialog] [role=tab][data-tab="shelf"]')!.click(),
+        );
+        // Still waiting: the Shelf tab's content has not arrived.
+        expect(document.querySelector("[role=dialog] section[aria-label=Shelves]")).toBeNull();
+        // Far more time than any fixed window passes before the answer arrives.
+        const now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
+        await act(async () => {
+            answer();
+            await new Promise((done) => setTimeout(done, 0));
+        });
+        clock.mockRestore();
+        await vi.waitFor(() => expect(router.state.location.pathname).toBe("/shelves"));
+        expect(document.querySelector("[role=dialog] section[aria-label=Shelves]")).not.toBeNull();
+    } finally {
+        router.history.destroy();
+    }
+});
+
+it("狭い画面で、遷移が終わる前にドロワーを閉じたなら、着いた画面でドロワーを開き直さない", async () => {
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    const router = await render(true, "/browse/photos");
+    try {
+        await act(async () => menuButton()!.click());
+        // Hold the Shelf tab's load, press the tab, and close the drawer while the transition is pending.
+        router.options.context.queryClient.removeQueries({ queryKey: ["shelves"] });
+        let answer: () => void = () => {};
+        const late = new Promise<void>((done) => {
+            answer = done;
+        });
+        const before = mocks.get.getMockImplementation()!;
+        mocks.get.mockImplementation(async (path: string) => {
+            if (path === "/shelves") await late;
+            return before(path);
+        });
+        await act(async () =>
+            document.querySelector<HTMLElement>('[role=dialog] [role=tab][data-tab="shelf"]')!.click(),
+        );
+        await act(async () => {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        expect(document.querySelector("[role=dialog]")).toBeNull();
+        await act(async () => {
+            answer();
+            await new Promise((done) => setTimeout(done, 0));
+        });
+        await vi.waitFor(() => expect(router.state.location.pathname).toBe("/shelves/a"));
+        expect(host.querySelector("header")?.textContent).toContain("Trips");
+        expect(document.querySelector("[role=dialog]")).toBeNull();
+    } finally {
+        router.history.destroy();
+    }
+});
+
+it("狭い画面で、保存していない変更の確認で編集を続けたなら、後で別の経路で開いた画面でドロワーを開かない", async () => {
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    const router = await render(true, "/shelves/a");
+    try {
+        await act(async () => menuButton()!.click());
+        await act(async () => document.querySelector<HTMLElement>("#shelf-panel-flat")!.click());
+        await act(async () =>
+            document.querySelector<HTMLElement>('[role=dialog] [role=tab][data-tab="library"]')!.click(),
+        );
+        await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")).not.toBeNull());
+        await act(async () =>
+            [...document.querySelectorAll<HTMLElement>("[role=alertdialog] button")]
+                .find((button) => button.textContent === "Keep editing")!
+                .click(),
+        );
+        expect(router.state.location.pathname).toBe("/shelves/a");
+        // Something else opens another screen later, and the discard question is answered there.
+        void router.navigate({ href: "/browse/photos" });
+        await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")).not.toBeNull());
+        await act(async () =>
+            [...document.querySelectorAll<HTMLElement>("[role=alertdialog] button")]
+                .find((button) => button.textContent === "Discard")!
+                .click(),
+        );
+        await vi.waitFor(() => expect(router.state.location.pathname).toBe("/browse/photos"));
+        expect(document.querySelector("[role=dialog]")).toBeNull();
+    } finally {
+        router.history.destroy();
+    }
+});
+
+it("狭い画面で、保存していない変更の確認で破棄を選んだなら、着いた画面でドロワーを開いたままにする", async () => {
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    const router = await render(true, "/shelves/a");
+    try {
+        await act(async () => menuButton()!.click());
+        await act(async () => document.querySelector<HTMLElement>("#shelf-panel-flat")!.click());
+        await act(async () =>
+            document.querySelector<HTMLElement>('[role=dialog] [role=tab][data-tab="library"]')!.click(),
+        );
+        await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")).not.toBeNull());
+        await act(async () =>
+            [...document.querySelectorAll<HTMLElement>("[role=alertdialog] button")]
+                .find((button) => button.textContent === "Discard")!
+                .click(),
+        );
+        await vi.waitFor(() => expect(router.state.location.pathname).toBe("/browse/photos"));
+        await vi.waitFor(() => expect(document.querySelector("[role=dialog] [role=tree]")).not.toBeNull());
+    } finally {
+        router.history.destroy();
+    }
+});
+
+it("狭い画面で、条件がまだ入っていない Unsaved Shelf は、条件パネルを持つドロワーを開いた状態で出す", async () => {
+    const router = await render(true, "/search");
+    try {
+        const panel = document.querySelector("[role=dialog] section[aria-label=Conditions]");
+        expect(panel).not.toBeNull();
+        expect(document.activeElement).toBe(panel?.querySelector('input[type="search"]'));
+    } finally {
+        router.history.destroy();
+    }
+});
+
+it("広い画面の条件パネルは、取っ手で高さを変え、見出しで畳み、どちらも端末に保存して、再訪で復元する", async () => {
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    await render(false, "/shelves/a");
+    const body = () => host.querySelector<HTMLElement>("section[aria-label=Conditions] > div:last-child");
+    const handle = () => separator("Conditions panel height");
+    expect(body()?.style.height).toBe("280px");
+    await act(async () => handle().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
+    expect(body()?.style.height).toBe("296px");
+    expect(window.localStorage.getItem("pxna.conditionsHeight")).toBe("296");
+
+    await act(async () => host.querySelector<HTMLElement>("section[aria-label=Conditions] h2 button")!.click());
+    expect(body()).toBeNull();
+    expect(window.localStorage.getItem("pxna.conditionsFolded")).toBe("true");
+
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render(false, "/shelves/a");
+    expect(host.querySelector("section[aria-label=Conditions] h2 button")?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => host.querySelector<HTMLElement>("section[aria-label=Conditions] h2 button")!.click());
+    expect(body()?.style.height).toBe("296px");
 });
 
 it("広い画面のツールバーは、表示の名前と Library の名前を文字で出さず、パンくずを Library の直下から始める", async () => {
@@ -243,7 +564,7 @@ const separator = (label: string) => host.querySelector<HTMLElement>(`[role=sepa
 
 it("ツリーの端のドラッグで幅を変え、端末に保存し、再訪で復元する", async () => {
     await render(false, "/browse/photos");
-    const tree = () => host.querySelector<HTMLElement>("nav[aria-label=Library]")!;
+    const tree = () => leftNav()!;
     expect(tree().style.width).toBe("224px");
     await drag(separator("Tree width"), 224, 300);
     expect(tree().style.width).toBe("300px");
@@ -269,9 +590,10 @@ it("情報パネルは左端を左へ動かすと広がり、矢印キーでも�
     expect(aside().style.width).toBe("404px");
 });
 
-it("Shelf の左の領域も、ツリーと同じ幅のつまみを持つ", async () => {
+it("Shelf の左の領域も、ツリーと同じ幅のつまみを持ち、条件パネルの高さのつまみを加える", async () => {
     await render(false, "/search?start=photos");
     expect([...host.querySelectorAll("[role=separator]")].map((item) => item.getAttribute("aria-label"))).toEqual([
+        "Conditions panel height",
         "Tree width",
         "Info panel width",
     ]);

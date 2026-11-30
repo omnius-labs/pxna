@@ -51,12 +51,12 @@ afterEach(async () => {
     restore();
 });
 
-async function render(currentId?: string, onOpen?: () => void, narrow = false) {
+async function render(currentId?: string, onOpen?: () => void, narrow = false, unsaved = false) {
     restore = stubMatchMedia(narrow);
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
-                <ShelfList currentId={currentId} onOpen={onOpen} />
+                <ShelfList currentId={currentId} onOpen={onOpen} unsaved={unsaved} />
             </QueryClientProvider>,
         ),
     );
@@ -104,12 +104,12 @@ const drag = async (from: string, to: string) => {
     });
 };
 
-it("lists the Shelves in the order the daemon returns them under the heading Shelf, highlighting the open one", async () => {
+it("lists the Shelves in the order the daemon returns them under their own heading, highlighting the open one", async () => {
     client.setQueryData(shelvesQuery.queryKey, {
         shelves: [shelf("t", "Timeline"), shelf("b", "Books"), shelf("a", "Albums")],
     });
     await render("b");
-    expect(host.querySelector("h2")?.textContent).toBe("Shelf");
+    expect(host.querySelector("h2")?.textContent).toBe("Shelves");
     expect(links().map((link) => link.textContent)).toEqual(["Timeline", "Books", "Albums"]);
     expect(links().map((link) => link.getAttribute("href"))).toEqual(["/shelves/t", "/shelves/b", "/shelves/a"]);
     expect(
@@ -128,7 +128,7 @@ it("opens a Shelf with its URL and tells the drawer to close", async () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
-it("opens an Unsaved Shelf with no conditions from the create button", async () => {
+it("opens an Unsaved Shelf with no conditions from the create button, and leaves the drawer open for its conditions", async () => {
     client.setQueryData(shelvesQuery.queryKey, { shelves: [] });
     const onOpen = vi.fn();
     await render(undefined, onOpen);
@@ -137,7 +137,17 @@ it("opens an Unsaved Shelf with no conditions from the create button", async () 
     expect(create.getAttribute("href")).toBe("/search");
     await click(create);
     expect(navigate).toHaveBeenCalledWith({ href: "/search" });
-    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).not.toHaveBeenCalled();
+});
+
+it("shows an open Unsaved Shelf as the row Search above the Shelves, highlighted", async () => {
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("t", "Timeline")] });
+    await render(undefined, undefined, false, true);
+    const row = host.querySelector("[aria-current=page]");
+    expect(row?.textContent).toBe("Search");
+    expect(row?.compareDocumentPosition(links()[0]!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await render("t", undefined, false, false);
+    expect(host.textContent).not.toContain("Search");
 });
 
 it("renames a Shelf from its menu by replacing it whole", async () => {

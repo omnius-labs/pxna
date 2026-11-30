@@ -80,11 +80,11 @@ No term is added: "Conditions panel" is already in [terms.md](../terms.md#2-term
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Add the conditions panel | - | Not started |
-| [2](#s-2) | Add the tabs to the left area and the drawer | - | Not started |
-| [3](#s-3) | Open the place last opened in each tab | 2 | Not started |
-| [4](#s-4) | Put the panel in the Shelf screens in place of the bar and the narrow row | 1, 2 | Not started |
-| [5](#s-5) | Confirm in a browser and update the current state | 3, 4 | Not started |
+| [1](#s-1) | Add the conditions panel | - | Done |
+| [2](#s-2) | Add the tabs to the left area and the drawer | - | Done |
+| [3](#s-3) | Open the place last opened in each tab | 2 | Done |
+| [4](#s-4) | Put the panel in the Shelf screens in place of the bar and the narrow row | 1, 2 | Done |
+| [5](#s-5) | Confirm in a browser and update the current state | 3, 4 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Add the Conditions Panel

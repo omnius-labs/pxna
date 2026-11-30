@@ -5,7 +5,7 @@ import { RefreshCw } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
-import { AppShell } from "../components/AppShell";
+import { AppShell, forgetDrawerRequest } from "../components/AppShell";
 import { DeleteDialog, type DeleteTarget } from "../components/DeleteDialog";
 import { EntryToolbar } from "../components/EntryMenu";
 import { Grid } from "../components/Grid";
@@ -14,7 +14,7 @@ import { List } from "../components/List";
 import { LoadFailure } from "../components/LoadFailure";
 import { EntryNameDialog } from "../components/NameDialog";
 import { SettingsMenu } from "../components/SettingsMenu";
-import { ShelfConditionsBar, ShelfConditionsRow } from "../components/ShelfConditionsBar";
+import { ShelfConditionsPanel } from "../components/ShelfConditionsPanel";
 import { ShelfNameDialog } from "../components/ShelfNameDialog";
 import { StatusBar } from "../components/StatusBar";
 import { TimelineGrid } from "../components/TimelineGrid";
@@ -45,6 +45,7 @@ import {
     updateUnsavedShelfDisplay,
 } from "../library/searchReturn";
 import { emptySelection, type Selection, selectionBytes } from "../library/selection";
+import { rememberShelf } from "../library/shelfReturn";
 import {
     allowsTimeline,
     createShelf,
@@ -230,6 +231,8 @@ function SavedShelfScreen({
     const [saving, setSaving] = useState(false);
     const current = draft ?? value;
     const changed = draft !== undefined && !sameShelfValue(draft, value);
+    // The Shelf tab opens the Shelf last opened.
+    useEffect(() => rememberShelf(id), [id]);
 
     // The blocker is registered again whenever its functions change, so they read the latest state through a ref.
     const changedRef = useRef(changed);
@@ -301,7 +304,14 @@ function SavedShelfScreen({
                         <AlertDialogDescription>{t("shelf.discardDescription")}</AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
-                        <AlertDialogCancel onClick={() => blocker.reset?.()}>{t("shelf.keep")}</AlertDialogCancel>
+                        <AlertDialogCancel
+                            onClick={() => {
+                                forgetDrawerRequest();
+                                blocker.reset?.();
+                            }}
+                        >
+                            {t("shelf.keep")}
+                        </AlertDialogCancel>
                         <AlertDialogAction onClick={() => blocker.proceed?.()}>{t("shelf.discard")}</AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>
@@ -346,6 +356,15 @@ function withDisplay(value: ShelfValue, patch: DisplayPatch, narrow: boolean): S
     };
 }
 
+/// `/shelves` when there is no Shelf to open: the Shelf tab with the button that creates one, and an empty listing.
+export function ShelvesPage() {
+    return (
+        <AppShell shelf={{ title: t("shelf.heading") }}>
+            <p className="p-4 text-muted-foreground">{t("shelf.createHint")}</p>
+        </AppShell>
+    );
+}
+
 function LibrariesPending({ libraries }: { libraries: UseQueryResult<unknown> }) {
     return (
         <AppShell shelf={{ title: t("shelf.unsaved") }}>
@@ -367,14 +386,14 @@ interface ShelfScreenProps {
     id?: string;
     title: string;
     value: ShelfValue;
-    /// The conditions the bar shows.
+    /// The conditions the panel shows.
     conditions: UnsavedShelfLocation;
     /// Whether the listing is requested. An Unsaved Shelf whose only condition is its starts is not.
     requested: boolean;
     onConditionsChange: (next: UnsavedShelfLocation) => void;
     /// A change from the settings menu or the list's sort headings, which goes into the Shelf instead of the display preferences.
     onDisplayChange: (patch: DisplayPatch) => void;
-    /// The save controls at the end of the conditions bar.
+    /// The save controls at the end of the conditions panel.
     actions?: ReactNode;
     /// The Entry open in the viewer, as the Library id followed by the Library-relative path.
     view?: string;
@@ -384,7 +403,7 @@ interface ShelfScreenProps {
     monthHref: (month: string | undefined, view: string | undefined) => string;
 }
 
-/// A Shelf's listing with the conditions bar above it. A Shelf spans Libraries, so its Entries are told apart by keys that include the Library.
+/// A Shelf's listing, with its conditions in the panel of the left area. A Shelf spans Libraries, so its Entries are told apart by keys that include the Library.
 function ShelfScreen({
     id,
     title,
@@ -600,14 +619,17 @@ function ShelfScreen({
                               },
                           }
                         : {}),
-                    field: narrow ? (
-                        <ShelfConditionsRow
+                    unsaved: id === undefined,
+                    entering: !requested,
+                    panel: (
+                        <ShelfConditionsPanel
                             conditions={conditions}
                             onChange={onConditionsChange}
+                            unfold={!requested}
                             actions={actions}
                             timeline={layout === "timeline"}
                         />
-                    ) : undefined,
+                    ),
                 }}
                 actions={
                     <>
@@ -654,15 +676,6 @@ function ShelfScreen({
                 }
             >
                 <div className="flex h-full flex-col">
-                    {!narrow && (
-                        <ShelfConditionsBar
-                            conditions={conditions}
-                            onChange={onConditionsChange}
-                            defaultOpen={!requested}
-                            actions={actions}
-                            timeline={layout === "timeline"}
-                        />
-                    )}
                     <div className="min-h-0 flex-1">
                         {!requested ? (
                             <p className="p-4 text-muted-foreground">{t("shelf.notEntered")}</p>

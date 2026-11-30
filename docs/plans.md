@@ -21,4 +21,4 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
-| [left-area-tabs](./plans/left-area-tabs.md) | The owner moves between folders and Shelves with the tabs of the left area, each returning to the place last opened, and edits a Shelf's conditions in a panel below the list of Shelves, in the narrow drawer too | Not started | - |
+| [left-area-tabs](./plans/left-area-tabs.md) | The owner moves between folders and Shelves with the tabs of the left area, each returning to the place last opened, and edits a Shelf's conditions in a panel below the list of Shelves, in the narrow drawer too | Done | - |

@@ -9,7 +9,8 @@ interface ResizeHandleProps {
     /// つまみの向き。縦（既定）は幅を、横は高さを変える。
     orientation?: "vertical" | "horizontal";
     /// 端を右へ動かすと広がるか。ツリーの右端は広がり、情報パネルの左端は狭まる。
-    grows: "right" | "left" | "down";
+    /// `up` is for a panel below the handle: moving the handle up makes the panel taller.
+    grows: "right" | "left" | "down" | "up";
     onResize(width: number): void;
     /// ドラッグかキー操作が終わったときに、最終の幅で呼ぶ。
     onCommit(width: number): void;
@@ -26,7 +27,7 @@ export function ResizeHandle({
     onCommit,
 }: ResizeHandleProps) {
     const drag = useRef<{ start: number; startWidth: number; last: number }>(undefined);
-    const sign = grows === "left" ? -1 : 1;
+    const sign = grows === "left" || grows === "up" ? -1 : 1;
     const horizontal = orientation === "horizontal";
     const axis = (event: { clientX: number; clientY: number }) => (horizontal ? event.clientY : event.clientX);
 

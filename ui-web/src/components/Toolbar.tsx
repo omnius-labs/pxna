@@ -37,8 +37,12 @@ export interface ShelfChrome {
     id?: string;
     /// The name shown in place of the breadcrumb on a narrow screen.
     title: string;
-    /// The row a narrow screen always shows below the header: the name terms and the button of the other conditions.
-    field?: ReactNode;
+    /// The conditions panel, below the list of Shelves in the Shelf tab and at the bottom of the narrow drawer.
+    panel?: ReactNode;
+    /// Whether the open Shelf is an Unsaved Shelf, which the list shows as a row "検索".
+    unsaved?: boolean;
+    /// Whether the conditions are still to be entered: a narrow screen opens the drawer, which holds the panel.
+    entering?: boolean;
     /// In the timeline Layout, the years and months shown under the Shelf in the left area.
     months?: ShelfMonthsProps;
 }
@@ -76,7 +80,7 @@ export function Toolbar({ location, shelf, actions }: ToolbarProps) {
 }
 
 /// 狭い画面のヘッダー。ドロワーを開く操作、1 つ上のフォルダへの操作、今のフォルダの名前と、操作を並べる。
-/// In a Shelf, the header shows the Shelf's name and the row below it holds the name terms and the other conditions.
+/// In a Shelf, the header shows the Shelf's name; its conditions are in the drawer.
 export function NarrowHeader({ location, shelf, actions, onOpenTree }: ToolbarProps) {
     const navigate = useNavigate();
     const parent = location === undefined ? undefined : parentLocation(location);
@@ -87,32 +91,29 @@ export function NarrowHeader({ location, shelf, actions, onOpenTree }: ToolbarPr
     const trail = shelf ? "" : segments.length > 0 ? [libraryName, ...segments.slice(0, -1)].join(" / ") : "";
 
     return (
-        <>
-            <header className="flex h-12 shrink-0 items-center gap-1 border-b px-1.5">
-                <Button variant="ghost" size="icon" aria-label={t("appShell.navigation")} onClick={onOpenTree}>
-                    <Menu />
+        <header className="flex h-12 shrink-0 items-center gap-1 border-b px-1.5">
+            <Button variant="ghost" size="icon" aria-label={t("appShell.navigation")} onClick={onOpenTree}>
+                <Menu />
+            </Button>
+            {!shelf && (
+                <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={t("toolbar.up")}
+                    disabled={parent === undefined}
+                    onClick={() => parent !== undefined && void navigate({ href: browseHref(parent) })}
+                >
+                    <ChevronLeft />
                 </Button>
-                {!shelf && (
-                    <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={t("toolbar.up")}
-                        disabled={parent === undefined}
-                        onClick={() => parent !== undefined && void navigate({ href: browseHref(parent) })}
-                    >
-                        <ChevronLeft />
-                    </Button>
-                )}
-                <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold">{title}</p>
-                    {trail !== "" && <p className="truncate text-[11px] text-muted-foreground">{trail}</p>}
-                </div>
-                <SearchButton />
-                {actions}
-                <UserMenu />
-            </header>
-            {shelf?.field !== undefined && <div className="shrink-0 border-b p-2">{shelf.field}</div>}
-        </>
+            )}
+            <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold">{title}</p>
+                {trail !== "" && <p className="truncate text-[11px] text-muted-foreground">{trail}</p>}
+            </div>
+            <SearchButton />
+            {actions}
+            <UserMenu />
+        </header>
     );
 }
 
