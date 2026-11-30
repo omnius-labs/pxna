@@ -250,7 +250,7 @@ The vocabulary would be tidy, but words one tried attaching and detaching would 
 #### Filter by Ratings and Tags in the Filter and Apply It When Cutting the Page
 
 **Decision**
-Filtering by ratings and tags is done as a condition of the Filter, which every listing over a Scope takes, a Shelf and an Unsaved Shelf alike. The server does not change the snapshot, and at page cutting, matches against the set looked up from the user's ratings and tags (§7.1).
+Filtering by ratings and tags is done as a condition of the Filter, which every listing over a Scope takes, a Shelf and a search alike. The server does not change the snapshot, and at page cutting, matches against the set looked up from the user's ratings and tags (§7.1).
 The version of ratings and tags is added to the identifier of a listing during filtering.
 A recursive listing answered from the name index starts from the set of rated or tagged paths, or for unrated from the index's images and videos minus the rated paths, and its snapshot holds only the result (§7.1).
 
@@ -264,7 +264,7 @@ Rated and tagged Entries are a small part of a Library, so starting from them an
 
 **Rejected alternative 1**
 A method that also places filtering in the folder listing.
-There would be two ways of choosing the range and the conditions, while opening an Unsaved Shelf from a folder already narrows that folder, so we rejected it.
+There would be two ways of choosing the range and the conditions, while a search in a folder already narrows that folder through the Filter, so we rejected it.
 
 **Rejected alternative 2**
 A method that has each Entry of the listing snapshot hold its rating and tags.
