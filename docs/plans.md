@@ -22,3 +22,4 @@ During implementation, advance the state of the child and of this document, and 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
 | [left-area-tabs](./plans/left-area-tabs.md) | The owner moves between folders and Shelves with the tabs of the left area, each returning to the place last opened, and edits a Shelf's conditions in a panel below the list of Shelves, in the narrow drawer too | Done | - |
+| [shelf-types](./plans/shelf-types.md) | The owner gives each Shelf a type and an ignore list that the daemon keeps and every listing honors, walks a normal Shelf's folders as a tree under its row, and creates a Shelf by naming it and choosing its type | Not started | left-area-tabs |
