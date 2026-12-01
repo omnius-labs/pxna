@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { ListingNotices } from "../components/ListingNotices";
+import { requestPanelUnfold } from "../library/conditionsPanel";
 import type { Entry } from "../library/entries";
 import { librariesQuery } from "../library/queries";
 import { tagVocabularyQuery } from "../library/ratingTags";
@@ -32,6 +33,13 @@ const shell = vi.hoisted(() => ({
               panel?: ReactNode;
               unsaved?: boolean;
               entering?: boolean;
+              nodes?: {
+                  starts: unknown;
+                  excludes: unknown;
+                  node: unknown;
+                  onSelect: (node: { libraryId: string; path: string }) => void;
+                  ignore?: (place: { libraryId: string; path: string }) => void;
+              };
           }
         | undefined,
 }));
@@ -186,6 +194,7 @@ const libraries = [
 const trips: Shelf = {
     id: "s1",
     name: "Trips",
+    type: "normal",
     scope: {
         starts: [
             { libraryId: "photos", path: "/trips" },
@@ -350,7 +359,7 @@ it("lists a saved Shelf with its Scope and Filter as the daemon returned them, a
         expect(grid.source).toEqual({ kind: "shelf", scope: trips.scope, filter: trips.filter });
         expect(h.host.querySelector("[data-grid]")).not.toBeNull();
         expect(grid.tileSize).toBe(5);
-        expect(h.host.querySelector("section[aria-label=Conditions]")?.textContent).toContain("2 starts");
+        expect(h.host.querySelector("section[aria-label=Conditions]")?.textContent).toContain("Photos/trips");
     } finally {
         await h.dispose();
     }
@@ -465,9 +474,10 @@ it("opens an archive of a Shelf by the Shelf's setting before its folder's, in t
             }),
         );
         // A Shelf that does not set it takes the folder's setting, here to open as a folder.
+        // A normal Shelf's archive that opens as a folder moves to it as a node.
         await act(async () => h.router.navigate({ href: "/shelves/c" }));
         await act(async () => h.host.querySelector<HTMLButtonElement>("[data-archive]")!.click());
-        await wait(() => expect(h.router.state.location.href).toBe("/browse/videos/book.zip"));
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/c?node=videos%2Fbook.zip"));
         expect(commands.POST).toHaveBeenCalledTimes(1);
     } finally {
         await h.dispose();
@@ -629,6 +639,7 @@ it("saves an Unsaved Shelf as a Shelf with its Scope, Filter, and display values
         expect(commands.POST).toHaveBeenCalledWith("/shelves", {
             body: {
                 name: "Cats",
+                type: "normal",
                 scope: { starts: [{ libraryId: "photos", path: "/a" }], recursive: true, insideArchives: false },
                 filter: { query: "cat" },
                 display: { wide: { view: "list" }, narrow: { view: "list" } },
@@ -682,7 +693,7 @@ it("saves a saved Shelf whole, and keeps the changes when saving fails", async (
         await act(async () => barButton(h.host, "Save")!.click());
         expect(commands.PUT).toHaveBeenLastCalledWith("/shelves/{shelfId}", {
             params: { path: { shelfId: "s1" } },
-            body: { name: "Trips", scope: saved.scope, filter: trips.filter, display: trips.display },
+            body: { name: "Trips", type: "normal", scope: saved.scope, filter: trips.filter, display: trips.display },
         });
         await wait(() => expect(barButton(h.host, "Save")).toBeUndefined());
         expect(grid.source).toMatchObject({ scope: { recursive: false } });
@@ -813,13 +824,14 @@ const timelineShelf: Shelf = {
     ...trips,
     id: "t1",
     name: "Timeline",
-    display: { wide: { view: "timeline" }, narrow: { view: "timeline" } },
+    type: "timeline",
+    display: {},
 };
 
-it("shows a Shelf of images and videos in the timeline Layout, and one whose kind names folders in the grid", async () => {
+it("shows a timeline Shelf in the timeline Layout by its type, and a normal Shelf of the same kinds in the grid", async () => {
     const h = await harness("/shelves/t1?view=photos%2Fa.png", (client) =>
         client.setQueryData(shelvesQuery.queryKey, {
-            shelves: [timelineShelf, { ...timelineShelf, id: "t2", filter: { kinds: ["image", "folder"] } }],
+            shelves: [timelineShelf, { ...timelineShelf, id: "t2", type: "normal" }],
         }),
     );
     try {
@@ -884,6 +896,218 @@ it("shows aggregation in the Libraries of the starts, and starts it from Refresh
             h.host.querySelector<HTMLButtonElement>('[data-actions] button[aria-label="Refresh now"]')!.click(),
         );
         expect(commands.POST).toHaveBeenCalledWith("/timeline/scans", { body: { libraryIds: ["photos"] } });
+    } finally {
+        await h.dispose();
+    }
+});
+
+const radio = (value: string) => document.querySelector<HTMLElement>(`[role="radio"][value="${value}"]`) as HTMLElement;
+
+it("lists from a node with the Shelf's other conditions, and the tree highlights it", async () => {
+    const withExcludes: Shelf = {
+        ...trips,
+        scope: { ...trips.scope, excludes: [{ libraryId: "photos", path: "/old" }] },
+    };
+    const h = await harness("/shelves/s1?node=photos%2Ftrips%2Fa", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [withExcludes] }),
+    );
+    try {
+        expect(grid.source).toEqual({
+            kind: "shelf",
+            scope: { ...withExcludes.scope, starts: [{ libraryId: "photos", path: "/trips/a" }] },
+            filter: trips.filter,
+        });
+        expect(shell.shelf?.nodes).toMatchObject({
+            starts: trips.scope.starts,
+            excludes: [{ libraryId: "photos", path: "/old" }],
+            node: { libraryId: "photos", path: "/trips/a" },
+        });
+        // The Shelf's row lists every start again.
+        await act(async () => h.router.navigate({ href: "/shelves/s1" }));
+        await wait(() =>
+            expect(grid.source).toEqual({ kind: "shelf", scope: withExcludes.scope, filter: trips.filter }),
+        );
+        expect(shell.shelf?.nodes?.node).toBeUndefined();
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("pushes a pressed node onto history, and keeps the changes while moving between nodes", async () => {
+    const h = await harness("/shelves/s1");
+    try {
+        await act(async () =>
+            (conditionsPanel(h.host).querySelector<HTMLButtonElement>("#shelf-panel-flat") as HTMLElement).click(),
+        );
+        const length = h.router.history.length;
+        await act(async () => shell.shelf?.nodes?.onSelect({ libraryId: "videos", path: "/a b" }));
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/s1?node=videos%2Fa+b"));
+        expect(h.router.history.length).toBe(length + 1);
+        expect(document.querySelector("[role=alertdialog]")).toBeNull();
+        expect(barButton(h.host, "Save")).toBeDefined();
+        expect(grid.source).toMatchObject({
+            scope: { starts: [{ libraryId: "videos", path: "/a b" }], recursive: false },
+        });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("moves to a folder or an archive opened in the listing of a normal Shelf as a node", async () => {
+    const h = await harness("/shelves/s1");
+    try {
+        await act(async () => (h.host.querySelector<HTMLButtonElement>("[data-folder]") as HTMLElement).click());
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/s1?node=photos%2Fvideos%2Fsub"));
+        await act(async () => (h.host.querySelector<HTMLButtonElement>("[data-archive]") as HTMLElement).click());
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/s1?node=videos%2Fbook.zip"));
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("has no tree and no node in a timeline Shelf", async () => {
+    const h = await harness("/shelves/t1?node=photos%2Fa", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [timelineShelf] }),
+    );
+    try {
+        expect(shell.shelf?.nodes).toBeUndefined();
+        expect(h.host.querySelector("[data-timeline-grid]")).not.toBeNull();
+        expect(shell.shelf?.months).toBeDefined();
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("changes the Shelf type in the draft, narrowing the kinds of a timeline Shelf, and saves it with the Shelf", async () => {
+    const mixed: Shelf = { ...trips, filter: { kinds: ["folder", "image"] } };
+    const h = await harness("/shelves/s1?node=photos%2Ftrips", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [mixed] }),
+    );
+    try {
+        expect(radio("normal").getAttribute("aria-checked")).toBe("true");
+        await act(async () => radio("timeline").click());
+        expect(radio("timeline").getAttribute("aria-checked")).toBe("true");
+        expect(barButton(h.host, "Save")).toBeDefined();
+        await wait(() => expect(h.host.querySelector("[data-timeline-grid]")).not.toBeNull());
+        // A timeline Shelf leaves its node.
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/s1"));
+        commands.PUT.mockResolvedValue(ok({ ...mixed, type: "timeline" }));
+        await act(async () => (barButton(h.host, "Save") as HTMLElement).click());
+        expect(commands.PUT.mock.calls.at(-1)?.[1].body).toMatchObject({
+            type: "timeline",
+            filter: { kinds: ["image"] },
+        });
+    } finally {
+        await h.dispose();
+    }
+    const none = await harness("/shelves/s1", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [{ ...trips, filter: {} }] }),
+    );
+    try {
+        await act(async () => radio("timeline").click());
+        expect(none.host.querySelector("[data-timeline-grid]")).not.toBeNull();
+        commands.PUT.mockResolvedValue(ok(trips));
+        await act(async () => (barButton(none.host, "Save") as HTMLElement).click());
+        expect(commands.PUT.mock.calls.at(-1)?.[1].body.filter).toEqual({ kinds: ["image", "video"] });
+        // Back to normal keeps the kinds and the saved Layout.
+        await act(async () => radio("normal").click());
+        expect(none.host.querySelector("[data-grid]")).not.toBeNull();
+    } finally {
+        await none.dispose();
+    }
+});
+
+it("adds a folder to the draft's excluded places from a menu, once, and leaves it out of the listing", async () => {
+    const h = await harness("/shelves/s1");
+    try {
+        const ignore = shell.shelf?.nodes?.ignore;
+        expect(ignore).toBeDefined();
+        await act(async () => ignore?.({ libraryId: "photos", path: "/trips/old" }));
+        expect(grid.source).toMatchObject({ scope: { excludes: [{ libraryId: "photos", path: "/trips/old" }] } });
+        expect(barButton(h.host, "Save")).toBeDefined();
+        await act(async () => shell.shelf?.nodes?.ignore?.({ libraryId: "photos", path: "/trips/old" }));
+        expect(grid.source).toMatchObject({ scope: { excludes: [{ libraryId: "photos", path: "/trips/old" }] } });
+        commands.PUT.mockResolvedValue(ok(trips));
+        await act(async () => (barButton(h.host, "Save") as HTMLElement).click());
+        expect(commands.PUT.mock.calls.at(-1)?.[1].body.scope.excludes).toEqual([
+            { libraryId: "photos", path: "/trips/old" },
+        ]);
+        // The ignore list in the panel changes it too.
+        await act(async () => barButton(h.host, "Revert")?.click());
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("opens a Shelf just created with its conditions panel unfolded, once", async () => {
+    requestPanelUnfold("s1");
+    const h = await harness("/shelves/s1");
+    try {
+        expect(shell.shelf?.entering).toBe(true);
+    } finally {
+        await h.dispose();
+    }
+    const again = await harness("/shelves/s1");
+    try {
+        expect(shell.shelf?.entering).toBe(false);
+    } finally {
+        await again.dispose();
+    }
+});
+
+it("saves an Unsaved Shelf of the timeline Layout as a timeline Shelf without a Layout value", async () => {
+    commands.POST.mockResolvedValue(ok({ ...trips, id: "s8", type: "timeline" }, 201));
+    const h = await harness("/search?start=photos&kind=image&layout=timeline");
+    try {
+        expect(h.host.querySelector("[data-timeline-grid]")).not.toBeNull();
+        expect(radio("timeline").getAttribute("aria-checked")).toBe("true");
+        await act(async () => (barButton(h.host, "Save as Shelf") as HTMLElement).click());
+        await typeName("T");
+        await act(async () => dialogButton("Save as Shelf").click());
+        const created = commands.POST.mock.calls.find(([path]) => path === "/shelves");
+        expect(created?.[1].body).toMatchObject({ type: "timeline", display: {} });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("writes the type of an Unsaved Shelf into its URL as the timeline Layout, narrowing the kinds", async () => {
+    const h = await harness("/search?start=photos&kind=folder&kind=image&layout=list");
+    try {
+        await act(async () => radio("timeline").click());
+        await wait(() => expect(h.router.state.location.href).toBe("/search?start=photos&kind=image&layout=timeline"));
+        await act(async () => radio("normal").click());
+        await wait(() => expect(h.router.state.location.href).toBe("/search?start=photos&kind=image"));
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("treats a change of the Shelf type alone as a change: Save and Revert appear, Revert undoes it, and leaving asks first", async () => {
+    // The kinds of a timeline Shelf are already images and videos, so only the type differs.
+    const h = await harness("/shelves/t1", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [timelineShelf] }),
+    );
+    try {
+        expect(barButton(h.host, "Save")).toBeUndefined();
+        await act(async () => radio("normal").click());
+        expect(barButton(h.host, "Save")).toBeDefined();
+        expect(barButton(h.host, "Revert")).toBeDefined();
+        await act(async () => (barButton(h.host, "Revert") as HTMLElement).click());
+        expect(barButton(h.host, "Save")).toBeUndefined();
+        expect(radio("timeline").getAttribute("aria-checked")).toBe("true");
+
+        await act(async () => radio("normal").click());
+        void h.router.navigate({ href: "/browse/photos" });
+        await wait(() => expect(document.querySelector("[role=alertdialog]")).not.toBeNull());
+        await act(async () => dialogButton("Keep editing").click());
+        expect(h.router.state.location.pathname).toBe("/shelves/t1");
+
+        commands.PUT.mockResolvedValue(ok({ ...timelineShelf, type: "normal" }));
+        await act(async () => (barButton(h.host, "Save") as HTMLElement).click());
+        expect(commands.PUT.mock.calls.at(-1)?.[1].body).toMatchObject({ type: "normal" });
+        await wait(() => expect(barButton(h.host, "Save")).toBeUndefined());
+        expect(radio("normal").getAttribute("aria-checked")).toBe("true");
     } finally {
         await h.dispose();
     }

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { t } from "i18next";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 
 import { CONDITIONS_HEIGHT, CONDITIONS_HEIGHT_KEY, useConditionsFolded } from "../library/conditionsPanel";
@@ -8,6 +8,7 @@ import { ENTRY_KIND_LABELS } from "../library/entries";
 import { usePanelWidth } from "../library/panelWidth";
 import { librariesQuery } from "../library/queries";
 import { tagVocabularyQuery } from "../library/ratingTags";
+import type { ShelfType } from "../library/shelves";
 import { isTypingTarget } from "../library/shortcuts";
 import { useDebouncedParam } from "../library/useDebouncedParam";
 import {
@@ -23,6 +24,7 @@ import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
+import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 
 /// The conditions of a Shelf as the panel edits them. The viewer's Entry and the Layout are not conditions and are left as they are.
 type Conditions = UnsavedShelfLocation;
@@ -31,8 +33,14 @@ interface ConditionsProps {
     conditions: Conditions;
     /// Called with the changed conditions. The panel does not know whether the Shelf is saved.
     onChange: (next: Conditions) => void;
-    /// The timeline Layout is chosen, which lists images and videos only, so no other kind is offered.
+    /// The Shelf is a timeline Shelf, which lists images and videos only, so no other kind is offered.
     timeline?: boolean;
+}
+
+/// The Shelf type the panel shows and changes. Changing it keeps the other conditions as they are, except the kinds of a timeline Shelf.
+interface TypeProps {
+    type: ShelfType;
+    onTypeChange: (type: ShelfType) => void;
 }
 
 const ratingOptions = () =>
@@ -75,56 +83,103 @@ function TermsField({ conditions, onChange, input }: ConditionsProps & { input?:
     );
 }
 
-/// The starts, chosen in a popover with the tree of every Library. No checked start means the root of every Library.
-function StartsPicker({ conditions, onChange }: ConditionsProps) {
-    const names = useLibraryNames();
-    const starts = conditions.starts ?? [];
-    const change = (next: ShelfStart[]) => onChange({ ...conditions, starts: next.length === 0 ? undefined : next });
+/// A list of places of Libraries, each with × that removes it, and "追加…" (Add…), which opens a popover with the tree of every Library
+/// where each folder and archive has a checkbox, so that places can be in several Libraries.
+function PlaceList({
+    label,
+    empty,
+    places,
+    onChange,
+    names,
+}: {
+    label: string;
+    /// What the list shows while it has no place.
+    empty: string;
+    places: readonly ShelfStart[];
+    onChange: (next: ShelfStart[]) => void;
+    names: ReadonlyMap<string, string>;
+}) {
     return (
-        <Popover>
-            <PopoverTrigger asChild>
-                <Button
-                    variant="outline"
-                    size="sm"
-                    className="w-full justify-between"
-                    aria-label={t("shelf.chooseStarts")}
+        <fieldset aria-label={label} className="flex flex-col gap-1">
+            <legend className="sr-only">{label}</legend>
+            <div className="flex items-center justify-between">
+                <span className="text-xs text-muted-foreground">{label}</span>
+                <Popover>
+                    <PopoverTrigger asChild>
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            aria-label={`${label}: ${t("shelf.add")}`}
+                        >
+                            {t("shelf.add")}
+                        </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="flex w-[min(20rem,calc(100vw-2rem))] flex-col gap-2 p-2">
+                        <div className="h-72 overflow-hidden rounded border">
+                            <Tree
+                                checks={{
+                                    isChecked: (libraryId, path) =>
+                                        places.some((place) => sameStart(place, { libraryId, path })),
+                                    onToggle: (libraryId, path, checked) =>
+                                        onChange(
+                                            checked
+                                                ? [...places, { libraryId, path }]
+                                                : places.filter((place) => !sameStart(place, { libraryId, path })),
+                                        ),
+                                }}
+                            />
+                        </div>
+                    </PopoverContent>
+                </Popover>
+            </div>
+            {places.length === 0 ? (
+                <p className="text-muted-foreground">{empty}</p>
+            ) : (
+                <ul className="flex flex-col">
+                    {places.map((place) => (
+                        <li key={`${place.libraryId}:${place.path}`} className="flex items-center gap-1">
+                            <span className="min-w-0 flex-1 truncate" title={startLabel(place, names)}>
+                                {startLabel(place, names)}
+                            </span>
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-6 shrink-0"
+                                aria-label={t("shelf.remove", { place: startLabel(place, names) })}
+                                onClick={() => onChange(places.filter((candidate) => !sameStart(candidate, place)))}
+                            >
+                                <X />
+                            </Button>
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </fieldset>
+    );
+}
+
+/// The Shelf type, "通常" (Normal) or "タイムライン" (Timeline).
+function TypeField({ type, onTypeChange, idPrefix }: TypeProps & { idPrefix: string }) {
+    return (
+        <RadioGroup
+            aria-label={t("shelf.type")}
+            value={type}
+            onValueChange={(value) => onTypeChange(value === "timeline" ? "timeline" : "normal")}
+            className="flex flex-wrap items-center gap-x-3 gap-y-1"
+        >
+            <span className="text-xs text-muted-foreground">{t("shelf.type")}</span>
+            {(["normal", "timeline"] as const).map((candidate) => (
+                <label
+                    key={candidate}
+                    htmlFor={`${idPrefix}-type-${candidate}`}
+                    className="flex cursor-pointer items-center gap-1 whitespace-nowrap"
                 >
-                    <span className="min-w-0 truncate">
-                        {starts.length === 0
-                            ? t("shelf.everyLibrary")
-                            : starts.length === 1 && starts[0] !== undefined
-                              ? startLabel(starts[0], names)
-                              : t("shelf.startsCount", { count: starts.length })}
-                    </span>
-                    <ChevronDown />
-                </Button>
-            </PopoverTrigger>
-            <PopoverContent align="start" className="flex w-[min(20rem,calc(100vw-2rem))] flex-col gap-2 p-2">
-                <Button
-                    variant="ghost"
-                    size="sm"
-                    className="justify-start"
-                    disabled={starts.length === 0}
-                    onClick={() => change([])}
-                >
-                    {t("shelf.clearStarts")}
-                </Button>
-                <div className="h-72 overflow-hidden rounded border">
-                    <Tree
-                        checks={{
-                            isChecked: (libraryId, path) =>
-                                starts.some((start) => sameStart(start, { libraryId, path })),
-                            onToggle: (libraryId, path, checked) =>
-                                change(
-                                    checked
-                                        ? [...starts, { libraryId, path }]
-                                        : starts.filter((start) => !sameStart(start, { libraryId, path })),
-                                ),
-                        }}
-                    />
-                </div>
-            </PopoverContent>
-        </Popover>
+                    <RadioGroupItem id={`${idPrefix}-type-${candidate}`} value={candidate} />
+                    {t(`shelf.type_${candidate}`)}
+                </label>
+            ))}
+        </RadioGroup>
     );
 }
 
@@ -228,11 +283,18 @@ function KindsField({ conditions, onChange, idPrefix, timeline }: ConditionsProp
     );
 }
 
-/// The starts, "Include subfolders", and "Also look inside archives". The Unsaved Shelf's `flat` is the opposite of including subfolders.
+/// The starts, "Include subfolders", "Also look inside archives", and the ignore list. The Unsaved Shelf's `flat` is the opposite of including subfolders.
 function OtherConditions({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
+    const names = useLibraryNames();
     return (
         <>
-            <StartsPicker conditions={conditions} onChange={onChange} />
+            <PlaceList
+                label={t("shelf.starts")}
+                empty={t("shelf.everyLibrary")}
+                places={conditions.starts ?? []}
+                names={names}
+                onChange={(next) => onChange({ ...conditions, starts: next.length === 0 ? undefined : next })}
+            />
             <CheckField
                 id={`${idPrefix}-flat`}
                 label={t("shelf.includeSubfolders")}
@@ -244,6 +306,13 @@ function OtherConditions({ conditions, onChange, idPrefix }: ConditionsProps & {
                 label={t("shelf.insideArchives")}
                 checked={!!conditions.archives}
                 onCheckedChange={(checked) => onChange({ ...conditions, archives: checked || undefined })}
+            />
+            <PlaceList
+                label={t("shelf.ignoreList")}
+                empty={t("shelf.ignoreEmpty")}
+                places={conditions.excludes ?? []}
+                names={names}
+                onChange={(next) => onChange({ ...conditions, excludes: next.length === 0 ? undefined : next })}
             />
         </>
     );
@@ -269,10 +338,12 @@ type SaveControls = { actions?: ReactNode };
 export function ShelfConditionsPanel({
     conditions,
     onChange,
+    type,
+    onTypeChange,
     unfold,
     actions,
-    timeline,
-}: ConditionsProps & SaveControls & { unfold: boolean }) {
+}: ConditionsProps & TypeProps & SaveControls & { unfold: boolean }) {
+    const timeline = type === "timeline";
     const height = usePanelWidth(CONDITIONS_HEIGHT_KEY, CONDITIONS_HEIGHT);
     const { folded, set: setFolded, unfoldNow } = useConditionsFolded(unfold);
     const input = useRef<HTMLInputElement>(null);
@@ -339,6 +410,7 @@ export function ShelfConditionsPanel({
             </h2>
             {!folded && (
                 <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-3" style={{ height: height.width }}>
+                    <TypeField type={type} onTypeChange={onTypeChange} idPrefix="shelf-panel" />
                     <OtherConditions conditions={conditions} onChange={onChange} idPrefix="shelf-panel" />
                     <TermsField conditions={conditions} onChange={onChange} input={input} />
                     <FilterConditions

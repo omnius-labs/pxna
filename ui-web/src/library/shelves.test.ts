@@ -1,22 +1,26 @@
 import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { EntryKindName } from "../location";
 import { DEFAULT_PREFERENCES } from "./preferences";
 import {
     createShelf,
     deleteShelf,
     hasFilterConditions,
     narrowingConditionCount,
+    newShelfValue,
     reorderShelves,
     replaceShelf,
     resolveShelfDisplay,
     type Shelf,
     type ShelfList,
+    type ShelfValue,
     shelfInput,
     shelvesQuery,
-    startShelfValue,
     unsavedShelfLocationOf,
     unsavedShelfValue,
+    withExclude,
+    withShelfType,
     withStart,
 } from "./shelves";
 
@@ -27,8 +31,28 @@ vi.mock("../api/client", async (original) => ({
 }));
 
 describe("the value of an Unsaved Shelf", () => {
+    it("is a timeline Shelf while its URL names the timeline Layout, which is not a display value", () => {
+        expect(
+            unsavedShelfValue(
+                { tags: [], kinds: ["image"], layout: "timeline", excludes: [{ libraryId: "a", path: "/old" }] },
+                ["a"],
+            ),
+        ).toEqual({
+            type: "timeline",
+            scope: {
+                starts: [{ libraryId: "a", path: "/" }],
+                excludes: [{ libraryId: "a", path: "/old" }],
+                recursive: true,
+                insideArchives: false,
+            },
+            filter: { kinds: ["image"] },
+            display: {},
+        });
+    });
+
     it("starts at the root of every Library without starts, and reads descendants unless flat", () => {
         expect(unsavedShelfValue({ tags: [] }, ["a", "b"])).toEqual({
+            type: "normal",
             scope: {
                 starts: [
                     { libraryId: "a", path: "/" },
@@ -58,6 +82,7 @@ describe("the value of an Unsaved Shelf", () => {
                 ["a", "b"],
             ),
         ).toEqual({
+            type: "normal",
             scope: { starts: [{ libraryId: "a", path: "/x" }], recursive: false, insideArchives: true },
             filter: { query: "cat", rating: "none", tags: ["t"], kinds: ["image"] },
             display: { wide: { view: "list" }, narrow: { view: "list" } },
@@ -107,14 +132,65 @@ describe("the value of an Unsaved Shelf", () => {
     });
 });
 
+describe("the type of a Shelf", () => {
+    const starts = [{ libraryId: "a", path: "/" }];
+
+    it("gives a new normal Shelf its starts without their descendants, and a new timeline Shelf the default Shelf's reading", () => {
+        expect(newShelfValue("normal", starts)).toEqual({
+            type: "normal",
+            scope: { starts, recursive: false },
+            filter: {},
+            display: {},
+        });
+        expect(newShelfValue("timeline", starts)).toEqual({
+            type: "timeline",
+            scope: { starts, recursive: true, insideArchives: true },
+            filter: { kinds: ["image", "video"] },
+            display: {},
+        });
+    });
+
+    it("keeps only the images and videos among the chosen kinds when it becomes timeline, or names both when none is chosen", () => {
+        const value = (kinds?: EntryKindName[]) => ({
+            ...newShelfValue("normal", starts),
+            filter: kinds === undefined ? {} : { kinds },
+        });
+        expect(withShelfType(value(["folder", "image"]), "timeline").filter).toEqual({ kinds: ["image"] });
+        expect(withShelfType(value(["video", "image"]), "timeline").filter).toEqual({ kinds: ["video", "image"] });
+        expect(withShelfType(value(["folder"]), "timeline").filter).toEqual({ kinds: ["image", "video"] });
+        expect(withShelfType(value(), "timeline").filter).toEqual({ kinds: ["image", "video"] });
+        const timeline = withShelfType(value(["image"]), "timeline");
+        expect(withShelfType(timeline, "normal")).toEqual({ ...timeline, type: "normal" });
+        expect(withShelfType(timeline, "timeline")).toBe(timeline);
+    });
+
+    it("adds an excluded place once, as the last one", () => {
+        const value = newShelfValue("normal", starts);
+        const added = withExclude(value, { libraryId: "a", path: "/old" });
+        expect(added?.scope.excludes).toEqual([{ libraryId: "a", path: "/old" }]);
+        expect(withExclude(added as ShelfValue, { libraryId: "a", path: "/old" })).toBeUndefined();
+        expect(withExclude(added as ShelfValue, { libraryId: "a", path: "/older" })?.scope.excludes).toHaveLength(2);
+    });
+
+    it("writes the excluded places back into the location", () => {
+        const value = {
+            ...newShelfValue("normal", starts),
+            scope: { starts, excludes: [{ libraryId: "a", path: "/old" }] },
+        };
+        expect(unsavedShelfLocationOf(value, undefined, undefined).excludes).toEqual([
+            { libraryId: "a", path: "/old" },
+        ]);
+    });
+});
+
 describe("the display values of a Shelf", () => {
     it("takes each value from the Shelf, then from the display preferences of the set in use", () => {
         const display = {
-            wide: { view: "timeline" as const, tileSize: 5 },
+            wide: { view: "list" as const, tileSize: 5 },
             sort: { key: "size" as const, order: "desc" as const },
         };
         expect(resolveShelfDisplay(DEFAULT_PREFERENCES, display, false)).toEqual({
-            layout: "timeline",
+            layout: "list",
             tileSize: 5,
             thumbnailShape: "crop",
             sort: { key: "size", order: "desc" },
@@ -126,6 +202,8 @@ describe("the display values of a Shelf", () => {
             sort: { key: "size", order: "desc" },
         });
         expect(resolveShelfDisplay(DEFAULT_PREFERENCES, {}, false).sort).toEqual({ key: "name", order: "asc" });
+        // The timeline Layout is the Shelf type's, so a value that names it lists as a grid.
+        expect(resolveShelfDisplay(DEFAULT_PREFERENCES, { wide: { view: "timeline" } }, false).layout).toBe("grid");
     });
 });
 
@@ -133,6 +211,7 @@ describe("the Shelf commands", () => {
     const shelf = (id: string, name = id): Shelf => ({
         id,
         name,
+        type: "normal",
         scope: { starts: [{ libraryId: "p", path: "/" }] },
         filter: {},
         display: {},
@@ -149,11 +228,12 @@ describe("the Shelf commands", () => {
 
     it("creates a Shelf with a trimmed name and puts it last", async () => {
         api.POST.mockResolvedValue(ok(shelf("c", "Cats"), 201));
-        await createShelf(client, shelfInput("  Cats ", startShelfValue({ libraryId: "p", path: "/x" })));
+        await createShelf(client, shelfInput("  Cats ", newShelfValue("normal", [{ libraryId: "p", path: "/x" }])));
         expect(api.POST).toHaveBeenCalledWith("/shelves", {
             body: {
                 name: "Cats",
-                scope: { starts: [{ libraryId: "p", path: "/x" }], recursive: true },
+                type: "normal",
+                scope: { starts: [{ libraryId: "p", path: "/x" }], recursive: false },
                 filter: {},
                 display: {},
             },
@@ -163,7 +243,7 @@ describe("the Shelf commands", () => {
 
     it("replaces a Shelf in its place, deletes one, and caches the order the daemon returns", async () => {
         api.PUT.mockResolvedValueOnce(ok(shelf("a", "Albums")));
-        await replaceShelf(client, "a", shelfInput("Albums", startShelfValue({ libraryId: "p", path: "/" })));
+        await replaceShelf(client, "a", shelfInput("Albums", newShelfValue("normal", [{ libraryId: "p", path: "/" }])));
         expect(api.PUT).toHaveBeenLastCalledWith(
             "/shelves/{shelfId}",
             expect.objectContaining({ params: { path: { shelfId: "a" } } }),
@@ -188,7 +268,7 @@ describe("the Shelf commands", () => {
     });
 
     it("adds a start once", () => {
-        const value = startShelfValue({ libraryId: "p", path: "/x" });
+        const value = newShelfValue("normal", [{ libraryId: "p", path: "/x" }]);
         expect(withStart(value, { libraryId: "p", path: "/x" })).toBeUndefined();
         expect(withStart(value, { libraryId: "q", path: "/x" })?.scope.starts).toEqual([
             { libraryId: "p", path: "/x" },
@@ -201,6 +281,7 @@ describe("the default Shelf in the cached list", () => {
     const shelf = (id: string): Shelf => ({
         id,
         name: id,
+        type: "normal",
         scope: { starts: [{ libraryId: "p", path: "/" }] },
         filter: {},
         display: {},
@@ -215,10 +296,10 @@ describe("the default Shelf in the cached list", () => {
             defaultShelfId: "t",
         });
         api.POST.mockResolvedValue(ok(shelf("c"), 201));
-        await createShelf(client, shelfInput("c", startShelfValue({ libraryId: "p", path: "/" })));
+        await createShelf(client, shelfInput("c", newShelfValue("normal", [{ libraryId: "p", path: "/" }])));
         expect(cached(client)?.defaultShelfId).toBe("t");
         api.PUT.mockResolvedValueOnce(ok(shelf("t")));
-        await replaceShelf(client, "t", shelfInput("t", startShelfValue({ libraryId: "p", path: "/" })));
+        await replaceShelf(client, "t", shelfInput("t", newShelfValue("normal", [{ libraryId: "p", path: "/" }])));
         expect(cached(client)?.defaultShelfId).toBe("t");
         api.PUT.mockResolvedValueOnce(ok({ shelves: [shelf("c"), shelf("t"), shelf("b")], defaultShelfId: "t" }));
         await reorderShelves(client, ["c", "t", "b"]);

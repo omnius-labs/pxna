@@ -9,13 +9,22 @@ import { PAGE_SIZE } from "../library/listing";
 import { useNarrowScreen } from "../library/preferences";
 import { librariesQuery } from "../library/queries";
 import { emptySelection } from "../library/selection";
-import { ancestorKeys, flattenTree, type TreeNode, treeKey, treeKeyAction } from "../library/tree";
+import {
+    ancestorKeys,
+    flattenTree,
+    type TreeExcluded,
+    type TreeLibrary,
+    type TreeNode,
+    treeKey,
+    treeKeyAction,
+} from "../library/tree";
 import { useChildProbes } from "../library/useChildProbes";
 import { useTreeListing } from "../library/useTreeListing";
-import { type BrowseLocation, browseHref } from "../location";
+import { type BrowseLocation, browseHref, type ShelfStart } from "../location";
 import { DeleteDialog, type DeleteTarget } from "./DeleteDialog";
 import { EntryIcon } from "./EntryIcon";
 import { NameDialog, type NameTarget } from "./NameDialog";
+import { ShelfNodeMenu } from "./ShelfMenu";
 import { TreeMenu } from "./TreeMenu";
 import { Checkbox } from "./ui/checkbox";
 
@@ -24,6 +33,12 @@ interface TreeProps {
     location?: BrowseLocation;
     /// 並べる Library。省略すると、すべての Library を並べる。
     libraryIds?: readonly string[];
+    /// The roots to list in place of the Libraries: the starts of a Shelf, each a folder or an archive. A root whose Library does not exist is not shown.
+    roots?: readonly TreeLibrary[];
+    /// The folders and archives left out with everything under them, which are the excluded places of the open Shelf.
+    excluded?: TreeExcluded;
+    /// Offers "無視リストに追加" in the context menu of a node, and nothing else, which is how the tree under a Shelf is changed. Without `onSelect`, it has no effect.
+    ignore?: (place: ShelfStart) => void;
     /// フォルダを選んだとき。あれば、フォルダ表示へ移らずに呼び、メニューとドロップを出さない。
     onSelect?: (location: BrowseLocation) => void;
     /// Checkboxes on every folder and archive, for choosing a Shelf's starts. Pressing a row toggles its checkbox instead of opening it, and no menu or drop is offered.
@@ -36,13 +51,18 @@ export interface TreeChecks {
 }
 
 /// Library の階層を表すツリー。フォルダ扱いの Entry だけを並べ、展開したときに子を取得する。
-export function Tree({ location, libraryIds, onSelect, checks }: TreeProps) {
+export function Tree({ location, libraryIds, roots, excluded, ignore, onSelect, checks }: TreeProps) {
     const allLibraries = useQuery(librariesQuery);
     const libraryKey = libraryIds?.join("\n");
-    // biome-ignore lint/correctness/useExhaustiveDependencies: 並べる Library は libraryKey に畳んで比べる
-    const shown = useMemo(
-        () => allLibraries.data?.filter((library) => libraryIds?.includes(library.id) ?? true),
-        [allLibraries.data, libraryKey],
+    const rootsKey = roots === undefined ? undefined : JSON.stringify(roots);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: 並べる Library と root は libraryKey と rootsKey に畳んで比べる
+    const shown = useMemo<readonly TreeLibrary[] | undefined>(
+        () =>
+            roots === undefined
+                ? allLibraries.data?.filter((library) => libraryIds?.includes(library.id) ?? true)
+                : allLibraries.data &&
+                  roots.filter((root) => allLibraries.data?.some((library) => library.id === root.id)),
+        [allLibraries.data, libraryKey, rootsKey],
     );
     const libraries = { data: shown };
     const picking = onSelect !== undefined || checks !== undefined;
@@ -61,7 +81,18 @@ export function Tree({ location, libraryIds, onSelect, checks }: TreeProps) {
         libraryId: editing.node.libraryId,
     };
     const navigate = useNavigate();
-    const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+    const [pressed, setExpanded] = useState<ReadonlySet<string>>(new Set());
+    // A root that is not a Library's root stands under folders the tree does not show, which count as open so that the listing of the root is read.
+    const hidden = useMemo(
+        () =>
+            new Set(
+                (shown ?? []).flatMap((root) =>
+                    root.path === undefined || root.path === "/" ? [] : ancestorKeys(root.id, root.path).slice(0, -1),
+                ),
+            ),
+        [shown],
+    );
+    const expanded = useMemo(() => (hidden.size === 0 ? pressed : new Set([...pressed, ...hidden])), [pressed, hidden]);
     const currentKey = location === undefined ? undefined : treeKey(location.libraryId, location.path);
 
     // 位置が変わったら、その位置が見えるよう、Library のルートからその位置までを展開する。
@@ -80,8 +111,8 @@ export function Tree({ location, libraryIds, onSelect, checks }: TreeProps) {
     const probes = useChildProbes(probeWanted);
     // biome-ignore lint/correctness/useExhaustiveDependencies: store は同じ参照のままページを更新するため revision で再計算する
     const nodes = useMemo(
-        () => flattenTree(libraries.data ?? [], expanded, listings, probes),
-        [libraries.data, expanded, listings, revision, probes],
+        () => flattenTree(libraries.data ?? [], expanded, listings, probes, excluded),
+        [libraries.data, expanded, listings, revision, probes, excluded],
     );
     const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
     const [pendingFocus, setPendingFocus] = useState<{
@@ -267,6 +298,32 @@ export function Tree({ location, libraryIds, onSelect, checks }: TreeProps) {
         }
     };
 
+    // The context menu of a row: "無視リストに追加" alone for a node of the tree under a Shelf, and the folder menu otherwise.
+    const withMenu = (node: TreeNode, row: ReactNode) =>
+        ignore !== undefined && onSelect !== undefined ? (
+            <ShelfNodeMenu node={node} narrow={narrow} ignore={ignore}>
+                {row}
+            </ShelfNodeMenu>
+        ) : (
+            <TreeMenu
+                node={node}
+                narrow={narrow || picking}
+                onCreate={() => {
+                    toggle(node.key, true);
+                    setEditing({ type: "create", node });
+                }}
+                onRename={() => setEditing({ type: "rename", node })}
+                onDelete={() =>
+                    setDeletion({
+                        libraryId: node.libraryId,
+                        items: new Map([[node.path, { folder: node.kind === "folder" }]]),
+                    })
+                }
+            >
+                {row}
+            </TreeMenu>
+        );
+
     const loadingKeys = new Set(
         [...listings].filter(([, store]) => store.pageStatus(0) === "loading").map(([key]) => key),
     );
@@ -324,22 +381,9 @@ export function Tree({ location, libraryIds, onSelect, checks }: TreeProps) {
                                         narrow={narrow || picking}
                                         onExpand={() => toggle(node.key, true)}
                                     >
-                                        <TreeMenu
-                                            node={node}
-                                            narrow={narrow || picking}
-                                            onCreate={() => {
-                                                toggle(node.key, true);
-                                                setEditing({ type: "create", node });
-                                            }}
-                                            onRename={() => setEditing({ type: "rename", node })}
-                                            onDelete={() =>
-                                                setDeletion({
-                                                    libraryId: node.libraryId,
-                                                    items: new Map([[node.path, { folder: node.kind === "folder" }]]),
-                                                })
-                                            }
-                                        >
-                                            {/* biome-ignore lint/a11y/useKeyWithClickEvents: キーボード操作は親の ul の onKeyDown で一括処理する */}
+                                        {withMenu(
+                                            node,
+                                            // biome-ignore lint/a11y/useKeyWithClickEvents: キーボード操作は親の ul の onKeyDown で一括処理する
                                             <div
                                                 key={node.key}
                                                 ref={(element) => {
@@ -405,8 +449,8 @@ export function Tree({ location, libraryIds, onSelect, checks }: TreeProps) {
                                                         !
                                                     </span>
                                                 )}
-                                            </div>
-                                        </TreeMenu>
+                                            </div>,
+                                        )}
                                     </TreeDropTarget>
                                 )}
                             </div>

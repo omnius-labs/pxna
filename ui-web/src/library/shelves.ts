@@ -11,8 +11,11 @@ export type EntryFilter = components["schemas"]["EntryFilter"];
 export type DisplayValues = components["schemas"]["DisplayValues"];
 type ThumbnailShape = components["schemas"]["ThumbnailShape"];
 
-/// What a Shelf lists and how, saved or unsaved: the Scope and the Filter sent to `listEntries` as they are, and the display values.
+export type ShelfType = components["schemas"]["ShelfType"];
+
+/// What a Shelf lists and how, saved or unsaved: its type, the Scope and the Filter sent to `listEntries` as they are, and the display values.
 export interface ShelfValue {
+    type: ShelfType;
     scope: EntryScope;
     filter: EntryFilter;
     display: DisplayValues;
@@ -50,7 +53,7 @@ export type ShelfInput = components["schemas"]["ShelfInput"];
 
 /// The body that creates or replaces a Shelf with this name and value.
 export function shelfInput(name: string, value: ShelfValue): ShelfInput {
-    return { name: name.trim(), scope: value.scope, filter: value.filter, display: value.display };
+    return { name: name.trim(), type: value.type, scope: value.scope, filter: value.filter, display: value.display };
 }
 
 /// The longest name a Shelf takes, after surrounding whitespace is trimmed.
@@ -95,14 +98,41 @@ export function withStart(value: ShelfValue, start: ShelfStart): ShelfValue | un
     return { ...value, scope: { ...value.scope, starts: [...value.scope.starts, { ...start }] } };
 }
 
-/// The value of a Shelf whose only start is `start`, reading its descendants, with no Filter or display values.
-export function startShelfValue(start: ShelfStart): ShelfValue {
-    return { scope: { starts: [{ ...start }], recursive: true }, filter: {}, display: {} };
+/// The value with `place` added as the last excluded place, or `undefined` when the Shelf already has it.
+export function withExclude(value: ShelfValue, place: ShelfStart): ShelfValue | undefined {
+    const excludes = value.scope.excludes ?? [];
+    if (excludes.some((candidate) => candidate.libraryId === place.libraryId && candidate.path === place.path))
+        return undefined;
+    return { ...value, scope: { ...value.scope, excludes: [...excludes, { ...place }] } };
+}
+
+/// The kinds a timeline Shelf names: images and videos.
+export const TIMELINE_KINDS: readonly EntryKindName[] = ["image", "video"];
+
+/// The value of a new Shelf of `type` over `starts`. A normal Shelf reads only the direct children of its starts, and a timeline Shelf is the default Shelf's:
+/// the descendants, the insides of archives, and images and videos.
+export function newShelfValue(type: ShelfType, starts: readonly ShelfStart[]): ShelfValue {
+    const scope = { starts: starts.map((start) => ({ ...start })) };
+    if (type === "normal") return { type, scope: { ...scope, recursive: false }, filter: {}, display: {} };
+    return {
+        type,
+        scope: { ...scope, recursive: true, insideArchives: true },
+        filter: { kinds: [...TIMELINE_KINDS] },
+        display: {},
+    };
 }
 
 /// The value of a saved Shelf.
 export function savedShelfValue(shelf: Shelf): ShelfValue {
-    return { scope: shelf.scope, filter: shelf.filter, display: shelf.display };
+    return { type: shelf.type, scope: shelf.scope, filter: shelf.filter, display: shelf.display };
+}
+
+/// The value with its type changed. A timeline Shelf names only images and videos, so the kinds are narrowed to those chosen among them, or name both when none of them was.
+export function withShelfType(value: ShelfValue, type: ShelfType): ShelfValue {
+    if (type === value.type) return value;
+    if (type === "normal") return { ...value, type };
+    const kept = (value.filter.kinds ?? []).filter((kind) => kind === "image" || kind === "video");
+    return { ...value, type, filter: { ...value.filter, kinds: kept.length === 0 ? [...TIMELINE_KINDS] : kept } };
 }
 
 /// The value of an Unsaved Shelf. Without starts, it starts at the root of every Library in `libraryIds`.
@@ -118,10 +148,19 @@ export function unsavedShelfValue(location: UnsavedShelfLocation, libraryIds: re
         ...(location.kinds === undefined ? {} : { kinds: [...location.kinds] }),
     };
     const layout = location.layout;
+    // An Unsaved Shelf is a timeline Shelf while its URL names the timeline Layout, and the Layout is not a display value of either type.
+    const view = layout === undefined || layout === "timeline" ? undefined : layout;
+    const excludes = (location.excludes ?? []).map((place) => ({ ...place }));
     return {
-        scope: { starts, recursive: !location.flat, insideArchives: !!location.archives },
+        type: layout === "timeline" ? "timeline" : "normal",
+        scope: {
+            starts,
+            ...(excludes.length === 0 ? {} : { excludes }),
+            recursive: !location.flat,
+            insideArchives: !!location.archives,
+        },
         filter,
-        display: layout === undefined ? {} : { wide: { view: layout }, narrow: { view: layout } },
+        display: view === undefined ? {} : { wide: { view }, narrow: { view } },
     };
 }
 
@@ -135,7 +174,7 @@ export function hasFilterConditions(filter: EntryFilter): boolean {
     );
 }
 
-/// The number of conditions besides the name terms that narrow the listing, which the narrow screen's conditions button shows.
+/// The number of conditions besides the name terms that narrow the listing.
 export function narrowingConditionCount(location: UnsavedShelfLocation): number {
     return (
         (location.starts === undefined ? 0 : 1) +
@@ -148,7 +187,7 @@ export function narrowingConditionCount(location: UnsavedShelfLocation): number 
 
 /// The display values a Shelf's listing uses, resolved value by value from the Shelf and then the display preferences, without folder settings.
 export interface ResolvedShelfDisplay {
-    layout: ShelfLayout;
+    layout: Exclude<ShelfLayout, "timeline">;
     tileSize: number;
     thumbnailShape: ThumbnailShape;
     sort: SortPreference;
@@ -161,8 +200,10 @@ export function resolveShelfDisplay(
 ): ResolvedShelfDisplay {
     const base = narrow ? preferences.narrow : preferences.wide;
     const own = (narrow ? display.narrow : display.wide) ?? {};
+    const layout = own.view ?? base.view;
     return {
-        layout: own.view ?? base.view,
+        // The timeline Layout is a Shelf type's, so a value that names it, such as one saved by an earlier client, lists as a grid.
+        layout: layout === "timeline" ? "grid" : layout,
         tileSize: own.tileSize ?? base.tileSize,
         thumbnailShape: own.thumbnailShape ?? base.thumbnailShape,
         sort: display.sort ?? preferences.sort,
@@ -177,6 +218,7 @@ export function unsavedShelfLocationOf(
     libraryIds: readonly string[] | undefined,
     layout: ShelfLayout | undefined,
 ): UnsavedShelfLocation {
+    const excludes = value.scope.excludes ?? [];
     const starts = value.scope.starts;
     const everyRoot =
         libraryIds !== undefined &&
@@ -185,6 +227,7 @@ export function unsavedShelfLocationOf(
     const query = value.filter.query?.trim();
     return {
         ...(everyRoot ? {} : { starts: starts.map((start) => ({ ...start })) }),
+        ...(excludes.length === 0 ? {} : { excludes: excludes.map((place) => ({ ...place })) }),
         ...(value.scope.recursive === false ? { flat: true } : {}),
         ...(value.scope.insideArchives ? { archives: true } : {}),
         ...(query ? { query } : {}),
@@ -197,7 +240,7 @@ export function unsavedShelfLocationOf(
     };
 }
 
-/// Whether a Filter's kind names only images, videos, or both, which the timeline Layout lists.
+/// Whether a Filter's kind names only images, videos, or both, which a timeline Shelf lists.
 export function allowsTimeline(filter: EntryFilter): boolean {
     const kinds = filter.kinds ?? [];
     return kinds.length > 0 && kinds.every((kind) => kind === "image" || kind === "video");

@@ -37,6 +37,7 @@ const host = document.createElement("div");
 const root = createRoot(host);
 let client: QueryClient;
 const onChange = vi.fn();
+const onTypeChange = vi.fn();
 
 beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -48,6 +49,7 @@ beforeEach(() => {
     ]);
     client.setQueryData(tagVocabularyQuery.queryKey, ["sea", "trip"]);
     onChange.mockReset();
+    onTypeChange.mockReset();
     window.localStorage.clear();
 });
 afterEach(async () => {
@@ -60,12 +62,19 @@ afterEach(async () => {
 async function renderPanel(
     conditions: UnsavedShelfLocation,
     unfold = false,
-    extra?: { actions?: ReactNode; timeline?: boolean },
+    extra?: { actions?: ReactNode; type?: "normal" | "timeline" },
 ) {
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
-                <ShelfConditionsPanel conditions={conditions} onChange={onChange} unfold={unfold} {...extra} />
+                <ShelfConditionsPanel
+                    conditions={conditions}
+                    onChange={onChange}
+                    type={extra?.type ?? "normal"}
+                    onTypeChange={onTypeChange}
+                    unfold={unfold}
+                    {...(extra?.actions === undefined ? {} : { actions: extra.actions })}
+                />
             </QueryClientProvider>,
         ),
     );
@@ -98,7 +107,17 @@ it("lines up the conditions from the top and reports each change", async () => {
     const base: UnsavedShelfLocation = { query: "cat", tags: ["trip"] };
     await renderPanel(base);
     const text = host.querySelector("section")!.textContent!;
-    const order = ["Every Library", "Include subfolders", "Also look inside archives", "Rating", "Tags", "Kinds"];
+    const order = [
+        "Type",
+        "Starts",
+        "Every Library",
+        "Include subfolders",
+        "Also look inside archives",
+        "Ignore list",
+        "Rating",
+        "Tags",
+        "Kinds",
+    ];
     expect(order.map((label) => text.indexOf(label))).toEqual(
         [...order.map((label) => text.indexOf(label))].sort((a, b) => a - b),
     );
@@ -123,29 +142,81 @@ it("lines up the conditions from the top and reports each change", async () => {
     expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: true, kinds: ["video"] });
 });
 
-it("chooses starts in several Libraries from the tree, and no checked start means every Library", async () => {
+const add = (label: string) => host.querySelector(`button[aria-label="${label}: Add…"]`);
+const remove = (place: string) => host.querySelector(`button[aria-label="Remove ${place}"]`);
+
+it("lists the starts with × and chooses more from the tree of every Library, and no start means every Library", async () => {
     await renderPanel({ tags: [] });
-    await click(host.querySelector('button[aria-label="Choose the starts"]'));
+    expect(host.textContent).toContain("Every Library");
+    await click(add("Starts"));
     await click(document.querySelector('[data-place="photos:/a"]'));
     expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: [{ libraryId: "photos", path: "/a" }] });
 
-    const two: UnsavedShelfLocation = { tags: [], starts: [{ libraryId: "photos", path: "/a" }] };
-    await act(async () => root.render(null));
-    await renderPanel(two);
-    await click(host.querySelector('button[aria-label="Choose the starts"]'));
-    expect(document.querySelector('[data-place="photos:/a"]')?.getAttribute("aria-pressed")).toBe("true");
-    await click(document.querySelector('[data-place="videos:/"]'));
-    expect(onChange).toHaveBeenLastCalledWith({
+    const two: UnsavedShelfLocation = {
         tags: [],
         starts: [
             { libraryId: "photos", path: "/a" },
             { libraryId: "videos", path: "/" },
         ],
-    });
+    };
+    await act(async () => root.render(null));
+    await renderPanel(two);
+    expect(host.textContent).toContain("Photos/a");
+    expect(host.textContent).toContain("Videos");
+    await click(add("Starts"));
+    expect(document.querySelector('[data-place="photos:/a"]')?.getAttribute("aria-pressed")).toBe("true");
     await click(document.querySelector('[data-place="photos:/a"]'));
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: [{ libraryId: "videos", path: "/" }] });
+    await click(remove("Photos/a"));
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: [{ libraryId: "videos", path: "/" }] });
+
+    await act(async () => root.render(null));
+    await renderPanel({ tags: [], starts: [{ libraryId: "photos", path: "/a" }] });
+    await click(remove("Photos/a"));
     expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: undefined });
-    await click([...document.querySelectorAll("button")].find((button) => button.textContent === "Every Library"));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: undefined });
+});
+
+it("edits the ignore list as the starts are edited, and an empty list leaves no excluded places", async () => {
+    await renderPanel({ tags: [] });
+    expect(host.textContent).toContain("Ignore list");
+    await click(add("Ignore list"));
+    await click(document.querySelector('[data-place="videos:/"]'));
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludes: [{ libraryId: "videos", path: "/" }] });
+
+    await act(async () => root.render(null));
+    const ignored: UnsavedShelfLocation = {
+        tags: [],
+        excludes: [
+            { libraryId: "photos", path: "/a" },
+            { libraryId: "videos", path: "/" },
+        ],
+    };
+    await renderPanel(ignored);
+    await click(remove("Photos/a"));
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludes: [{ libraryId: "videos", path: "/" }] });
+    await act(async () => root.render(null));
+    await renderPanel({ tags: [], excludes: [{ libraryId: "videos", path: "/" }] });
+    await click(remove("Videos"));
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludes: undefined });
+});
+
+it("shows the Shelf type first and reports its change", async () => {
+    await renderPanel({ tags: [] });
+    const group = host.querySelector('[role="radiogroup"][aria-label="Type"]');
+    expect(group?.textContent).toContain("Normal");
+    expect(group?.textContent).toContain("Timeline");
+    expect(host.querySelector<HTMLElement>('[role="radio"][value="normal"]')?.getAttribute("aria-checked")).toBe(
+        "true",
+    );
+    await click(host.querySelector('[role="radio"][value="timeline"]'));
+    expect(onTypeChange).toHaveBeenLastCalledWith("timeline");
+    expect(onChange).not.toHaveBeenCalled();
+    await renderPanel({ tags: [] }, false, { type: "timeline" });
+    expect(host.querySelector<HTMLElement>('[role="radio"][value="timeline"]')?.getAttribute("aria-checked")).toBe(
+        "true",
+    );
+    await click(host.querySelector('[role="radio"][value="normal"]'));
+    expect(onTypeChange).toHaveBeenLastCalledWith("normal");
 });
 
 it("puts the name terms into the conditions when input stops for 300 ms", async () => {
@@ -225,8 +296,8 @@ it("ends with the save controls of the open Shelf", async () => {
     expect(section.lastElementChild?.lastElementChild?.textContent).toBe("Save as Shelf");
 });
 
-it("offers only images and videos among the kinds while the timeline Layout is chosen", async () => {
-    await renderPanel({ tags: [], kinds: ["image"] }, false, { timeline: true });
+it("offers only images and videos among the kinds in a timeline Shelf", async () => {
+    await renderPanel({ tags: [], kinds: ["image"] }, false, { type: "timeline" });
     const disabled = (kind: string) => byId(`shelf-panel-kind-${kind}`)?.hasAttribute("disabled");
     expect(["folder", "archive", "image", "video", "other"].map(disabled)).toEqual([true, true, false, false, true]);
 });

@@ -147,10 +147,10 @@ it("writes the whole preferences once after the edits stop", async () => {
     });
 });
 
-it("offers the timeline Layout only when the screen allows it, and shows no sort while it is chosen", async () => {
+it("offers the grid and the list only, and no Layout choice and no sort in a timeline Shelf", async () => {
     restore = stubMatchMedia(false);
     const onSet = vi.fn();
-    const menu = (allowTimeline: boolean, view: "grid" | "timeline") =>
+    const menu = (view: "grid" | "timeline") =>
         act(async () =>
             root.render(
                 <QueryClientProvider client={client}>
@@ -158,7 +158,6 @@ it("offers the timeline Layout only when the screen allows it, and shows no sort
                         values={{
                             set: { view, tileSize: 3, thumbnailShape: "crop" },
                             sort: { key: "name", order: "asc" },
-                            allowTimeline,
                             onSet,
                             onSort: vi.fn(),
                             archiveOpen: "folder",
@@ -170,17 +169,15 @@ it("offers the timeline Layout only when the screen allows it, and shows no sort
         );
     const openMenu = () =>
         act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click());
-    await menu(false, "grid");
+    await menu("grid");
     await openMenu();
     expect(() => item("List view", "Timeline")).toThrow();
+    await act(async () => item("List view", "List").click());
+    expect(onSet).toHaveBeenLastCalledWith({ view: "list" });
     await act(async () => root.render(null));
-    await menu(true, "grid");
+    await menu("timeline");
     await openMenu();
-    await act(async () => item("List view", "Timeline").click());
-    expect(onSet).toHaveBeenLastCalledWith({ view: "timeline" });
-    await act(async () => root.render(null));
-    await menu(true, "timeline");
-    await openMenu();
+    expect(document.querySelector('[aria-label="List view"]')).toBeNull();
     expect(document.querySelector('[aria-label="Sort key"]')).toBeNull();
     expect(document.querySelector('[role="slider"]')).not.toBeNull();
 });

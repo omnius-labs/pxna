@@ -281,6 +281,25 @@ pub struct TimelineReading {
     inside_archives: bool,
     /// The kinds to keep. None given keeps both images and videos.
     kinds: Vec<TimelineKind>,
+    /// The excluded places, each a Library and a Library-relative path in normal form: the row at the path and every row under it are left out.
+    excludes: Vec<TimelineExclude>,
+}
+
+/// An excluded place of a reading: a Library and a Library-relative path in normal form, which is not the root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineExclude {
+    library: String,
+    path: String,
+}
+
+impl TimelineExclude {
+    pub fn new(library: &str, path: &str) -> Self {
+        let trimmed = path.trim_matches('/');
+        Self {
+            library: library.to_string(),
+            path: if trimmed.is_empty() { "/".to_string() } else { format!("/{trimmed}") },
+        }
+    }
 }
 
 impl TimelineReading {
@@ -290,7 +309,14 @@ impl TimelineReading {
             recursive,
             inside_archives,
             kinds,
+            excludes: Vec::new(),
         }
+    }
+
+    /// The reading that leaves out the rows at and under `excludes`. Their per-month counts are counted from the rows, since no count per Library can leave them out.
+    pub fn with_excludes(mut self, excludes: Vec<TimelineExclude>) -> Self {
+        self.excludes = excludes;
+        self
     }
 
     #[cfg(test)]
@@ -301,6 +327,7 @@ impl TimelineReading {
             recursive: true,
             inside_archives: true,
             kinds: Vec::new(),
+            excludes: Vec::new(),
         }
     }
 
@@ -309,9 +336,9 @@ impl TimelineReading {
         self.starts.iter().map(|start| start.library.as_str())
     }
 
-    /// Whether every start is the root of a Library and the descendants are read, so that the counts held per Library can answer.
+    /// Whether every start is the root of a Library, the descendants are read, and no place is excluded, so that the counts held per Library can answer.
     fn is_whole_libraries(&self) -> bool {
-        self.recursive && self.starts.iter().all(TimelineStart::is_root)
+        self.recursive && self.excludes.is_empty() && self.starts.iter().all(TimelineStart::is_root)
     }
 
     /// The queries that read this: the Library roots together, which the date order serves, and every other start by its path.
@@ -353,6 +380,8 @@ struct TimelineSource {
     /// Whether only rows whose path is their local file's are read, which leaves out the insides of archives.
     outside_only: bool,
     kinds: Vec<TimelineKind>,
+    /// The excluded places in the Libraries this source reads: the row at the path and every row under it are left out.
+    excludes: Vec<TimelineExclude>,
 }
 
 impl TimelineSource {
@@ -360,6 +389,7 @@ impl TimelineSource {
         let path = path.map(|path| path.trim_end_matches('/')).filter(|path| !path.is_empty());
         let mut kinds = reading.kinds.clone();
         kinds.dedup();
+        let excludes = reading.excludes.iter().filter(|exclude| libraries.contains(&exclude.library)).cloned().collect();
         Self {
             libraries,
             // `/` is followed by `0` in the order of bytes, so the paths under `path` are exactly those from `path/` up to `path0`.
@@ -368,6 +398,7 @@ impl TimelineSource {
             // A start in an archive reads every row under it, whether or not the Scope reads the insides of archives.
             outside_only: !reading.inside_archives && !in_archive,
             kinds: if kinds.len() >= 2 { Vec::new() } else { kinds },
+            excludes,
         }
     }
 
@@ -386,6 +417,14 @@ impl TimelineSource {
         if let [kind] = self.kinds.as_slice() {
             parts.push(format!("kind = '{}'", kind.as_str()));
         }
+        for exclude in &self.excludes {
+            // The root of a Library is everything, and no row is the root itself.
+            parts.push(if exclude.path == "/" {
+                "library_id != ?".to_string()
+            } else {
+                "NOT (library_id = ? AND (path = ? OR (path >= ? AND path < ?)))".to_string()
+            });
+        }
         parts.join(" AND ")
     }
 
@@ -396,6 +435,12 @@ impl TimelineSource {
         }
         if let Some(from) = self.direct_from {
             query = query.bind(from);
+        }
+        for exclude in &self.excludes {
+            query = query.bind(exclude.library.as_str());
+            if exclude.path != "/" {
+                query = query.bind(exclude.path.as_str()).bind(format!("{}/", exclude.path)).bind(format!("{}0", exclude.path));
+            }
         }
         query
     }

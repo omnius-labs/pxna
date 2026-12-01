@@ -93,13 +93,13 @@ No term is added: Shelf type, Excluded place, and Shelf node are already in [ter
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Store the Shelf type and the excluded places, and carry them in the API | - | Not started |
-| [2](#s-2) | Leave excluded places out of every listing | 1 | Not started |
-| [3](#s-3) | Carry the type and the excluded places in the web client's Shelf values and URLs | 1 | Not started |
-| [4](#s-4) | Edit the type and the ignore list in the panel, and list a timeline Shelf by its type | 3 | Not started |
-| [5](#s-5) | Show a normal Shelf's folders as a tree with `node` in the URL | 3, 4 | Not started |
-| [6](#s-6) | Create a Shelf by name and type, and add to the ignore list from menus | 4, 5 | Not started |
-| [7](#s-7) | Confirm in a browser and update the current state | 2, 6 | Not started |
+| [1](#s-1) | Store the Shelf type and the excluded places, and carry them in the API | - | Done |
+| [2](#s-2) | Leave excluded places out of every listing | 1 | Done |
+| [3](#s-3) | Carry the type and the excluded places in the web client's Shelf values and URLs | 1 | Done |
+| [4](#s-4) | Edit the type and the ignore list in the panel, and list a timeline Shelf by its type | 3 | Done |
+| [5](#s-5) | Show a normal Shelf's folders as a tree with `node` in the URL | 3, 4 | Done |
+| [6](#s-6) | Create a Shelf by name and type, and add to the ignore list from menus | 4, 5 | Done |
+| [7](#s-7) | Confirm in a browser and update the current state | 2, 6 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Store the Shelf Type and the Excluded Places, and Carry Them in the API

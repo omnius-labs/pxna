@@ -15,9 +15,11 @@ import {
     shelfInput,
     shelvesQuery,
 } from "../library/shelves";
-import { EMPTY_UNSAVED_SHELF, shelfHref, unsavedShelfHref } from "../location";
+import { shelfHref } from "../location";
+import { NewShelfDialog } from "./NewShelfDialog";
 import { ShelfMonths, type ShelfMonthsProps } from "./ShelfMonths";
 import { ShelfNameDialog } from "./ShelfNameDialog";
+import { type ShelfNodesProps, ShelfTree } from "./ShelfTree";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -40,6 +42,8 @@ interface ShelfListProps {
     onOpen?: () => void;
     /// The years and months of the open Shelf in the timeline Layout, under its row, or under the row "検索" of an open Unsaved Shelf.
     months?: ShelfMonthsProps;
+    /// The folders and archives of the open normal Shelf, as a tree under its row.
+    nodes?: ShelfNodesProps;
 }
 
 /// The order with `moved` placed before `target`, or after it when moving down.
@@ -54,7 +58,7 @@ export function movedOrder(ids: readonly string[], moved: string, target: string
 
 /// The list of Shelves in the Shelf tab, in the order the daemon returns them, with the button that creates one.
 /// On a wide screen, each Shelf has a context menu to rename and delete it, and can be dragged to reorder.
-export function ShelfList({ currentId, unsaved, onOpen, months }: ShelfListProps) {
+export function ShelfList({ currentId, unsaved, onOpen, months, nodes }: ShelfListProps) {
     const shelves = useQuery(shelvesQuery);
     const client = useQueryClient();
     const navigate = useNavigate();
@@ -62,6 +66,7 @@ export function ShelfList({ currentId, unsaved, onOpen, months }: ShelfListProps
     const [renaming, setRenaming] = useState<Shelf>();
     const [deleting, setDeleting] = useState<Shelf>();
     const [dragged, setDragged] = useState<string>();
+    const [creating, setCreating] = useState(false);
 
     const follow = (event: MouseEvent<HTMLElement>, href: string, close = true) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -81,23 +86,20 @@ export function ShelfList({ currentId, unsaved, onOpen, months }: ShelfListProps
             toast.error(t("shelf.reorderFailed"));
         }
     };
-    const createHref = unsavedShelfHref(EMPTY_UNSAVED_SHELF);
 
     return (
         <section aria-label={t("shelf.list")} className="flex flex-col py-1">
             <div className="flex items-center justify-between pr-1">
                 <h2 className="px-3 py-1 text-xs font-semibold text-muted-foreground">{t("shelf.list")}</h2>
                 <Button
-                    asChild
                     variant="ghost"
                     size="icon"
                     className="size-6"
                     aria-label={t("shelf.create")}
                     title={t("shelf.create")}
+                    onClick={() => setCreating(true)}
                 >
-                    <a href={createHref} onClick={(event) => follow(event, createHref, false)}>
-                        <Plus />
-                    </a>
+                    <Plus />
                 </Button>
             </div>
             {unsaved === true && currentId === undefined && (
@@ -174,11 +176,13 @@ export function ShelfList({ currentId, unsaved, onOpen, months }: ShelfListProps
                                     </ContextMenu>
                                 )}
                                 {current && months !== undefined && <ShelfMonths {...months} />}
+                                {current && nodes !== undefined && <ShelfTree {...nodes} />}
                             </li>
                         );
                     })}
                 </ul>
             )}
+            {creating && <NewShelfDialog onClose={() => setCreating(false)} />}
             {renaming !== undefined && (
                 <ShelfNameDialog
                     title={t("shelf.renameTitle")}

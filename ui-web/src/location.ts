@@ -24,6 +24,8 @@ export type ShelfLayout = "grid" | "list" | "timeline";
 export interface UnsavedShelfLocation {
     /// The starts, in the order given. Absent means the root of every Library, Libraries added later included.
     starts?: readonly ShelfStart[];
+    /// The excluded places, in the order given. Nothing under them is read.
+    excludes?: readonly ShelfStart[];
     /// Do not read the descendants of the starts.
     flat?: boolean;
     /// Also read the insides of archives found under the starts.
@@ -142,6 +144,7 @@ export function parseStartParam(value: string): ShelfStart | undefined {
 export function unsavedShelfHref(location: UnsavedShelfLocation): string {
     const params = new URLSearchParams();
     for (const start of location.starts ?? []) params.append("start", startParam(start));
+    for (const place of location.excludes ?? []) params.append("exclude", startParam(place));
     if (location.flat) params.set("flat", "1");
     if (location.archives) params.set("archives", "1");
     const query = location.query?.trim();
@@ -167,6 +170,7 @@ export function paramList(value: SearchParam): string[] {
 /// The query keys of an Unsaved Shelf.
 export const UNSAVED_SHELF_KEYS = [
     "start",
+    "exclude",
     "flat",
     "archives",
     "q",
@@ -186,16 +190,21 @@ function isLayout(value: string | undefined): value is ShelfLayout {
 /// Reads an Unsaved Shelf from the query the router decoded. Empty and repeated values are dropped, and unknown values are ignored.
 export function unsavedShelfLocation(search: UnsavedShelfQuery): UnsavedShelfLocation {
     const single = (value: SearchParam) => paramList(value).at(-1);
-    const seen = new Set<string>();
-    const starts: ShelfStart[] = [];
-    for (const value of paramList(search.start)) {
-        const start = parseStartParam(value);
-        if (start === undefined) continue;
-        const key = startParam(start);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        starts.push(start);
-    }
+    const places = (values: SearchParam): ShelfStart[] => {
+        const seen = new Set<string>();
+        const found: ShelfStart[] = [];
+        for (const value of paramList(values)) {
+            const place = parseStartParam(value);
+            if (place === undefined) continue;
+            const key = startParam(place);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            found.push(place);
+        }
+        return found;
+    };
+    const starts = places(search.start);
+    const excludes = places(search.exclude);
     const location: UnsavedShelfLocation = {
         tags: [
             ...new Set(
@@ -206,6 +215,7 @@ export function unsavedShelfLocation(search: UnsavedShelfQuery): UnsavedShelfLoc
         ],
     };
     if (starts.length > 0) location.starts = starts;
+    if (excludes.length > 0) location.excludes = excludes;
     if (single(search.flat) === "1") location.flat = true;
     if (single(search.archives) === "1") location.archives = true;
     const query = single(search.q)?.trim();
@@ -226,9 +236,11 @@ export function unsavedShelfLocation(search: UnsavedShelfQuery): UnsavedShelfLoc
 /// An Unsaved Shelf over every Library with no conditions.
 export const EMPTY_UNSAVED_SHELF: UnsavedShelfLocation = { tags: [] };
 
-/// The URL of a saved Shelf. Its conditions are the daemon's, so only the viewer and, in the timeline Layout, the month are in the query.
-export function shelfHref(id: string, view?: string, month?: string): string {
+/// The URL of a saved Shelf. Its conditions are the daemon's, so only the node, the viewer and, in the timeline Layout, the month are in the query.
+/// The node is a folder or an archive of the Shelf's tree, which lists from itself with the Shelf's conditions.
+export function shelfHref(id: string, view?: string, month?: string, node?: ShelfStart): string {
     const params = new URLSearchParams();
+    if (node !== undefined) params.set("node", startParam(node));
     if (view !== undefined) params.set("view", view);
     if (month !== undefined && isMonth(month)) params.set("month", month);
     const search = params.size === 0 ? "" : `?${params.toString()}`;

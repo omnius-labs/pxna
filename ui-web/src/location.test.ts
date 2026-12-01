@@ -119,6 +119,29 @@ describe("Unsaved Shelf location", () => {
         });
     });
 
+    it("puts the node of a saved Shelf in its URL as a Library id and a path without the leading slash", () => {
+        expect(shelfHref("s1", undefined, undefined, { libraryId: "photos", path: "/a/b c" })).toBe(
+            "/shelves/s1?node=photos%2Fa%2Fb+c",
+        );
+        expect(shelfHref("s1", "p/x.png", "2024-05", { libraryId: "photos", path: "/" })).toBe(
+            "/shelves/s1?node=photos&view=p%2Fx.png&month=2024-05",
+        );
+    });
+
+    it("carries the excluded places of an Unsaved Shelf in the query as the starts are", async () => {
+        const location: UnsavedShelfLocation = {
+            tags: [],
+            starts: [{ libraryId: "p", path: "/a" }],
+            excludes: [
+                { libraryId: "p", path: "/a/cache" },
+                { libraryId: "q", path: "/" },
+            ],
+        };
+        expect(unsavedShelfHref(location)).toBe("/search?start=p%2Fa&exclude=p%2Fa%2Fcache&exclude=q");
+        const router = await loadRouterAt(unsavedShelfHref(location));
+        expect(unsavedShelfLocation(router.state.location.search as never)).toEqual(location);
+    });
+
     it("puts only the viewer and the month in a saved Shelf's URL", () => {
         expect(shelfHref("s 1")).toBe("/shelves/s%201");
         expect(shelfHref("s1", "p/a b.jpg")).toBe("/shelves/s1?view=p%2Fa+b.jpg");

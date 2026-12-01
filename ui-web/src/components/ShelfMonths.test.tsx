@@ -19,6 +19,7 @@ const source = {
 const shelf = (id: string, name: string): Shelf => ({
     id,
     name,
+    type: "timeline",
     scope: source.scope,
     filter: source.filter,
     display: {},

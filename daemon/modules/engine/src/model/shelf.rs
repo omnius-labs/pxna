@@ -38,7 +38,33 @@ pub struct DisplayValues {
     pub archive_open: Option<ArchiveOpen>,
 }
 
-/// One start of a Shelf: a Library and a Library-relative path in normal form.
+/// Which of two kinds a Shelf is: the Layout of a normal Shelf is the grid or the list, and a timeline Shelf lists in the timeline Layout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ShelfType {
+    #[default]
+    Normal,
+    Timeline,
+}
+
+impl ShelfType {
+    /// The name the type is stored and sent by.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Timeline => "timeline",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "normal" => Ok(Self::Normal),
+            "timeline" => Ok(Self::Timeline),
+            other => Err(Error::new(ErrorKind::InvalidInput).with_message(format!("unknown shelf type: {other:?}"))),
+        }
+    }
+}
+
+/// One start or excluded place of a Shelf: a Library and a Library-relative path in normal form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfStart {
     pub library_id: String,
@@ -48,6 +74,8 @@ pub struct ShelfStart {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfScope {
     pub starts: Vec<ShelfStart>,
+    /// The places under which nothing is read, in the same form as the starts.
+    pub excludes: Vec<ShelfStart>,
     pub recursive: bool,
     pub inside_archives: bool,
 }
@@ -78,6 +106,7 @@ pub struct FolderSetting {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfInput {
     pub name: String,
+    pub shelf_type: ShelfType,
     pub scope: ShelfScope,
     pub filter: ShelfFilter,
     pub display: DisplayValues,
@@ -88,16 +117,17 @@ pub struct ShelfInput {
 pub struct Shelf {
     pub id: String,
     pub name: String,
+    pub shelf_type: ShelfType,
     pub scope: ShelfScope,
     pub filter: ShelfFilter,
     pub display: DisplayValues,
 }
 
 impl DisplayValues {
-    /// Checks the values of folder settings, whose Layout cannot be the timeline.
-    pub fn validate_for_folder(&self) -> Result<()> {
+    /// Checks the values of folder settings and of a Shelf, whose Layout is the grid or the list: the timeline Layout is the Shelf type's.
+    pub fn validate_for_grid_or_list(&self) -> Result<()> {
         if [self.wide, self.narrow].into_iter().flatten().any(|set| set.view == Some(DisplayLayout::Timeline)) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("the timeline layout can be saved only in a shelf"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("the timeline layout is given by the shelf type, not by a layout value"));
         }
         self.validate()
     }
@@ -127,7 +157,7 @@ impl ShelfInput {
         if name.is_empty() || name.chars().count() > Self::MAX_NAME_LENGTH {
             return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("name must have 1 to {} characters", Self::MAX_NAME_LENGTH)));
         }
-        self.display.validate()?;
+        self.display.validate_for_grid_or_list()?;
         Ok(Self {
             name: name.to_string(),
             ..self.clone()
@@ -136,14 +166,12 @@ impl ShelfInput {
 
     /// The default Shelf over `starts`: the timeline of the images and videos under them, including those inside archives.
     pub fn default_shelf(starts: &[ShelfStart]) -> Self {
-        let set = DisplayValueSet {
-            view: Some(DisplayLayout::Timeline),
-            ..DisplayValueSet::default()
-        };
         Self {
             name: "Timeline".to_string(),
+            shelf_type: ShelfType::Timeline,
             scope: ShelfScope {
                 starts: starts.to_vec(),
+                excludes: Vec::new(),
                 recursive: true,
                 inside_archives: true,
             },
@@ -151,11 +179,7 @@ impl ShelfInput {
                 kinds: Some(vec!["image".to_string(), "video".to_string()]),
                 ..ShelfFilter::default()
             },
-            display: DisplayValues {
-                wide: Some(set),
-                narrow: Some(set),
-                ..DisplayValues::default()
-            },
+            display: DisplayValues::default(),
         }
     }
 }

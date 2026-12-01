@@ -83,7 +83,7 @@ The Scope names what is read:
 | Field | Meaning |
 | --- | --- |
 | `starts` | One to 64 places, each a Library id and a Library-relative path, read as folders |
-| `excludes` | Zero to 64 places of the same form, under which nothing is read or listed ([Listing and Search Design §5.3](./listing.md#53-listing-several-starts)); none when omitted |
+| `excludes` | Zero to 64 places of the same form, under which nothing is read or listed ([Listing and Search Design §5.3](./listing.md#53-listing-several-starts)); none when omitted. The summary of direct children (§6.1) does not take them |
 | `recursive` | Whether the descendants of each start are read |
 | `insideArchives` | Whether archives under the starts are read like folders; nothing without `recursive` |
 
@@ -440,7 +440,7 @@ The value rules and the targets are those of [Rating and Tag Design](./rating-ta
 
 ### 10.3 Shelves and Folder Settings
 
-The Shelves keep their paths and their whole-replacement rules ([design.md §6.5](../design.md#65-shelves-and-folder-settings)); a Shelf's `scope` and `filter` are the Scope and the Filter of §3.3, its excluded places included, and its `type` is `normal` or `timeline`.
+The Shelves keep their paths and their whole-replacement rules ([design.md §6.5](../design.md#65-shelves-and-folder-settings)); a Shelf's `scope` and `filter` are the Scope and the Filter of §3.3, its excluded places included, and its `type` is `normal` or `timeline`, which a request names every time. A Shelf's display values take `grid` or `list` as the Layout, and `timeline` there is `400`, since the timeline Layout is the type's.
 
 The folder settings are data of one folder, addressed like a rating:
 

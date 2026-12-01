@@ -3,7 +3,6 @@ import {
     ArrowDownWideNarrow,
     ArrowUpNarrowWide,
     BookOpen,
-    CalendarDays,
     Crop,
     Expand,
     Folder,
@@ -35,9 +34,11 @@ const WHEEL_STEP_INTERVAL_MS = 150;
 export interface SettingsMenuValues {
     set: Pick<DisplaySet, "tileSize" | "thumbnailShape"> & { view: DisplayLayout };
     sort: SortPreference;
-    /// Whether the timeline Layout is offered: only in a Shelf whose kind names only images, videos, or both.
-    allowTimeline?: boolean;
-    onSet: (patch: { view?: DisplayLayout; tileSize?: number; thumbnailShape?: DisplaySet["thumbnailShape"] }) => void;
+    onSet: (patch: {
+        view?: "grid" | "list";
+        tileSize?: number;
+        thumbnailShape?: DisplaySet["thumbnailShape"];
+    }) => void;
     onSort: (patch: Partial<SortPreference>) => void;
     /// How an archive opens, as the screen holds it. A Shelf that leaves it to the folders and the display preferences has none, and no choice is selected.
     archiveOpen: ArchiveOpen | undefined;
@@ -122,7 +123,6 @@ export function SettingsMenu({ values }: { values?: SettingsMenuValues }) {
                 <DisplaySettings
                     set={set}
                     sort={sort}
-                    allowTimeline={values?.allowTimeline ?? false}
                     onSet={updateSet}
                     onSort={updateSort}
                     archiveOpen={archiveOpen}
@@ -158,7 +158,6 @@ function FolderSwitch({ folder }: { folder: FolderMenu }) {
 interface DisplaySettingsProps {
     set: SettingsMenuValues["set"];
     sort: SortPreference;
-    allowTimeline: boolean;
     onSet: SettingsMenuValues["onSet"];
     onSort: (patch: Partial<SortPreference>) => void;
     archiveOpen: ArchiveOpen | undefined;
@@ -168,49 +167,34 @@ interface DisplaySettingsProps {
 
 /// 効いている値の選択だけを出す。ビューアだけの設定（フィルムストリップの大きさと元の画像への差し替え）はビューアの設定にある。
 /// A value that a folder sets is in effect, so it is shown with that folder named, and while it cannot be changed it is disabled.
-function DisplaySettings({
-    set,
-    sort,
-    allowTimeline,
-    onSet,
-    onSort,
-    archiveOpen,
-    onArchiveOpen,
-    folder,
-}: DisplaySettingsProps) {
+function DisplaySettings({ set, sort, onSet, onSort, archiveOpen, onArchiveOpen, folder }: DisplaySettingsProps) {
     const source = (name: FolderValueName) => folder?.sources[name];
     const locked = (name: FolderValueName) => folder?.locked[name] ?? false;
     return (
         <div className="flex flex-col gap-4">
-            <Field label={t("settings.listView")} source={source("view")}>
-                <ToggleGroup
-                    type="single"
-                    variant="outline"
-                    size="sm"
-                    value={set.view}
-                    disabled={locked("view")}
-                    aria-label={t("settings.listView")}
-                    onValueChange={(value) =>
-                        (value === "grid" || value === "list" || (allowTimeline && value === "timeline")) &&
-                        onSet({ view: value })
-                    }
-                >
-                    <ToggleGroupItem value="grid">
-                        <LayoutGrid />
-                        {t("settings.grid")}
-                    </ToggleGroupItem>
-                    <ToggleGroupItem value="list">
-                        <ListIcon />
-                        {t("settings.list")}
-                    </ToggleGroupItem>
-                    {allowTimeline && (
-                        <ToggleGroupItem value="timeline">
-                            <CalendarDays />
-                            {t("common.timeline")}
+            {/* The timeline Layout is a Shelf type's, so the menu offers the grid and the list only, and a timeline Shelf has no Layout choice. */}
+            {set.view !== "timeline" && (
+                <Field label={t("settings.listView")} source={source("view")}>
+                    <ToggleGroup
+                        type="single"
+                        variant="outline"
+                        size="sm"
+                        value={set.view}
+                        disabled={locked("view")}
+                        aria-label={t("settings.listView")}
+                        onValueChange={(value) => (value === "grid" || value === "list") && onSet({ view: value })}
+                    >
+                        <ToggleGroupItem value="grid">
+                            <LayoutGrid />
+                            {t("settings.grid")}
                         </ToggleGroupItem>
-                    )}
-                </ToggleGroup>
-            </Field>
+                        <ToggleGroupItem value="list">
+                            <ListIcon />
+                            {t("settings.list")}
+                        </ToggleGroupItem>
+                    </ToggleGroup>
+                </Field>
+            )}
             {set.view !== "list" && (
                 <Field label={t("settings.tileSize")} source={source("tileSize")}>
                     <div className="flex items-center gap-2">

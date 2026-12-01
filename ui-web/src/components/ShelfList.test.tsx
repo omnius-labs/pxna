@@ -4,13 +4,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { librariesQuery } from "../library/queries";
 import { type ShelfList as CachedShelves, type Shelf, shelvesQuery } from "../library/shelves";
-import { stubMatchMedia } from "../testing/preferences";
+import { stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { movedOrder, ShelfList } from "./ShelfList";
 
 const { navigate, api, toast } = vi.hoisted(() => ({
     navigate: vi.fn(),
-    api: { PUT: vi.fn(), DELETE: vi.fn() },
+    api: { PUT: vi.fn(), DELETE: vi.fn(), POST: vi.fn() },
     toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() },
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
@@ -23,6 +24,7 @@ vi.mock("sonner", () => ({ toast }));
 const shelf = (id: string, name: string): Shelf => ({
     id,
     name,
+    type: "normal",
     scope: { starts: [{ libraryId: "photos", path: "/" }] },
     filter: {},
     display: {},
@@ -35,13 +37,16 @@ const root = createRoot(host);
 let client: QueryClient;
 
 let restore: () => void = () => {};
+let restoreObserver: () => void = () => {};
 beforeEach(() => {
+    restoreObserver = stubResizeObserver();
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     document.body.append(host);
     client = new QueryClient();
     navigate.mockReset();
     api.PUT.mockReset();
     api.DELETE.mockReset();
+    api.POST.mockReset();
     toast.error.mockReset();
 });
 afterEach(async () => {
@@ -49,6 +54,7 @@ afterEach(async () => {
     client.clear();
     host.remove();
     restore();
+    restoreObserver();
 });
 
 async function render(currentId?: string, onOpen?: () => void, narrow = false, unsaved = false) {
@@ -128,16 +134,79 @@ it("opens a Shelf with its URL and tells the drawer to close", async () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
-it("opens an Unsaved Shelf with no conditions from the create button, and leaves the drawer open for its conditions", async () => {
+it("asks for a name and a type from the create button, creates the Shelf, and opens it, leaving the drawer open", async () => {
     client.setQueryData(shelvesQuery.queryKey, { shelves: [] });
+    client.setQueryData(librariesQuery.queryKey, [
+        { id: "photos", name: "Photos", readonly: false },
+        { id: "videos", name: "Videos", readonly: false },
+    ]);
     const onOpen = vi.fn();
     await render(undefined, onOpen);
     expect(host.textContent).toContain("There are no Shelves.");
-    const create = host.querySelector('a[aria-label="New Shelf"]')!;
-    expect(create.getAttribute("href")).toBe("/search");
-    await click(create);
-    expect(navigate).toHaveBeenCalledWith({ href: "/search" });
+    await click(host.querySelector('button[aria-label="New Shelf"]') as HTMLElement);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(document.querySelector('[role=dialog] [role=radiogroup][aria-label="Type"]')?.textContent).toContain(
+        "Timeline",
+    );
+
+    api.POST.mockResolvedValue(ok({ ...shelf("n1", "Walk"), type: "timeline" }, 201));
+    await type(" Walk ");
+    await act(async () =>
+        (document.querySelector<HTMLElement>('[role=dialog] [role="radio"][value="timeline"]') as HTMLElement).click(),
+    );
+    await act(async () => button("Create").click());
+    expect(api.POST).toHaveBeenCalledWith("/shelves", {
+        body: {
+            name: "Walk",
+            type: "timeline",
+            scope: {
+                starts: [
+                    { libraryId: "photos", path: "/" },
+                    { libraryId: "videos", path: "/" },
+                ],
+                recursive: true,
+                insideArchives: true,
+            },
+            filter: { kinds: ["image", "video"] },
+            display: {},
+        },
+    });
+    expect(navigate).toHaveBeenCalledWith({ href: "/shelves/n1" });
     expect(onOpen).not.toHaveBeenCalled();
+    expect(names()).toEqual(["Walk"]);
+});
+
+it("creates a normal Shelf of the roots of every Library without their descendants by default", async () => {
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [] });
+    client.setQueryData(librariesQuery.queryKey, [{ id: "photos", name: "Photos", readonly: false }]);
+    await render();
+    await click(host.querySelector('button[aria-label="New Shelf"]') as HTMLElement);
+    api.POST.mockResolvedValue(ok(shelf("n2", "Books"), 201));
+    await type("Books");
+    await act(async () => button("Create").click());
+    expect(api.POST).toHaveBeenCalledWith("/shelves", {
+        body: {
+            name: "Books",
+            type: "normal",
+            scope: { starts: [{ libraryId: "photos", path: "/" }], recursive: false },
+            filter: {},
+            display: {},
+        },
+    });
+    expect(navigate).toHaveBeenCalledWith({ href: "/shelves/n2" });
+});
+
+it("keeps the dialog and shows a toast when creating fails", async () => {
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [] });
+    client.setQueryData(librariesQuery.queryKey, [{ id: "photos", name: "Photos", readonly: false }]);
+    await render();
+    await click(host.querySelector('button[aria-label="New Shelf"]') as HTMLElement);
+    api.POST.mockResolvedValue(failed());
+    await type("Books");
+    await act(async () => button("Create").click());
+    expect(toast.error).toHaveBeenCalled();
+    expect(document.querySelector("[role=dialog]")).not.toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
 });
 
 it("shows an open Unsaved Shelf as the row Search above the Shelves, highlighted", async () => {
@@ -160,7 +229,7 @@ it("renames a Shelf from its menu by replacing it whole", async () => {
     await act(async () => button("Rename").click());
     expect(api.PUT).toHaveBeenCalledWith("/shelves/{shelfId}", {
         params: { path: { shelfId: "b" } },
-        body: { name: "Comics", scope: shelf("b", "").scope, filter: {}, display: {} },
+        body: { name: "Comics", type: "normal", scope: shelf("b", "").scope, filter: {}, display: {} },
     });
     expect(names()).toEqual(["Timeline", "Comics"]);
     expect(document.querySelector("[role=dialog]")).toBeNull();
@@ -215,7 +284,7 @@ it("offers no menu or dragging on a narrow screen", async () => {
     expect(links()[0]?.getAttribute("draggable")).toBe("false");
     await menu("Timeline");
     expect(document.querySelector('[role="menu"]')).toBeNull();
-    expect(host.querySelector('a[aria-label="New Shelf"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="New Shelf"]')).not.toBeNull();
 });
 
 it("moves a Shelf before a later one and after an earlier one", () => {
