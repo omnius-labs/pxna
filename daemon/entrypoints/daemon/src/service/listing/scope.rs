@@ -8,6 +8,9 @@ use crate::{config::LibraryConfig, prelude::*, service::library::LibraryRelative
 /// How many starts a Scope has at most.
 pub const MAX_STARTS: usize = 64;
 
+/// How many excluded places a Scope has at most.
+pub const MAX_EXCLUDES: usize = 64;
+
 /// One start of a Scope: a Library and a Library-relative path, as the client named it.
 ///
 /// The path is kept as it was given, because the response names the starts that were cut off, walked, or missing by it.
@@ -57,10 +60,12 @@ impl ScopeStart {
     }
 }
 
-/// The starts of a listing, and whether it reads the descendants of the starts and the insides of archives.
+/// The starts of a listing, the excluded places under which nothing is read, and whether it reads the descendants of the starts and the insides of archives.
 #[derive(Debug, Clone)]
 pub struct Scope {
     starts: Vec<ScopeStart>,
+    /// In the same form as the starts. Whether one names anything is not checked.
+    excludes: Vec<ScopeStart>,
     recursive: bool,
     inside_archives: bool,
 }
@@ -73,22 +78,57 @@ impl Scope {
         }
         Ok(Self {
             starts,
+            excludes: Vec::new(),
             recursive,
             inside_archives,
         })
     }
 
-    /// The Scope a request names: its starts, in the order sent, and its choices.
+    /// The Scope with these excluded places. More than `MAX_EXCLUDES` are `InvalidInput`.
+    pub fn with_excludes(mut self, excludes: Vec<ScopeStart>) -> Result<Self> {
+        if excludes.len() > MAX_EXCLUDES {
+            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("a scope has at most {MAX_EXCLUDES} excluded places: {}", excludes.len())));
+        }
+        self.excludes = excludes;
+        Ok(self)
+    }
+
+    /// The Scope a request names: its starts, in the order sent, its excluded places, and its choices.
     pub fn from_request(scope: &models::EntryScope) -> Result<Self> {
         Self::new(
             scope.starts.iter().map(ScopeStart::from_request).collect::<Result<_>>()?,
             scope.recursive.unwrap_or(false),
             scope.inside_archives.unwrap_or(false),
-        )
+        )?
+        .with_excludes(scope.excludes.as_deref().unwrap_or_default().iter().map(ScopeStart::from_request).collect::<Result<_>>()?)
     }
 
     pub fn starts(&self) -> &[ScopeStart] {
         &self.starts
+    }
+
+    pub fn excludes(&self) -> &[ScopeStart] {
+        &self.excludes
+    }
+
+    /// Whether the place at `segments` of `library_id` is an excluded place or under one, so that it adds nothing.
+    pub fn is_excluded(&self, library_id: &str, segments: &[String]) -> bool {
+        self.excludes
+            .iter()
+            .any(|exclude| exclude.library_id() == library_id && segments.starts_with(exclude.path().segments()))
+    }
+
+    /// The excluded places strictly under the folder at `segments` of `library_id`, as Library-relative paths in normal form: the ones a listing of that start leaves out.
+    pub fn excludes_under(&self, library_id: &str, segments: &[String]) -> Vec<String> {
+        let mut paths = self
+            .excludes
+            .iter()
+            .filter(|exclude| exclude.library_id() == library_id && exclude.path().segments().len() > segments.len() && exclude.path().segments().starts_with(segments))
+            .map(|exclude| exclude.path().absolute())
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths.dedup();
+        paths
     }
 
     pub fn recursive(&self) -> bool {
@@ -183,16 +223,19 @@ impl StartPlace {
 /// A start that exists, with what the listing of it is built from.
 pub struct ResolvedStart {
     start: ScopeStart,
+    /// The excluded places under the start, which its listing leaves out.
+    excludes: Vec<String>,
     place: StartPlace,
     folder: ResolvedStoragePath,
     entry: NestedFsEntry,
 }
 
 impl ResolvedStart {
-    pub fn new(start: ScopeStart, folder: ResolvedStoragePath, entry: NestedFsEntry, library_root: &Path) -> Result<Self> {
+    pub fn new(start: ScopeStart, excludes: Vec<String>, folder: ResolvedStoragePath, entry: NestedFsEntry, library_root: &Path) -> Result<Self> {
         Ok(Self {
             place: StartPlace::of_resolved(&start, &folder, library_root)?,
             start,
+            excludes,
             folder,
             entry,
         })
@@ -204,6 +247,11 @@ impl ResolvedStart {
 
     pub fn place(&self) -> &StartPlace {
         &self.place
+    }
+
+    /// The excluded places under the start, as Library-relative paths in normal form.
+    pub fn excludes(&self) -> &[String] {
+        &self.excludes
     }
 
     pub fn folder(&self) -> &ResolvedStoragePath {
@@ -275,6 +323,7 @@ mod tests {
     fn scope(recursive: bool, inside_archives: bool) -> Scope {
         Scope {
             starts: Vec::new(),
+            excludes: Vec::new(),
             recursive,
             inside_archives,
         }

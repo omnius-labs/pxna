@@ -40,3 +40,18 @@ export function useConditionsFolded(unfolded: boolean) {
     const unfoldNow = useCallback(() => setFolded(false), []);
     return { folded, set, unfoldNow };
 }
+
+/// The Shelf just created, whose conditions panel is shown unfolded when it opens, once.
+let unfoldFor: string | undefined;
+
+/// Asks for the conditions panel to be unfolded the next time the saved Shelf `id` is opened, as for a Shelf just created.
+export function requestPanelUnfold(id: string): void {
+    unfoldFor = id;
+}
+
+/// Whether the panel of the Shelf `id` is to be unfolded, which holds once for each request.
+export function takePanelUnfold(id: string): boolean {
+    if (unfoldFor !== id) return false;
+    unfoldFor = undefined;
+    return true;
+}

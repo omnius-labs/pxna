@@ -148,6 +148,15 @@ export function AppShell({ location, shelf, actions, children, panel, footer }: 
                                     },
                                 }
                             }
+                            nodes={
+                                shelf?.nodes && {
+                                    ...shelf.nodes,
+                                    onSelect: (node) => {
+                                        closeDrawer();
+                                        shelf.nodes?.onSelect(node);
+                                    },
+                                }
+                            }
                             onOpen={closeDrawer}
                         />
                     </div>

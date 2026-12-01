@@ -13,6 +13,7 @@ import { searchEntranceHref, subscribeLastUnsavedShelf } from "../library/search
 import { type BrowseLocation, browseHref, pathSegments } from "../location";
 import { BrowseLink } from "./BrowseLink";
 import type { ShelfMonthsProps } from "./ShelfMonths";
+import type { ShelfNodesProps } from "./ShelfTree";
 import {
     Breadcrumb,
     BreadcrumbItem,
@@ -45,6 +46,8 @@ export interface ShelfChrome {
     entering?: boolean;
     /// In the timeline Layout, the years and months shown under the Shelf in the left area.
     months?: ShelfMonthsProps;
+    /// For a normal Shelf, the folders and archives shown as a tree under it in the left area.
+    nodes?: ShelfNodesProps;
 }
 
 interface ToolbarProps {

@@ -3,7 +3,7 @@ use axum_extra::extract::CookieJar;
 use headers::Host;
 use http::Method;
 
-use omnius_pxna_engine::model::{DisplayLayout, DisplayValueSet, DisplayValues, FolderSetting, Shelf, ShelfFilter, ShelfInput, ShelfScope, ShelfStart};
+use omnius_pxna_engine::model::{DisplayLayout, DisplayValueSet, DisplayValues, FolderSetting, Shelf, ShelfFilter, ShelfInput, ShelfScope, ShelfStart, ShelfType};
 use omnius_pxna_interface::{apis, models};
 
 use crate::{
@@ -282,28 +282,32 @@ struct ShelfModel;
 
 impl ShelfModel {
     /// The Shelf a request saves. Its Scope and Filter are checked as the body of `listEntryMonths` is, so that a saved Shelf can be sent as it is held,
-    /// and each start's path is turned into normal form. Whether a start names anything is not checked.
+    /// and each start's and excluded place's path is turned into normal form. Whether a start or an excluded place names anything is not checked.
     fn input_from_model(model: &models::ShelfInput) -> Result<ShelfInput> {
         let mut request = models::EntryMonthsRequest::new(model.scope.clone());
         request.filter = model.filter.clone();
         ListOptions::from_entry_months(&request)?;
         Scope::from_request(&model.scope)?;
 
-        let starts = model
-            .scope
-            .starts
-            .iter()
-            .map(|start| {
-                Ok(ShelfStart {
-                    library_id: start.library_id.clone(),
-                    path: LibraryRelativePath::parse(&start.path)?.absolute(),
+        let normal = |places: &[models::LibraryPath]| {
+            places
+                .iter()
+                .map(|place| {
+                    Ok(ShelfStart {
+                        library_id: place.library_id.clone(),
+                        path: LibraryRelativePath::parse(&place.path)?.absolute(),
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>>>()?;
+                .collect::<Result<Vec<_>>>()
+        };
+        let starts = normal(&model.scope.starts)?;
+        let excludes = normal(model.scope.excludes.as_deref().unwrap_or_default())?;
         Ok(ShelfInput {
             name: model.name.clone(),
+            shelf_type: Self::type_from_model(model.r_type),
             scope: ShelfScope {
                 starts,
+                excludes,
                 recursive: model.scope.recursive.unwrap_or(false),
                 inside_archives: model.scope.inside_archives.unwrap_or(false),
             },
@@ -327,8 +331,9 @@ impl ShelfModel {
     }
 
     fn to_model(shelf: Shelf) -> models::Shelf {
-        let starts = shelf.scope.starts.into_iter().map(|start| models::LibraryPath::new(start.library_id, start.path)).collect();
-        let mut scope = models::EntryScope::new(starts);
+        let places = |places: Vec<ShelfStart>| places.into_iter().map(|place| models::LibraryPath::new(place.library_id, place.path)).collect::<Vec<_>>();
+        let mut scope = models::EntryScope::new(places(shelf.scope.starts));
+        scope.excludes = Some(places(shelf.scope.excludes));
         scope.recursive = Some(shelf.scope.recursive);
         scope.inside_archives = Some(shelf.scope.inside_archives);
 
@@ -338,7 +343,18 @@ impl ShelfModel {
         filter.tags = shelf.filter.tags.map(|tags| tags.into_iter().map(models::TagName).collect());
         filter.kinds = shelf.filter.kinds;
 
-        models::Shelf::new(shelf.id, shelf.name, scope, filter, Self::display_to_model(shelf.display))
+        let shelf_type = match shelf.shelf_type {
+            ShelfType::Normal => models::ShelfType::Normal,
+            ShelfType::Timeline => models::ShelfType::Timeline,
+        };
+        models::Shelf::new(shelf.id, shelf.name, shelf_type, scope, filter, Self::display_to_model(shelf.display))
+    }
+
+    fn type_from_model(model: models::ShelfType) -> ShelfType {
+        match model {
+            models::ShelfType::Normal => ShelfType::Normal,
+            models::ShelfType::Timeline => ShelfType::Timeline,
+        }
     }
 
     fn filter_from_model(model: &models::EntryFilter) -> ShelfFilter {
@@ -408,6 +424,7 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
+    use crate::service::listing::MAX_EXCLUDES;
     use crate::{config::DaemonConfig, db::DatabaseBootstrap, interface::server::tests::*, state::DaemonState};
 
     /// A router over its own state, with an owner signed in by a Bearer token.
@@ -462,7 +479,7 @@ mod tests {
     }
 
     fn shelf(name: &str) -> Value {
-        json!({"name": name, "scope": {"starts": [{"libraryId": "photos", "path": "/photos"}]}})
+        json!({"name": name, "type": "normal", "scope": {"starts": [{"libraryId": "photos", "path": "/photos"}]}})
     }
 
     /// The path of the folder settings of `path`, relative to `/api/v1`.
@@ -503,10 +520,11 @@ mod tests {
         let default = &shelves[0];
         assert_eq!(
             default["scope"],
-            json!({"starts": [place("photos", "/"), place("videos", "/")], "recursive": true, "insideArchives": true})
+            json!({"starts": [place("photos", "/"), place("videos", "/")], "excludes": [], "recursive": true, "insideArchives": true})
         );
+        assert_eq!(default["type"], "timeline");
         assert_eq!(default["filter"], json!({"kinds": ["image", "video"]}));
-        assert_eq!(default["display"], json!({"wide": {"view": "timeline"}, "narrow": {"view": "timeline"}}));
+        assert_eq!(default["display"], json!({}), "the timeline Layout is the type's, not a display value");
 
         let deleted = client.send(Method::DELETE, &format!("/shelves/{}", default["id"].as_str().ok_or("id")?), None).await?;
         assert_eq!(deleted.status, StatusCode::NO_CONTENT);
@@ -521,7 +539,9 @@ mod tests {
         let default = listed.body["shelves"][0]["id"].as_str().ok_or("id")?.to_string();
         assert_eq!(listed.body["defaultShelfId"], json!(default));
 
-        let other = client.create(json!({"name": "Other", "scope": {"starts": [place("photos", "/a")]}})).await?;
+        let other = client
+            .create(json!({"name": "Other", "type": "normal", "scope": {"starts": [place("photos", "/a")]}}))
+            .await?;
         let reordered = client.send(Method::PUT, "/shelves/order", Some(json!({"ids": [other["id"], default]}))).await?;
         assert_eq!(reordered.status, StatusCode::OK, "{}", reordered.body);
         assert_eq!(reordered.body["defaultShelfId"], json!(default), "reordering names it too");
@@ -597,28 +617,31 @@ mod tests {
         let default = client.shelves().await?[0].clone();
         let full = json!({
             "name": "  Trips  ",
+            "type": "timeline",
             "scope": {
                 "starts": [place("photos", "/photos/../a/./b/"), place("photos", "/a/b"), place("gone", "/missing")],
+                "excludes": [place("photos", "/a/./b/old/../cache/"), place("videos", "/x"), place("photos", "/a/b/cache")],
                 "recursive": true,
             },
             "filter": {"query": "sea", "rating": "none", "tags": [" trip "], "kinds": ["folder", "other"]},
             "display": {
-                "wide": {"view": "timeline", "tileSize": 5, "thumbnailShape": "fit"},
+                "wide": {"view": "grid", "tileSize": 5, "thumbnailShape": "fit"},
                 "narrow": {"view": "list"},
                 "sort": {"key": "modified_at", "order": "desc"},
                 "archiveOpen": "viewer",
             },
         });
         let created = client.create(full.clone()).await?;
-        assert_eq!(created["name"], "Trips");
+        assert_eq!((created["name"].as_str(), created["type"].as_str()), (Some("Trips"), Some("timeline")));
         assert_eq!(
             created["scope"],
             json!({
                 "starts": [place("photos", "/a/b"), place("photos", "/a/b"), place("gone", "/missing")],
+                "excludes": [place("photos", "/a/b/cache"), place("videos", "/x"), place("photos", "/a/b/cache")],
                 "recursive": true,
                 "insideArchives": false,
             }),
-            "a start that names nothing and a start given twice are saved, in normal form"
+            "a start that names nothing, an excluded place that names nothing, and a place given twice are saved, in normal form"
         );
         assert_eq!(created["filter"], full["filter"]);
         assert_eq!(created["display"], full["display"]);
@@ -630,6 +653,11 @@ mod tests {
         let replaced = client.send(Method::PUT, &format!("/shelves/{id}"), Some(shelf("Replaced"))).await?;
         assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.body);
         assert_eq!((&replaced.body["id"], &replaced.body["filter"]), (&created["id"], &json!({})));
+        assert_eq!(
+            (&replaced.body["type"], &replaced.body["scope"]["excludes"]),
+            (&json!("normal"), &json!([])),
+            "the type and the excluded places are replaced whole"
+        );
         assert_eq!(client.shelves().await?[1], replaced.body, "the position is kept");
 
         let ids = [&plain["id"], &replaced.body["id"], &default["id"]];
@@ -687,12 +715,16 @@ mod tests {
             json!({"scope": {"starts": [start]}, "filter": {"rating": "great"}}),
             json!({"scope": {"starts": [start]}, "filter": {"tags": ["   "]}}),
             json!({"scope": {"starts": [start]}, "filter": {"kinds": ["movie"]}}),
+            json!({"scope": {"starts": [start], "excludes": vec![place("photos", "/x"); MAX_EXCLUDES + 1]}}),
+            json!({"scope": {"starts": [start], "excludes": [place("..", "/")]}}),
+            json!({"scope": {"starts": [start], "excludes": [place("photos", "/..")]}}),
         ];
         for body in refused {
             let months = client.send(Method::POST, "/entries/months", Some(body.clone())).await?;
             assert_eq!(months.status, StatusCode::BAD_REQUEST, "{body}");
             let mut body = body;
             body["name"] = json!("refused");
+            body["type"] = json!("normal");
             for response in [
                 client.send(Method::POST, "/shelves", Some(body.clone())).await?,
                 client.send(Method::PUT, &path, Some(body.clone())).await?,
@@ -805,7 +837,10 @@ mod tests {
             }
             let starts = starts.iter().map(|(library_id, path)| place(library_id, path)).collect::<Vec<_>>();
             // The default Shelf is left uncreated, so the only Shelf is this one.
-            tree.client.create(json!({"name": "s", "scope": {"starts": starts}})).await?;
+            // The excluded places are the same places, so each move and delete is checked for them as for the starts.
+            tree.client
+                .create(json!({"name": "s", "type": "normal", "scope": {"starts": starts, "excludes": starts}}))
+                .await?;
             Ok(tree)
         }
 
@@ -848,6 +883,7 @@ mod tests {
             let response = self.client.send(Method::GET, "/shelves", None).await?;
             let shelf = response.body["shelves"][0].clone();
             assert_eq!(shelf["name"], "s", "{}", response.body);
+            assert_eq!(shelf["scope"]["excludes"], shelf["scope"]["starts"], "the excluded places follow what the starts follow");
             Ok(shelf["scope"]["starts"]
                 .as_array()
                 .ok_or("starts")?
@@ -874,7 +910,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn settings_and_starts_follow_a_rename_and_a_move_within_a_library_test() -> TestResult {
+    async fn settings_starts_and_excluded_places_follow_a_rename_and_a_move_within_a_library_test() -> TestResult {
         let at = [("photos", "/a"), ("photos", "/a/sub"), ("photos", "/ab")];
         let tree = Tree::new(&["a/sub/x.png", "ab/y.png", "into/z.png"], &at, &at).await?;
 
@@ -992,7 +1028,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_move_that_replaces_an_archive_drops_its_settings_and_keeps_its_starts_test() -> TestResult {
+    async fn a_move_that_replaces_an_archive_drops_its_settings_and_keeps_its_starts_and_excluded_places_test() -> TestResult {
         // A file takes the place of one archive, and a folder moved entry by entry takes the place of another.
         let tree = Tree::new(
             &["new.7z", "pack.7z/x.png", "into/pack.7z"],
@@ -1024,7 +1060,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_delete_removes_settings_and_keeps_starts_test() -> TestResult {
+    async fn a_delete_removes_settings_and_keeps_starts_and_excluded_places_test() -> TestResult {
         let at = [("photos", "/a"), ("photos", "/a/sub"), ("photos", "/b"), ("photos", "/ab")];
         let tree = Tree::new(&["a/sub/x.png", "ab/y.png"], &at, &at).await?;
         std::fs::create_dir_all(tree.photos.join("b"))?;
@@ -1034,6 +1070,57 @@ mod tests {
         tree.mutate("delete", json!({"targets": [{"libraryId": "photos", "path": "/b", "view": "folder"}]})).await?;
         assert_eq!(tree.settings().await?, rows(&[("photos", "/ab", 4)]));
         assert_eq!(tree.starts().await?, places(&at));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_timeline_layout_is_refused_in_a_shelf_and_a_type_is_required_test() -> TestResult {
+        let client = Client::new().await?;
+        for view in ["wide", "narrow"] {
+            let mut body = shelf("t");
+            body["display"] = json!({ view: {"view": "timeline"} });
+            let response = client.send(Method::POST, "/shelves", Some(body)).await?;
+            assert_eq!(
+                (response.status, response.body["code"].as_str()),
+                (StatusCode::BAD_REQUEST, Some("InvalidRequest")),
+                "{view}"
+            );
+        }
+        let mut untyped = shelf("untyped");
+        untyped.as_object_mut().ok_or("object")?.remove("type");
+        assert!(client.send(Method::POST, "/shelves", Some(untyped)).await?.status.is_client_error());
+        let mut unknown = shelf("unknown");
+        unknown["type"] = json!("calendar");
+        assert!(client.send(Method::POST, "/shelves", Some(unknown)).await?.status.is_client_error());
+        assert_eq!(names(&client.shelves().await?), ["Timeline"], "nothing refused is saved");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_listing_leaves_out_the_excluded_places_of_a_shelf_scope_test() -> TestResult {
+        let tree = Tree::new(&["a/one.png", "a/cache/two.png", "b/three.png"], &[], &[("photos", "/")]).await?;
+        let scope = json!({"starts": [place("photos", "/a"), place("photos", "/b")], "excludes": [place("photos", "/a/cache")], "recursive": true});
+        let listed = tree.client.send(Method::POST, "/entries", Some(json!({"scope": scope}))).await?;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+        let found = listed.body["items"]
+            .as_array()
+            .ok_or("items")?
+            .iter()
+            .filter_map(|item| item["entry"]["path"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(found, ["/a/one.png", "/b/three.png"]);
+        assert_eq!(listed.body["page"]["totalCount"], 2);
+
+        let months = tree.client.send(Method::POST, "/entries/months", Some(json!({"scope": scope}))).await?;
+        assert_eq!(months.status, StatusCode::OK, "{}", months.body);
+        let total: u64 = months.body["months"].as_array().ok_or("months")?.iter().filter_map(|month| month["count"].as_u64()).sum();
+        assert!(total <= 2, "the months count none of the excluded place: {}", months.body);
+
+        let bad = json!({"starts": [place("photos", "/")], "excludes": [place("photos", "/..")]});
+        for path in ["/entries", "/entries/months"] {
+            let response = tree.client.send(Method::POST, path, Some(json!({"scope": bad}))).await?;
+            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{path}");
+        }
         Ok(())
     }
 

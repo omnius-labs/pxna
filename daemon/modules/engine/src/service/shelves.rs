@@ -25,6 +25,7 @@ pub struct ShelfService {
 struct ShelfRecord {
     id: String,
     name: String,
+    shelf_type: String,
     recursive: bool,
     inside_archives: bool,
     filter: String,
@@ -57,6 +58,8 @@ impl ShelfService {
     /// The migrations of the tables, in the order they are applied.
     ///
     /// The second records the default Shelf's id, and clears a record made before it, so that the next read creates the default Shelf again with its id.
+    /// The third adds the Shelf type and the excluded places, and gives each existing Shelf its type by its Layouts: a Shelf whose Layout in either set is the
+    /// timeline becomes a timeline Shelf and has that Layout unset, and every other Shelf is a normal one.
     fn migrations() -> Vec<MigrationRequest> {
         vec![
             MigrationRequest {
@@ -103,6 +106,27 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
 "#
                 .to_string(),
             },
+            MigrationRequest {
+                name: "2026-11-30_shelf_type_and_excludes".to_string(),
+                queries: r#"
+ALTER TABLE shelves ADD COLUMN shelf_type TEXT NOT NULL DEFAULT 'normal';
+
+CREATE TABLE shelf_excludes (
+    shelf_id TEXT NOT NULL REFERENCES shelves (id),
+    position INTEGER NOT NULL,
+    library_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (shelf_id, position)
+);
+CREATE INDEX shelf_excludes_path ON shelf_excludes (library_id, path);
+
+UPDATE shelves SET shelf_type = 'timeline'
+    WHERE json_extract(display, '$.wide.view') = 'timeline' OR json_extract(display, '$.narrow.view') = 'timeline';
+UPDATE shelves SET display = json_remove(display, '$.wide.view') WHERE json_extract(display, '$.wide.view') = 'timeline';
+UPDATE shelves SET display = json_remove(display, '$.narrow.view') WHERE json_extract(display, '$.narrow.view') = 'timeline';
+"#
+                .to_string(),
+            },
         ]
     }
 
@@ -144,8 +168,9 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
     pub async fn replace(&self, user_id: &str, shelf_id: &str, input: &ShelfInput) -> Result<Shelf> {
         let input = input.normalized()?;
         let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let updated = sqlx::query("UPDATE shelves SET name = ?, recursive = ?, inside_archives = ?, filter = ?, display = ? WHERE id = ? AND user_id = ?")
+        let updated = sqlx::query("UPDATE shelves SET name = ?, shelf_type = ?, recursive = ?, inside_archives = ?, filter = ?, display = ? WHERE id = ? AND user_id = ?")
             .bind(&input.name)
+            .bind(input.shelf_type.as_str())
             .bind(input.scope.recursive)
             .bind(input.scope.inside_archives)
             .bind(Self::encode(&input.filter)?)
@@ -159,11 +184,17 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
             return Err(Self::not_found());
         }
         sqlx::query("DELETE FROM shelf_starts WHERE shelf_id = ?").bind(shelf_id).execute(&mut *transaction).await?;
-        Self::insert_starts(&mut transaction, shelf_id, &input.scope.starts).await?;
+        sqlx::query("DELETE FROM shelf_excludes WHERE shelf_id = ?")
+            .bind(shelf_id)
+            .execute(&mut *transaction)
+            .await?;
+        Self::insert_places(&mut transaction, "shelf_starts", shelf_id, &input.scope.starts).await?;
+        Self::insert_places(&mut transaction, "shelf_excludes", shelf_id, &input.scope.excludes).await?;
         transaction.commit().await?;
         Ok(Shelf {
             id: shelf_id.to_string(),
             name: input.name,
+            shelf_type: input.shelf_type,
             scope: input.scope,
             filter: input.filter,
             display: input.display,
@@ -172,11 +203,15 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
 
     pub async fn delete(&self, user_id: &str, shelf_id: &str) -> Result<()> {
         let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("DELETE FROM shelf_starts WHERE shelf_id IN (SELECT id FROM shelves WHERE id = ? AND user_id = ?)")
+        for table in ["shelf_starts", "shelf_excludes"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM {table} WHERE shelf_id IN (SELECT id FROM shelves WHERE id = ? AND user_id = ?)"
+            )))
             .bind(shelf_id)
             .bind(user_id)
             .execute(&mut *transaction)
             .await?;
+        }
         let deleted = sqlx::query("DELETE FROM shelves WHERE id = ? AND user_id = ?")
             .bind(shelf_id)
             .bind(user_id)
@@ -235,7 +270,7 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
 
     /// Saves one folder's display values, replacing what it had. The timeline Layout is `InvalidInput`.
     pub async fn put_folder_setting(&self, user_id: &str, setting: &FolderSetting) -> Result<()> {
-        setting.display.validate_for_folder()?;
+        setting.display.validate_for_grid_or_list()?;
         sqlx::query(
             "INSERT INTO folder_settings (user_id, library_id, path, display) VALUES (?, ?, ?, ?) \
              ON CONFLICT(user_id, library_id, path) DO UPDATE SET display = excluded.display",
@@ -263,9 +298,9 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         Ok(())
     }
 
-    /// Carries what is at or under `from` to `to` after it has been renamed or moved there: the folder settings and the Shelf starts of every user.
+    /// Carries what is at or under `from` to `to` after it has been renamed or moved there: the folder settings, the Shelf starts, and the excluded places of every user.
     ///
-    /// The folder settings at or under `to` belonged to what the move replaced, so they are removed first. A start that named it keeps naming `to`.
+    /// The folder settings at or under `to` belonged to what the move replaced, so they are removed first. A start or an excluded place that named it keeps naming `to`.
     pub async fn moved(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
         if from_library == to_library && from_path == to_path {
             return Ok(());
@@ -287,21 +322,23 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         .bind(from_path)
         .execute(&mut *transaction)
         .await?;
-        sqlx::query(
-            "UPDATE shelf_starts SET library_id = ?1, path = ?2 || substr(path, length(?4) + 1) \
-             WHERE library_id = ?3 AND (path = ?4 OR substr(path, 1, length(?4) + 1) = ?4 || '/')",
-        )
-        .bind(to_library)
-        .bind(to_path)
-        .bind(from_library)
-        .bind(from_path)
-        .execute(&mut *transaction)
-        .await?;
+        for table in ["shelf_starts", "shelf_excludes"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET library_id = ?1, path = ?2 || substr(path, length(?4) + 1) \
+                 WHERE library_id = ?3 AND (path = ?4 OR substr(path, 1, length(?4) + 1) = ?4 || '/')"
+            )))
+            .bind(to_library)
+            .bind(to_path)
+            .bind(from_library)
+            .bind(from_path)
+            .execute(&mut *transaction)
+            .await?;
+        }
         transaction.commit().await?;
         Ok(())
     }
 
-    /// Carries the settings of the folder `from` itself, and the Shelf starts naming it, to `to`, after its Entries have been moved there one by one.
+    /// Carries the settings of the folder `from` itself, and the Shelf starts and excluded places naming it, to `to`, after its Entries have been moved there one by one.
     ///
     /// What is under it is carried as each Entry moves. Where `to` already has settings, they are kept and those of `from` are dropped.
     pub async fn moved_folder(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
@@ -321,18 +358,22 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
             .bind(from_path)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query("UPDATE shelf_starts SET library_id = ?, path = ? WHERE library_id = ? AND path = ?")
+        for table in ["shelf_starts", "shelf_excludes"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET library_id = ?, path = ? WHERE library_id = ? AND path = ?"
+            )))
             .bind(to_library)
             .bind(to_path)
             .bind(from_library)
             .bind(from_path)
             .execute(&mut *transaction)
             .await?;
+        }
         transaction.commit().await?;
         Ok(())
     }
 
-    /// Removes the folder settings of every user at or under `path`. The Shelf starts are kept, and name nothing until something is there again.
+    /// Removes the folder settings of every user at or under `path`. The Shelf starts and excluded places are kept: a start names nothing until something is there again, and an excluded place leaves nothing out.
     pub async fn forget(&self, library_id: &str, path: &str) -> Result<()> {
         sqlx::query("DELETE FROM folder_settings WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
             .bind(library_id)
@@ -381,8 +422,8 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
     async fn insert(&self, transaction: &mut Transaction<'_, Sqlite>, user_id: &str, input: ShelfInput) -> Result<Shelf> {
         let id = format!("shf_{}", self.tsid_provider.lock().create());
         sqlx::query(
-            "INSERT INTO shelves (id, user_id, name, position, recursive, inside_archives, filter, display) \
-             SELECT ?1, ?2, ?3, COALESCE(MAX(position) + 1, 0), ?4, ?5, ?6, ?7 FROM shelves WHERE user_id = ?2",
+            "INSERT INTO shelves (id, user_id, name, shelf_type, position, recursive, inside_archives, filter, display) \
+             SELECT ?1, ?2, ?3, ?8, COALESCE(MAX(position) + 1, 0), ?4, ?5, ?6, ?7 FROM shelves WHERE user_id = ?2",
         )
         .bind(&id)
         .bind(user_id)
@@ -391,25 +432,30 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
         .bind(input.scope.inside_archives)
         .bind(Self::encode(&input.filter)?)
         .bind(Self::encode(&input.display)?)
+        .bind(input.shelf_type.as_str())
         .execute(&mut **transaction)
         .await?;
-        Self::insert_starts(transaction, &id, &input.scope.starts).await?;
+        Self::insert_places(transaction, "shelf_starts", &id, &input.scope.starts).await?;
+        Self::insert_places(transaction, "shelf_excludes", &id, &input.scope.excludes).await?;
         Ok(Shelf {
             id,
             name: input.name,
+            shelf_type: input.shelf_type,
             scope: input.scope,
             filter: input.filter,
             display: input.display,
         })
     }
 
-    async fn insert_starts(transaction: &mut Transaction<'_, Sqlite>, shelf_id: &str, starts: &[ShelfStart]) -> Result<()> {
-        for (position, start) in starts.iter().enumerate() {
-            sqlx::query("INSERT INTO shelf_starts (shelf_id, position, library_id, path) VALUES (?, ?, ?, ?)")
+    /// Writes the places of one Shelf into `table`, which is `shelf_starts` or `shelf_excludes`, in the order given.
+    async fn insert_places(transaction: &mut Transaction<'_, Sqlite>, table: &str, shelf_id: &str, places: &[ShelfStart]) -> Result<()> {
+        let sql = format!("INSERT INTO {table} (shelf_id, position, library_id, path) VALUES (?, ?, ?, ?)");
+        for (position, place) in places.iter().enumerate() {
+            sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
                 .bind(shelf_id)
                 .bind(position as i64)
-                .bind(&start.library_id)
-                .bind(&start.path)
+                .bind(&place.library_id)
+                .bind(&place.path)
                 .execute(&mut **transaction)
                 .await?;
         }
@@ -425,30 +471,20 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
     }
 
     async fn read(transaction: &mut Transaction<'_, Sqlite>, user_id: &str) -> Result<Vec<Shelf>> {
-        let records: Vec<ShelfRecord> = sqlx::query_as("SELECT id, name, recursive, inside_archives, filter, display FROM shelves WHERE user_id = ? ORDER BY position")
+        let records: Vec<ShelfRecord> = sqlx::query_as("SELECT id, name, shelf_type, recursive, inside_archives, filter, display FROM shelves WHERE user_id = ? ORDER BY position")
             .bind(user_id)
             .fetch_all(&mut **transaction)
             .await?;
-        let starts: Vec<StartRecord> = sqlx::query_as(
-            "SELECT shelf_starts.shelf_id, shelf_starts.library_id, shelf_starts.path FROM shelf_starts \
-             JOIN shelves ON shelves.id = shelf_starts.shelf_id WHERE shelves.user_id = ? ORDER BY shelf_starts.shelf_id, shelf_starts.position",
-        )
-        .bind(user_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        let mut by_shelf = HashMap::<String, Vec<ShelfStart>>::new();
-        for start in starts {
-            by_shelf.entry(start.shelf_id).or_default().push(ShelfStart {
-                library_id: start.library_id,
-                path: start.path,
-            });
-        }
+        let mut starts = Self::read_places(transaction, "shelf_starts", user_id).await?;
+        let mut excludes = Self::read_places(transaction, "shelf_excludes", user_id).await?;
         records
             .into_iter()
             .map(|record| {
                 Ok(Shelf {
+                    shelf_type: ShelfType::parse(&record.shelf_type)?,
                     scope: ShelfScope {
-                        starts: by_shelf.remove(&record.id).unwrap_or_default(),
+                        starts: starts.remove(&record.id).unwrap_or_default(),
+                        excludes: excludes.remove(&record.id).unwrap_or_default(),
                         recursive: record.recursive,
                         inside_archives: record.inside_archives,
                     },
@@ -459,6 +495,23 @@ UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
                 })
             })
             .collect()
+    }
+
+    /// The places of every Shelf of the user held in `table`, by Shelf id, each in its order.
+    async fn read_places(transaction: &mut Transaction<'_, Sqlite>, table: &str, user_id: &str) -> Result<HashMap<String, Vec<ShelfStart>>> {
+        let sql = format!(
+            "SELECT {table}.shelf_id, {table}.library_id, {table}.path FROM {table} \
+             JOIN shelves ON shelves.id = {table}.shelf_id WHERE shelves.user_id = ? ORDER BY {table}.shelf_id, {table}.position"
+        );
+        let records: Vec<StartRecord> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(user_id).fetch_all(&mut **transaction).await?;
+        let mut by_shelf = HashMap::<String, Vec<ShelfStart>>::new();
+        for record in records {
+            by_shelf.entry(record.shelf_id).or_default().push(ShelfStart {
+                library_id: record.library_id,
+                path: record.path,
+            });
+        }
+        Ok(by_shelf)
     }
 
     fn encode<T: serde::Serialize>(value: &T) -> Result<String> {
@@ -516,8 +569,10 @@ mod tests {
     fn input(name: &str, starts: &[ShelfStart]) -> ShelfInput {
         ShelfInput {
             name: name.to_string(),
+            shelf_type: ShelfType::Normal,
             scope: ShelfScope {
                 starts: starts.to_vec(),
+                excludes: Vec::new(),
                 recursive: false,
                 inside_archives: false,
             },
@@ -539,17 +594,18 @@ mod tests {
         assert_eq!(names(&shelves), ["Timeline"]);
         let default = &shelves[0];
         assert!(default.id.starts_with("shf_"));
+        assert_eq!(default.shelf_type, ShelfType::Timeline);
         assert_eq!(
             default.scope,
             ShelfScope {
                 starts: starts.to_vec(),
+                excludes: Vec::new(),
                 recursive: true,
                 inside_archives: true
             }
         );
         assert_eq!(default.filter.kinds, Some(vec!["image".to_string(), "video".to_string()]));
-        assert_eq!(default.display.wide.and_then(|set| set.view), Some(DisplayLayout::Timeline));
-        assert_eq!(default.display.narrow.and_then(|set| set.view), Some(DisplayLayout::Timeline));
+        assert_eq!(default.display, DisplayValues::default(), "the timeline Layout is the type's, not a display value");
 
         assert_eq!(service.list(&owner, &[start("other", "/")]).await?, shelves, "a later read changes nothing");
         service.delete(&owner, &default.id).await?;
@@ -634,6 +690,8 @@ mod tests {
         let Fixture { _dir, service, .. } = fixture().await?;
         let mut first = input("  First  ", &[start("photos", "/a"), start("photos", "/a"), start("gone", "/missing")]);
         first.scope.recursive = true;
+        first.shelf_type = ShelfType::Timeline;
+        first.scope.excludes = vec![start("photos", "/a/old"), start("gone", "/x")];
         first.filter = ShelfFilter {
             query: Some("sea".to_string()),
             rating: Some("good".to_string()),
@@ -642,7 +700,7 @@ mod tests {
         };
         first.display = DisplayValues {
             narrow: Some(DisplayValueSet {
-                view: Some(DisplayLayout::Timeline),
+                view: Some(DisplayLayout::List),
                 tile_size: Some(5),
                 thumbnail_shape: Some(ThumbnailShape::Fit),
             }),
@@ -657,18 +715,26 @@ mod tests {
         let created = service.create("u1", &first).await?;
         assert_eq!(created.name, "First", "the name is trimmed");
         assert_eq!((&created.scope, &created.filter, &created.display), (&first.scope, &first.filter, &first.display));
+        assert_eq!(created.shelf_type, ShelfType::Timeline);
         let second = service.create("u1", &input("Second", &[start("photos", "/")])).await?;
         assert_eq!(service.list("u1", &[]).await?, vec![created.clone(), second.clone()]);
 
         let replaced = service.replace("u1", &created.id, &input("Renamed", &[start("videos", "/b")])).await?;
         assert_eq!(replaced.id, created.id);
         assert_eq!(replaced.filter, ShelfFilter::default(), "a replacement keeps nothing of the old value");
+        assert_eq!(
+            (replaced.shelf_type, replaced.scope.excludes.len()),
+            (ShelfType::Normal, 0),
+            "the type and the excluded places are replaced too"
+        );
         assert_eq!(service.list("u1", &[]).await?, vec![replaced, second.clone()], "the position is kept");
 
         service.delete("u1", &created.id).await?;
         assert_eq!(service.list("u1", &[]).await?, vec![second]);
         let starts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_starts").fetch_one(&service.db).await?;
         assert_eq!(starts, 1, "a deleted Shelf's starts are gone");
+        let excludes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_excludes").fetch_one(&service.db).await?;
+        assert_eq!(excludes, 0, "a deleted Shelf's excluded places are gone");
         let third = service.create("u1", &input("Third", &[start("photos", "/")])).await?;
         assert_eq!(service.list("u1", &[]).await?.last(), Some(&third));
         Ok(())
@@ -938,6 +1004,137 @@ mod tests {
             assert_eq!(*service.delete(user, id).await.unwrap_err().kind(), ErrorKind::NotFound);
         }
         assert_eq!(service.list("u1", &[]).await?, vec![mine]);
+        Ok(())
+    }
+
+    async fn excludes_of(service: &ShelfService, user_id: &str) -> TestResult<Vec<(String, String)>> {
+        let shelves = service.list(user_id, &[]).await?;
+        Ok(shelves
+            .into_iter()
+            .flat_map(|shelf| shelf.scope.excludes)
+            .map(|place| (place.library_id, place.path))
+            .collect())
+    }
+
+    #[tokio::test]
+    async fn a_shelf_keeps_its_type_and_excluded_places_in_order_test() -> TestResult {
+        let Fixture { _dir, service, .. } = fixture().await?;
+        let mut value = input("t", &[start("photos", "/")]);
+        value.shelf_type = ShelfType::Timeline;
+        value.scope.excludes = vec![start("photos", "/b"), start("videos", "/a"), start("photos", "/b")];
+        let created = service.create("u1", &value).await?;
+        assert_eq!(created.shelf_type, ShelfType::Timeline);
+        let listed = service.list("u1", &[]).await?;
+        assert_eq!(listed[0].shelf_type, ShelfType::Timeline);
+        assert_eq!(listed[0].scope.excludes, value.scope.excludes, "an excluded place given twice is kept, in the order given");
+        assert!(service.list("u2", &[]).await?.is_empty());
+
+        value.scope.excludes = Vec::new();
+        value.shelf_type = ShelfType::Normal;
+        service.replace("u1", &created.id, &value).await?;
+        let listed = service.list("u1", &[]).await?;
+        assert_eq!((listed[0].shelf_type, listed[0].scope.excludes.len()), (ShelfType::Normal, 0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_timeline_layout_cannot_be_saved_in_a_shelf_test() -> TestResult {
+        let Fixture { _dir, service, .. } = fixture().await?;
+        for narrow in [false, true] {
+            let mut value = input("t", &[start("photos", "/")]);
+            let set = Some(DisplayValueSet {
+                view: Some(DisplayLayout::Timeline),
+                ..DisplayValueSet::default()
+            });
+            if narrow {
+                value.display.narrow = set;
+            } else {
+                value.display.wide = set;
+            }
+            assert_eq!(*service.create("u1", &value).await.unwrap_err().kind(), ErrorKind::InvalidInput);
+        }
+        assert!(service.list("u1", &[]).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_move_carries_the_excluded_places_and_a_delete_keeps_them_test() -> TestResult {
+        let Fixture { _dir, service, .. } = fixture().await?;
+        let mut value = input("s", &[start("photos", "/")]);
+        value.scope.excludes = vec![start("photos", "/a"), start("photos", "/a/sub/deep"), start("photos", "/a-sibling")];
+        service.create("u1", &value).await?;
+
+        service.moved("photos", "/a", "videos", "/moved").await?;
+        assert_eq!(
+            excludes_of(&service, "u1").await?,
+            places(&[("videos", "/moved"), ("videos", "/moved/sub/deep"), ("photos", "/a-sibling")])
+        );
+        service.moved_folder("videos", "/moved", "videos", "/other").await?;
+        assert_eq!(
+            excludes_of(&service, "u1").await?,
+            places(&[("videos", "/other"), ("videos", "/moved/sub/deep"), ("photos", "/a-sibling")]),
+            "an entry-by-entry move carries only the folder itself"
+        );
+        service.forget("videos", "/other").await?;
+        assert_eq!(excludes_of(&service, "u1").await?.len(), 3, "a delete keeps the excluded places");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_shelf_saved_before_the_type_takes_it_from_its_layouts_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("sqlite.db")).create_if_missing(true);
+        let db = SqlitePool::connect_with(options).await?;
+        let clock = Arc::new(ClockUtc);
+        let tsid_provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
+        let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
+        let owner = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
+        // The state before the Shelf type existed: the first two migrations only.
+        SqliteMigrator::migrate(&db, ShelfService::migrations().into_iter().take(2).collect()).await?;
+        let legacy = [
+            ("shf_wide", r#"{"wide":{"view":"timeline","tileSize":4},"sort":{"key":"name","order":"asc"}}"#),
+            ("shf_narrow", r#"{"narrow":{"view":"timeline"}}"#),
+            ("shf_both", r#"{"wide":{"view":"timeline"},"narrow":{"view":"timeline","thumbnailShape":"fit"}}"#),
+            ("shf_list", r#"{"wide":{"view":"list"},"narrow":{"view":"grid"}}"#),
+            ("shf_none", "{}"),
+        ];
+        for (position, (id, display)) in legacy.iter().enumerate() {
+            sqlx::query("INSERT INTO shelves (id, user_id, name, position, recursive, inside_archives, filter, display) VALUES (?, ?, ?, ?, 1, 0, '{}', ?)")
+                .bind(id)
+                .bind(&owner)
+                .bind(id)
+                .bind(position as i64)
+                .bind(display)
+                .execute(&db)
+                .await?;
+        }
+
+        let service = ShelfService::new(db, clock, tsid_provider).await?;
+        let shelves = service.list(&owner, &[]).await?;
+        let found = shelves
+            .iter()
+            .map(|shelf| {
+                (
+                    shelf.id.as_str(),
+                    shelf.shelf_type,
+                    shelf.display.wide.and_then(|set| set.view),
+                    shelf.display.narrow.and_then(|set| set.view),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            vec![
+                ("shf_wide", ShelfType::Timeline, None, None),
+                ("shf_narrow", ShelfType::Timeline, None, None),
+                ("shf_both", ShelfType::Timeline, None, None),
+                ("shf_list", ShelfType::Normal, Some(DisplayLayout::List), Some(DisplayLayout::Grid)),
+                ("shf_none", ShelfType::Normal, None, None),
+            ]
+        );
+        assert_eq!(shelves[0].display.wide.and_then(|set| set.tile_size), Some(4), "the other display values are kept");
+        assert_eq!(shelves[2].display.narrow.and_then(|set| set.thumbnail_shape), Some(ThumbnailShape::Fit));
+        assert!(shelves.iter().all(|shelf| shelf.scope.excludes.is_empty()));
         Ok(())
     }
 }

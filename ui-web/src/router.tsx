@@ -20,6 +20,7 @@ import {
     isMonth,
     joinPath,
     paramList,
+    parseStartParam,
     pathSegments,
     type RatingFilter,
     type SearchParam,
@@ -229,10 +230,12 @@ const shelvesRoute = createRoute({
 const shelfRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: "shelves/$id",
-    validateSearch: (search: Record<string, unknown>): { view?: string; month?: string } => {
+    validateSearch: (search: Record<string, unknown>): { node?: string; view?: string; month?: string } => {
+        const node = optionalString(search.node);
         const view = optionalString(search.view);
         const month = optionalString(search.month);
         return {
+            ...(node === undefined || parseStartParam(node) === undefined ? {} : { node }),
             ...(view === undefined ? {} : { view }),
             ...(month === undefined || !isMonth(month) ? {} : { month }),
         };

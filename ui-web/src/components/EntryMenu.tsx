@@ -178,6 +178,16 @@ export function EntryMenu({
                         {t("common.openAsFolder")}
                     </ContextMenuItem>
                 )}
+                {entry && isFolderLike(entry) && actions.ignore && (
+                    <ContextMenuItem
+                        onSelect={() => {
+                            const address = entryAddress(CROSS_LIBRARY_SCOPE, entry.path);
+                            actions.ignore?.(address);
+                        }}
+                    >
+                        {t("shelf.addToIgnore")}
+                    </ContextMenuItem>
+                )}
                 {entry && isFolderLike(entry) && (
                     <AddToShelfSubmenu
                         start={

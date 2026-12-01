@@ -200,7 +200,7 @@ it("Library タブはツリーだけを持ち、Shelf タブは Shelf の一覧�
         expect(leftNav()?.querySelector("[role=tree]")).toBeNull();
         const list = leftNav()?.querySelector("section[aria-label=Shelves]");
         expect(list?.textContent).toContain("Trips");
-        expect(list?.querySelector('a[aria-label="New Shelf"]')?.getAttribute("href")).toBe("/search");
+        expect(list?.querySelector('button[aria-label="New Shelf"]')).not.toBeNull();
         // The panel is below the list, in the left area, and the listing has no conditions bar above it.
         const panel = leftNav()?.querySelector("section[aria-label=Conditions]");
         expect(panel).not.toBeNull();
@@ -288,7 +288,7 @@ it("最後の Shelf が消えていれば既定の Shelf、なければ先頭の
     try {
         expect(router.state.location.pathname).toBe("/shelves");
         expect(selectedTab()).toBe("Shelf");
-        expect(leftNav()?.querySelector('section[aria-label=Shelves] a[aria-label="New Shelf"]')).not.toBeNull();
+        expect(leftNav()?.querySelector('section[aria-label=Shelves] button[aria-label="New Shelf"]')).not.toBeNull();
         expect(leftNav()?.textContent).toContain("There are no Shelves.");
         expect(host.querySelector("main")?.textContent).toContain("Create a Shelf");
         expect(leftNav()?.querySelector("section[aria-label=Conditions]")).toBeNull();

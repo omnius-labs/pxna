@@ -61,6 +61,8 @@ pub struct ListOptions {
     scoped: bool,
     /// Whether the listing is read in timeline-date order, which `sort` does not name: it keeps the name order the snapshots of a start with a condition are built and matched with.
     timeline: bool,
+    /// The excluded places under the start this listing is built for, as Library-relative paths in normal form, sorted and without repeats.
+    excludes: Vec<String>,
     offset: u64,
     limit: usize,
 }
@@ -80,6 +82,7 @@ impl ListOptions {
             inside_archives: false,
             scoped: false,
             timeline: false,
+            excludes: Vec::new(),
             offset: query.offset.unwrap_or(0),
             limit: Self::parse_limit(query.limit)?,
         })
@@ -101,6 +104,7 @@ impl ListOptions {
             inside_archives: false,
             scoped: false,
             timeline: false,
+            excludes: Vec::new(),
             offset: query.offset.unwrap_or(0),
             limit: Self::parse_limit(query.limit)?,
         })
@@ -183,10 +187,24 @@ impl ListOptions {
             inside_archives: false,
             scoped: false,
             timeline: false,
+            excludes: Vec::new(),
             offset: 0,
             limit: DEFAULT_LIST_LIMIT as usize,
         }
         .with_scope(EntryKinds::of(kinds), scope.inside_archives.unwrap_or(false)))
+    }
+
+    /// The listing of one start, which leaves out the excluded places under it.
+    pub fn with_excludes(mut self, mut excludes: Vec<String>) -> Self {
+        excludes.sort();
+        excludes.dedup();
+        self.excludes = excludes;
+        self
+    }
+
+    /// The excluded places the listing leaves out, Library-relative paths in normal form.
+    pub fn excludes(&self) -> &[String] {
+        &self.excludes
     }
 
     /// Whether the listing is read in timeline-date order.
@@ -627,7 +645,22 @@ struct WalkFolder {
 }
 
 impl ListingEntries {
-    pub async fn scan(folder: &ResolvedStoragePath, library_root: &Path, recursive: bool, include_hidden: bool, max_entries: usize, archives: &ArchiveWalk) -> Result<Self> {
+    /// Whether `path` is one of the Library-relative `excludes` or under one.
+    pub fn is_excluded(excludes: &[String], path: &str) -> bool {
+        excludes
+            .iter()
+            .any(|exclude| path == exclude || path.strip_prefix(exclude.as_str()).is_some_and(|rest| rest.starts_with('/') || exclude.ends_with('/')))
+    }
+
+    pub async fn scan(
+        folder: &ResolvedStoragePath,
+        library_root: &Path,
+        recursive: bool,
+        include_hidden: bool,
+        max_entries: usize,
+        archives: &ArchiveWalk,
+        excludes: &[String],
+    ) -> Result<Self> {
         let span = perf_span!(
             "listing_scan",
             recursive,
@@ -637,12 +670,20 @@ impl ListingEntries {
             conversion_sec = Empty,
             truncated = Empty
         );
-        Self::scan_traced(folder, library_root, recursive, include_hidden, max_entries, archives)
+        Self::scan_traced(folder, library_root, recursive, include_hidden, max_entries, archives, excludes)
             .instrument(span)
             .await
     }
 
-    async fn scan_traced(folder: &ResolvedStoragePath, library_root: &Path, recursive: bool, include_hidden: bool, max_entries: usize, archives: &ArchiveWalk) -> Result<Self> {
+    async fn scan_traced(
+        folder: &ResolvedStoragePath,
+        library_root: &Path,
+        recursive: bool,
+        include_hidden: bool,
+        max_entries: usize,
+        archives: &ArchiveWalk,
+        excludes: &[String],
+    ) -> Result<Self> {
         let mut conversion_sec = 0.0;
         let converter = EntryConverter::new(library_root);
         let mut entries = Vec::new();
@@ -671,7 +712,7 @@ impl ListingEntries {
                 };
                 let conversion_started = Instant::now();
                 let entry = converter.convert(&nested)?;
-                if !include_hidden && entry.name.starts_with('.') {
+                if (!include_hidden && entry.name.starts_with('.')) || Self::is_excluded(excludes, &entry.path) {
                     conversion_sec += conversion_started.elapsed().as_secs_f64();
                     continue;
                 }
@@ -1214,7 +1255,7 @@ pub(crate) mod tests {
         } else {
             ArchiveWalk::Skip
         };
-        let scanned = ListingEntries::scan(&folder, &library_root, true, false, 1000, &walk).await?;
+        let scanned = ListingEntries::scan(&folder, &library_root, true, false, 1000, &walk, &[]).await?;
         let mut paths = scanned.entries.iter().map(|listed| listed.entry.path.clone()).collect::<Vec<_>>();
         paths.sort();
         Ok((paths, scanned.read_archives))
@@ -1311,7 +1352,7 @@ pub(crate) mod tests {
         let library_root = root.join("library");
         let nested = omnius_pxna_engine::model::NestedPathBuf::try_from(library_root.as_path()).map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
         let folder = storage.resolve_entry(&nested, WorkClass::Foreground).await?;
-        let scanned = ListingEntries::scan(&folder, &library_root, true, include_hidden, limit, &ArchiveWalk::Skip).await?;
+        let scanned = ListingEntries::scan(&folder, &library_root, true, include_hidden, limit, &ArchiveWalk::Skip, &[]).await?;
         let mut q = query(None, None);
         q.recursive = Some(true);
         q.include_hidden = Some(include_hidden);

@@ -451,14 +451,19 @@ export interface ArchiveOpening {
 /// Opens archives by how archives open, resolved from `shelf` when a Shelf sets it, then the folder settings at or above the archive, then the display preferences.
 /// Opening in the viewer pushes folder view of the archive with the viewer at its first image or video, in the archive's own sort;
 /// when it has none, or that cannot be read, the archive's listing is shown.
-export function useArchiveOpening(shelf?: ArchiveOpen): ArchiveOpening {
+/// `openFolder` replaces where an archive that opens as a folder goes, which a normal Shelf makes its node.
+export function useArchiveOpening(
+    shelf?: ArchiveOpen,
+    openFolder?: (libraryId: string, path: string) => void,
+): ArchiveOpening {
     const navigate = useNavigate();
     const { data } = useQuery(folderSettingsQuery);
     const settings = data ?? UNREAD_FOLDER_SETTINGS;
     const { preferences, narrow } = usePreferences();
     const opensInViewer = (libraryId: string, path: string) =>
         resolveArchiveOpen(settings, preferences, libraryId, path, shelf) === "viewer";
-    const openAsFolder = (libraryId: string, path: string) => void navigate({ href: browseHref({ libraryId, path }) });
+    const openAsFolder =
+        openFolder ?? ((libraryId: string, path: string) => void navigate({ href: browseHref({ libraryId, path }) }));
     return {
         opensInViewer,
         openAsFolder,
