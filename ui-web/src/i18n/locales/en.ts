@@ -248,7 +248,6 @@ export const en = {
     shelf: {
         save: "Save",
         revert: "Revert",
-        saveAs: "Save as Shelf",
         saveFailed: "Could not save the Shelf.",
         create: "New Shelf",
         createFailed: "Could not create the Shelf.",
@@ -280,8 +279,6 @@ export const en = {
         loadFailed: "Could not load the Shelves.",
         none: "There are no Shelves.",
         notFound: "This Shelf was not found.",
-        unsaved: "Search",
-        notEntered: "Enter a search term, or choose a rating, a tag, or a kind.",
         missingStarts: "These starts no longer exist:",
         conditions: "Conditions",
         conditionsHeight: "Conditions panel height",
@@ -310,6 +307,16 @@ export const en = {
         kinds: "Kinds",
         anyKind: "Any kind",
         noTags: "There are no tags.",
+    },
+    search: {
+        bar: "Search",
+        query: "Search names",
+        close: "Close search",
+        flat: "Do not include subfolders",
+        conditions: "Conditions",
+        conditionsCount: "Conditions ({{n}})",
+        conditionsTitle: "Search conditions",
+        conditionsDescription: "Choose what narrows the listing.",
     },
     preferences: {
         loadFailed: "Could not load the display settings, so the defaults are used.",

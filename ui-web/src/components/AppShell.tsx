@@ -92,11 +92,13 @@ interface AppShellProps {
     panel?: ReactNode;
     /// 下のステータスバー。狭い画面には出さない。
     footer?: ReactNode;
+    /// Opens the search bar of the listing. Absent while the screen has no listing to search.
+    onSearch?: () => void;
 }
 
 /// ツールバー、左の領域、右の内容、下のステータスバーを持つ画面の外枠。左の領域は、タブ「Library」（ツリー）と「Shelf」（Shelf の一覧と条件パネル）で切り替える。
 /// 狭い画面では、左の領域を同じタブを持つドロワーに畳み、ステータスバーを出さない。
-export function AppShell({ location, shelf, actions, children, panel, footer }: AppShellProps) {
+export function AppShell({ location, shelf, actions, children, panel, footer, onSearch }: AppShellProps) {
     const narrow = useNarrowScreen();
     // The drawer opens first when the tab was just switched in it, and when the Shelf is waiting for conditions to be entered.
     const [drawerOpen, setDrawerOpen] = useState(() => keepDrawerOpen || shelf?.entering === true);
@@ -138,7 +140,6 @@ export function AppShell({ location, shelf, actions, children, panel, footer }: 
                     <div className="min-h-0 flex-1 overflow-y-auto">
                         <ShelfList
                             currentId={shelf?.id}
-                            unsaved={shelf?.unsaved}
                             months={
                                 shelf?.months && {
                                     ...shelf.months,
@@ -174,6 +175,7 @@ export function AppShell({ location, shelf, actions, children, panel, footer }: 
                     shelf={shelf}
                     actions={actions}
                     onOpenTree={() => setDrawerOpen(true)}
+                    onSearch={onSearch}
                 />
                 <main className="min-h-0 flex-1 overflow-hidden">{children}</main>
                 <Sheet open={drawerOpen} onOpenChange={changeDrawer}>
@@ -193,7 +195,7 @@ export function AppShell({ location, shelf, actions, children, panel, footer }: 
 
     return (
         <div className="flex h-dvh flex-col bg-background text-sm text-foreground">
-            <Toolbar location={location} shelf={shelf} actions={actions} />
+            <Toolbar location={location} shelf={shelf} actions={actions} onSearch={onSearch} />
             <div className="flex min-h-0 flex-1">
                 <nav
                     aria-label={t("appShell.navigation")}

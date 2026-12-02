@@ -85,13 +85,11 @@ it("calls back with the month pressed", async () => {
     expect(onSelectMonth).toHaveBeenCalledWith("2025-01");
 });
 
-it("puts the years and months under the open Shelf, or under the row Search of an open Unsaved Shelf", async () => {
+it("puts the years and months under the open Shelf only", async () => {
     await render(<ShelfList currentId="t" months={props()} />);
     const items = [...host.querySelectorAll("section[aria-label=Shelves] > ul > li")];
     expect(items[0]?.querySelector("[aria-label='Years and months']")).not.toBeNull();
     expect(items[1]?.querySelector("[aria-label='Years and months']")).toBeNull();
-    await render(<ShelfList unsaved months={props()} />);
-    const search = host.querySelector('section[aria-label=Shelves] p[aria-current="page"]');
-    expect(search?.textContent).toBe("Search");
-    expect(search?.parentElement?.querySelector("[aria-label='Years and months']")).not.toBeNull();
+    await render(<ShelfList months={props()} />);
+    expect(host.querySelector("[aria-label='Years and months']")).toBeNull();
 });

@@ -31,6 +31,11 @@ vi.mock("../api/client", async (original) => {
 const listed = () =>
     list.mock.calls.map(([options]) => ({ path: options.body.scope.starts[0].path, offset: options.body.page.offset }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
+const requestSearchBar = vi.hoisted(() => vi.fn());
+vi.mock("../library/useSearchBar", async (original) => ({
+    ...(await original<typeof import("../library/useSearchBar")>()),
+    requestSearchBar,
+}));
 // jsdom は layout を計算しないので、viewport と scroll だけを固定する。
 vi.mock("@tanstack/react-virtual", async () => {
     const { useState } = await import("react");
@@ -284,12 +289,14 @@ it("archive はファイルとして移し、ルートは rename/delete 非表�
         await h.dispose();
     }
 });
-it("「このフォルダ内を検索」は、そのフォルダを起点に条件のない検索を開く", async () => {
+it("「このフォルダ内を検索」は、そのフォルダをフォルダ表示で開き、検索バーを開くよう求める", async () => {
+    requestSearchBar.mockReset();
     const h = await harness();
     try {
         await h.menu("tree");
         await h.select("Search in this folder");
-        expect(navigate).toHaveBeenLastCalledWith({ href: "/search?start=ops%2Ftree" });
+        expect(requestSearchBar).toHaveBeenCalledWith("folder:ops:/tree");
+        expect(navigate).toHaveBeenLastCalledWith({ href: "/browse/ops/tree" });
     } finally {
         await h.dispose();
     }

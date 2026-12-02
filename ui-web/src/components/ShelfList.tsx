@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
-import { Layers, Plus, Search } from "lucide-react";
+import { Layers, Plus } from "lucide-react";
 import { type DragEvent, type MouseEvent, useState } from "react";
 import { toast } from "sonner";
 
@@ -36,11 +36,9 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 interface ShelfListProps {
     /// The id of the open Shelf, which is highlighted.
     currentId?: string;
-    /// Whether an Unsaved Shelf is open, which is shown as a row "検索" above the Shelves.
-    unsaved?: boolean;
     /// Called after a Shelf is pressed, so that the narrow screen's drawer closes. The create button does not call it, because the drawer holds the conditions to enter.
     onOpen?: () => void;
-    /// The years and months of the open Shelf in the timeline Layout, under its row, or under the row "検索" of an open Unsaved Shelf.
+    /// The years and months of the open Shelf in the timeline Layout, under its row.
     months?: ShelfMonthsProps;
     /// The folders and archives of the open normal Shelf, as a tree under its row.
     nodes?: ShelfNodesProps;
@@ -58,7 +56,7 @@ export function movedOrder(ids: readonly string[], moved: string, target: string
 
 /// The list of Shelves in the Shelf tab, in the order the daemon returns them, with the button that creates one.
 /// On a wide screen, each Shelf has a context menu to rename and delete it, and can be dragged to reorder.
-export function ShelfList({ currentId, unsaved, onOpen, months, nodes }: ShelfListProps) {
+export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) {
     const shelves = useQuery(shelvesQuery);
     const client = useQueryClient();
     const navigate = useNavigate();
@@ -102,18 +100,6 @@ export function ShelfList({ currentId, unsaved, onOpen, months, nodes }: ShelfLi
                     <Plus />
                 </Button>
             </div>
-            {unsaved === true && currentId === undefined && (
-                <div>
-                    <p
-                        aria-current="page"
-                        className="flex h-8 items-center gap-2 truncate bg-sidebar-accent px-3 text-sidebar-accent-foreground"
-                    >
-                        <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span className="truncate">{t("shelf.unsaved")}</span>
-                    </p>
-                    {months !== undefined && <ShelfMonths {...months} />}
-                </div>
-            )}
             {shelves.isError ? (
                 <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">
                     <span>{t("shelf.loadFailed")}</span>

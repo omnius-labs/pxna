@@ -9,14 +9,13 @@ import { usePanelWidth } from "../library/panelWidth";
 import { librariesQuery } from "../library/queries";
 import { tagVocabularyQuery } from "../library/ratingTags";
 import type { ShelfType } from "../library/shelves";
-import { isTypingTarget } from "../library/shortcuts";
 import { useDebouncedParam } from "../library/useDebouncedParam";
 import {
     ENTRY_KIND_NAMES,
     type EntryKindName,
     parseRatingFilter,
+    type ShelfConditions,
     type ShelfStart,
-    type UnsavedShelfLocation,
 } from "../location";
 import { ResizeHandle } from "./ResizeHandle";
 import { Tree } from "./Tree";
@@ -26,12 +25,12 @@ import { Input } from "./ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 
-/// The conditions of a Shelf as the panel edits them. The viewer's Entry and the Layout are not conditions and are left as they are.
-type Conditions = UnsavedShelfLocation;
+/// The conditions of a Shelf as the panel edits them. The search bar edits its own conditions with the same fields.
+type Conditions = ShelfConditions;
 
-interface ConditionsProps {
+export interface ConditionsProps {
     conditions: Conditions;
-    /// Called with the changed conditions. The panel does not know whether the Shelf is saved.
+    /// Called with the changed conditions. The fields do not know what holds them.
     onChange: (next: Conditions) => void;
     /// The Shelf is a timeline Shelf, which lists images and videos only, so no other kind is offered.
     timeline?: boolean;
@@ -66,7 +65,12 @@ function useLibraryNames(): Map<string, string> {
 }
 
 /// The field of name terms. Terms go into the conditions when input stops for 300 ms.
-function TermsField({ conditions, onChange, input }: ConditionsProps & { input?: RefObject<HTMLInputElement | null> }) {
+export function TermsField({
+    conditions,
+    onChange,
+    input,
+    label = t("shelf.query"),
+}: ConditionsProps & { input?: RefObject<HTMLInputElement | null>; label?: string }) {
     const [draft, setDraft] = useDebouncedParam(conditions.query, (value) =>
         onChange({ ...conditions, query: value === "" ? undefined : value }),
     );
@@ -74,7 +78,7 @@ function TermsField({ conditions, onChange, input }: ConditionsProps & { input?:
         <Input
             ref={input}
             type="search"
-            aria-label={t("shelf.query")}
+            aria-label={label}
             placeholder={t("shelf.placeholder")}
             className="h-8 min-w-0"
             value={draft}
@@ -183,7 +187,7 @@ function TypeField({ type, onTypeChange, idPrefix }: TypeProps & { idPrefix: str
     );
 }
 
-function CheckField({
+export function CheckField({
     id,
     label,
     checked,
@@ -211,7 +215,7 @@ function CheckField({
     );
 }
 
-function RatingField({ conditions, onChange, name }: ConditionsProps & { name: string }) {
+export function RatingField({ conditions, onChange, name }: ConditionsProps & { name: string }) {
     return (
         <div role="radiogroup" aria-label={t("common.rating")} className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="text-xs text-muted-foreground">{t("common.rating")}</span>
@@ -230,7 +234,7 @@ function RatingField({ conditions, onChange, name }: ConditionsProps & { name: s
     );
 }
 
-function TagsField({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
+export function TagsField({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
     const vocabulary = useQuery(tagVocabularyQuery);
     const words = [...new Set([...(vocabulary.data ?? []), ...conditions.tags])];
     const toggle = (word: string, checked: boolean) =>
@@ -259,7 +263,13 @@ function TagsField({ conditions, onChange, idPrefix }: ConditionsProps & { idPre
     );
 }
 
-function KindsField({ conditions, onChange, idPrefix, timeline }: ConditionsProps & { idPrefix: string }) {
+export function KindsField({
+    conditions,
+    onChange,
+    idPrefix,
+    timeline,
+    offered = ENTRY_KIND_NAMES,
+}: ConditionsProps & { idPrefix: string; offered?: readonly EntryKindName[] }) {
     const kinds = conditions.kinds ?? [];
     const toggle = (kind: EntryKindName, checked: boolean) => {
         const next = ENTRY_KIND_NAMES.filter((candidate) => (candidate === kind ? checked : kinds.includes(candidate)));
@@ -269,7 +279,7 @@ function KindsField({ conditions, onChange, idPrefix, timeline }: ConditionsProp
         <fieldset aria-label={t("shelf.kinds")} className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <legend className="sr-only">{t("shelf.kinds")}</legend>
             <span className="text-xs text-muted-foreground">{t("shelf.kinds")}</span>
-            {ENTRY_KIND_NAMES.map((kind) => (
+            {offered.map((kind) => (
                 <CheckField
                     key={kind}
                     id={`${idPrefix}-kind-${kind}`}
@@ -283,7 +293,7 @@ function KindsField({ conditions, onChange, idPrefix, timeline }: ConditionsProp
     );
 }
 
-/// The starts, "Include subfolders", "Also look inside archives", and the ignore list. The Unsaved Shelf's `flat` is the opposite of including subfolders.
+/// The starts, "Include subfolders", "Also look inside archives", and the ignore list. `flat` is the opposite of including subfolders.
 function OtherConditions({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
     const names = useLibraryNames();
     return (
@@ -328,13 +338,12 @@ function FilterConditions({ conditions, onChange, idPrefix, timeline }: Conditio
     );
 }
 
-/// The save controls of the open Shelf, shown at the end of the panel: "保存" and "元に戻す", or "Shelf として保存".
+/// The save controls of the open Shelf, shown at the end of the panel: "保存" and "元に戻す".
 type SaveControls = { actions?: ReactNode };
 
 /// The conditions panel at the bottom of the Shelf tab, below the list of Shelves, and at the bottom of the narrow drawer.
 /// A handle on its top edge changes the height, by dragging or with the up and down arrow keys, and the heading folds it.
 /// The height and whether it is folded are saved per device.
-/// `/` pressed outside input fields and dialogs unfolds it and focuses the name terms.
 export function ShelfConditionsPanel({
     conditions,
     onChange,
@@ -348,7 +357,7 @@ export function ShelfConditionsPanel({
     const { folded, set: setFolded, unfoldNow } = useConditionsFolded(unfold);
     const input = useRef<HTMLInputElement>(null);
     const [focusPending, setFocusPending] = useState(unfold);
-    // `unfold` turns on when an Unsaved Shelf with no conditions is opened while the same panel stays, as the create button does.
+    // `unfold` turns on when a Shelf just created is opened while the same panel stays, as the create button does.
     // Correct it while drawing, because correcting it in an effect redraws twice.
     const [seenUnfold, setSeenUnfold] = useState(unfold);
     if (unfold !== seenUnfold) {
@@ -364,26 +373,6 @@ export function ShelfConditionsPanel({
             setFocusPending(false);
         }
     }, [folded, focusPending]);
-    useEffect(() => {
-        const keyDown = (event: KeyboardEvent) => {
-            if (
-                event.key !== "/" ||
-                event.altKey ||
-                event.ctrlKey ||
-                event.metaKey ||
-                isTypingTarget(event.target) ||
-                document.querySelector('[role="dialog"], [role="alertdialog"]')
-            )
-                return;
-            event.preventDefault();
-            setFolded(false);
-            setFocusPending(true);
-            input.current?.focus();
-        };
-        window.addEventListener("keydown", keyDown);
-        return () => window.removeEventListener("keydown", keyDown);
-    }, [setFolded]);
-
     return (
         <section aria-label={t("shelf.conditions")} className="flex max-h-[60dvh] shrink-0 flex-col border-t">
             {!folded && (

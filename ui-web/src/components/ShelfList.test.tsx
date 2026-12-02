@@ -57,12 +57,12 @@ afterEach(async () => {
     restoreObserver();
 });
 
-async function render(currentId?: string, onOpen?: () => void, narrow = false, unsaved = false) {
+async function render(currentId?: string, onOpen?: () => void, narrow = false) {
     restore = stubMatchMedia(narrow);
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
-                <ShelfList currentId={currentId} onOpen={onOpen} unsaved={unsaved} />
+                <ShelfList currentId={currentId} onOpen={onOpen} />
             </QueryClientProvider>,
         ),
     );
@@ -209,13 +209,11 @@ it("keeps the dialog and shows a toast when creating fails", async () => {
     expect(navigate).not.toHaveBeenCalled();
 });
 
-it("shows an open Unsaved Shelf as the row Search above the Shelves, highlighted", async () => {
+it("has no row for a search: the list holds the Shelves only, with the open one highlighted", async () => {
     client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("t", "Timeline")] });
-    await render(undefined, undefined, false, true);
-    const row = host.querySelector("[aria-current=page]");
-    expect(row?.textContent).toBe("Search");
-    expect(row?.compareDocumentPosition(links()[0]!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    await render("t", undefined, false, false);
+    await render("t");
+    expect(host.querySelectorAll("section[aria-label=Shelves] > ul > li")).toHaveLength(1);
+    expect(host.querySelector("[aria-current=page]")?.textContent).toBe("Timeline");
     expect(host.textContent).not.toContain("Search");
 });
 

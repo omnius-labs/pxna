@@ -128,94 +128,59 @@ describe("/ の復元", () => {
     });
 });
 
-it("Unsaved Shelf の値を文字列として検証し、繰り返したキーは配列にする", async () => {
+it("フォルダ表示は検索の値を文字列として検証し、繰り返したキーは配列にする", async () => {
     const leaf = await leafAt(
-        "/search?q=1e3&start=a&start=b%2Fc&tag=x&tag=y&flat=1&kind=image&layout=list&view=a%2Fb.png",
+        "/browse/photos/a?q=1e3&tag=x&tag=y&flat=1&archives=1&kind=image&rating=good&view=a%2Fb.png",
     );
-    expect(leaf?.fullPath).toBe("/search");
-    expect(leaf?.search).toEqual({
+    expect(leaf?.fullPath).toBe("/browse/$libraryId/$");
+    expect(leaf?._strictSearch).toEqual({
         q: "1e3",
-        start: ["a", "b/c"],
         tag: ["x", "y"],
         flat: "1",
+        archives: "1",
         kind: "image",
-        layout: "list",
+        rating: "good",
         view: "a/b.png",
     });
 });
 
-it("保存した Shelf は id と view だけを URL に持つ", async () => {
-    const leaf = await leafAt("/shelves/s1?view=a%2Fb.png&q=ignored");
+it("Shelf は id と node、view、month、検索の 4 つの値だけを URL に持つ", async () => {
+    const leaf = await leafAt("/shelves/s1?view=a%2Fb.png&q=cat&tag=x&tag=y&rating=none&kind=image&flat=1&lib=x");
     expect(leaf?.fullPath).toBe("/shelves/$id");
     expect(leaf?.params).toMatchObject({ id: "s1" });
-    expect(leaf?._strictSearch).toEqual({ view: "a/b.png" });
+    expect(leaf?._strictSearch).toEqual({
+        q: "cat",
+        tag: ["x", "y"],
+        rating: "none",
+        kind: "image",
+        view: "a/b.png",
+    });
     expect((await leafAt("/shelves/s1?month=2024-05"))?._strictSearch).toEqual({ month: "2024-05" });
     expect((await leafAt("/shelves/s1?month=2024"))?._strictSearch).toEqual({});
+    expect((await leafAt("/shelves/s1?node=photos%2Fa"))?._strictSearch).toEqual({ node: "photos/a" });
 });
 
-describe("古い検索の URL の置き換え", () => {
+describe("知らないパス", () => {
     const at = async (href: string) => {
         const router = await loadRouterAt(href);
         return router.state.location.href;
     };
 
-    it("lib と path は、その Library のその場所を起点にする", async () => {
-        expect(await at("/search?lib=a&path=%2Fx&q=cat&view=a%2Fx%2Fb.png")).toBe(
-            "/search?start=a%2Fx&q=cat&view=a%2Fx%2Fb.png",
-        );
+    it.each([
+        "/search",
+        "/search?q=cat&start=a",
+        "/search/photos?q=cat",
+        "/timeline",
+        "/timeline/photos?month=2024-05",
+        "/browse",
+        "/nowhere/deep/path",
+    ])("%s は / を開き、保存したフォルダへ移る", async (href) => {
+        expect(await at(href)).toBe("/browse/photos");
     });
 
-    it("複数の lib は、それぞれのルートを起点にし、path を使わない", async () => {
-        expect(await at("/search?lib=a&lib=b&path=%2Fx&rating=good")).toBe("/search?start=a&start=b&rating=good");
-    });
-
-    it("/search/{libraryId} は、その Library の path を起点にし、起点からの view を鍵へ直す", async () => {
-        expect(await at("/search/photos?q=cat&path=%2Fa&flat=1&tag=x&view=b.png")).toBe(
-            "/search?start=photos%2Fa&flat=1&q=cat&tag=x&view=photos%2Fa%2Fb.png",
-        );
-        expect(await at("/search/photos?q=cat")).toBe("/search?start=photos&q=cat");
-    });
-
-    it("q を持つフォルダ表示は、そのフォルダを起点にし、deep=1 がなければ直下だけを探す", async () => {
-        expect(await at("/browse/photos/a?q=cat&view=b.png")).toBe(
-            "/search?start=photos%2Fa&flat=1&q=cat&view=photos%2Fa%2Fb.png",
-        );
-        expect(await at("/browse/photos/a?q=cat&deep=1")).toBe("/search?start=photos%2Fa&q=cat");
-    });
-});
-
-describe("古いタイムラインの URL の置き換え", () => {
-    const shelves = (list: unknown) => async (path: string) =>
-        path === "/libraries"
-            ? libraries("photos", "videos")
-            : path === "/shelves"
-              ? { data: list, response: new Response(null, { status: 200 }) }
-              : found();
-    const at = async (href: string) => (await loadRouterAt(href)).state.location.href;
-
-    it("/timeline は既定の Shelf へ、月と view を残して移る", async () => {
-        mocks.get.mockImplementation(
-            shelves({
-                shelves: [{ id: "s9", name: "Mine", scope: { starts: [] }, filter: {}, display: {} }],
-                defaultShelfId: "s9",
-            }),
-        );
-        expect(await at("/timeline?month=2024-05&view=photos%2Fa.png")).toBe(
-            "/shelves/s9?view=photos%2Fa.png&month=2024-05",
-        );
-    });
-
-    it("既定の Shelf が示されなければ、同じ一覧の Unsaved Shelf へ移る", async () => {
-        mocks.get.mockImplementation(shelves({ shelves: [] }));
-        expect(await at("/timeline?month=2024-05")).toBe(
-            "/search?archives=1&kind=image&kind=video&layout=timeline&month=2024-05",
-        );
-    });
-
-    it("/timeline/{libraryId} は、その Library のルートの Unsaved Shelf へ移り、view に Library を付ける", async () => {
-        mocks.get.mockImplementation(shelves({ shelves: [] }));
-        expect(await at("/timeline/photos?month=2024-05&view=%2Fa%2Fb.png")).toBe(
-            "/search?start=photos&archives=1&kind=image&kind=video&layout=timeline&view=photos%2Fa%2Fb.png&month=2024-05",
-        );
+    it("q と deep を持つ古いフォルダ表示は、置き換えずにそのフォルダを開き、deep は検索に使わない", async () => {
+        const router = await loadRouterAt("/browse/photos/a?q=cat&deep=1");
+        expect(router.state.location.pathname).toBe("/browse/photos/a");
+        expect(router.state.matches.at(-1)?._strictSearch).toEqual({ q: "cat" });
     });
 });
