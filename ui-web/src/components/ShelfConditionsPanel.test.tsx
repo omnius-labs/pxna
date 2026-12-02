@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { librariesQuery } from "../library/queries";
 import { tagVocabularyQuery } from "../library/ratingTags";
-import type { UnsavedShelfLocation } from "../location";
+import type { ShelfConditions } from "../location";
 import { ShelfConditionsPanel } from "./ShelfConditionsPanel";
 import type { TreeChecks } from "./Tree";
 
@@ -60,7 +60,7 @@ afterEach(async () => {
 });
 
 async function renderPanel(
-    conditions: UnsavedShelfLocation,
+    conditions: ShelfConditions,
     unfold = false,
     extra?: { actions?: ReactNode; type?: "normal" | "timeline" },
 ) {
@@ -104,7 +104,7 @@ const press = (key: string) =>
     act(async () => handle()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
 
 it("lines up the conditions from the top and reports each change", async () => {
-    const base: UnsavedShelfLocation = { query: "cat", tags: ["trip"] };
+    const base: ShelfConditions = { query: "cat", tags: ["trip"] };
     await renderPanel(base);
     const text = host.querySelector("section")!.textContent!;
     const order = [
@@ -152,7 +152,7 @@ it("lists the starts with × and chooses more from the tree of every Library, an
     await click(document.querySelector('[data-place="photos:/a"]'));
     expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: [{ libraryId: "photos", path: "/a" }] });
 
-    const two: UnsavedShelfLocation = {
+    const two: ShelfConditions = {
         tags: [],
         starts: [
             { libraryId: "photos", path: "/a" },
@@ -184,7 +184,7 @@ it("edits the ignore list as the starts are edited, and an empty list leaves no 
     expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludes: [{ libraryId: "videos", path: "/" }] });
 
     await act(async () => root.render(null));
-    const ignored: UnsavedShelfLocation = {
+    const ignored: ShelfConditions = {
         tags: [],
         excludes: [
             { libraryId: "photos", path: "/a" },
@@ -248,14 +248,14 @@ it("folds into its heading, and keeps whether it is folded per device", async ()
     expect(window.localStorage.getItem("pxna.conditionsFolded")).toBe("false");
 });
 
-it("unfolds and focuses the name terms when / is pressed", async () => {
+it("leaves / to the search bar: it neither unfolds the panel nor focuses its name terms", async () => {
     window.localStorage.setItem("pxna.conditionsFolded", "true");
     await renderPanel({ query: "cat", tags: [] });
-    expect(host.querySelector('input[type="search"]')).toBeNull();
     await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
     });
-    expect(document.activeElement).toBe(host.querySelector('input[type="search"]'));
+    expect(host.querySelector('input[type="search"]')).toBeNull();
+    expect(heading()?.getAttribute("aria-expanded")).toBe("false");
 });
 
 it("starts unfolded with the terms focused when conditions are to be entered, even if it was folded", async () => {

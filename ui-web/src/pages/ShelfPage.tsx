@@ -2,7 +2,7 @@ import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-q
 import { useBlocker, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { t } from "i18next";
 import { RefreshCw } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { AppShell, forgetDrawerRequest } from "../components/AppShell";
@@ -13,9 +13,9 @@ import { InfoPanel, InfoPanelToggle } from "../components/InfoPanel";
 import { List } from "../components/List";
 import { LoadFailure } from "../components/LoadFailure";
 import { EntryNameDialog } from "../components/NameDialog";
+import { SearchBar } from "../components/SearchBar";
 import { SettingsMenu } from "../components/SettingsMenu";
 import { ShelfConditionsPanel } from "../components/ShelfConditionsPanel";
-import { ShelfNameDialog } from "../components/ShelfNameDialog";
 import type { ShelfNodesProps } from "../components/ShelfTree";
 import { StatusBar } from "../components/StatusBar";
 import { TimelineGrid } from "../components/TimelineGrid";
@@ -40,26 +40,21 @@ import { useInfoPanel } from "../library/infoPanel";
 import type { ListingSource } from "../library/listing";
 import { type SortPreference, useNarrowScreen, usePreferences } from "../library/preferences";
 import { librariesQuery } from "../library/queries";
-import {
-    rememberUnsavedShelf,
-    subscribeUnsavedShelfDisplay,
-    unsavedShelfDisplay,
-    updateUnsavedShelfDisplay,
-} from "../library/searchReturn";
 import { emptySelection, type Selection, selectionBytes } from "../library/selection";
 import { rememberShelf } from "../library/shelfReturn";
 import {
-    createShelf,
-    hasFilterConditions,
+    narrowedByShelfSearch,
     replaceShelf,
     resolveShelfDisplay,
+    type SearchOffer,
     type ShelfType,
     type ShelfValue,
     savedShelfValue,
+    searchOffer,
+    shelfConditionsOf,
     shelfInput,
     shelvesQuery,
-    unsavedShelfLocationOf,
-    unsavedShelfValue,
+    withConditions,
     withExclude,
     withShelfType,
 } from "../library/shelves";
@@ -75,19 +70,19 @@ import {
     useTimelineStore,
 } from "../library/timeline";
 import type { SelectionProgress } from "../library/useEntryInteraction";
+import { shelfPlace, useSearchBar } from "../library/useSearchBar";
 import {
     browseHref,
     CROSS_LIBRARY_SCOPE,
-    type EntryKindName,
     entryAddress,
     parentPath,
     parseStartParam,
     relativePath,
+    type SearchConditions,
+    type ShelfConditions,
     type ShelfStart,
+    searchConditions,
     shelfHref,
-    type UnsavedShelfLocation,
-    unsavedShelfHref,
-    unsavedShelfLocation,
     viewKey,
 } from "../location";
 import { fileContentUrl } from "../viewer/urls";
@@ -101,95 +96,7 @@ export interface DisplayPatch {
     archiveOpen?: ArchiveOpen;
 }
 
-/// An Unsaved Shelf at `/search`, whose conditions and Layout are in the query, and whose other display values are kept for the tab.
-export function UnsavedShelfPage() {
-    const query = useSearch({ from: "/authed/search" });
-    const location = useMemo(() => unsavedShelfLocation(query), [query]);
-    const navigate = useNavigate();
-    const client = useQueryClient();
-    const libraries = useQuery(librariesQuery);
-    const libraryIds = useMemo(() => (libraries.data ?? []).map((library) => library.id), [libraries.data]);
-    const tabDisplay = useSyncExternalStore(subscribeUnsavedShelfDisplay, unsavedShelfDisplay);
-    const [naming, setNaming] = useState(false);
-
-    // Remember the conditions for the entrances of search. The same conditions are not remembered again.
-    const remembered = JSON.stringify({ ...location, view: undefined });
-    // biome-ignore lint/correctness/useExhaustiveDependencies: 内容が同じ間は覚え直さない
-    useEffect(() => rememberUnsavedShelf(location), [remembered]);
-
-    if (libraries.data === undefined) return <LibrariesPending libraries={libraries} />;
-    const base = unsavedShelfValue(location, libraryIds);
-    // The timeline Layout is the Shelf type's, so it is not a display value.
-    const set = {
-        ...(location.layout === undefined || location.layout === "timeline" ? {} : { view: location.layout }),
-        ...(tabDisplay.tileSize === undefined ? {} : { tileSize: tabDisplay.tileSize }),
-        ...(tabDisplay.thumbnailShape === undefined ? {} : { thumbnailShape: tabDisplay.thumbnailShape }),
-    };
-    const value: ShelfValue = {
-        ...base,
-        display: { wide: set, narrow: set, ...(tabDisplay.sort === undefined ? {} : { sort: tabDisplay.sort }) },
-    };
-    return (
-        <>
-            <ShelfScreen
-                title={t("shelf.unsaved")}
-                value={value}
-                conditions={location}
-                requested={hasFilterConditions(value.filter)}
-                // Changing conditions replaces the URL and closes the viewer.
-                onConditionsChange={(next) =>
-                    void navigate({
-                        href: unsavedShelfHref({ ...next, layout: location.layout, view: undefined }),
-                        replace: true,
-                    })
-                }
-                type={value.type}
-                // The type of an Unsaved Shelf is whether its URL names the timeline Layout.
-                onTypeChange={(type) => {
-                    const kinds = withShelfType(value, type).filter.kinds as EntryKindName[] | undefined;
-                    const layout =
-                        type === "timeline" ? "timeline" : location.layout === "timeline" ? undefined : location.layout;
-                    void navigate({
-                        href: unsavedShelfHref({ ...location, kinds, layout, view: undefined }),
-                        replace: true,
-                    });
-                }}
-                onDisplayChange={({ view, ...rest }) => {
-                    if (Object.keys(rest).length > 0) updateUnsavedShelfDisplay(rest);
-                    if (view !== undefined)
-                        void navigate({ href: unsavedShelfHref({ ...location, layout: view }), replace: true });
-                }}
-                actions={
-                    <Button size="sm" variant="outline" onClick={() => setNaming(true)}>
-                        {t("shelf.saveAs")}
-                    </Button>
-                }
-                view={location.view}
-                viewHref={(view) => unsavedShelfHref({ ...location, view })}
-                month={location.month}
-                monthHref={(month, view) => unsavedShelfHref({ ...location, month, view })}
-            />
-            {naming && (
-                <ShelfNameDialog
-                    title={t("shelf.nameTitle")}
-                    submitLabel={t("shelf.saveAs")}
-                    onClose={() => setNaming(false)}
-                    onSubmit={async (name) => {
-                        try {
-                            const shelf = await createShelf(client, shelfInput(name, value));
-                            void navigate({ href: shelfHref(shelf.id) });
-                        } catch (error) {
-                            toast.error(t("shelf.createFailed"));
-                            throw error;
-                        }
-                    }}
-                />
-            )}
-        </>
-    );
-}
-
-/// A saved Shelf at `/shelves/{id}`, whose conditions and display values are read from the daemon.
+/// A Shelf at `/shelves/{id}`, whose conditions and display values are read from the daemon, and a search in its query.
 export function SavedShelfPage() {
     const { id } = useParams({ from: "/authed/shelves/$id" });
     const search = useSearch({ from: "/authed/shelves/$id" });
@@ -223,6 +130,7 @@ export function SavedShelfPage() {
             view={search.view}
             month={search.month}
             node={search.node === undefined ? undefined : parseStartParam(search.node)}
+            search={searchConditions(search, false)}
         />
     );
 }
@@ -236,6 +144,7 @@ function SavedShelfScreen({
     view,
     month,
     node,
+    search,
 }: {
     id: string;
     value: ShelfValue;
@@ -244,6 +153,8 @@ function SavedShelfScreen({
     month?: string;
     /// The folder or archive of the Shelf's tree that the listing starts from, instead of the Shelf's starts.
     node?: ShelfStart | undefined;
+    /// The search in the URL, or `undefined` while it has none. It narrows what the Shelf's row or the node lists and is never part of the draft.
+    search?: SearchConditions | undefined;
 }) {
     const navigate = useNavigate();
     const client = useQueryClient();
@@ -258,8 +169,16 @@ function SavedShelfScreen({
     const [unfold] = useState(() => takePanelUnfold(id));
     // A node lists from itself with the Shelf's other conditions, and only a normal Shelf has them.
     const listedNode = current.type === "normal" ? node : undefined;
-    const listed: ShelfValue =
+    const inNode: ShelfValue =
         listedNode === undefined ? current : { ...current, scope: { ...current.scope, starts: [listedNode] } };
+    // A search keeps the Scope and joins the Filters, so both hold.
+    const listed = narrowedByShelfSearch(inNode, search);
+    const searchBar = useSearchBar({
+        place: shelfPlace(id, listedNode === undefined ? undefined : `${listedNode.libraryId}:${listedNode.path}`),
+        search,
+        narrow,
+        write: (next) => void navigate({ href: shelfHref(id, undefined, undefined, listedNode, next), replace: true }),
+    });
     // The Shelf tab opens the Shelf last opened.
     useEffect(() => rememberShelf(id), [id]);
 
@@ -302,20 +221,20 @@ function SavedShelfScreen({
                 id={id}
                 title={name}
                 value={listed}
-                conditions={unsavedShelfLocationOf(current, undefined, undefined)}
-                requested={true}
+                conditions={shelfConditionsOf(current)}
                 unfold={unfold}
+                search={{ bar: searchBar, search, offer: searchOffer(inNode.filter) }}
                 onConditionsChange={(next) => {
-                    setDraft({ ...unsavedShelfValue(next, libraryIds), type: current.type, display: current.display });
+                    setDraft(withConditions(current, next, libraryIds));
                     if (view !== undefined)
-                        void navigate({ href: shelfHref(id, undefined, undefined, listedNode), replace: true });
+                        void navigate({ href: shelfHref(id, undefined, undefined, listedNode, search), replace: true });
                 }}
                 type={current.type}
                 onTypeChange={(type) => {
                     setDraft(withShelfType(current, type));
                     // A timeline Shelf has no tree, so the node is left.
                     if (node !== undefined && type === "timeline")
-                        void navigate({ href: shelfHref(id), replace: true });
+                        void navigate({ href: shelfHref(id, undefined, undefined, undefined, search), replace: true });
                 }}
                 onDisplayChange={(patch) => setDraft(withDisplay(current, patch, narrow))}
                 nodes={
@@ -350,9 +269,9 @@ function SavedShelfScreen({
                     ) : undefined
                 }
                 view={view}
-                viewHref={(next) => shelfHref(id, next, month, listedNode)}
+                viewHref={(next) => shelfHref(id, next, month, listedNode, search)}
                 month={month}
-                monthHref={(next, nextView) => shelfHref(id, nextView, next, listedNode)}
+                monthHref={(next, nextView) => shelfHref(id, nextView, next, listedNode, search)}
             />
             <AlertDialog open={blocker.status === "blocked"}>
                 <AlertDialogContent>
@@ -379,8 +298,7 @@ function SavedShelfScreen({
 
 /// Whether two Shelf values list the same and look the same, ignoring how absent values are written.
 function sameShelfValue(a: ShelfValue, b: ShelfValue): boolean {
-    const form = (value: ShelfValue) =>
-        JSON.stringify([value.type, unsavedShelfLocationOf(value, undefined, undefined), compact(value.display)]);
+    const form = (value: ShelfValue) => JSON.stringify([value.type, shelfConditionsOf(value), compact(value.display)]);
     return form(a) === form(b);
 }
 
@@ -424,7 +342,7 @@ export function ShelvesPage() {
 
 function LibrariesPending({ libraries }: { libraries: UseQueryResult<unknown> }) {
     return (
-        <AppShell shelf={{ title: t("shelf.unsaved") }}>
+        <AppShell shelf={{ title: t("shelf.heading") }}>
             {libraries.isError ? (
                 <LoadFailure
                     error={libraries.error}
@@ -438,22 +356,29 @@ function LibrariesPending({ libraries }: { libraries: UseQueryResult<unknown> })
     );
 }
 
+/// The search bar of a Shelf's listing: its state, the search in the URL, and what the Shelf's Filter leaves to the bar.
+interface ShelfSearch {
+    bar: ReturnType<typeof useSearchBar>;
+    search: SearchConditions | undefined;
+    offer: SearchOffer;
+}
+
 interface ShelfScreenProps {
-    /// The saved Shelf's id, highlighted in the left area. Absent for an Unsaved Shelf.
-    id?: string;
+    /// The Shelf's id, highlighted in the left area.
+    id: string;
     title: string;
+    /// What the Shelf lists: its value with the node and the search applied.
     value: ShelfValue;
     /// The conditions the panel shows.
-    conditions: UnsavedShelfLocation;
-    /// Whether the listing is requested. An Unsaved Shelf whose only condition is its starts is not.
-    requested: boolean;
-    onConditionsChange: (next: UnsavedShelfLocation) => void;
+    conditions: ShelfConditions;
+    onConditionsChange: (next: ShelfConditions) => void;
+    search: ShelfSearch;
     /// The Shelf type the panel shows, and its change.
     type: ShelfType;
     onTypeChange: (type: ShelfType) => void;
     /// Whether the conditions panel is shown unfolded, which a Shelf just created asks for.
     unfold?: boolean;
-    /// For a saved normal Shelf, the tree under its row, and where its node and context menu lead.
+    /// For a normal Shelf, the tree under its row, and where its node and context menu lead.
     nodes?: ShelfNodesProps | undefined;
     /// A change from the settings menu or the list's sort headings, which goes into the Shelf instead of the display preferences.
     onDisplayChange: (patch: DisplayPatch) => void;
@@ -473,8 +398,8 @@ function ShelfScreen({
     title,
     value,
     conditions,
-    requested,
     onConditionsChange,
+    search,
     type,
     onTypeChange,
     unfold,
@@ -507,7 +432,7 @@ function ShelfScreen({
     const source: ListingSource = { kind: "shelf", scope: value.scope, filter: value.filter };
     const timelineSource = useMemo(() => ({ scope: value.scope, filter: value.filter }), [value.scope, value.filter]);
     const timeline = useShelfTimeline({
-        enabled: requested && layout === "timeline",
+        enabled: layout === "timeline",
         source: timelineSource,
         month,
         view,
@@ -523,6 +448,8 @@ function ShelfScreen({
     const viewState = JSON.stringify([
         value.scope,
         value.filter,
+        // The search's own conditions count, though joining can leave the Filter as it was, as a tag the Shelf already has does.
+        search.search ?? null,
         layout,
         layout === "timeline" ? timeline.rangeKey : "",
     ]);
@@ -631,7 +558,7 @@ function ShelfScreen({
             void archives.open(libraryId, path);
         } else if (isFolderLike(entry)) {
             const { libraryId, path } = entryAddress(CROSS_LIBRARY_SCOPE, entry.path);
-            // A normal Shelf moves to the folder as a node, which keeps its conditions; an Unsaved Shelf opens it in folder view.
+            // A normal Shelf moves to the folder as a node, which keeps its conditions; a timeline Shelf has no tree and opens it in folder view.
             if (nodes !== undefined) nodes.onSelect({ libraryId, path });
             else void navigate({ href: browseHref({ libraryId, path }) });
         } else if (entryKind(entry) === "image" || entryKind(entry) === "video") {
@@ -693,8 +620,7 @@ function ShelfScreen({
                               },
                           }
                         : {}),
-                    unsaved: id === undefined,
-                    entering: !requested || unfold === true,
+                    entering: unfold === true,
                     ...(nodes === undefined ? {} : { nodes }),
                     panel: (
                         <ShelfConditionsPanel
@@ -702,11 +628,12 @@ function ShelfScreen({
                             onChange={onConditionsChange}
                             type={type}
                             onTypeChange={onTypeChange}
-                            unfold={!requested || unfold === true}
+                            unfold={unfold === true}
                             actions={actions}
                         />
                     ),
                 }}
+                onSearch={search.bar.show}
                 actions={
                     <>
                         <EntryToolbar />
@@ -751,10 +678,19 @@ function ShelfScreen({
                 }
             >
                 <div className="flex h-full flex-col">
+                    {search.bar.visible && (
+                        <SearchBar
+                            search={search.search}
+                            onChange={search.bar.change}
+                            onClose={search.bar.close}
+                            folder={false}
+                            offer={search.offer}
+                            focusRequest={search.bar.focusRequest}
+                            narrow={narrow}
+                        />
+                    )}
                     <div className="min-h-0 flex-1">
-                        {!requested ? (
-                            <p className="p-4 text-muted-foreground">{t("shelf.notEntered")}</p>
-                        ) : layout === "timeline" ? (
+                        {layout === "timeline" ? (
                             <ShelfTimelineArea
                                 key={timeline.rangeKey}
                                 state={timeline}
@@ -809,7 +745,7 @@ function ShelfScreen({
                 onClose={() => setDeletion(undefined)}
                 onDeleted={() => setSelection(emptySelection)}
             />
-            {view !== undefined && requested && layout === "timeline" && (
+            {view !== undefined && layout === "timeline" && (
                 <TimelineViewer
                     source={timelineSource}
                     view={view}
@@ -821,7 +757,7 @@ function ShelfScreen({
                     onChange={changeView}
                 />
             )}
-            {view !== undefined && requested && layout !== "timeline" && (
+            {view !== undefined && layout !== "timeline" && (
                 <Viewer
                     location={{ libraryId: CROSS_LIBRARY_SCOPE, path: "/", view }}
                     source={source}

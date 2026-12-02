@@ -90,13 +90,13 @@ No term is added: Search, Filter, and the boundary between them are already in [
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Read and write a search in the URLs, and make the conditions' value independent of the Unsaved Shelf | - | Not started |
-| [2](#s-2) | List a folder's search, and join a search into a Shelf's value | 1 | Not started |
-| [3](#s-3) | Build the search bar and its state | 1 | Not started |
-| [4](#s-4) | Search folder view | 2, 3 | Not started |
-| [5](#s-5) | Search a Shelf | 2, 3 | Not started |
-| [6](#s-6) | Remove the Unsaved Shelf and the redirects of old URLs, and open `/` for an unknown path | 4, 5 | Not started |
-| [7](#s-7) | Confirm in a browser and update the documents | 6 | Not started |
+| [1](#s-1) | Read and write a search in the URLs, and make the conditions' value independent of the Unsaved Shelf | - | Done |
+| [2](#s-2) | List a folder's search, and join a search into a Shelf's value | 1 | Done |
+| [3](#s-3) | Build the search bar and its state | 1 | Done |
+| [4](#s-4) | Search folder view | 2, 3 | Done |
+| [5](#s-5) | Search a Shelf | 2, 3 | Done |
+| [6](#s-6) | Remove the Unsaved Shelf and the redirects of old URLs, and open `/` for an unknown path | 4, 5 | Done |
+| [7](#s-7) | Confirm in a browser and update the documents | 6 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Read and Write a Search in the URLs, and Make the Conditions' Value Independent of the Unsaved Shelf

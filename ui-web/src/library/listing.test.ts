@@ -8,6 +8,7 @@ import { entryPage } from "../testing/entryPages";
 import type { FolderListing } from "./entries";
 import {
     folderPageKey,
+    folderSearchPageKey,
     type Listing,
     ListingSnapshotChanged,
     type ListingSource,
@@ -262,6 +263,35 @@ it("sends a start that is not the Library root as it is", async () => {
     try {
         await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
         expect(post.mock.calls[0]![1].body.scope.starts).toEqual([{ libraryId: "a", path: "/photos" }]);
+    } finally {
+        await h.dispose();
+    }
+});
+it("lists a search in folder view from the folder, keeps Library-relative paths, and never mixes its pages with the folder's", async () => {
+    post.mockResolvedValue(response(page()));
+    const search = { recursive: true, insideArchives: false, filter: { query: "cat" } };
+    const h = await harness([0], false, { ...folderSource, path: "/a", search });
+    try {
+        await wait(() => expect(h.current.listing?.pageStatus(0)).toBe("loaded"));
+        expect(post.mock.calls[0]![1].body.scope).toEqual({
+            starts: [{ libraryId: "big", path: "/a" }],
+            recursive: true,
+            insideArchives: false,
+        });
+        expect(post.mock.calls[0]![1].body.filter).toEqual({ query: "cat" });
+        expect(h.current.listing?.entryAt(0)?.path).toBe("/a");
+        const sort = { key: "name", order: "asc" } as const;
+        const keys = [
+            folderPageKey("big", "/a", sort, 0),
+            folderSearchPageKey("big", "/a", search, sort, 0),
+            folderSearchPageKey("big", "/a", { ...search, recursive: false }, sort, 0),
+            folderSearchPageKey("big", "/a", { ...search, insideArchives: true }, sort, 0),
+            folderSearchPageKey("big", "/a", { ...search, filter: { query: "dog" } }, sort, 0),
+            folderSearchPageKey("big", "/b", search, sort, 0),
+        ].map((key) => JSON.stringify(key));
+        expect(new Set(keys).size).toBe(keys.length);
+        // A search of the Library is reread with the rest of its listings.
+        expect(folderSearchPageKey("big", "/a", search, sort, 0).slice(0, 2)).toEqual(["entries", "big"]);
     } finally {
         await h.dispose();
     }

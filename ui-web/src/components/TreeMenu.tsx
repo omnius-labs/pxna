@@ -6,7 +6,8 @@ import { folderListingStore } from "../library/listing";
 import { folderQuery } from "../library/queries";
 import { useTransfer } from "../library/transfer";
 import type { TreeNode } from "../library/tree";
-import { unsavedShelfHref } from "../location";
+import { folderPlace, requestSearchBar } from "../library/useSearchBar";
+import { browseHref } from "../location";
 import { AddToShelfSubmenu } from "./ShelfMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
@@ -70,14 +71,10 @@ export function TreeMenu({
                     {t("common.paste")}
                 </ContextMenuItem>
                 <ContextMenuItem
-                    onSelect={() =>
-                        void navigate({
-                            href: unsavedShelfHref({
-                                starts: [{ libraryId: node.libraryId, path: node.path }],
-                                tags: [],
-                            }),
-                        })
-                    }
+                    onSelect={() => {
+                        requestSearchBar(folderPlace(node.libraryId, node.path));
+                        void navigate({ href: browseHref({ libraryId: node.libraryId, path: node.path }) });
+                    }}
                 >
                     {t("common.searchInFolder")}
                 </ContextMenuItem>

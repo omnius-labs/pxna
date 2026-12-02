@@ -7,11 +7,14 @@ import { expect, it, vi } from "vitest";
 
 import type { Entry } from "../library/entries";
 import { type FolderSetting, folderSettingsQuery } from "../library/folderSettings";
+import type { ListingSource } from "../library/listing";
 import { preferencesQuery, type SortPreference } from "../library/preferences";
 import { librariesQuery } from "../library/queries";
-import { rememberUnsavedShelf } from "../library/searchReturn";
+import { tagVocabularyQuery } from "../library/ratingTags";
 import type { Selection } from "../library/selection";
+import { folderPlace, requestSearchBar } from "../library/useSearchBar";
 import type { BrowseLocation } from "../location";
+import { el } from "../testing/elements";
 import { testEntry } from "../testing/entries";
 import { entryPage } from "../testing/entryPages";
 import { seedFolderSettings, stubMatchMedia } from "../testing/preferences";
@@ -20,7 +23,18 @@ import { loadRouterAt } from "../testing/router";
 const seen = vi.hoisted(() => ({
     gridSort: undefined as unknown,
     viewerSort: undefined as unknown,
-    list: undefined as { sort: SortPreference; sortSetBy?: string; onSort: (sort: SortPreference) => void } | undefined,
+    list: undefined as
+        | {
+              sort: SortPreference;
+              sortSetBy?: string;
+              onSort: (sort: SortPreference) => void;
+              source: ListingSource;
+              place?: (entry: Entry) => string;
+              expectIndex?: boolean;
+          }
+        | undefined,
+    grid: undefined as { source: ListingSource; place?: (entry: Entry) => string; expectIndex?: boolean } | undefined,
+    viewerSource: undefined as ListingSource | undefined,
 }));
 const { put, post } = vi.hoisted(() => ({ put: vi.fn(), post: vi.fn() }));
 vi.mock("../api/client", async (original) => {
@@ -28,10 +42,13 @@ vi.mock("../api/client", async (original) => {
     return { ...actual, api: { ...actual.api, PUT: put, POST: post } };
 });
 vi.mock("../components/AppShell", () => ({
-    AppShell: ({ children, footer }: { children: ReactNode; footer: ReactNode }) => (
+    AppShell: ({ children, footer, onSearch }: { children: ReactNode; footer: ReactNode; onSearch?: () => void }) => (
         <>
             {children}
             {footer}
+            <button type="button" data-search onClick={onSearch}>
+                search
+            </button>
         </>
     ),
 }));
@@ -39,18 +56,18 @@ vi.mock("../components/StatusBar", () => ({
     StatusBar: ({ selectedCount }: { selectedCount: number }) => <footer>{selectedCount}</footer>,
 }));
 vi.mock("../components/Grid", () => ({
-    Grid: ({
-        onOpen,
-        selection,
-        onSelectionChange,
-        sort,
-    }: {
+    Grid: (props: {
         onOpen: (entry: Entry) => void;
         selection: Selection;
         onSelectionChange: (selection: Selection) => void;
         sort: unknown;
+        source: ListingSource;
+        place?: (entry: Entry) => string;
+        expectIndex?: boolean;
     }) => {
+        const { onOpen, selection, onSelectionChange, sort } = props;
         seen.gridSort = sort;
+        seen.grid = props;
         return (
             <button
                 type="button"
@@ -94,12 +111,15 @@ vi.mock("../components/Viewer", () => ({
         location,
         onChange,
         sort,
+        source,
     }: {
         location: BrowseLocation;
         onChange: (view: string | undefined) => void;
         sort: unknown;
+        source: ListingSource;
     }) => {
         seen.viewerSort = sort;
+        seen.viewerSource = source;
         return (
             <>
                 <span data-viewer>{location.view}</span>
@@ -114,15 +134,16 @@ vi.mock("../components/Viewer", () => ({
     },
 }));
 
-async function harness(href = "/browse/photos/videos", loaded = true, folders: FolderSetting[] = []) {
+async function harness(href = "/browse/photos/videos", loaded = true, folders: FolderSetting[] = [], narrow = false) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
-    const restore = stubMatchMedia(false);
+    const restore = stubMatchMedia(narrow);
     const router = await loadRouterAt(href);
     const client = router.options.context.queryClient;
     seedFolderSettings(client, folders);
+    client.setQueryData(tagVocabularyQuery.queryKey, ["sea", "trip"]);
     if (loaded) client.setQueryData(librariesQuery.queryKey, [{ id: "photos", name: "Photos", readonly: false }]);
     await act(async () =>
         root.render(
@@ -155,9 +176,7 @@ async function wait(assertion: () => void) {
 it("opens a video tile through BrowsePage into the viewer URL", async () => {
     const h = await harness();
     try {
-        await act(async () =>
-            h.host.querySelector("button")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })),
-        );
+        await act(async () => el(h.host, "button").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
         await wait(() => expect(h.router.state.location.search).toEqual({ view: "clip.mp4" }));
         expect(h.host.querySelector("[data-viewer]")?.textContent).toBe("clip.mp4");
     } finally {
@@ -167,7 +186,7 @@ it("opens a video tile through BrowsePage into the viewer URL", async () => {
 it("switches the listing and clears selection when the view changes", async () => {
     const h = await harness();
     try {
-        await act(async () => h.host.querySelector<HTMLButtonElement>("[data-grid]")!.click());
+        await act(async () => el<HTMLButtonElement>(h.host, "[data-grid]").click());
         expect(h.host.querySelector("footer")?.textContent).toBe("1");
         await act(async () => {
             h.client.setQueryData(preferencesQuery.queryKey, (current) => ({
@@ -185,7 +204,7 @@ it("switches the listing and clears selection when the view changes", async () =
 it("preserves selected paths and clears only the anchor on sorting", async () => {
     const h = await harness();
     try {
-        await act(async () => h.host.querySelector<HTMLButtonElement>("[data-grid]")!.click());
+        await act(async () => el<HTMLButtonElement>(h.host, "[data-grid]").click());
         expect(h.host.querySelector("[data-grid]")?.getAttribute("data-anchor")).toBe("42");
         await act(async () => {
             h.client.setQueryData(preferencesQuery.queryKey, (current) => ({
@@ -200,19 +219,261 @@ it("preserves selected paths and clears only the anchor on sorting", async () =>
     }
 });
 
-it("フォルダ表示で / を押すと、最初は条件のない Unsaved Shelf を、使った後は最後の Unsaved Shelf を開く", async () => {
+const searchBar = (host: HTMLElement) => host.querySelector<HTMLElement>("section[aria-label=Search]");
+const nameField = (host: HTMLElement) =>
+    host.querySelector<HTMLInputElement>('section[aria-label=Search] input[aria-label="Search names"]');
+const typeTerms = async (host: HTMLElement, value: string) => {
+    const input = nameField(host)!;
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+};
+const slash = () =>
+    act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+    });
+it("opens the search bar with / outside inputs and dialogs on a wide screen, focuses its name field, and does not move", async () => {
     const h = await harness("/browse/photos/videos");
     try {
+        expect(searchBar(h.host)).toBeNull();
+        await slash();
+        expect(searchBar(h.host)).not.toBeNull();
+        expect(document.activeElement).toBe(nameField(h.host));
+        expect(h.router.state.location.href).toBe("/browse/photos/videos");
+        // Typing a slash into the field does not ask again, and the listing is the folder's while the bar has no condition.
+        expect(seen.grid?.source).toEqual({ kind: "folder", libraryId: "photos", path: "/videos" });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("does not open the bar with / while an input or a dialog has the focus, or on a narrow screen", async () => {
+    const h = await harness("/browse/photos/videos");
+    try {
+        const input = document.createElement("input");
+        h.host.append(input);
         await act(async () => {
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+            input.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
         });
-        await wait(() => expect(h.router.state.location.href).toBe("/search"));
-        rememberUnsavedShelf({ starts: [{ libraryId: "photos", path: "/videos" }], query: "cat", tags: [] });
-        await act(async () => h.router.navigate({ href: "/browse/photos/videos" }));
+        expect(searchBar(h.host)).toBeNull();
+        const dialog = document.createElement("div");
+        dialog.setAttribute("role", "dialog");
+        document.body.append(dialog);
+        await slash();
+        dialog.remove();
+        expect(searchBar(h.host)).toBeNull();
+    } finally {
+        await h.dispose();
+    }
+    const narrow = await harness("/browse/photos/videos", true, [], true);
+    try {
+        await slash();
+        expect(searchBar(narrow.host)).toBeNull();
+        await act(async () => el<HTMLButtonElement>(narrow.host, "[data-search]").click());
+        expect(searchBar(narrow.host)).not.toBeNull();
+    } finally {
+        await narrow.dispose();
+    }
+});
+
+it("opens the bar with the search that the URL carries, as after a reload, and lists by it", async () => {
+    const h = await harness("/browse/photos/videos?q=cat&rating=none&tag=sea&kind=image&flat=1&archives=1");
+    try {
+        expect(searchBar(h.host)).not.toBeNull();
+        expect(nameField(h.host)?.value).toBe("cat");
+        const checked = [
+            ...h.host.querySelectorAll<HTMLInputElement>(
+                "section[aria-label=Search] input:checked, section[aria-label=Search] [role=checkbox][aria-checked=true]",
+            ),
+        ];
+        expect(checked.length).toBeGreaterThan(0);
+        expect(seen.grid?.source).toEqual({
+            kind: "folder",
+            libraryId: "photos",
+            path: "/videos",
+            search: {
+                recursive: false,
+                insideArchives: true,
+                filter: { query: "cat", rating: "none", tags: ["sea"], kinds: ["image"] },
+            },
+        });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("lists from the folder with its descendants, and the location of each Entry is shown relative to the folder", async () => {
+    const h = await harness("/browse/photos/videos?q=cat");
+    try {
+        expect(seen.grid?.source).toMatchObject({ search: { recursive: true, insideArchives: false } });
+        expect(seen.grid?.expectIndex).toBe(true);
+        expect(seen.grid?.place?.(testEntry("/videos/a.png"))).toBe(".");
+        expect(seen.grid?.place?.(testEntry("/videos/x/y/a.png"))).toBe("x/y");
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("puts the terms in the URL after 300 ms and every other condition at once, replacing the URL without pushing", async () => {
+    const h = await harness("/browse/photos/videos");
+    try {
+        await slash();
+        const before = h.router.history.length;
+        await typeTerms(h.host, "cat");
+        expect(h.router.state.location.href).toBe("/browse/photos/videos");
         await act(async () => {
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+            await new Promise((done) => setTimeout(done, 350));
         });
-        await wait(() => expect(h.router.state.location.href).toBe("/search?start=photos%2Fvideos&q=cat"));
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?q=cat"));
+        // A tag and the choice of subfolders are put in the URL as soon as they are chosen.
+        await act(async () => el<HTMLElement>(h.host, "#search-tag-sea").click());
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?q=cat&tag=sea"));
+        await act(async () => el<HTMLElement>(h.host, "#search-flat").click());
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?flat=1&q=cat&tag=sea"));
+        expect(h.router.history.length).toBe(before);
+        expect(seen.grid?.source).toMatchObject({
+            search: { recursive: false, filter: { query: "cat", tags: ["sea"] } },
+        });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("treats terms that are only whitespace as none, so the listing stays the folder's", async () => {
+    const h = await harness("/browse/photos/videos");
+    try {
+        await slash();
+        await typeTerms(h.host, "   ");
+        await act(async () => {
+            await new Promise((done) => setTimeout(done, 350));
+        });
+        expect(h.router.state.location.href).toBe("/browse/photos/videos");
+        expect(seen.grid?.source).toEqual({ kind: "folder", libraryId: "photos", path: "/videos" });
+        await h.router.navigate({ href: "/browse/photos/videos?q=%20%20" });
+        await wait(() => expect(searchBar(h.host)).not.toBeNull());
+        expect(seen.grid?.source).toEqual({ kind: "folder", libraryId: "photos", path: "/videos" });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it('opens the bar of the folder that "Search in this folder" asks for, once it is shown, also when it is the open folder', async () => {
+    const h = await harness("/browse/photos/videos?q=cat");
+    try {
+        requestSearchBar(folderPlace("photos", "/videos/sub"));
+        await act(async () => h.router.navigate({ href: "/browse/photos/videos/sub" }));
+        await wait(() => expect(searchBar(h.host)).not.toBeNull());
+        expect(document.activeElement).toBe(nameField(h.host));
+        expect(nameField(h.host)?.value).toBe("");
+        await act(async () => el<HTMLElement>(h.host, '[aria-label="Close search"]').click());
+        expect(searchBar(h.host)).toBeNull();
+        // The open folder has its bar opened too, without moving.
+        requestSearchBar(folderPlace("photos", "/videos/sub"));
+        await wait(() => expect(searchBar(h.host)).not.toBeNull());
+        expect(h.router.state.location.href).toBe("/browse/photos/videos/sub");
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("keeps the bar open when the last condition is cleared, and closes it with × clearing the search", async () => {
+    const h = await harness("/browse/photos/videos?rating=good&view=clip.mp4");
+    try {
+        await act(async () => h.router.navigate({ href: "/browse/photos/videos?rating=good" }));
+        await wait(() => expect(h.host.querySelector("[data-viewer]")).toBeNull());
+        const all = [...h.host.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(
+            (input) => input.parentElement?.textContent === "All",
+        )!;
+        await act(async () => all.click());
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos"));
+        expect(searchBar(h.host)).not.toBeNull();
+        await act(async () => el<HTMLElement>(h.host, '[aria-label="Close search"]').click());
+        expect(searchBar(h.host)).toBeNull();
+        await act(async () => h.router.navigate({ href: "/browse/photos/videos?q=cat" }));
+        await act(async () => el<HTMLElement>(h.host, '[aria-label="Close search"]').click());
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos"));
+        expect(searchBar(h.host)).toBeNull();
+        expect(seen.grid?.source).toEqual({ kind: "folder", libraryId: "photos", path: "/videos" });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("closes the bar and clears the search when another folder is opened, and the back operation opens it again from the URL", async () => {
+    const h = await harness("/browse/photos/videos?q=cat");
+    try {
+        expect(searchBar(h.host)).not.toBeNull();
+        await act(async () => h.router.navigate({ href: "/browse/photos/videos/sub" }));
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos/videos/sub"));
+        expect(searchBar(h.host)).toBeNull();
+        expect(seen.grid?.source).toEqual({ kind: "folder", libraryId: "photos", path: "/videos/sub" });
+        h.router.history.back();
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?q=cat"));
+        expect(searchBar(h.host)).not.toBeNull();
+        expect(nameField(h.host)?.value).toBe("cat");
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("clears the selection when a condition changes", async () => {
+    const h = await harness("/browse/photos/videos?q=cat");
+    try {
+        await act(async () => el<HTMLButtonElement>(h.host, "[data-grid]").click());
+        expect(h.host.querySelector("footer")?.textContent).toBe("1");
+        await act(async () => el<HTMLElement>(h.host, "#search-tag-sea").click());
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?q=cat&tag=sea"));
+        expect(h.host.querySelector("footer")?.textContent).toBe("0");
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("clears the selection when a condition changes even though the listing stays the folder's", async () => {
+    const h = await harness("/browse/photos/videos?q=%20");
+    try {
+        await act(async () => el(h.host, "[data-grid]").click());
+        expect(h.host.querySelector("footer")?.textContent).toBe("1");
+        await act(async () => h.router.navigate({ href: "/browse/photos/videos?q=%20&flat=1" }));
+        await wait(() => expect(h.host.querySelector("footer")?.textContent).toBe("0"));
+        expect(seen.grid?.source).toEqual({ kind: "folder", libraryId: "photos", path: "/videos" });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("opens a folder found by a search in folder view without the search, and an image in the viewer keeping it", async () => {
+    const h = await harness("/browse/photos/videos?q=cat");
+    try {
+        await act(async () =>
+            el(h.host, "button[data-grid]").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })),
+        );
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?view=clip.mp4&q=cat"));
+        expect(seen.viewerSource).toMatchObject({ search: { filter: { query: "cat" } } });
+        await act(async () => el<HTMLButtonElement>(h.host, "[data-next]").click());
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?view=sub%2Fclip.mp4&q=cat"));
+        await act(async () => el<HTMLButtonElement>(h.host, "[data-close]").click());
+        await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?q=cat"));
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("on a narrow screen puts the name field in a row below the header and the other conditions in a sheet that counts them", async () => {
+    const h = await harness("/browse/photos/videos?q=cat&rating=good&tag=sea&kind=image&flat=1", true, [], true);
+    try {
+        const bar = searchBar(h.host)!;
+        expect(bar.querySelector('input[aria-label="Search names"]')).not.toBeNull();
+        // The rating, the tags, and the kinds are not in the row.
+        expect(bar.querySelector('input[type="radio"]')).toBeNull();
+        const button = el<HTMLButtonElement>(bar, 'button[aria-label="Conditions (4)"]');
+        expect(button.textContent).toBe("4");
+        await act(async () => button.click());
+        expect(document.querySelector("[role=dialog] input[type=radio]")).not.toBeNull();
+        expect(document.querySelector("[role=dialog]")?.textContent).toContain("Do not include subfolders");
+        await act(async () => el<HTMLElement>(document, "[role=dialog] #search-tag-trip").click());
+        await wait(() => expect(h.router.state.location.search).toMatchObject({ tag: ["sea", "trip"] }));
     } finally {
         await h.dispose();
     }
@@ -284,7 +545,7 @@ const listingOf = (paths: string[]) =>
         paths.map((path) => testEntry(path)),
     );
 const openArchive = (h: Awaited<ReturnType<typeof harness>>) =>
-    act(async () => h.host.querySelector("[data-grid]")!.dispatchEvent(new MouseEvent("auxclick", { bubbles: true })));
+    act(async () => el(h.host, "[data-grid]").dispatchEvent(new MouseEvent("auxclick", { bubbles: true })));
 
 it("opens an archive as a folder by default", async () => {
     post.mockReset();

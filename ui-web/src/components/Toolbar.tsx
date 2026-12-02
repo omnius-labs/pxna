@@ -2,14 +2,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
 import { ChevronLeft, LogOut, Menu, Search, User } from "lucide-react";
-import { type MouseEvent, type ReactNode, useSyncExternalStore } from "react";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
 
 import { ApiError } from "../api/client";
 import { currentUserQuery, logout } from "../auth/session";
 import { breadcrumbs, parentLocation } from "../library/breadcrumb";
 import { librariesQuery } from "../library/queries";
-import { searchEntranceHref, subscribeLastUnsavedShelf } from "../library/searchReturn";
 import { type BrowseLocation, browseHref, pathSegments } from "../location";
 import { BrowseLink } from "./BrowseLink";
 import type { ShelfMonthsProps } from "./ShelfMonths";
@@ -34,14 +33,12 @@ import {
 
 /// What the Shelf screen gives the frame.
 export interface ShelfChrome {
-    /// The saved Shelf's id. Absent for an Unsaved Shelf.
+    /// The saved Shelf's id, highlighted in the left area. Absent while the Shelf is not yet read.
     id?: string;
     /// The name shown in place of the breadcrumb on a narrow screen.
     title: string;
     /// The conditions panel, below the list of Shelves in the Shelf tab and at the bottom of the narrow drawer.
     panel?: ReactNode;
-    /// Whether the open Shelf is an Unsaved Shelf, which the list shows as a row "検索".
-    unsaved?: boolean;
     /// Whether the conditions are still to be entered: a narrow screen opens the drawer, which holds the panel.
     entering?: boolean;
     /// In the timeline Layout, the years and months shown under the Shelf in the left area.
@@ -59,11 +56,13 @@ interface ToolbarProps {
     actions?: ReactNode;
     /// 狭い画面でだけ使う、ツリーのドロワーを開く操作。
     onOpenTree?: () => void;
+    /// Opens the search bar of the listing. Absent while the screen has no listing to search, which disables the button.
+    onSearch?: (() => void) | undefined;
 }
 
 /// 広い画面のツールバー。パンくず、検索、操作、ユーザのメニューを並べる。
 /// 今の Library と Shelf は左の領域の強調で分かるので、Library の名前と表示の名前は文字で出さない。
-export function Toolbar({ location, shelf, actions }: ToolbarProps) {
+export function Toolbar({ location, shelf, actions, onSearch }: ToolbarProps) {
     return (
         <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
             <div className="flex w-auto shrink-0 lg:w-[13.25rem] items-center gap-2">
@@ -74,7 +73,7 @@ export function Toolbar({ location, shelf, actions }: ToolbarProps) {
             </div>
             {location !== undefined && !shelf && <PathBreadcrumb location={location} />}
             <div className="ml-auto flex items-center gap-1">
-                <SearchButton />
+                <SearchButton onSearch={onSearch} />
                 {actions}
                 <UserMenu />
             </div>
@@ -84,7 +83,7 @@ export function Toolbar({ location, shelf, actions }: ToolbarProps) {
 
 /// 狭い画面のヘッダー。ドロワーを開く操作、1 つ上のフォルダへの操作、今のフォルダの名前と、操作を並べる。
 /// In a Shelf, the header shows the Shelf's name; its conditions are in the drawer.
-export function NarrowHeader({ location, shelf, actions, onOpenTree }: ToolbarProps) {
+export function NarrowHeader({ location, shelf, actions, onOpenTree, onSearch }: ToolbarProps) {
     const navigate = useNavigate();
     const parent = location === undefined ? undefined : parentLocation(location);
     const libraryId = location?.libraryId;
@@ -113,28 +112,25 @@ export function NarrowHeader({ location, shelf, actions, onOpenTree }: ToolbarPr
                 <p className="truncate text-sm font-semibold">{title}</p>
                 {trail !== "" && <p className="truncate text-[11px] text-muted-foreground">{trail}</p>}
             </div>
-            <SearchButton />
+            <SearchButton onSearch={onSearch} />
             {actions}
             <UserMenu />
         </header>
     );
 }
 
-/// Opens search: the Unsaved Shelf last used, or one over every Library with no conditions. It is a link, so it can be opened in another tab,
-/// and it follows the remembered Shelf, which an Unsaved Shelf's screen updates after it renders.
-function SearchButton() {
-    const navigate = useNavigate();
-    const href = useSyncExternalStore(subscribeLastUnsavedShelf, searchEntranceHref);
-    const open = (event: MouseEvent<HTMLAnchorElement>) => {
-        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        void navigate({ href: searchEntranceHref() });
-    };
+/// Opens the search bar above the listing, which folder view and a Shelf have. It does not stay marked while a search is open: the bar itself shows the search.
+function SearchButton({ onSearch }: { onSearch: (() => void) | undefined }) {
     return (
-        <Button asChild variant="ghost" size="icon">
-            <a href={href} aria-label={t("common.search")} title={t("common.search")} onClick={open}>
-                <Search />
-            </a>
+        <Button
+            variant="ghost"
+            size="icon"
+            aria-label={t("common.search")}
+            title={t("common.search")}
+            disabled={onSearch === undefined}
+            onClick={onSearch}
+        >
+            <Search />
         </Button>
     );
 }

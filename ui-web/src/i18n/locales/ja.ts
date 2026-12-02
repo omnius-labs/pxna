@@ -247,7 +247,6 @@ export const ja = {
     shelf: {
         save: "保存",
         revert: "元に戻す",
-        saveAs: "Shelf として保存",
         saveFailed: "Shelf を保存できませんでした。",
         create: "Shelf を作る",
         createFailed: "Shelf を作れませんでした。",
@@ -279,8 +278,6 @@ export const ja = {
         loadFailed: "Shelf を読み込めませんでした。",
         none: "Shelf がありません。",
         notFound: "この Shelf は見つかりませんでした。",
-        unsaved: "検索",
-        notEntered: "検索語を入力するか、評価、タグ、種類を選んでください。",
         missingStarts: "次の起点は見つかりません。",
         conditions: "条件",
         conditionsHeight: "条件パネルの高さ",
@@ -309,6 +306,16 @@ export const ja = {
         kinds: "種類",
         anyKind: "すべての種類",
         noTags: "タグがありません。",
+    },
+    search: {
+        bar: "検索",
+        query: "名前を検索",
+        close: "検索を閉じる",
+        flat: "サブフォルダを含めない",
+        conditions: "条件",
+        conditionsCount: "条件（{{n}}）",
+        conditionsTitle: "検索の条件",
+        conditionsDescription: "一覧を絞り込む条件を選びます。",
     },
     preferences: {
         loadFailed: "表示設定を読めなかったため、既定値で表示します。",

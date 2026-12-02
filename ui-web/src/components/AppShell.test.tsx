@@ -5,7 +5,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { forgetUnsavedShelf } from "../library/searchReturn";
 import { entryPage } from "../testing/entryPages";
 import { stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { loadRouterAt } from "../testing/router";
@@ -108,16 +107,17 @@ it("folds the left area into a drawer on a narrow screen, opened by the menu but
     expect(trees()).toBe(0);
 });
 
-const searchLinks = () => [...host.querySelectorAll<HTMLAnchorElement>('header a[aria-label="Search"]')];
-const searchHref = () => searchLinks()[0]?.getAttribute("href");
+const searchButtons = () => [...host.querySelectorAll<HTMLButtonElement>('header button[aria-label="Search"]')];
 
 it.each([false, true])(
     "has one search button and no switch between views, on every screen of the frame (narrow=%s)",
     async (narrow) => {
-        for (const href of ["/browse/photos/sub", "/search?q=cat", "/browse/photos"]) {
+        answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+        for (const href of ["/browse/photos/sub", "/shelves/a", "/browse/photos"]) {
             const router = await render(narrow, href);
             try {
-                expect(searchLinks()).toHaveLength(1);
+                expect(searchButtons()).toHaveLength(1);
+                expect(searchButtons()[0]?.disabled).toBe(false);
                 expect(host.querySelector('nav[aria-label="Switch view"]')).toBeNull();
                 // A narrow header shows the name of the open folder or Shelf, so only the wide toolbar has no text of its own.
                 if (!narrow) expect(host.querySelector("header")?.textContent).not.toMatch(/Timeline|Search/);
@@ -125,7 +125,7 @@ it.each([false, true])(
                 router.history.destroy();
             }
         }
-        // The screen with no folder, shown when there is no Library.
+        // The screen with no folder, shown when there is no Library, has nothing to search.
         mocks.get.mockImplementation(async (path: string) => ({
             data: path === "/libraries" ? { libraries: [] } : { shelves: [] },
             response: { ok: true },
@@ -133,31 +133,25 @@ it.each([false, true])(
         const router = await render(narrow, "/");
         try {
             expect(router.state.location.pathname).toBe("/");
-            expect(searchLinks()).toHaveLength(1);
+            expect(searchButtons()).toHaveLength(1);
+            expect(searchButtons()[0]?.disabled).toBe(true);
         } finally {
             router.history.destroy();
         }
     },
 );
 
-it("links to search with no conditions first, then to the Unsaved Shelf last used, following the open one", async () => {
-    forgetUnsavedShelf();
+it("opens the search bar above the listing from the toolbar's button, focuses its name field, and does not follow a link", async () => {
     const router = await render(false, "/browse/photos/sub");
     try {
-        expect(searchHref()).toBe("/search");
-        await act(async () => searchLinks()[0]!.click());
-        await vi.waitFor(() => expect(router.state.location.href).toBe("/search"));
-        await act(async () => router.navigate({ href: "/search?q=cat" }));
-        await vi.waitFor(async () => {
-            await act(async () => {
-                await Promise.resolve();
-            });
-            expect(searchHref()).toBe("/search?q=cat");
-        });
-        await act(async () => router.navigate({ href: "/browse/photos" }));
-        await vi.waitFor(() => expect(searchHref()).toBe("/search?q=cat"));
-        await act(async () => searchLinks()[0]!.click());
-        await vi.waitFor(() => expect(router.state.location.href).toBe("/search?q=cat"));
+        expect(host.querySelector("main section[aria-label=Search]")).toBeNull();
+        await act(async () => searchButtons()[0]!.click());
+        const field = host.querySelector<HTMLInputElement>(
+            'main section[aria-label=Search] input[aria-label="Search names"]',
+        );
+        expect(field).not.toBeNull();
+        expect(document.activeElement).toBe(field);
+        expect(router.state.location.href).toBe("/browse/photos/sub");
     } finally {
         router.history.destroy();
     }
@@ -171,7 +165,6 @@ it("広い画面の左の領域は、先頭にタブ Library と Shelf を持ち
     for (const [href, expected] of [
         ["/browse/photos/sub", "Library"],
         ["/shelves/a", "Shelf"],
-        ["/search?start=photos", "Shelf"],
     ] as const) {
         const router = await render(false, href);
         try {
@@ -211,19 +204,6 @@ it("Library タブはツリーだけを持ち、Shelf タブは Shelf の一覧�
         expect(panel?.textContent).toContain("Also look inside archives");
         expect(panel?.textContent).toContain("Unrated");
         expect(panel?.textContent).toContain("Kinds");
-    } finally {
-        router.history.destroy();
-    }
-});
-
-it("Unsaved Shelf は Shelf タブに行として出て、その条件は条件パネルにある", async () => {
-    const router = await render(false, "/search?start=photos%2Fsub");
-    try {
-        expect(selectedTab()).toBe("Shelf");
-        const row = leftNav()?.querySelector("section[aria-label=Shelves] [aria-current=page]");
-        expect(row?.textContent).toBe("Search");
-        const panel = leftNav()?.querySelector("section[aria-label=Conditions]");
-        expect(panel?.textContent).toContain("Photos/sub");
     } finally {
         router.history.destroy();
     }
@@ -468,17 +448,6 @@ it("狭い画面で、保存していない変更の確認で破棄を選んだ�
     }
 });
 
-it("狭い画面で、条件がまだ入っていない Unsaved Shelf は、条件パネルを持つドロワーを開いた状態で出す", async () => {
-    const router = await render(true, "/search");
-    try {
-        const panel = document.querySelector("[role=dialog] section[aria-label=Conditions]");
-        expect(panel).not.toBeNull();
-        expect(document.activeElement).toBe(panel?.querySelector('input[type="search"]'));
-    } finally {
-        router.history.destroy();
-    }
-});
-
 it("広い画面の条件パネルは、取っ手で高さを変え、見出しで畳み、どちらも端末に保存して、再訪で復元する", async () => {
     answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
     await render(false, "/shelves/a");
@@ -505,7 +474,8 @@ it("広い画面のツールバーは、表示の名前と Library の名前を�
     const headerText = () => host.querySelector("header")?.textContent ?? "";
     const crumbs = () =>
         [...host.querySelectorAll("header [data-slot=breadcrumb-item]")].map((item) => item.textContent);
-    for (const href of ["/timeline", "/search", "/browse/photos"]) {
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    for (const href of ["/shelves/a", "/browse/photos"]) {
         const router = await render(false, href);
         try {
             expect(headerText()).not.toMatch(/Timeline|Search|Photos/);
@@ -591,7 +561,8 @@ it("情報パネルは左端を左へ動かすと広がり、矢印キーでも�
 });
 
 it("Shelf の左の領域も、ツリーと同じ幅のつまみを持ち、条件パネルの高さのつまみを加える", async () => {
-    await render(false, "/search?start=photos");
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    await render(false, "/shelves/a");
     expect([...host.querySelectorAll("[role=separator]")].map((item) => item.getAttribute("aria-label"))).toEqual([
         "Conditions panel height",
         "Tree width",

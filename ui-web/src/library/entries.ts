@@ -5,7 +5,7 @@ import { ApiError, api, unwrap } from "../api/client";
 import type { components } from "../api/schema";
 import { joinPath, pathSegments, relativePath, type ShelfStart, scopedKey } from "../location";
 import type { SortPreference } from "./preferences";
-import type { EntryFilter, EntryScope } from "./shelves";
+import type { EntryFilter, EntryScope, FolderSearch } from "./shelves";
 
 export type DetailedEntry = components["schemas"]["FileSystemEntry"];
 /// 未取得の属性を仮値へ置き換えず、名前だけでも表示・選択できる。
@@ -207,6 +207,42 @@ export async function firstViewableEntry(
         }),
     );
     return page.items?.[0]?.entry.path;
+}
+
+/// A page of folder view narrowed by a search: the folder is the only start, and the search's choices and Filter go to `listEntries`.
+/// Unlike a Shelf's, each Entry keeps its Library-relative path, so selection and operations stay those of folder view.
+/// A `locate` names its Entry by its path below the folder.
+export async function fetchFolderSearchPage(
+    libraryId: string,
+    path: string,
+    search: FolderSearch,
+    position: PagePosition,
+    order: { sort: SortPreference["key"]; order: SortPreference["order"] },
+    signal: AbortSignal,
+): Promise<FolderListing> {
+    const page = requireStarts(
+        await listEntries(
+            {
+                scope: {
+                    starts: [{ libraryId, path }],
+                    recursive: search.recursive,
+                    insideArchives: search.insideArchives,
+                },
+                filter: search.filter,
+                options: { foldersFirst: true },
+                ...order,
+                page: offsetPage(libraryId, path, position),
+            },
+            signal,
+        ),
+    );
+    return {
+        ...offsetListing(
+            page,
+            (page.items ?? []).map(({ entry }) => entry),
+        ),
+        indexed: page.warnings.walkedStarts.length === 0,
+    };
 }
 
 /// A page of a Shelf. The Scope and the Filter go to `listEntries` as they are, and each Entry's path becomes the key with its Library (`scopedKey`).

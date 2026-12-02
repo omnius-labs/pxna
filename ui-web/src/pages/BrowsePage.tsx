@@ -10,25 +10,27 @@ import { InfoPanel, InfoPanelToggle } from "../components/InfoPanel";
 import { List } from "../components/List";
 import { LoadFailure } from "../components/LoadFailure";
 import { EntryNameDialog } from "../components/NameDialog";
+import { SearchBar } from "../components/SearchBar";
 import { folderViewMenuValues, SettingsMenu } from "../components/SettingsMenu";
 import { StatusBar } from "../components/StatusBar";
 import { UploadButton } from "../components/UploadButton";
 import { Viewer } from "../components/Viewer";
 import { EntryActionContext, type EntryEditing } from "../library/actionContext";
 import { useClipboard } from "../library/clipboard";
-import { type Entry, entryKind, isFolderLike } from "../library/entries";
+import { type Entry, entryKind, entryPlace, isFolderLike } from "../library/entries";
 import { canMutate } from "../library/entryActions";
 import { rememberFolder } from "../library/folderReturn";
 import { folderSettingLabel, useArchiveOpening, useFolderDisplay } from "../library/folderSettings";
 import { useInfoPanel } from "../library/infoPanel";
 import { usePreferences } from "../library/preferences";
 import { folderQuery, librariesQuery } from "../library/queries";
-import { searchEntranceHref } from "../library/searchReturn";
 import { emptySelection, type Selection, selectionBytes } from "../library/selection";
+import { folderSearchOf } from "../library/shelves";
 import { clipboardCommand, isTypingTarget } from "../library/shortcuts";
 import { useTransfer } from "../library/transfer";
 import type { SelectionProgress } from "../library/useEntryInteraction";
-import { type BrowseLocation, browseHref, browseLocation, relativePath } from "../location";
+import { folderPlace, useSearchBar } from "../library/useSearchBar";
+import { type BrowseLocation, browseHref, browseLocation, relativePath, type SearchConditions } from "../location";
 import { fileContentUrl } from "../viewer/urls";
 
 export function BrowsePage() {
@@ -56,6 +58,28 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
     const folderLabel = (path: string) => folderSettingLabel(library?.name ?? libraryId, path);
     const infoPanel = useInfoPanel();
 
+    // A search narrows what the folder lists: it reads from the folder and keeps the folder's operations.
+    const folderSearch = folderSearchOf(location.search);
+    const listed = {
+        kind: "folder",
+        libraryId,
+        path: location.path,
+        ...(folderSearch === undefined ? {} : { search: folderSearch }),
+    } as const;
+    const writeSearch = (next: SearchConditions | undefined) =>
+        void navigate({
+            href: browseHref({ libraryId, path: location.path, ...(next === undefined ? {} : { search: next }) }),
+            replace: true,
+        });
+    const searchBar = useSearchBar({
+        place: folderPlace(libraryId, location.path),
+        search: location.search,
+        narrow,
+        write: writeSearch,
+    });
+    // Entries read from below the folder are shown with the folder they are in, relative to this one.
+    const place = folderSearch?.recursive ? (entry: Entry) => entryPlace(location.path, entry) : undefined;
+
     const folder = useQuery(folderQuery(libraryId, location.path));
     const canCreate = !narrow && folder.isSuccess && canMutate({ readonly: libraryReadonly }, folder.data);
     const [deletion, setDeletion] = useState<DeleteTarget>();
@@ -77,7 +101,7 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
 
     /// フォルダと一覧の表示を変えたら、選択と読み込み済みの一覧を捨てる。画面の外枠とツリーは残し、展開の状態とフォーカスを保つ。
     // 位置を移すたびに effect で状態を直すと再描画が重なるので、描画の中で前の位置と比べて直す。
-    const viewKey = JSON.stringify([location.libraryId, location.path, set.view]);
+    const viewKey = JSON.stringify([location.libraryId, location.path, set.view, location.search ?? null]);
     const [seenView, setSeenView] = useState(viewKey);
     if (viewKey !== seenView) {
         setSeenView(viewKey);
@@ -131,12 +155,6 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
                 document.querySelector('[role="dialog"], [role="alertdialog"]')
             )
                 return;
-            // `/` opens the Unsaved Shelf last used, or one over every Library with no conditions.
-            if (event.key === "/" && !event.altKey && !event.ctrlKey && !event.metaKey) {
-                event.preventDefault();
-                void navigate({ href: searchEntranceHref() });
-                return;
-            }
             const command = clipboardCommand(event);
             if (command === "paste" && canCreate && transfer?.canPaste) {
                 event.preventDefault();
@@ -194,7 +212,6 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
         transfer,
         libraryId,
         location.path,
-        navigate,
     ]);
 
     const selectedFile = selection.items.size === 1 ? [...selection.items][0] : undefined;
@@ -252,6 +269,7 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
                         <SettingsMenu values={folderViewMenuValues(display, folderLabel)} />
                     </>
                 }
+                onSearch={searchBar.show}
                 panel={infoPanel.open ? <InfoPanel libraryId={libraryId} selection={selection} /> : undefined}
                 footer={
                     <StatusBar
@@ -274,41 +292,63 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
                     ) : (
                         <p className="p-4 text-muted-foreground">{t("common.librariesLoading")}</p>
                     )
-                ) : set.view === "list" ? (
-                    <List
-                        key={`${viewKey}:${sortKey}`}
-                        libraryReadonly={libraryReadonly}
-                        source={{ kind: "folder", libraryId, path: location.path }}
-                        shape={set.thumbnailShape}
-                        narrow={narrow}
-                        sort={sort}
-                        onSort={(next) => display.change({ sort: next })}
-                        sortSetBy={display.locked.sort ? folderLabel(display.sources.sort ?? "/") : undefined}
-                        selection={selection}
-                        onSelectionChange={setSelection}
-                        onTotal={setTotalCount}
-                        onProgress={setProgress}
-                        onOpen={open}
-                        reveal={location.reveal}
-                        onRevealed={revealed}
-                    />
                 ) : (
-                    <Grid
-                        key={`${viewKey}:${sortKey}`}
-                        libraryReadonly={libraryReadonly}
-                        source={{ kind: "folder", libraryId, path: location.path }}
-                        tileSize={set.tileSize}
-                        shape={set.thumbnailShape}
-                        narrow={narrow}
-                        sort={sort}
-                        selection={selection}
-                        onSelectionChange={setSelection}
-                        onTotal={setTotalCount}
-                        onProgress={setProgress}
-                        onOpen={open}
-                        reveal={location.reveal}
-                        onRevealed={revealed}
-                    />
+                    <div className="flex h-full flex-col">
+                        {searchBar.visible && (
+                            <SearchBar
+                                search={location.search}
+                                onChange={searchBar.change}
+                                onClose={searchBar.close}
+                                folder={true}
+                                focusRequest={searchBar.focusRequest}
+                                narrow={narrow}
+                            />
+                        )}
+                        <div className="min-h-0 flex-1">
+                            {set.view === "list" ? (
+                                <List
+                                    key={`${viewKey}:${sortKey}`}
+                                    libraryReadonly={libraryReadonly}
+                                    source={listed}
+                                    place={place}
+                                    expectIndex={folderSearch?.recursive === true}
+                                    shape={set.thumbnailShape}
+                                    narrow={narrow}
+                                    sort={sort}
+                                    onSort={(next) => display.change({ sort: next })}
+                                    sortSetBy={
+                                        display.locked.sort ? folderLabel(display.sources.sort ?? "/") : undefined
+                                    }
+                                    selection={selection}
+                                    onSelectionChange={setSelection}
+                                    onTotal={setTotalCount}
+                                    onProgress={setProgress}
+                                    onOpen={open}
+                                    reveal={location.reveal}
+                                    onRevealed={revealed}
+                                />
+                            ) : (
+                                <Grid
+                                    key={`${viewKey}:${sortKey}`}
+                                    libraryReadonly={libraryReadonly}
+                                    source={listed}
+                                    place={place}
+                                    expectIndex={folderSearch?.recursive === true}
+                                    tileSize={set.tileSize}
+                                    shape={set.thumbnailShape}
+                                    narrow={narrow}
+                                    sort={sort}
+                                    selection={selection}
+                                    onSelectionChange={setSelection}
+                                    onTotal={setTotalCount}
+                                    onProgress={setProgress}
+                                    onOpen={open}
+                                    reveal={location.reveal}
+                                    onRevealed={revealed}
+                                />
+                            )}
+                        </div>
+                    </div>
                 )}
             </AppShell>
             <EntryNameDialog />
@@ -320,7 +360,7 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
             {location.view !== undefined && (
                 <Viewer
                     location={location}
-                    source={{ kind: "folder", libraryId, path: location.path }}
+                    source={listed}
                     sort={sort}
                     originalImage={preferenceSet.originalImage}
                     filmstripSize={preferenceSet.filmstripSize}

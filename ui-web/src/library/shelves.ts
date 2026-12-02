@@ -2,7 +2,14 @@ import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { api, unwrap } from "../api/client";
 import type { components } from "../api/schema";
-import type { EntryKindName, ShelfLayout, ShelfStart, UnsavedShelfLocation } from "../location";
+import {
+    ENTRY_KIND_NAMES,
+    type EntryKindName,
+    type SearchConditions,
+    type ShelfConditions,
+    type ShelfLayout,
+    type ShelfStart,
+} from "../location";
 import type { Preferences, SortPreference } from "./preferences";
 
 export type Shelf = components["schemas"]["Shelf"];
@@ -135,36 +142,37 @@ export function withShelfType(value: ShelfValue, type: ShelfType): ShelfValue {
     return { ...value, type, filter: { ...value.filter, kinds: kept.length === 0 ? [...TIMELINE_KINDS] : kept } };
 }
 
-/// The value of an Unsaved Shelf. Without starts, it starts at the root of every Library in `libraryIds`.
-export function unsavedShelfValue(location: UnsavedShelfLocation, libraryIds: readonly string[]): ShelfValue {
-    const starts: ShelfStart[] = location.starts
-        ? location.starts.map((start) => ({ ...start }))
+/// The value with `conditions` as its Scope and Filter, as the conditions panel edits them. Without starts, it starts at the root of every Library in `libraryIds`.
+/// The type and the display values are the value's own.
+export function withConditions(
+    value: ShelfValue,
+    conditions: ShelfConditions,
+    libraryIds: readonly string[],
+): ShelfValue {
+    const starts: ShelfStart[] = conditions.starts
+        ? conditions.starts.map((start) => ({ ...start }))
         : libraryIds.map((libraryId) => ({ libraryId, path: "/" }));
-    const query = location.query?.trim() ?? "";
+    const query = conditions.query?.trim() ?? "";
     const filter: EntryFilter = {
         ...(query === "" ? {} : { query }),
-        ...(location.rating === undefined ? {} : { rating: location.rating }),
-        ...(location.tags.length === 0 ? {} : { tags: [...location.tags] }),
-        ...(location.kinds === undefined ? {} : { kinds: [...location.kinds] }),
+        ...(conditions.rating === undefined ? {} : { rating: conditions.rating }),
+        ...(conditions.tags.length === 0 ? {} : { tags: [...conditions.tags] }),
+        ...(conditions.kinds === undefined ? {} : { kinds: [...conditions.kinds] }),
     };
-    const layout = location.layout;
-    // An Unsaved Shelf is a timeline Shelf while its URL names the timeline Layout, and the Layout is not a display value of either type.
-    const view = layout === undefined || layout === "timeline" ? undefined : layout;
-    const excludes = (location.excludes ?? []).map((place) => ({ ...place }));
+    const excludes = (conditions.excludes ?? []).map((place) => ({ ...place }));
     return {
-        type: layout === "timeline" ? "timeline" : "normal",
+        ...value,
         scope: {
             starts,
             ...(excludes.length === 0 ? {} : { excludes }),
-            recursive: !location.flat,
-            insideArchives: !!location.archives,
+            recursive: !conditions.flat,
+            insideArchives: !!conditions.archives,
         },
         filter,
-        display: view === undefined ? {} : { wide: { view }, narrow: { view } },
     };
 }
 
-/// Whether the Filter has any condition. An Unsaved Shelf whose only condition is its starts is not requested.
+/// Whether the Filter has any condition.
 export function hasFilterConditions(filter: EntryFilter): boolean {
     return (
         (filter.query?.trim() ?? "") !== "" ||
@@ -174,15 +182,91 @@ export function hasFilterConditions(filter: EntryFilter): boolean {
     );
 }
 
-/// The number of conditions besides the name terms that narrow the listing.
-export function narrowingConditionCount(location: UnsavedShelfLocation): number {
+/// The Filter that a search's name terms, rating, tags, and kinds make. Whitespace-only terms are none.
+export function searchFilter(search: SearchConditions): EntryFilter {
+    const query = search.query?.trim() ?? "";
+    return {
+        ...(query === "" ? {} : { query }),
+        ...(search.rating === undefined ? {} : { rating: search.rating }),
+        ...(search.tags.length === 0 ? {} : { tags: [...search.tags] }),
+        ...(search.kinds === undefined || search.kinds.length === 0 ? {} : { kinds: [...search.kinds] }),
+    };
+}
+
+/// Whether a search narrows anything: it has a name term, a rating, a tag, or a kind. The two choices of folder view alone do not.
+export function isNarrowing(search: SearchConditions | undefined): boolean {
+    return search !== undefined && hasFilterConditions(searchFilter(search));
+}
+
+/// The number of conditions besides the name terms that narrow a listing, which the narrow screen's sheet button shows.
+export function narrowingConditionCount(search: SearchConditions): number {
     return (
-        (location.starts === undefined ? 0 : 1) +
-        (location.flat ? 1 : 0) +
-        (location.rating === undefined ? 0 : 1) +
-        location.tags.length +
-        (location.kinds === undefined ? 0 : 1)
+        (search.flat ? 1 : 0) +
+        (search.rating === undefined ? 0 : 1) +
+        search.tags.length +
+        (search.kinds === undefined ? 0 : 1)
     );
+}
+
+/// What the search bar offers over a Shelf: no rating choice when the Shelf has one, and only the Shelf's kinds when it names kinds.
+export interface SearchOffer {
+    rating: boolean;
+    kinds: readonly EntryKindName[];
+}
+
+export function searchOffer(filter: EntryFilter): SearchOffer {
+    const named = filter.kinds ?? [];
+    return {
+        rating: filter.rating === undefined,
+        kinds: named.length === 0 ? ENTRY_KIND_NAMES : ENTRY_KIND_NAMES.filter((kind) => named.includes(kind)),
+    };
+}
+
+/// The search without what `offer` does not offer, so that a URL cannot widen a Shelf by a rating or a kind the bar would not give.
+export function withinOffer(search: SearchConditions, offer: SearchOffer): SearchConditions {
+    const { rating, kinds, ...rest } = search;
+    const allowed = kinds?.filter((kind) => offer.kinds.includes(kind)) ?? [];
+    return {
+        ...rest,
+        ...(offer.rating && rating !== undefined ? { rating } : {}),
+        ...(allowed.length === 0 ? {} : { kinds: allowed }),
+    };
+}
+
+/// The Shelf's value narrowed by a search: the Scope stays the Shelf's, and the Filter holds the conditions of both, with the name terms of both,
+/// the tag words of both, and the kinds that both allow. A search that narrows nothing leaves the value as it is.
+export function narrowedByShelfSearch(value: ShelfValue, search: SearchConditions | undefined): ShelfValue {
+    if (search === undefined) return value;
+    const narrowing = searchFilter(withinOffer(search, searchOffer(value.filter)));
+    if (!hasFilterConditions(narrowing)) return value;
+    const terms = [value.filter.query?.trim() ?? "", narrowing.query ?? ""].filter((term) => term !== "");
+    const tags = [...new Set([...(value.filter.tags ?? []), ...(narrowing.tags ?? [])])];
+    const kinds = narrowing.kinds ?? value.filter.kinds;
+    const filter: EntryFilter = {
+        ...(terms.length === 0 ? {} : { query: terms.join(" ") }),
+        ...(value.filter.rating === undefined
+            ? narrowing.rating === undefined
+                ? {}
+                : { rating: narrowing.rating }
+            : { rating: value.filter.rating }),
+        ...(tags.length === 0 ? {} : { tags }),
+        ...(kinds === undefined || kinds.length === 0 ? {} : { kinds: [...kinds] }),
+    };
+    return { ...value, filter };
+}
+
+/// What folder view lists while a search narrows it: the current folder as the only start, with the descendants unless `flat`, the insides of archives
+/// when `archives`, and the search's Filter. Its Entries keep their Library-relative paths, so the folder's operations stay.
+export interface FolderSearch {
+    recursive: boolean;
+    insideArchives: boolean;
+    filter: EntryFilter;
+}
+
+/// The search of folder view as a listing, or `undefined` when it narrows nothing, so that the folder lists as it is.
+export function folderSearchOf(search: SearchConditions | undefined): FolderSearch | undefined {
+    if (search === undefined || !isNarrowing(search)) return undefined;
+    return { recursive: !search.flat, insideArchives: !!search.archives, filter: searchFilter(search) };
 }
 
 /// The display values a Shelf's listing uses, resolved value by value from the Shelf and then the display preferences, without folder settings.
@@ -210,23 +294,12 @@ export function resolveShelfDisplay(
     };
 }
 
-/// The location of a Shelf value, for writing a changed condition back into an Unsaved Shelf's URL.
-/// Starts at the root of every Library in `libraryIds` are written as no starts, so Libraries added later are listed too.
-/// A saved Shelf, which passes no `libraryIds`, keeps its starts as they are, because its starts were fixed when it was saved.
-export function unsavedShelfLocationOf(
-    value: ShelfValue,
-    libraryIds: readonly string[] | undefined,
-    layout: ShelfLayout | undefined,
-): UnsavedShelfLocation {
+/// The conditions of a Shelf value, as the conditions panel shows and edits them. The starts are kept as they are, because they were fixed when the Shelf was saved.
+export function shelfConditionsOf(value: ShelfValue): ShelfConditions {
     const excludes = value.scope.excludes ?? [];
-    const starts = value.scope.starts;
-    const everyRoot =
-        libraryIds !== undefined &&
-        starts.length === libraryIds.length &&
-        starts.every((start, index) => start.path === "/" && start.libraryId === libraryIds[index]);
     const query = value.filter.query?.trim();
     return {
-        ...(everyRoot ? {} : { starts: starts.map((start) => ({ ...start })) }),
+        starts: value.scope.starts.map((start) => ({ ...start })),
         ...(excludes.length === 0 ? {} : { excludes: excludes.map((place) => ({ ...place })) }),
         ...(value.scope.recursive === false ? { flat: true } : {}),
         ...(value.scope.insideArchives ? { archives: true } : {}),
@@ -236,7 +309,6 @@ export function unsavedShelfLocationOf(
         ...(value.filter.kinds === undefined || value.filter.kinds.length === 0
             ? {}
             : { kinds: [...value.filter.kinds] as EntryKindName[] }),
-        ...(layout === undefined ? {} : { layout }),
     };
 }
 

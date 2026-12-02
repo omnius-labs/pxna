@@ -6,7 +6,10 @@ import { DEFAULT_PREFERENCES } from "./preferences";
 import {
     createShelf,
     deleteShelf,
+    folderSearchOf,
     hasFilterConditions,
+    isNarrowing,
+    narrowedByShelfSearch,
     narrowingConditionCount,
     newShelfValue,
     reorderShelves,
@@ -15,11 +18,14 @@ import {
     type Shelf,
     type ShelfList,
     type ShelfValue,
+    searchFilter,
+    searchOffer,
+    shelfConditionsOf,
     shelfInput,
     shelvesQuery,
-    unsavedShelfLocationOf,
-    unsavedShelfValue,
+    withConditions,
     withExclude,
+    withinOffer,
     withShelfType,
     withStart,
 } from "./shelves";
@@ -30,28 +36,11 @@ vi.mock("../api/client", async (original) => ({
     api,
 }));
 
-describe("the value of an Unsaved Shelf", () => {
-    it("is a timeline Shelf while its URL names the timeline Layout, which is not a display value", () => {
-        expect(
-            unsavedShelfValue(
-                { tags: [], kinds: ["image"], layout: "timeline", excludes: [{ libraryId: "a", path: "/old" }] },
-                ["a"],
-            ),
-        ).toEqual({
-            type: "timeline",
-            scope: {
-                starts: [{ libraryId: "a", path: "/" }],
-                excludes: [{ libraryId: "a", path: "/old" }],
-                recursive: true,
-                insideArchives: false,
-            },
-            filter: { kinds: ["image"] },
-            display: {},
-        });
-    });
+const normal: ShelfValue = { type: "normal", scope: { starts: [], recursive: true }, filter: {}, display: {} };
 
-    it("starts at the root of every Library without starts, and reads descendants unless flat", () => {
-        expect(unsavedShelfValue({ tags: [] }, ["a", "b"])).toEqual({
+describe("the conditions of a Shelf", () => {
+    it("start at the root of every Library without starts, and read descendants unless flat", () => {
+        expect(withConditions(normal, { tags: [] }, ["a", "b"])).toEqual({
             type: "normal",
             scope: {
                 starts: [
@@ -66,44 +55,49 @@ describe("the value of an Unsaved Shelf", () => {
         });
     });
 
-    it("carries every condition, and the Layout into both sets", () => {
+    it("carry every condition into the Scope and the Filter and keep the value's type and display values", () => {
+        const timeline: ShelfValue = { ...normal, type: "timeline", display: { sort: { key: "name", order: "asc" } } };
         expect(
-            unsavedShelfValue(
+            withConditions(
+                timeline,
                 {
                     starts: [{ libraryId: "a", path: "/x" }],
+                    excludes: [{ libraryId: "a", path: "/x/old" }],
                     flat: true,
                     archives: true,
                     query: " cat ",
                     rating: "none",
                     tags: ["t"],
                     kinds: ["image"],
-                    layout: "list",
                 },
                 ["a", "b"],
             ),
         ).toEqual({
-            type: "normal",
-            scope: { starts: [{ libraryId: "a", path: "/x" }], recursive: false, insideArchives: true },
+            type: "timeline",
+            scope: {
+                starts: [{ libraryId: "a", path: "/x" }],
+                excludes: [{ libraryId: "a", path: "/x/old" }],
+                recursive: false,
+                insideArchives: true,
+            },
             filter: { query: "cat", rating: "none", tags: ["t"], kinds: ["image"] },
-            display: { wide: { view: "list" }, narrow: { view: "list" } },
+            display: { sort: { key: "name", order: "asc" } },
         });
     });
 
-    it("writes every Library's root back as no starts, and a saved Shelf's starts as they are", () => {
-        const value = unsavedShelfValue({ query: "x", tags: [] }, ["a", "b"]);
-        expect(unsavedShelfLocationOf(value, ["a", "b"], undefined)).toEqual({ query: "x", tags: [] });
-        expect(unsavedShelfLocationOf(value, undefined, "grid")).toEqual({
+    it("are read back from a Shelf's value with its starts as they are", () => {
+        const value = withConditions(normal, { query: "x", tags: [] }, ["a", "b"]);
+        expect(shelfConditionsOf(value)).toEqual({
             starts: [
                 { libraryId: "a", path: "/" },
                 { libraryId: "b", path: "/" },
             ],
             query: "x",
             tags: [],
-            layout: "grid",
         });
     });
 
-    it("counts a Filter condition, not a start or a scope, as a condition of the request", () => {
+    it("count a Filter condition, not a start or a scope, as a condition of the request", () => {
         expect(hasFilterConditions({})).toBe(false);
         expect(hasFilterConditions({ query: "  " })).toBe(false);
         for (const filter of [
@@ -114,21 +108,96 @@ describe("the value of an Unsaved Shelf", () => {
         ])
             expect(hasFilterConditions(filter)).toBe(true);
     });
+});
 
-    it("counts the conditions besides the terms that narrow the listing", () => {
+describe("a search", () => {
+    it("makes a Filter of its terms, rating, tags, and kinds, and whitespace-only terms are none", () => {
+        expect(searchFilter({ query: " cat  dog ", rating: "bad", tags: ["t"], kinds: ["image"], flat: true })).toEqual(
+            {
+                query: "cat  dog",
+                rating: "bad",
+                tags: ["t"],
+                kinds: ["image"],
+            },
+        );
+        expect(searchFilter({ query: " \t", tags: [], kinds: [] })).toEqual({});
+    });
+
+    it("narrows only when it has a term, a rating, a tag, or a kind, not by the two choices of folder view alone", () => {
+        expect(isNarrowing(undefined)).toBe(false);
+        expect(isNarrowing({ tags: [], flat: true, archives: true })).toBe(false);
+        expect(isNarrowing({ tags: [], query: "  " })).toBe(false);
+        for (const search of [
+            { tags: [], query: "x" },
+            { tags: [], rating: "none" as const },
+            { tags: ["t"] },
+            { tags: [], kinds: ["video" as const] },
+        ])
+            expect(isNarrowing(search)).toBe(true);
+    });
+
+    it("counts the conditions besides the terms that narrow the listing, not the insides of archives", () => {
         expect(narrowingConditionCount({ query: "x", archives: true, tags: [] })).toBe(0);
         expect(
-            narrowingConditionCount({
-                starts: [
-                    { libraryId: "a", path: "/" },
-                    { libraryId: "b", path: "/" },
-                ],
-                flat: true,
-                rating: "good",
-                tags: ["t", "u"],
-                kinds: ["image", "video"],
-            }),
-        ).toBe(6);
+            narrowingConditionCount({ flat: true, rating: "good", tags: ["t", "u"], kinds: ["image", "video"] }),
+        ).toBe(5);
+    });
+
+    it("lists a folder from itself with the descendants unless flat and the insides of archives when asked, or lists the folder as it is", () => {
+        expect(folderSearchOf(undefined)).toBeUndefined();
+        expect(folderSearchOf({ tags: [], flat: true, archives: true })).toBeUndefined();
+        expect(folderSearchOf({ tags: [], query: "x" })).toEqual({
+            recursive: true,
+            insideArchives: false,
+            filter: { query: "x" },
+        });
+        expect(folderSearchOf({ tags: ["t"], flat: true, archives: true, kinds: ["image"] })).toEqual({
+            recursive: false,
+            insideArchives: true,
+            filter: { tags: ["t"], kinds: ["image"] },
+        });
+    });
+});
+
+describe("a search in a Shelf", () => {
+    const shelf = (filter: ShelfValue["filter"], scope: Partial<ShelfValue["scope"]> = {}): ShelfValue => ({
+        type: "normal",
+        scope: { starts: [{ libraryId: "a", path: "/x" }], recursive: false, ...scope },
+        filter,
+        display: {},
+    });
+
+    it("lists the Shelf as it is without a condition", () => {
+        const value = shelf({ query: "cat" });
+        expect(narrowedByShelfSearch(value, undefined)).toBe(value);
+        expect(narrowedByShelfSearch(value, { tags: [], query: " " })).toBe(value);
+        expect(narrowedByShelfSearch(value, { tags: [], flat: true, archives: true })).toBe(value);
+    });
+
+    it("keeps the Scope and joins the terms and the tag words of both", () => {
+        const value = shelf({ query: "cat", tags: ["a", "b"] }, { insideArchives: true });
+        expect(narrowedByShelfSearch(value, { tags: ["b", "c"], query: "dog", flat: true, archives: false })).toEqual({
+            ...value,
+            filter: { query: "cat dog", tags: ["a", "b", "c"] },
+        });
+    });
+
+    it("keeps the kinds that both allow, and does not offer a kind the Shelf does not name", () => {
+        const value = shelf({ kinds: ["image", "video"] });
+        expect(searchOffer(value.filter)).toEqual({ rating: true, kinds: ["image", "video"] });
+        expect(narrowedByShelfSearch(value, { tags: [], kinds: ["video"] }).filter.kinds).toEqual(["video"]);
+        // A kind from a hand-written URL that the Shelf does not name is dropped, so the Shelf is not widened.
+        expect(narrowedByShelfSearch(value, { tags: [], kinds: ["folder", "video"] }).filter.kinds).toEqual(["video"]);
+        expect(narrowedByShelfSearch(value, { tags: [], kinds: ["folder"] })).toBe(value);
+        expect(searchOffer({}).kinds).toEqual(["folder", "archive", "image", "video", "other"]);
+    });
+
+    it("offers no rating choice when the Shelf has one, and a rating in the URL does not replace it", () => {
+        const value = shelf({ rating: "good" });
+        expect(searchOffer(value.filter).rating).toBe(false);
+        expect(withinOffer({ tags: [], rating: "bad" }, searchOffer(value.filter))).toEqual({ tags: [] });
+        expect(narrowedByShelfSearch(value, { tags: [], rating: "bad" })).toBe(value);
+        expect(narrowedByShelfSearch(shelf({}), { tags: [], rating: "bad" }).filter).toEqual({ rating: "bad" });
     });
 });
 
@@ -172,14 +241,12 @@ describe("the type of a Shelf", () => {
         expect(withExclude(added as ShelfValue, { libraryId: "a", path: "/older" })?.scope.excludes).toHaveLength(2);
     });
 
-    it("writes the excluded places back into the location", () => {
+    it("shows the excluded places as conditions", () => {
         const value = {
             ...newShelfValue("normal", starts),
             scope: { starts, excludes: [{ libraryId: "a", path: "/old" }] },
         };
-        expect(unsavedShelfLocationOf(value, undefined, undefined).excludes).toEqual([
-            { libraryId: "a", path: "/old" },
-        ]);
+        expect(shelfConditionsOf(value).excludes).toEqual([{ libraryId: "a", path: "/old" }]);
     });
 });
 

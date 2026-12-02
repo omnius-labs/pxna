@@ -1,7 +1,7 @@
 // The requests that the listings send to `listEntries`, checked against the contract.
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
-import { fetchEntryDetails, fetchFolderPage, fetchListingPage, fetchShelfPage } from "./entries";
+import { fetchEntryDetails, fetchFolderPage, fetchFolderSearchPage, fetchListingPage, fetchShelfPage } from "./entries";
 import { librariesTimeline, refreshTimeline, startLibraries, TimelineStore, timelineMonthsQuery } from "./timeline";
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
@@ -50,6 +50,54 @@ it("locates an Entry from the Library root and treats a missing start as a missi
     expect(post.mock.calls[0]?.[1].body).toMatchObject({
         filter: { kinds: ["folder", "archive"] },
         page: { kind: "offset", locate: { libraryId: "lib", path: "/x/sub/a.png" } },
+    });
+});
+
+it("lists a search in folder view from the folder with the bar's Scope choices and Filter, and keeps the Library-relative paths", async () => {
+    post.mockResolvedValue(page([{ libraryId: "lib", entry: file }]));
+    const listing = await fetchFolderSearchPage(
+        "lib",
+        "/photos",
+        {
+            recursive: false,
+            insideArchives: true,
+            filter: { query: "cat", rating: "none", tags: ["t"], kinds: ["image"] },
+        },
+        400,
+        { sort: "size", order: "desc" },
+        new AbortController().signal,
+    );
+    expect(post.mock.calls[0]?.[1].body).toEqual({
+        scope: { starts: [{ libraryId: "lib", path: "/photos" }], recursive: false, insideArchives: true },
+        filter: { query: "cat", rating: "none", tags: ["t"], kinds: ["image"] },
+        options: { foldersFirst: true },
+        sort: "size",
+        order: "desc",
+        page: { kind: "offset", offset: 400, limit: 200 },
+    });
+    // The Entry's path stays `/photos/a.png`, not the key of a Shelf.
+    expect(listing).toMatchObject({ entries: [file], indexed: true });
+});
+
+it("locates an Entry of a search in folder view below the folder, and a missing folder is a missing start", async () => {
+    post.mockResolvedValue(
+        page([], {
+            warnings: { cutOffStarts: [], walkedStarts: [], missingStarts: [{ libraryId: "lib", path: "/x" }] },
+        }),
+    );
+    await expect(
+        fetchFolderSearchPage(
+            "lib",
+            "/x",
+            { recursive: true, insideArchives: false, filter: { query: "a" } },
+            { locate: "sub/a.png" },
+            { sort: "name", order: "asc" },
+            new AbortController().signal,
+        ),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(post.mock.calls[0]?.[1].body.page).toMatchObject({
+        kind: "offset",
+        locate: { libraryId: "lib", path: "/x/sub/a.png" },
     });
 });
 
