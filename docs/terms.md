@@ -31,13 +31,14 @@ Design rationale, implementation status, defects, and external behavior are each
 | Session | all | `Session` | `AuthSession` | The server-side authentication state created by login or initial setup and referenced by a cookie or a bearer token | login state |
 | Session token | all | `SessionToken` | `accessToken`, `__Host-pxna_session` | The unguessable random string a client sends to refer to its session | access token |
 | Thumbnail | all | `ThumbnailGenerator` | `thumbnail`, `variant=thumbnail` | A reduced image generated from an Entry for a tile in a listing. For a video, it is made from the first frame | preview |
-| [Timeline](#t-timeline) | all | `TimelineService` | `timeline` (a Layout), "Timeline" (the default Shelf) | The Layout that shows the images and videos of a Scope through a Filter in one sequence in descending order of timeline date without folder hierarchy | flat view, chronological view |
+| [Timeline](#t-timeline) | all | `TimelineService` | `timeline` (a Layout and a Shelf type), "Timeline" (the default Shelf) | The Layout of a timeline Shelf, which shows the images and videos of a Scope through a Filter in one sequence in descending order of timeline date without folder hierarchy | flat view, chronological view |
 | Upload | all | `Upload` | `upload` | A server-side session for sending a large file in parts | transfer |
 | Owner | all | `UserRole::Owner` | `owner` | Pxna's only user, registered once by initial setup | administrator |
 | Natural order | all | - | - | A name ordering that compares runs of digits as numbers and everything else without distinguishing case | - |
 | Folder-like Entry | all | - | `foldersFirst`, `foldersOnly` | A collective name for an Entry whose `kind` is `folder` and an Entry whose file detail `archive` is true | - |
 | Trash | all | - | - | A reserved hidden folder at the root of a Library where deleted Entries are moved, so they can be restored until the owner empties it | deleted folder |
-| Shelf | all | `ShelfService`, `Shelf` | `/api/v1/shelves`, `/shelves`, `/shelves/{id}` (web URL) | A saved way to browse the tree that holds a Scope, a Filter, and a Layout. It names folders and rules, never member Entries, and the daemon keeps it for every client | bookmark, album, collection |
+| Shelf | all | `ShelfService`, `Shelf` | `/api/v1/shelves`, `/shelves`, `/shelves/{id}` (web URL) | A saved way to browse the tree that holds a Shelf type, a Scope, a Filter, and display values. It names folders and rules, never member Entries, and the daemon keeps it for every client | bookmark, album, collection |
+| Shelf type | all | `ShelfType` | `type` of a Shelf (`normal`, `timeline`), "種別" (Type) | Which of two kinds a Shelf is: a normal Shelf, which shows the folders under its locations as a tree and lists in the grid or the list, or a timeline Shelf, which lists in the timeline Layout and shows its years and months | Shelf mode, Shelf Layout |
 | Folder settings | all | `FolderSetting` | `/api/v1/libraries/{id}/entries/folder-settings`, "このフォルダ以下に保存" (Save for this folder and below) | Display settings saved for one folder and inherited by the folders under it, applied between the display preferences and a Shelf | per-folder preferences |
 | Background work | all | - | - | Work the daemon starts on its own and no request waits for, such as aggregation | job |
 | block | storage | `ArchiveBlockId` | `-` | The unit extracted in one decode. One entry for ZIP and non-solid 7z | - |
@@ -67,8 +68,9 @@ Design rationale, implementation status, defects, and external behavior are each
 | Child probe | listing | `ChildProbe` | `probeFolderChildren` | An operation that checks the expansion hint of a visible row with a shallow enumeration that stops at the first folder-like child | recursive check |
 | Recursive listing | listing | - | `recursive=true` | A listing over a Scope that reads the descendants of its locations and returns the Entries the Filter keeps, from the name index or by walking | subtree search, global search |
 | Locate | listing | - | `locate` (a request parameter) | A listing request parameter that names an Entry and returns the page holding it, in place of the page at an `offset`; in `listEntries` it names the Entry by its Library id and Library-relative path. It is distinct from the web client's `Listing.locate`, which finds an Entry only among the pages already read | find position, seek |
-| Scope | listing | - | `scope` (`locations`, `recursive`, `insideArchives`) in the request of `listEntries` | The part of a listing request that names what is read: one or more locations, whether descendants are included, and whether the insides of archives are read | range, source |
-| [Location](./terms/listing.md#t-location) | listing | `ScopeLocation`, `ShelfLocation` | `locations` of `scope` (an object of a Library id and a Library-relative path) | One pair of a Library and a Library-relative path in a Scope, from which a listing reads | start, root, source folder |
+| Scope | listing | - | `scope` (`locations`, `excludes`, `recursive`, `insideArchives`) in the request of `listEntries` | The part of a listing request that names what is read: one or more locations, the excluded places, whether descendants are included, and whether the insides of archives are read | range, source |
+| Excluded place | listing | - | `excludes` of `scope` (an object of a Library id and a Library-relative path), "無視リスト" (Ignore list) | A folder or archive named in a Scope, under which nothing is read or listed | ignore pattern, blacklist |
+| [Location](./terms/listing.md#t-location) | listing | `ScopeLocation`, `ShelfLocation`, `TimelineLocation` | `locations` of `scope` (an object of a Library id and a Library-relative path) | One pair of a Library and a Library-relative path in a Scope, from which a listing reads | start, root, source folder |
 | Missing location | listing | - | `missingLocations` of `warnings` | A location whose folder or Library no longer exists, or that names a file that is neither a folder nor an archive, which `listEntries` skips and names in its response | missing start, broken location |
 | Filter | listing | - | `filter` (`query`, `rating`, `tags`, `kinds`) in the request of `listEntries` | The conditions by which a listing keeps Entries: name, rating, tags, and kind | criteria |
 | Activity panel | client | - | - | A list, overlaid at the bottom right of the web client, of the progress and results of Operations and uploads | transfer panel |
@@ -87,10 +89,12 @@ Design rationale, implementation status, defects, and external behavior are each
 | Gallery mode | client | - | `gallery` | The viewer's display mode that lays out images and videos horizontally with their own aspect ratios | strip mode |
 | Focus mode | client | - | `focus` | The viewer's display mode that shows one image or video with wide margins and a position meter | margin mode |
 | Position meter | client | `PositionMeter` | - | A row of thin bars at the bottom edge of the viewer in gallery and focus modes, which shows the open Entry's proportional position and moves on a click | scrubber |
-| Folder view | client | - | `/browse/{libraryId}/…` | The web screen that lists the direct children of the folder selected in the tree | dir mode |
+| Folder view | client | - | `/browse/{libraryId}/…` | The web screen that lists the direct children of the folder selected in the Library tab's tree, or what a search keeps under it | dir mode |
+| Shelf node | client | - | `node` (a query of `/shelves/{id}`) | A folder or archive in the tree under a normal Shelf, which the Shelf lists from with its own conditions when it is opened | Shelf folder, sub-Shelf |
+| Conditions panel | client | - | - | The panel below the list of Shelves in the left area that shows and edits the open Shelf's type, Scope, and Filter | conditions bar |
+| Search | client | - | "検索" (Search), the queries `q`, `rating`, `tag`, `kind`, `flat=1`, `archives=1` | A narrowing, for the moment, of what the open folder, Shelf, or Shelf node lists, carried in the query of its URL and never saved | Unsaved Shelf, temporary Shelf |
 | Display preferences | client | `Preferences` | `/preferences`, `archiveOpen` | The set of values for the web client's appearance and behavior that the owner chooses and saves on the server | settings |
-| Layout | client | - | `layout` (a query of `/search`) with `grid`, `list`, `timeline` | How a listing arranges its Entries: as a grid, a list, or the timeline | view, listing display |
-| Unsaved Shelf | client | - | `/search` (web URL) and its query `location`, `flat=1`, `archives=1`, `q`, `rating`, `tag`, `kind`, `layout`, `month` | A Shelf being composed that has not been saved, which is what opening search shows | temporary search |
+| Layout | client | - | `layout` of the display values with `grid`, `list`, and, for a timeline Shelf, `timeline` | How a listing arranges its Entries: as a grid, a list, or the timeline | view, listing display |
 | Image socket client | client | `ImageSocketClient` | - | The web client's one holder per tab of the image wants of every part, which merges them into items, keeps received images in IndexedDB, and talks to the image socket | thumbnail queue |
 | Size steps | thumbnail | - | `[thumbnail] sizes`, `display_sizes` | The fixed set of values to which the server rounds up the width and height of thumbnails and display images | - |
 | Companion | thumbnail | - | - | A thumbnail that one generation makes from the same decode as the requested image and stores as an ordinary cache entry: the smallest three size steps in both shapes, and, for a thumbnail or a sprite sheet request, the other shape at the requested size | - |
@@ -262,6 +266,16 @@ Pxna has Shelves and no albums ([design.md §2.1](./design.md#21-out-of-scope)).
 **What goes wrong if they are confused**
 If a Shelf is read as an album, adding an Entry to a Shelf by hand looks possible, and membership would have to be kept per Entry and follow every move, which is what Pxna avoids by keeping the files where they are.
 
+<a id="t-search-vs-filter"></a>
+#### Search and Filter
+
+**Boundary**
+A Filter is the part of a listing request, and of a Shelf, that keeps Entries by name, rating, tags, and kind.
+A search is the web client's narrowing of the open folder, Shelf, or Shelf node for the moment: it is sent as a Filter, in a Shelf joined with the Shelf's own Filter so that both must hold, and it is never saved.
+
+**What goes wrong if they are confused**
+If a search is read as the Shelf's Filter, typing a term looks like editing the Shelf, and leaving the Shelf would either ask to discard a search or save it into the Shelf.
+
 <a id="t-layout-vs-display-mode"></a>
 #### Layout and Display mode
 
@@ -325,7 +339,7 @@ The API uses `RelativePath`, and the daemon uses `LibraryRelativePath`, which is
 #### Timeline
 
 **Names by layer**
-The daemon uses `TimelineService`, the API reads it as `listEntries` sorted by timeline date and keeps `/timeline/status` and `/timeline/scans` for aggregation, and the web client uses the Layout `timeline` and the default Shelf "Timeline", to which the old URL `/timeline` leads.
+The daemon uses `TimelineService`, the API reads it as `listEntries` sorted by timeline date and keeps `/timeline/status` and `/timeline/scans` for aggregation, and the web client uses the Shelf type `timeline`, whose Shelves list in the Layout `timeline`, and the default Shelf "Timeline".
 
 **Why this name**
 "Flat view" was rejected because it expresses only that folder hierarchy was removed, and the name does not show that Entries are ordered by timeline date.

@@ -48,7 +48,7 @@ it("submits the trimmed name, stays open while it fails, and closes when it succ
     await type("  Cats  ");
     expect(submit().disabled).toBe(false);
     await act(async () => submit().click());
-    expect(onSubmit).toHaveBeenLastCalledWith("Cats");
+    expect(onSubmit).toHaveBeenLastCalledWith("Cats", "normal");
     expect(onClose).not.toHaveBeenCalled();
     await act(async () => submit().click());
     expect(onClose).toHaveBeenCalledTimes(1);

@@ -18,11 +18,22 @@ export interface TreeNode {
     childIndex?: number;
 }
 
+/// A root of the tree: a Library, or a location of a Shelf, which is a folder or an archive in a Library.
 export interface TreeLibrary {
     id: string;
     name: string;
+    /// Whether the Library is read-only, which holds for the whole tree under the root.
     readonly?: boolean;
+    /// The folder or archive the root stands for. The Library's root when absent.
+    path?: string;
+    /// Whether that folder or archive is read-only itself, which holds for its row only. A root below the Library's root that does not say is taken as read-only until it is known.
+    ownReadonly?: boolean;
+    /// Whether the root is a folder or an archive. A folder when absent.
+    kind?: EntryKind;
 }
+
+/// Whether the folder or archive at `path` of a Library is left out of the tree, as an excluded place of a Shelf and what is under it are.
+export type TreeExcluded = (libraryId: string, path: string) => boolean;
 
 export function treeKey(libraryId: string, path: string): string {
     return `${libraryId}:${path}`;
@@ -50,6 +61,7 @@ export function flattenTree(
         readonly Entry[] | { totalCount: number | undefined; entryAt(index: number): Entry | undefined }
     >,
     probes: ReadonlyMap<string, boolean> = new Map(),
+    excluded?: TreeExcluded,
 ): TreeNode[] {
     const nodes: TreeNode[] = [];
     const visit = (node: TreeNode, libraryReadonly: boolean) => {
@@ -79,6 +91,8 @@ export function flattenTree(
                 });
                 continue;
             }
+            // The position stays the entry's own, so that the pages the tree wants are the ones that hold what it shows.
+            if (excluded?.(node.libraryId, entry.path)) continue;
             const key = treeKey(node.libraryId, entry.path);
             visit(
                 {
@@ -99,15 +113,16 @@ export function flattenTree(
         }
     };
     for (const library of libraries) {
-        const key = treeKey(library.id, "/");
+        const path = library.path ?? "/";
+        const key = treeKey(library.id, path);
         visit(
             {
                 key,
                 libraryId: library.id,
-                path: "/",
+                path,
                 name: library.name,
-                readonly: library.readonly ?? false,
-                kind: "folder",
+                readonly: (library.readonly ?? false) || (path !== "/" && (library.ownReadonly ?? true)),
+                kind: library.kind ?? "folder",
                 level: 1,
                 parentKey: undefined,
                 expandable: true,

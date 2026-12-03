@@ -124,7 +124,10 @@ impl LibraryBrowser {
         futures::future::try_join_all(resolved.locations().iter().map(|location| async move {
             let library_id = location.location().library_id();
             let library = self.library(library_id)?;
-            let options = options.clone().with_selection(selections.get(library_id).cloned().unwrap_or_default());
+            let options = options
+                .clone()
+                .with_selection(selections.get(library_id).cloned().unwrap_or_default())
+                .with_excludes(location.excludes().to_vec());
             let path = location.location().path().absolute();
             let snapshot = self.snapshot_of(library, &path, location.folder().clone(), location.entry(), &options).await?;
             Ok::<_, Error>(ListingSource::for_location(
@@ -293,6 +296,7 @@ impl LibraryBrowser {
         let recursive = options.recursive();
         let include_hidden = options.include_hidden();
         let max_entries = self.snapshots.recursive_max_entries();
+        let excludes = options.excludes().to_vec();
         // The walk of an archive location reads the archives nested in it like folders when the Scope reads their insides. A walk under a local folder reads none,
         // since the insides of the archives there come from the name index.
         let archives = if options.recursive() && options.inside_archives() && folder.archive_identity().is_some() {
@@ -315,16 +319,17 @@ impl LibraryBrowser {
                 library.clone(),
                 format!("/{}", LibraryRelativePath::parse(path)?.segments().join("/")),
                 conditions,
+                excludes.clone(),
             ));
         }
         self.snapshots
             .get_or_scan(key, version, move || async move {
-                if let Some((indexed, library, location, conditions)) = from_index
-                    && let Some(entries) = indexed.entries(&library, &location, &conditions, max_entries).await?
+                if let Some((indexed, library, location, conditions, excludes)) = from_index
+                    && let Some(entries) = indexed.entries(&library, &location, &conditions, max_entries, &excludes).await?
                 {
                     return Ok(entries);
                 }
-                ListingEntries::scan(&folder, &root, recursive, include_hidden, max_entries, &archives).await
+                ListingEntries::scan(&folder, &root, recursive, include_hidden, max_entries, &archives, &excludes).await
             })
             .await
     }
@@ -401,17 +406,31 @@ impl LibraryBrowser {
     /// An unknown Library, a path that does not exist, and a path that names a file that is neither a folder nor an archive are missing locations, and
     /// any other error fails the request.
     pub async fn resolve_scope(&self, scope: &Scope) -> Result<ResolvedScope> {
-        let resolutions = futures::future::try_join_all(scope.locations().iter().map(|location| self.resolve_location(location))).await?;
+        // A location at or under an excluded place adds nothing and is not missing, so it is not resolved at all.
+        let locations = scope
+            .locations()
+            .iter()
+            .filter(|location| !scope.is_excluded(location.library_id(), location.path().segments()));
+        let resolutions = futures::future::try_join_all(locations.map(|location| self.resolve_location(scope, location))).await?;
         Ok(ResolvedScope::new(resolutions, scope))
     }
 
-    async fn resolve_location(&self, location: &ScopeLocation) -> Result<LocationResolution> {
+    async fn resolve_location(&self, scope: &Scope, location: &ScopeLocation) -> Result<LocationResolution> {
         let missing = || LocationResolution::Missing(location.clone());
         let Ok(library) = self.library(location.library_id()) else {
             return Ok(missing());
         };
         match self.locate_folder(library, &location.path().absolute()).await {
-            Ok(Some((folder, entry))) => Ok(LocationResolution::Found(Box::new(ResolvedLocation::new(location.clone(), folder, entry, &library.path)?))),
+            Ok(Some((folder, entry))) => {
+                let excludes = scope.excludes_under(location.library_id(), location.path().segments());
+                Ok(LocationResolution::Found(Box::new(ResolvedLocation::new(
+                    location.clone(),
+                    excludes,
+                    folder,
+                    entry,
+                    &library.path,
+                )?)))
+            }
             Ok(None) => Ok(missing()),
             Err(error) if error.kind() == &ErrorKind::NotFound => Ok(missing()),
             // A path through a plain file cannot be read as an archive, which is `UnsupportedType`, as an archive location that cannot be opened is too,
@@ -689,6 +708,164 @@ mod tests {
         let listing = list(&state, &["test/big", "test/small"], None, false, 100, 0).await?;
         assert_eq!(values(&listing.cut_off_locations), ["test/big"]);
         assert_eq!(listing.total_count, 4, "three of the big folder, which stops at the limit, and the small one");
+        Ok(())
+    }
+
+    /// A listing as `listEntries` builds it over `locations` and the excluded places `excludes`, each as `library/path`: recursive unless `flat`, with the insides of archives read when `inside_archives`.
+    async fn list_without(state: &DaemonState, locations: &[&str], excludes: &[&str], name: Option<&str>, flat: bool, inside_archives: bool) -> TestResult<ScopeListing> {
+        let scope = Scope::parse(&strings(locations), !flat, inside_archives)?.with_excludes(excludes.iter().map(|value| ScopeLocation::parse(value)).collect::<Result<_>>()?)?;
+        let mut q = crate::service::listing::tests::query(Some(0), Some(100));
+        q.recursive = Some(!flat);
+        q.query = name.map(str::to_string);
+        let options = crate::service::listing::tests::scoped(&q, &[], inside_archives);
+        Ok(state.library.list_entries(&scope, &HashMap::new(), &options).await?)
+    }
+
+    fn write_tree(state: &DaemonState) -> TestResult {
+        let root = &state.conf.libraries[0].path;
+        std::fs::create_dir_all(root.join("a/cache/deep"))?;
+        std::fs::write(root.join("a/one.txt"), b"1")?;
+        std::fs::write(root.join("a/b/three.txt"), b"3")?;
+        std::fs::write(root.join("a/cache/four.txt"), b"4")?;
+        std::fs::write(root.join("a/cache/deep/five.txt"), b"5")?;
+        std::fs::write(root.join("a/cachet.txt"), b"6")?;
+        std::fs::write(root.join("c/two.txt"), b"2")?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_location_at_or_under_an_excluded_place_adds_nothing_and_is_not_missing_test() -> TestResult {
+        let (_dir, state) = library().await?;
+        let scope = Scope::parse(&strings(&["test/a", "test/a/b", "test/a/gone", "test/c", "unknown/x", "test/a/b/c"]), true, false)?
+            .with_excludes(vec![ScopeLocation::parse("test/a/b")?, ScopeLocation::parse("unknown/x")?])?;
+        let resolved = state.library.resolve_scope(&scope).await?;
+        assert_eq!(
+            values(&resolved.locations().iter().map(|location| location.location().clone()).collect::<Vec<_>>()),
+            ["test/a", "test/c"]
+        );
+        assert_eq!(
+            values(resolved.missing()),
+            ["test/a/gone"],
+            "a location under an excluded place is neither listed nor missing, even when it names nothing"
+        );
+        assert_eq!(resolved.locations()[0].excludes(), ["/a/b"], "a location keeps the excluded places under it");
+        assert!(resolved.locations()[1].excludes().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_walk_leaves_out_the_excluded_places_test() -> TestResult {
+        let (_dir, state) = library().await?;
+        write_tree(&state)?;
+        let all = list_without(&state, &["test/a"], &[], None, false, false).await?;
+        assert_eq!(all.total_count, 5);
+
+        let listing = list_without(
+            &state,
+            &["test/a"],
+            &["test/a/cache", "test/a/b", "test/c", "other/a/cache", "test/a/gone"],
+            None,
+            false,
+            false,
+        )
+        .await?;
+        assert_eq!(
+            paths(&listing),
+            ["test:/a/cachet.txt", "test:/a/one.txt"],
+            "the folder and everything under it are left out, and a sibling of the same prefix is not"
+        );
+        assert_eq!(listing.total_count, 2, "what is left out counts toward nothing");
+        assert!(listing.missing_locations.is_empty());
+        // Another listing of the same location without them is not answered from that snapshot.
+        assert_eq!(list_without(&state, &["test/a"], &[], None, false, false).await?.total_count, 5);
+        // A location that is an excluded place under another location is dropped, and the other location leaves it out.
+        let listing = list_without(&state, &["test/a/cache", "test/a"], &["test/a/cache"], None, false, false).await?;
+        assert_eq!(
+            paths(&listing),
+            ["test:/a/cachet.txt", "test:/a/one.txt", "test:/a/b/three.txt"],
+            "in the natural order of the names"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_listing_of_direct_children_leaves_out_an_excluded_child_test() -> TestResult {
+        let (_dir, state) = library().await?;
+        write_tree(&state)?;
+        let listing = list_without(&state, &["test/a"], &["test/a/cache", "test/a/b/three.txt"], None, true, false).await?;
+        assert_eq!(paths(&listing), ["test:/a/b", "test:/a/cachet.txt", "test:/a/one.txt"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn excluded_entries_count_neither_toward_the_total_nor_toward_the_recursion_limit_test() -> TestResult {
+        let listing = crate::config::ListingConfig {
+            recursive_max_entries: 3,
+            ..Default::default()
+        };
+        let (_dir, state) = crate::service::mutation::tests::state_with_clock(listing, Arc::new(omnius_core_base::clock::ClockUtc)).await?;
+        let root = &state.conf.libraries[0].path;
+        std::fs::create_dir_all(root.join("big"))?;
+        std::fs::create_dir_all(root.join("small"))?;
+        for number in 0..6 {
+            std::fs::write(root.join(format!("big/{number}.txt")), b"x")?;
+        }
+        std::fs::write(root.join("small/only.txt"), b"x")?;
+        let cut = list_without(&state, &["test"], &[], None, false, false).await?;
+        assert_eq!(values(&cut.cut_off_locations), ["test"]);
+        let kept = list_without(&state, &["test"], &["test/big"], None, false, false).await?;
+        assert!(kept.cut_off_locations.is_empty(), "the walk never read the excluded folder");
+        assert_eq!((kept.total_count, paths(&kept)), (1, vec!["test:/small/only.txt".to_string()]));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_name_index_leaves_out_the_excluded_places_test() -> TestResult {
+        let (_dir, state) = library().await?;
+        write_tree(&state)?;
+        aggregate(&state).await?;
+        let all = list_without(&state, &["test"], &[], Some("txt"), false, false).await?;
+        assert!(all.walked_locations.is_empty(), "the index answers");
+        assert_eq!(all.total_count, 7, "the six files of the tree and the plain file of the Library");
+
+        let excludes = ["test/a/cache", "test/a/b/three.txt", "test/c/two.txt"];
+        let listing = list_without(&state, &["test"], &excludes, Some("txt"), false, false).await?;
+        assert!(listing.walked_locations.is_empty(), "the index answers with excluded places too");
+        assert_eq!(paths(&listing), ["test:/a/cachet.txt", "test:/file.txt", "test:/a/one.txt"]);
+        let walked = list_without(&state, &["test/a"], &["test/a/cache"], Some("txt"), false, false).await?;
+        assert_eq!(paths(&walked), ["test:/a/cachet.txt", "test:/a/one.txt", "test:/a/b/three.txt"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_excluded_place_inside_an_archive_applies_where_the_insides_are_read_test() -> TestResult {
+        let (_dir, state) = library().await?;
+        // The insides of the archives of a local folder come from the name index.
+        aggregate(&state).await?;
+        let all = list_without(&state, &["test"], &[], None, false, true).await?;
+        let inside = paths(&all).into_iter().filter(|path| path.starts_with("test:/pack.7z/")).collect::<Vec<_>>();
+        assert!(inside.iter().any(|path| path.starts_with("test:/pack.7z/dir/")), "{inside:?}");
+        let left = list_without(&state, &["test"], &["test/pack.7z/dir"], None, false, true).await?;
+        assert!(!paths(&left).iter().any(|path| path.starts_with("test:/pack.7z/dir")), "{:?}", paths(&left));
+        assert!(paths(&left).iter().any(|path| path.starts_with("test:/pack.7z/nested.7z")));
+        // The archive itself is an excluded place, so nothing of it is listed whether or not the insides are read.
+        for inside_archives in [false, true] {
+            let left = list_without(&state, &["test"], &["test/pack.7z"], None, false, inside_archives).await?;
+            assert!(!paths(&left).iter().any(|path| path.contains("pack.7z")), "{:?}", paths(&left));
+        }
+        // Without the insides read, an excluded place inside the archive leaves nothing out.
+        let flat = list_without(&state, &["test"], &["test/pack.7z/dir"], None, false, false).await?;
+        assert_eq!(paths(&flat), paths(&list_without(&state, &["test"], &[], None, false, false).await?));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scope_takes_at_most_sixty_four_excluded_places_of_a_valid_form_test() -> TestResult {
+        let places = |count: usize| (0..count).map(|number| ScopeLocation::new("test", &format!("/{number}"))).collect::<Result<Vec<_>>>();
+        let scope = || Scope::parse(&strings(&["test"]), true, false);
+        assert!(scope()?.with_excludes(places(64)?).is_ok());
+        assert_eq!(*scope()?.with_excludes(places(65)?).unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert_eq!(*ScopeLocation::new("bad id", "/x").unwrap_err().kind(), ErrorKind::InvalidInput);
         Ok(())
     }
 }

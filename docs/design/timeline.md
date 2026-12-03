@@ -241,6 +241,7 @@ A location that is the root of a Library follows the rows in the index's order, 
 A location that is a folder or an archive takes the rows under its path through the primary key and orders them by timeline date, so the cost of a page grows with the Entries under the location, not with the Library.
 When the Scope does not read the descendants of its locations, both kinds of location take the rows under the location's path through the primary key and keep only its direct children, since the date order would skip the whole Library to find them; the insides of an archive among those children are its descendants and are not read.
 When the Scope does not read the insides of archives, only rows whose path is their local file's are read, except under a location that is an archive or a path inside one, which always reads that archive's inside ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)), the archives nested in it included, since the rows do not tell a nested archive's Entries apart (§9.1).
+The rows under an excluded place of the Scope are left out of both ways of reading a location, and of the matches below, as in other listings ([Listing and Search Design §5.3](./listing.md#53-listing-several-locations)).
 The per-location sequences are merged in the order above, and an Entry reached from two locations is listed once, as in other listings ([Listing and Search Design §5.3](./listing.md#53-listing-several-locations)).
 
 When the Filter has a name, rating, or tag condition, the candidates are the matches of each location's listing, which the name index answers or a walk finds ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)), and they are ordered by the timeline dates of their rows.
@@ -256,7 +257,7 @@ The Entry of a file that vanished externally is also returned until the next agg
 
 The per-month counts take the same Scope and Filter and are returned by `listEntryMonths` as a sequence in newest-month-first order ([Listing and Search Design §8.1](./listing.md#serve-the-listing-at-entries-and-its-per-month-counts-at-entriesmonths)).
 A kind other than images and videos is `InvalidInput` there too, and the response holds the months alone; the locations cut off, walked, and missing are named by `listEntries` (§9.1).
-When every location is the root of a Library, the Scope reads descendants, and the Filter has no name, rating, or tag condition, they are the sums of the counts held per Library, kind, and whether the Entry is inside an archive (§5), taking the kinds the Filter keeps and leaving out the insides of archives when the Scope does not read them.
+When every location is the root of a Library, the Scope reads descendants and has no excluded place, and the Filter has no name, rating, or tag condition, they are the sums of the counts held per Library, kind, and whether the Entry is inside an archive (§5), taking the kinds the Filter keeps and leaving out the insides of archives when the Scope does not read them.
 Otherwise they are counted on each request from the rows, or from the matches, that the same reading would return, so their cost grows with the Entries in the Scope (§9.2).
 
 ## 8. Configuration
@@ -419,7 +420,7 @@ It needs no configuration, but each app's naming convention would require a daem
 #### Start Aggregation Periodically and Manually
 
 **Decision**
-Aggregation starts when `[timeline] scan_interval_secs` has passed since the last one finished, and on a request from the web client.
+Aggregation locations when `[timeline] scan_interval_secs` has passed since the last one finished, and on a request from the web client.
 A Library whose index is empty at daemon startup is also aggregated immediately (§6.3).
 
 **Reason**
@@ -601,8 +602,8 @@ Even if only metadata is throttled, load remains if aggregation's content readin
 #### Make the Timeline a Layout of a Scope
 
 **Decision**
-The timeline is the timeline Layout of a Shelf: the Entries of a Scope and a Filter in descending timeline date, read through `listEntries` ([Listing and Search Design §8.1](./listing.md#list-the-entries-of-a-scope-through-one-api)).
-The timeline index answers that order, so the timeline Layout is offered only while the Filter's kind is within images and videos.
+The timeline is the timeline Layout of a timeline Shelf: the Entries of a Scope and a Filter in descending timeline date, read through `listEntries` ([Listing and Search Design §8.1](./listing.md#list-the-entries-of-a-scope-through-one-api)).
+The timeline index answers that order, so a timeline Shelf's Filter names only kinds within images and videos ([Client Design §5.1](./client.md#make-the-timeline-a-shelf-type)).
 The Scope takes the place of the chosen Libraries, so a timeline can cover folders as well as whole Libraries, and several Libraries are read together as before.
 It replaces the earlier decision to list the Libraries chosen for the timeline in one sequence.
 
@@ -660,11 +661,11 @@ It would state the fact directly, but it repeats what the two paths already say,
 
 **Decision**
 The counts are held per Library, month, kind, and whether the Entry is inside an archive.
-The per-month counts over a Scope and a Filter are their sums when every location is a Library root, descendants are read, and the Filter has no name, rating, or tag condition; otherwise they are counted on each request (§7).
+The per-month counts over a Scope and a Filter are their sums when every location is a Library root, descendants are read, no place is excluded, and the Filter has no name, rating, or tag condition; otherwise they are counted on each request (§7).
 
 **Reason**
 A timeline of the images alone, or of a whole Library without the insides of archives, is a common Shelf, and four counts per month and Library let it keep the counts held in advance.
-A Scope of folders or a name, rating, or tag condition narrows the counts in ways no count per Library can give, so they are counted from the rows, which costs every Entry in the Scope; that cost is deferred with the cost of ordering a folder location (§9.2).
+A Scope of folders, an excluded place, or a name, rating, or tag condition narrows the counts in ways no count per Library can give, so they are counted from the rows, which costs every Entry in the Scope; that cost is deferred with the cost of ordering a folder location (§9.2).
 
 **Rejected alternative 1**
 Holding the counts per Library only, and counting every narrower Filter on request.
@@ -800,7 +801,7 @@ For archives, `FileStorageArchive::block_groups` and `extract_group` extract eac
 For renames and moves within the same Library, `renamed` reassigns the rows' paths.
 The timeline of a Shelf is read through `listEntries` over its Scope and Filter in timeline-date order and its months through `listEntryMonths`; `GET /timeline/status` and `POST /timeline/scans` each take a set of Libraries, and `OperationService::follow_scan` follows a requested aggregation with a `timelineScan` Operation, joining the aggregation already running for the Library.
 `TimelineIndex` holds the per-month counts per Library, month, kind, and whether the Entry is inside an archive; a migration recounts them from the rows, and triggers keep them in step with the rows, raising a count by an upsert, so an upsert that changes a row's kind or local file moves it too.
-A `TimelineReading` of locations reads the rows of a Scope in timeline-date order (§7): the roots of Libraries together by the date order, every other location by the range of its path, with the kinds, the descendants, and the insides of archives, and `count_months` sums the held counts for whole Libraries and otherwise counts the rows. The timeline of whole Libraries is the same reading over their roots.
+A `TimelineReading` of locations reads the rows of a Scope in timeline-date order (§7): the roots of Libraries together by the date order, every other location by the range of its path, with the kinds, the descendants, and the insides of archives, and `count_months` sums the held counts for whole Libraries with no excluded place and otherwise counts the rows; the rows at and under an excluded place are left out of every query of the reading by a condition on their Library and path. The timeline of whole Libraries is the same reading over their roots.
 `ListingSnapshot::timeline` keeps the order of a location's matches of a name, rating, or tag condition by the dates of their rows (`TimelineIndex::rows_of`), and `ScopeTimeline` merges these sequences for `listEntries` with `sort=timeline_date` and `listEntryMonths` ([Listing and Search Design §9.1](./listing.md#91-current-code)).
 A video's `creation_time` is read by `MediaTools::probe_creation_time`.
 `TimelineScanner` passes the direct children of every non-hidden folder it enumerates to the name index with the scan's generation, and sweeps it next to the timeline index. `TimelineService` marks a Library's name index usable after a full aggregation, and startup also starts a full aggregation for a Library whose name index is not usable ([Listing and Search Design §9.1](./listing.md#91-current-code)).

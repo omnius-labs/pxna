@@ -67,7 +67,7 @@ export function List({
     reveal,
     onRevealed,
 }: ListProps) {
-    const searching = source.kind === "shelf";
+    const searching = source.kind === "shelf" || source.search !== undefined;
     const recursive = place !== undefined;
     const libraryId = sourceScope(source);
     const folderPath = source.kind === "folder" ? source.path : "/";

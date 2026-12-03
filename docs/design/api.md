@@ -83,6 +83,7 @@ The Scope names what is read:
 | Field | Meaning |
 | --- | --- |
 | `locations` | One to 64 places, each a Library id and a Library-relative path, read as folders |
+| `excludes` | Zero to 64 places of the same form, under which nothing is read or listed ([Listing and Search Design §5.3](./listing.md#53-listing-several-locations)); none when omitted. The summary of direct children (§6.1) does not take them |
 | `recursive` | Whether the descendants of each location are read |
 | `insideArchives` | Whether archives under the locations are read like folders; nothing without `recursive` |
 
@@ -215,9 +216,10 @@ A folder, a search, the timeline, a Shelf, and the summary of a folder's direct 
 | --- | --- |
 | A folder | One location, `recursive=false` |
 | The tree | One location, `recursive=false`, `kinds` of `folder` and `archive`, `includeHidden` as the tree shows |
-| A search | The chosen locations, `recursive=true`, the Filter |
-| The timeline | The chosen Libraries' roots, `recursive=true`, `insideArchives=true`, `kinds` of `image` and `video`, `sort=timeline_date` |
-| A Shelf | The Shelf's Scope and Filter as saved |
+| A search in a folder | The folder as the one location, `recursive` and `insideArchives` as the search chooses, the search's Filter |
+| A Shelf | The Shelf's Scope and Filter as saved, or with a Shelf node as the one location |
+| A timeline Shelf | The Shelf's Scope and Filter, whose `kinds` are within `image` and `video`, with `sort=timeline_date` |
+| A search in a Shelf | The Shelf's Scope, and its Filter joined with the search's |
 | The summary of direct children | One location, `recursive=false`, `fields=summary`, `sort` of `name` or `kind` |
 
 A request has this shape:
@@ -226,6 +228,7 @@ A request has this shape:
 {
   "scope": {
     "locations": [{ "libraryId": "photos", "path": "/" }],
+    "excludes": [{ "libraryId": "photos", "path": "/scans/old" }],
     "recursive": true,
     "insideArchives": true
   },
@@ -437,7 +440,7 @@ The value rules and the targets are those of [Rating and Tag Design](./rating-ta
 
 ### 10.3 Shelves and Folder Settings
 
-The Shelves keep their paths and their whole-replacement rules ([design.md §6.5](../design.md#65-shelves-and-folder-settings)); a Shelf's `scope` and `filter` are the Scope and the Filter of §3.3.
+The Shelves keep their paths and their whole-replacement rules ([design.md §6.5](../design.md#65-shelves-and-folder-settings)); a Shelf's `scope` and `filter` are the Scope and the Filter of §3.3, its excluded places included, and its `type` is `normal` or `timeline`, which a request names every time. A Shelf's display values take `grid` or `list` as the Layout, and `timeline` there is `400`, since the timeline Layout is the type's.
 
 The folder settings are data of one folder, addressed like a rating:
 
@@ -775,7 +778,7 @@ The previous contract had neither, and this structure adds no capability of its 
 **Condition for deciding**
 When the owner needs to revoke a session of another device, or to change the password without the daemon's command line.
 
-#### Resuming an Upload Across Restarts, and Retrying a Commit with Another Policy
+#### Resuming an Upload Across Relocations, and Retrying a Commit with Another Policy
 
 **Current state**
 Upload sessions are in memory, so there is nothing to list after a restart, and a commit that meets a conflict ends with `409`.

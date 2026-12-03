@@ -80,8 +80,8 @@ A listing is a sequence of Entries determined by the target (Library and `path`)
 With this value the client decides the overall height of the listing from the first page.
 
 `listEntries` takes a Scope in place of the target, and a Filter in place of `query` and `foldersOnly`, whose kind chooses the kinds of Entries and which also carries the rating and tag conditions (§5).
-It is one POST request to `/entries` whose JSON body carries everything: `scope` holds the locations, each an object of a Library id and a Library-relative path with its leading `/` (`/` for the root), with `recursive` and `insideArchives`, `filter` holds the name, rating, and tag conditions and the kinds, each kind one of `folder`, `archive`, `image`, `video`, and `other`, and the sort and the page sit beside them.
-A Scope has at most 64 locations, and more, or a location whose Library id is not of the form a configured Library id has or whose path is not a Library-relative path, is `InvalidInput`.
+It is one POST request to `/entries` whose JSON body carries everything: `scope` holds the locations, each an object of a Library id and a Library-relative path with its leading `/` (`/` for the root), the excluded places in the same form, and `recursive` and `insideArchives`, `filter` holds the name, rating, and tag conditions and the kinds, each kind one of `folder`, `archive`, `image`, `video`, and `other`, and the sort and the page sit beside them.
+A Scope has at most 64 locations and at most 64 excluded places, and more, or a location or an excluded place whose Library id is not of the form a configured Library id has or whose path is not a Library-relative path, is `InvalidInput`.
 `sort` also takes the timeline date, `timeline_date`, which is read in descending order only: without `order` it is descending, and an ascending `order` with it is `InvalidInput`.
 The sort of `listEntries` is a parameter of its own, so the sorts of the folder listings do not gain the timeline date.
 Hidden Entries are always excluded from it.
@@ -201,7 +201,7 @@ With one, the candidates are the matches of the name index, so the locations cut
 ## 5. Name Search
 
 A recursive listing reads a Scope through a Filter.
-The Scope is one or more locations, each a Library and a Library-relative path, together with whether the descendants of the locations are read and whether the insides of archives are read.
+The Scope is one or more locations, each a Library and a Library-relative path, the excluded places in the same form, under which nothing is read (§5.3), and whether the descendants of the locations are read and whether the insides of archives are read.
 When the insides are read, an archive is read like a folder, down to `max_nested_depth` ([Storage Layer Design §7.2](./storage.md#72-defaults)).
 The Filter is a name condition, a rating condition, tag conditions, and a kind that chooses among folders, archives, images, videos, and other files, symbolic links among the other files, as the name index holds them (§5.1).
 A recursive listing whose Filter names no kind returns every kind except folders, and, when the Scope reads the insides of archives, except the archives it reads like folders too (§8.1); a location walked because its Library's index is not usable reads none, so it returns archives like other files (§5.2).
@@ -307,6 +307,11 @@ A location that is an archive that cannot be opened, or a path inside one, is no
 When every location is missing, the result is empty and every location is named; a location given twice is named once.
 Coverage is decided from the Scope alone, before any listing is built: a location inside an archive under a recursive location is dropped when the Scope reads the insides of archives, even while that location is walked because its Library's index is not usable, and the archive's insides are then missing from the result until the index is usable, while the covering location is named among the walked locations.
 A location goes missing when its folder is deleted, through Pxna or outside it, or moved or renamed outside Pxna, or when its Library no longer exists ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
+
+An excluded place leaves out the Entry at its path and everything under it from the listing of every location: a walk does not descend into it, a query of the name index leaves out the rows at or under it, and the timeline-date order leaves out its rows ([Timeline Design §7](./timeline.md#7-reading)).
+A location at or under an excluded place adds nothing and is not missing. An excluded place that names nothing, or that lies under no location, leaves nothing out and is not named in the response.
+An excluded place inside an archive applies only where that archive's inside is read.
+Each location's listing is built with the excluded places under its location as part of the combination of §4.1, so the Entries left out count neither toward `totalCount` nor toward the recursion limit (§6).
 
 The merged sequence is not kept as a snapshot of its own.
 Each location's listing comes from the snapshot of §4.1 for that combination, which is shared with folder listings of the same target.
@@ -456,7 +461,7 @@ It also needs no stat on every request, but external changes would not be visibl
 
 **Decision**
 Name search is the name condition of a Filter, and search underneath is a Scope whose descendants are read.
-`listEntries` applies the name condition to the listing of each location of a Scope and merges them (§5.3); search opens an Unsaved Shelf over it.
+`listEntries` applies the name condition to the listing of each location of a Scope and merges them (§5.3); the web client's search sends its conditions through it ([Client Design §3.6](./client.md#36-shelves-and-search)).
 Search has no mechanism of its own apart from listings.
 
 **Reason**
@@ -758,7 +763,7 @@ A saved Shelf is read by sending its Scope and Filter, not its id.
 
 **Reason**
 A Shelf holds its locations as objects, so a client sends the Scope and the Filter of a Shelf as it saved them, and the contract types every location and Entry it names instead of leaving a string for the server to split.
-Sending the Scope and the Filter reads a saved Shelf and an Unsaved Shelf the same way, so the server has one path and a Shelf being edited can be read before it is saved.
+Sending the Scope and the Filter reads a saved Shelf, a Shelf being edited, and a search the same way, so the server has one path and a Shelf's changes can be read before they are saved.
 The `Origin` check that a POST meets applies only to requests with a session cookie, which the web client sends from the same origin with its `Origin`, and not to bearer requests ([design.md §8.5](../design.md#85-csrf)), so a read by POST is answered as a read by GET was.
 
 **Rejected alternative 1**
@@ -902,6 +907,25 @@ A Shelf of several folders is still useful when one of them is gone, and naming 
 Answering `NotFound` when any location is missing.
 The failure would be plain, but one folder renamed outside Pxna would make the whole Shelf unreadable, so we rejected it.
 
+#### Leave Excluded Places Out While Each Location's Listing Is Built
+
+**Decision**
+A Scope names excluded places, and each location's listing is built without the Entries at or under them, by the walk, the query of the name index, and the timeline-date order alike (§5.3).
+A location's snapshot is keyed by the excluded places under that location.
+
+**Reason**
+A folder is excluded because its contents are not wanted, such as a cache of thumbnails or an old copy, and often because it is large, so not reading it saves the walk and keeps its Entries from filling the recursion limit.
+The excluded places are part of what is read, so they belong to the Scope beside the locations, and the Filter keeps the meaning of what is kept of what is read.
+Keying by the excluded places under the location lets a Scope without them share the snapshot of folder view.
+
+**Rejected alternative 1**
+Dropping the Entries under the excluded places from the merged sequence after the listings are built.
+The snapshots would not change, but a walk would still read the excluded folders, and `totalCount` and the recursion limit would count what is never shown, so we rejected it.
+
+**Rejected alternative 2**
+Excluded places as a condition of the Filter.
+They would join the other conditions, but a Filter keeps Entries one by one by their own attributes and could not stop a walk from descending, so we rejected it.
+
 #### Count the Entries Inside Archives Toward the Name Index's Targets
 
 **Decision**
@@ -922,12 +946,12 @@ It would confirm the targets with archives, but the 1-million-Entry measurement 
 `listEntries` is `POST /entries`, and the per-month counts over the same Scope and Filter are `listEntryMonths` at `POST /entries/months` (the method is that of "Carry a Scope and a Filter in the JSON Body of One POST Request" below), which returns the same `TimelineMonths` as the timeline's month API.
 
 **Reason**
-The API lists the Entries of any Scope, for a saved Shelf and an Unsaved Shelf alike, so the path names what it returns, and the counts are an aggregate of the same listing, so they sit under it.
+The API lists the Entries of any Scope, for a Shelf, a folder, and a search alike, so the path names what it returns, and the counts are an aggregate of the same listing, so they sit under it.
 The month schema already holds months newest first with their counts, so a client keeps the one type it reads.
 
 **Rejected alternative**
 `/shelves/entries`.
-It would group the listing with Shelves, but an Unsaved Shelf calls it as well, and the path would suggest reading a saved Shelf by its id, which this API does not do ("Carry a Scope and a Filter in the JSON Body of One POST Request" above), so we rejected it.
+It would group the listing with Shelves, but folder view and a search call it as well, and the path would suggest reading a saved Shelf by its id, which this API does not do ("Carry a Scope and a Filter in the JSON Body of One POST Request" above), so we rejected it.
 
 #### Answer Both Kinds of Pages with One Response Schema
 
@@ -1055,7 +1079,7 @@ The `[listing]` configuration, checking freshness by the target's version and el
 
 The merge of whole Libraries in [search.rs](../../daemon/entrypoints/daemon/src/service/listing/search.rs), which the search API answered through, is kept only for the tests of the name index; `listEntries` merges its locations the same way (§5.3), and accepts rating and tag conditions in the Filter.
 
-`listEntries` answers the orders cut from snapshots over a Scope and a Filter at `POST /entries` ([entries.rs](../../daemon/entrypoints/daemon/src/interface/features/entries.rs)), whose JSON body carries `scope` and `filter` in the shapes a Shelf holds them and the sort and the page beside them: up to 64 locations in one or more Libraries, each an object of a Library id and a path, `recursive` and `insideArchives`, the Filter's name, rating, tag, and kind, the sorts by name, kind, size, modification time, and timeline date, and pages by `offset` or by `locate` as an object of a Library id and a path, or by cursor in timeline-date order. `ScopeLocation`, `Scope`, and `ResolvedScope` in [scope.rs](../../daemon/entrypoints/daemon/src/service/listing/scope.rs) build each location from its Library id and path, keep the path as given so that the response names the locations cut off, walked, and missing by it, and drop the locations that other locations cover, and `LibraryBrowser::resolve_scope` turns an unknown Library, a path that does not exist, and a plain file into missing locations. Each location has its own snapshot, keyed also by whether the insides are read; `ListOptions` carries the kinds, which a walk applies when it cuts a page and the name index applies in its query, so a recursive listing without a kind returns no folder and no archive that it read like a folder. An archive location is walked inside, and descends into nested archives down to `max_nested_depth` only with the insides ([listing.rs](../../daemon/entrypoints/daemon/src/service/listing.rs)). [merge.rs](../../daemon/entrypoints/daemon/src/service/listing/merge.rs) merges the per-location listings, which the search API uses too, and `ScopeResults` builds the response with `cutOffLocations`, `walkedLocations`, and `missingLocations`. `/capabilities` does not announce `listEntries`.
+`listEntries` answers the orders cut from snapshots over a Scope and a Filter at `POST /entries` ([entries.rs](../../daemon/entrypoints/daemon/src/interface/features/entries.rs)), whose JSON body carries `scope` and `filter` in the shapes a Shelf holds them and the sort and the page beside them: up to 64 locations in one or more Libraries, each an object of a Library id and a path, `recursive` and `insideArchives`, the Filter's name, rating, tag, and kind, the sorts by name, kind, size, modification time, and timeline date, and pages by `offset` or by `locate` as an object of a Library id and a path, or by cursor in timeline-date order. `Scope` also holds the excluded places, at most 64, in the form of the locations: `LibraryBrowser::resolve_scope` does not resolve a location at or under one, so it adds nothing and is not missing, and each resolved location keeps the excluded places under it, which `ListOptions` carries into its snapshot's key and into the walk, which neither descends into them nor lists them, and into the name index's query, which leaves their rows out in SQL, so the Entries left out count toward neither `totalCount` nor the recursion limit (§5.3); the summary listing does not take them. `ScopeLocation`, `Scope`, and `ResolvedScope` in [scope.rs](../../daemon/entrypoints/daemon/src/service/listing/scope.rs) build each location from its Library id and path, keep the path as given so that the response names the locations cut off, walked, and missing by it, and drop the locations that other locations cover, and `LibraryBrowser::resolve_scope` turns an unknown Library, a path that does not exist, and a plain file into missing locations. Each location has its own snapshot, keyed also by whether the insides are read; `ListOptions` carries the kinds, which a walk applies when it cuts a page and the name index applies in its query, so a recursive listing without a kind returns no folder and no archive that it read like a folder. An archive location is walked inside, and descends into nested archives down to `max_nested_depth` only with the insides ([listing.rs](../../daemon/entrypoints/daemon/src/service/listing.rs)). [merge.rs](../../daemon/entrypoints/daemon/src/service/listing/merge.rs) merges the per-location listings, which the search API uses too, and `ScopeResults` builds the response with `cutOffLocations`, `walkedLocations`, and `missingLocations`. `/capabilities` does not announce `listEntries`.
 
 `listEntries` reads timeline-date order through `ScopeTimeline` in [scope.rs](../../daemon/entrypoints/daemon/src/service/timeline/scope.rs) (§4.6): `ListOptions::from_entries` accepts `sort=timeline_date`, which records the order and keeps the name order that the snapshots of a location with a condition are built and matched with, and answers `InvalidInput` for an ascending `order`, `offset`, and `foldersFirst`; the route answers `InvalidInput` for `locate`, for an anchor with another sort, for more than one of `after`, `before`, `month`, and `around`, and for a malformed one, and `NotFound` for an `around` outside the sequence. `ScopeTimeline` resolves the Scope as the other orders do and rejects a kind other than images and videos. Without a name, rating, or tag condition it reads the locations together from the timeline index: Library roots by the date order, every other location by the range of its path, with the kinds, `recursive`, and the insides left out by the local file, except that a location that is an archive or inside one reads every row under it. With one, each location's snapshot keeps the order of its matches by the dates of their rows (`ListingSnapshot::timeline`, keyed as the name index's answer is, one per snapshot), so the Entries are the snapshot's and the locations cut off and walked are named. The response is the same `EntryListing` with `previous` and `next` and the timeline fields of `ScopedEntry`, and `listEntryMonths` at `POST /entries/months` takes the Scope and the Filter of the same body and returns `TimelineMonths`. The `Origin` check of [design.md §8.5](../design.md#85-csrf) applies to both when the request carries a session cookie.
 
@@ -1080,7 +1104,8 @@ Only the dependencies must be respected.
 | L4 | Implement `listEntries` over a Scope and a Filter with pages by `offset` and by cursor, the locations cut off, walked, and missing, and `locate` in the form of a location (§3, §4.5, §4.6, §5.3) | L2, L3 | Done |
 | L5 | Remove the search API that `listEntries` replaces (§8.1) once no client calls it | L4 | Done |
 | L6 | Carry the Scope and the Filter of `listEntries` and `listEntryMonths` in a POST body, with locations and Entries as objects of a Library id and a Library-relative path (§3, §8.1) | L4 | Done |
+| L7 | Take excluded places in the Scope of `listEntries` and `listEntryMonths`, and leave them out of the walk, the name index's answers, the timeline-date order, and the per-month counts (§3, §5.3, §8.1) | L6 | Done |
 
-L1 corresponds to M19, L2 to M24, L3 to M27, L4 to M28, L5 to part of M34, and L6 to part of M29 of [design.md §12.2](../design.md#122-roadmap).
+L1 corresponds to M19, L2 to M24, L3 to M27, L4 to M28, L5 to part of M34, L6 to part of M29, and L7 to part of M35 of [design.md §12.2](../design.md#122-roadmap).
 
 For confirmed defects, see [issues.md](../issues.md).

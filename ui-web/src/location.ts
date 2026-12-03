@@ -5,6 +5,8 @@ export interface BrowseLocation {
     view?: string;
     /// 開いたフォルダで選んで見せる、直下の Entry の名前。タイムラインの「フォルダで表示」が使う。
     reveal?: string;
+    /// The search bar's conditions on this folder. Absent when the URL has none of the search queries.
+    search?: SearchConditions;
 }
 
 /// A location of a Shelf: a Library and a Library-relative path, `/` for the root.
@@ -20,10 +22,12 @@ export const ENTRY_KIND_NAMES: readonly EntryKindName[] = ["folder", "archive", 
 /// How a listing arranges its Entries.
 export type ShelfLayout = "grid" | "list" | "timeline";
 
-/// An Unsaved Shelf as its `/search` URL carries it.
-export interface UnsavedShelfLocation {
+/// The conditions of a Shelf as the conditions panel edits them: the Scope's locations, excluded places and two choices, and the Filter.
+export interface ShelfConditions {
     /// The locations, in the order given. Absent means the root of every Library, Libraries added later included.
     locations?: readonly ShelfLocation[];
+    /// The excluded places, in the order given. Nothing under them is read.
+    excludes?: readonly ShelfLocation[];
     /// Do not read the descendants of the locations.
     flat?: boolean;
     /// Also read the insides of archives found under the locations.
@@ -35,13 +39,10 @@ export interface UnsavedShelfLocation {
     tags: readonly string[];
     /// The kinds. Absent means the default of a listing.
     kinds?: readonly EntryKindName[];
-    /// Absent means the display preferences decide.
-    layout?: ShelfLayout;
-    /// The Entry open in the viewer, as the Library id followed by the Library-relative path without the leading `/`.
-    view?: string;
-    /// In the timeline Layout, the month being viewed (`YYYY-MM`).
-    month?: string;
 }
+
+/// The conditions of the search bar. `flat` and `archives` are used in folder view only, and a Shelf's Scope stays the Shelf's.
+export type SearchConditions = Pick<ShelfConditions, "query" | "rating" | "tags" | "kinds" | "flat" | "archives">;
 
 /// 評価での絞り込みの値。
 export type RatingFilter = "good" | "bad" | "none";
@@ -111,6 +112,7 @@ export function browseHref(location: BrowseLocation): string {
     const params = new URLSearchParams();
     if (location.view !== undefined) params.set("view", location.view);
     if (location.reveal !== undefined) params.set("reveal", location.reveal);
+    appendSearch(params, location.search, true);
     const search = params.size === 0 ? "" : `?${params.toString()}`;
     return `/browse/${segments.join("/")}${search}`;
 }
@@ -119,11 +121,13 @@ export function browseHref(location: BrowseLocation): string {
 export function browseLocation(
     libraryId: string,
     splat: string | undefined,
-    search: { view?: string; reveal?: string },
+    search: { view?: string; reveal?: string } & SearchQuery,
 ): BrowseLocation {
     const location: BrowseLocation = { libraryId, path: joinPath(pathSegments(splat ?? "")) };
     if (search.view !== undefined) location.view = search.view;
     if (search.reveal !== undefined) location.reveal = search.reveal;
+    const conditions = searchConditions(search, true);
+    if (conditions !== undefined) location.search = conditions;
     return location;
 }
 
@@ -138,24 +142,6 @@ export function parseLocationParam(value: string): ShelfLocation | undefined {
     return libraryId === undefined ? undefined : { libraryId, path: joinPath(segments) };
 }
 
-/// The URL of an Unsaved Shelf. With no locations, conditions, Layout, or viewer, it carries no query.
-export function unsavedShelfHref(location: UnsavedShelfLocation): string {
-    const params = new URLSearchParams();
-    for (const item of location.locations ?? []) params.append("location", locationParam(item));
-    if (location.flat) params.set("flat", "1");
-    if (location.archives) params.set("archives", "1");
-    const query = location.query?.trim();
-    if (query) params.set("q", query);
-    if (location.rating !== undefined) params.set("rating", location.rating);
-    for (const tag of location.tags) if (tag.trim()) params.append("tag", tag.trim());
-    for (const kind of location.kinds ?? []) params.append("kind", kind);
-    if (location.layout !== undefined) params.set("layout", location.layout);
-    if (location.view !== undefined) params.set("view", location.view);
-    if (location.month !== undefined && isMonth(location.month)) params.set("month", location.month);
-    const search = params.size === 0 ? "" : `?${params.toString()}`;
-    return `/search${search}`;
-}
-
 /// クエリの値。繰り返したキーは配列になる。
 export type SearchParam = string | readonly string[] | undefined;
 
@@ -164,75 +150,67 @@ export function paramList(value: SearchParam): string[] {
     return value === undefined ? [] : typeof value === "string" ? [value] : [...value];
 }
 
-/// The query keys of an Unsaved Shelf.
-export const UNSAVED_SHELF_KEYS = [
-    "location",
-    "flat",
-    "archives",
-    "q",
-    "rating",
-    "tag",
-    "kind",
-    "layout",
-    "view",
-    "month",
-] as const;
-export type UnsavedShelfQuery = Partial<Record<(typeof UNSAVED_SHELF_KEYS)[number], SearchParam>>;
+/// The query keys of a search. `flat` and `archives` belong to folder view.
+export const SEARCH_KEYS = ["q", "rating", "tag", "kind", "flat", "archives"] as const;
+export type SearchQuery = Partial<Record<(typeof SEARCH_KEYS)[number], SearchParam>>;
 
-function isLayout(value: string | undefined): value is ShelfLayout {
-    return value === "grid" || value === "list" || value === "timeline";
+/// The keys that a search in a Shelf's URL carries, which are those of folder view without the two choices of the Scope.
+const SHELF_SEARCH_KEYS = ["q", "rating", "tag", "kind"] as const;
+
+/// Appends the queries of a search to `params`, leaving out what is empty. `flat` and `archives` are written in folder view only.
+function appendSearch(params: URLSearchParams, search: SearchConditions | undefined, folder: boolean) {
+    if (search === undefined) return;
+    if (folder && search.flat) params.set("flat", "1");
+    if (folder && search.archives) params.set("archives", "1");
+    const query = search.query?.trim();
+    if (query) params.set("q", query);
+    if (search.rating !== undefined) params.set("rating", search.rating);
+    for (const tag of search.tags) if (tag.trim()) params.append("tag", tag.trim());
+    for (const kind of search.kinds ?? []) params.append("kind", kind);
 }
 
-/// Reads an Unsaved Shelf from the query the router decoded. Empty and repeated values are dropped, and unknown values are ignored.
-export function unsavedShelfLocation(search: UnsavedShelfQuery): UnsavedShelfLocation {
+/// Reads the search from the query the router decoded. Empty and repeated values are dropped, and unknown values are ignored.
+/// `undefined` means the URL has none of the search's queries, so the bar is not open for it; a search whose values are all dropped is an open bar with no condition.
+export function searchConditions(query: SearchQuery, folder: boolean): SearchConditions | undefined {
+    const keys: readonly (keyof SearchQuery)[] = folder ? SEARCH_KEYS : SHELF_SEARCH_KEYS;
+    if (keys.every((key) => query[key] === undefined)) return undefined;
     const single = (value: SearchParam) => paramList(value).at(-1);
-    const seen = new Set<string>();
-    const locations: ShelfLocation[] = [];
-    for (const value of paramList(search.location)) {
-        const location = parseLocationParam(value);
-        if (location === undefined) continue;
-        const key = locationParam(location);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        locations.push(location);
-    }
-    const location: UnsavedShelfLocation = {
+    const search: SearchConditions = {
         tags: [
             ...new Set(
-                paramList(search.tag)
+                paramList(query.tag)
                     .map((tag) => tag.trim())
                     .filter((tag) => tag !== ""),
             ),
         ],
     };
-    if (locations.length > 0) location.locations = locations;
-    if (single(search.flat) === "1") location.flat = true;
-    if (single(search.archives) === "1") location.archives = true;
-    const query = single(search.q)?.trim();
-    if (query) location.query = query;
-    const rating = parseRatingFilter(single(search.rating));
-    if (rating !== undefined) location.rating = rating;
-    const kinds = ENTRY_KIND_NAMES.filter((kind) => paramList(search.kind).includes(kind));
-    if (kinds.length > 0) location.kinds = kinds;
-    const layout = single(search.layout);
-    if (isLayout(layout)) location.layout = layout;
-    const view = single(search.view);
-    if (view !== undefined) location.view = view;
-    const month = single(search.month);
-    if (month !== undefined && isMonth(month)) location.month = month;
-    return location;
+    const text = single(query.q)?.trim();
+    if (text) search.query = text;
+    const rating = parseRatingFilter(single(query.rating));
+    if (rating !== undefined) search.rating = rating;
+    const kinds = ENTRY_KIND_NAMES.filter((kind) => paramList(query.kind).includes(kind));
+    if (kinds.length > 0) search.kinds = kinds;
+    if (folder && single(query.flat) === "1") search.flat = true;
+    if (folder && single(query.archives) === "1") search.archives = true;
+    return search;
 }
 
-/// An Unsaved Shelf over every Library with no conditions.
-export const EMPTY_UNSAVED_SHELF: UnsavedShelfLocation = { tags: [] };
-
-/// The URL of a saved Shelf. Its conditions are the daemon's, so only the viewer and, in the timeline Layout, the month are in the query.
-export function shelfHref(id: string, view?: string, month?: string): string {
+/// The URL of a saved Shelf. Its conditions are the daemon's, so only the node, the viewer, the month in the timeline Layout, and a search are in the query.
+/// The node is a folder or an archive of the Shelf's tree, which lists from itself with the Shelf's conditions.
+export function shelfHref(
+    id: string,
+    view?: string,
+    month?: string,
+    node?: ShelfLocation,
+    search?: SearchConditions,
+): string {
     const params = new URLSearchParams();
+    if (node !== undefined) params.set("node", locationParam(node));
     if (view !== undefined) params.set("view", view);
     if (month !== undefined && isMonth(month)) params.set("month", month);
-    const search = params.size === 0 ? "" : `?${params.toString()}`;
-    return `/shelves/${encodeURIComponent(id)}${search}`;
+    appendSearch(params, search, false);
+    const query = params.size === 0 ? "" : `?${params.toString()}`;
+    return `/shelves/${encodeURIComponent(id)}${query}`;
 }
 
 /// ログインの後に戻る先として受け付ける URL。別のオリジンへ移す値は受け付けない。

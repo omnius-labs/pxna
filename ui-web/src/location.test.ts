@@ -9,12 +9,12 @@ import {
     groupByLibrary,
     parentPath,
     relativePath,
+    type SearchConditions,
+    type SearchQuery,
     safeRedirect,
     scopedKey,
+    searchConditions,
     shelfHref,
-    type UnsavedShelfLocation,
-    unsavedShelfHref,
-    unsavedShelfLocation,
     viewKey,
 } from "./location";
 import { loadRouterAt } from "./testing/router";
@@ -24,7 +24,7 @@ async function roundTrip(location: BrowseLocation): Promise<BrowseLocation> {
     const router = await loadRouterAt(browseHref(location));
     const match = router.state.matches.at(-1);
     const params = match?.params as { libraryId: string; _splat?: string };
-    const search = router.state.location.search as { view?: string; reveal?: string };
+    const search = router.state.location.search as { view?: string; reveal?: string } & SearchQuery;
     return browseLocation(params.libraryId, params._splat, search);
 }
 
@@ -59,80 +59,114 @@ describe("location", () => {
     });
 });
 
-describe("Unsaved Shelf location", () => {
-    it.each<UnsavedShelfLocation>([
-        { tags: [] },
-        {
-            locations: [
-                { libraryId: "photos", path: "/a b/日本語" },
-                { libraryId: "other", path: "/" },
-            ],
-            query: "#?%/ 日本語",
-            flat: true,
-            archives: true,
-            view: "photos/b/#?%.png",
-            tags: [],
-        },
-        {
-            locations: [{ libraryId: "my.lib-1_x", path: "/1e3" }],
-            query: "1e3",
-            rating: "none",
-            tags: ["1e3", "旅行 2026"],
-            kinds: ["archive", "image"],
-            layout: "list",
-        },
-    ])("round-trips %j", async (location) => {
-        const router = await loadRouterAt(unsavedShelfHref(location));
-        expect(unsavedShelfLocation(router.state.location.search as never)).toEqual(location);
+describe("search in the URL", () => {
+    /// Opens `location` as a folder's URL and reads its search back from what the router decoded.
+    async function folderSearch(href: string): Promise<SearchConditions | undefined> {
+        const router = await loadRouterAt(href);
+        return searchConditions(router.state.location.search as SearchQuery, true);
+    }
+    async function shelfSearch(href: string): Promise<SearchConditions | undefined> {
+        const router = await loadRouterAt(href);
+        return searchConditions(router.state.location.search as SearchQuery, false);
+    }
+
+    it.each<SearchConditions>([
+        { tags: [], query: "#?%/ 日本語" },
+        { tags: ["1e3", "旅行 2026"], query: "1e3", rating: "none", kinds: ["archive", "image"] },
+        { tags: [], flat: true, archives: true, kinds: ["image", "video"] },
+    ])("round-trips %j through a folder's URL", async (search) => {
+        const location: BrowseLocation = { libraryId: "photos", path: "/a b", view: "x.jpg", search };
+        expect(await roundTrip(location)).toEqual(location);
     });
 
-    it("writes every key of the query in a readable form", () => {
+    it("writes every query of a folder's search in a readable form, after view and reveal", () => {
         expect(
-            unsavedShelfHref({
-                locations: [
-                    { libraryId: "p", path: "/" },
-                    { libraryId: "q", path: "/a/b" },
-                ],
-                flat: true,
-                archives: true,
-                query: " alpha ",
-                rating: "good",
-                tags: ["x", "y"],
-                kinds: ["image", "video"],
-                layout: "timeline",
-                view: "p/c.jpg",
+            browseHref({
+                libraryId: "photos",
+                path: "/a",
+                view: "b.jpg",
+                reveal: "b.jpg",
+                search: {
+                    flat: true,
+                    archives: true,
+                    query: " alpha ",
+                    rating: "good",
+                    tags: ["x", "y"],
+                    kinds: ["image", "video"],
+                },
             }),
         ).toBe(
-            "/search?location=p&location=q%2Fa%2Fb&flat=1&archives=1&q=alpha&rating=good&tag=x&tag=y&kind=image&kind=video&layout=timeline&view=p%2Fc.jpg",
+            "/browse/photos/a?view=b.jpg&reveal=b.jpg&flat=1&archives=1&q=alpha&rating=good&tag=x&tag=y&kind=image&kind=video",
         );
-        expect(unsavedShelfHref({ query: "  ", tags: [] })).toBe("/search");
     });
 
-    it("drops empty and repeated values and ignores unknown ones", async () => {
-        const router = await loadRouterAt(
-            "/search?location=&location=p%2Fa&location=p%2Fa%2F&rating=great&tag=%20&kind=folder&kind=book&layout=shelf&flat=yes",
+    it("treats terms that are only whitespace as none, and writes nothing for a search with no condition", () => {
+        expect(browseHref({ libraryId: "photos", path: "/", search: { query: "  \t", tags: [] } })).toBe(
+            "/browse/photos",
         );
-        expect(unsavedShelfLocation(router.state.location.search as never)).toEqual({
-            locations: [{ libraryId: "p", path: "/a" }],
+        expect(shelfHref("s1", undefined, undefined, undefined, { tags: [], query: " " })).toBe("/shelves/s1");
+    });
+
+    it("is none while the URL has no query of a search, and an open bar with no condition when its values are all dropped", async () => {
+        expect(await folderSearch("/browse/photos/a?view=b.jpg")).toBeUndefined();
+        expect(await folderSearch("/browse/photos/a?q=%20&rating=great&tag=%20&kind=book&flat=yes")).toEqual({
             tags: [],
-            kinds: ["folder"],
         });
     });
 
-    it("puts only the viewer and the month in a saved Shelf's URL", () => {
+    it("drops repeated tags and unknown kinds, and keeps the last term and rating", async () => {
+        expect(
+            await folderSearch(
+                "/browse/photos?q=a&q=b&rating=good&rating=bad&tag=x&tag=x&tag=y&kind=folder&kind=book&kind=image",
+            ),
+        ).toEqual({ tags: ["x", "y"], query: "b", rating: "bad", kinds: ["folder", "image"] });
+    });
+
+    it("reads flat and archives in folder view only", async () => {
+        expect(await folderSearch("/browse/photos?q=a&flat=1&archives=1")).toEqual({
+            tags: [],
+            query: "a",
+            flat: true,
+            archives: true,
+        });
+        expect(await shelfSearch("/shelves/s1?q=a&flat=1&archives=1")).toEqual({ tags: [], query: "a" });
+        expect(await shelfSearch("/shelves/s1?flat=1&archives=1")).toBeUndefined();
+        expect(
+            shelfHref("s1", undefined, undefined, undefined, { tags: [], query: "a", flat: true, archives: true }),
+        ).toBe("/shelves/s1?q=a");
+    });
+
+    it("puts a Shelf's search after its node, viewer, and month", () => {
+        expect(
+            shelfHref(
+                "s1",
+                "p/x.png",
+                "2024-05",
+                { libraryId: "photos", path: "/" },
+                {
+                    tags: ["t"],
+                    rating: "none",
+                    kinds: ["image"],
+                    query: "cat",
+                },
+            ),
+        ).toBe("/shelves/s1?node=photos&view=p%2Fx.png&month=2024-05&q=cat&rating=none&tag=t&kind=image");
+    });
+
+    it("puts the node of a saved Shelf in its URL as a Library id and a path without the leading slash", () => {
+        expect(shelfHref("s1", undefined, undefined, { libraryId: "photos", path: "/a/b c" })).toBe(
+            "/shelves/s1?node=photos%2Fa%2Fb+c",
+        );
+        expect(shelfHref("s1", "p/x.png", "2024-05", { libraryId: "photos", path: "/" })).toBe(
+            "/shelves/s1?node=photos&view=p%2Fx.png&month=2024-05",
+        );
+    });
+
+    it("puts only the viewer and the month in a Shelf's URL when there is no search", () => {
         expect(shelfHref("s 1")).toBe("/shelves/s%201");
         expect(shelfHref("s1", "p/a b.jpg")).toBe("/shelves/s1?view=p%2Fa+b.jpg");
         expect(shelfHref("s1", undefined, "2024-05")).toBe("/shelves/s1?month=2024-05");
         expect(shelfHref("s1", undefined, "2024-13")).toBe("/shelves/s1");
-    });
-
-    it("carries the month of an Unsaved Shelf and drops a malformed one", async () => {
-        const location: UnsavedShelfLocation = { tags: [], kinds: ["image"], layout: "timeline", month: "2024-05" };
-        expect(unsavedShelfHref(location)).toBe("/search?kind=image&layout=timeline&month=2024-05");
-        const router = await loadRouterAt(unsavedShelfHref(location));
-        expect(unsavedShelfLocation(router.state.location.search as never)).toEqual(location);
-        const malformed = await loadRouterAt("/search?q=x&month=2024-5");
-        expect(unsavedShelfLocation(malformed.state.location.search as never)).toEqual({ query: "x", tags: [] });
     });
 });
 it.each([

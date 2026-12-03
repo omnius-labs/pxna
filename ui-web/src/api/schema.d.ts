@@ -1199,7 +1199,12 @@ export interface components {
          * @enum {string}
          */
         DisplayLayout: "grid" | "list" | "timeline";
-        /** @description The values chosen by the width of the screen. An absent value is taken from the layer below. */
+        /**
+         * @description The values chosen by the width of the screen. An absent value is
+         *     taken from the layer below. A Shelf and the settings of a folder
+         *     take `grid` or `list` as `view`; the timeline Layout is given by
+         *     the Shelf type, and `timeline` is `400` there.
+         */
         DisplayValueSet: {
             view?: components["schemas"]["DisplayLayout"];
             /**
@@ -1219,21 +1224,31 @@ export interface components {
             sort?: components["schemas"]["SortPreference"];
             archiveOpen?: components["schemas"]["ArchiveOpen"];
         };
+        /**
+         * @description Which of two kinds a Shelf is. A normal Shelf lists in the grid
+         *     or the list, and a timeline Shelf lists in the timeline Layout,
+         *     newest first, with `kinds` within `image` and `video`. The
+         *     daemon does not check that pair when a Shelf is saved.
+         * @enum {string}
+         */
+        ShelfType: "normal" | "timeline";
         ShelfInput: {
             /** @description 1 to 100 characters after surrounding whitespace is trimmed. */
             name: string;
+            type: components["schemas"]["ShelfType"];
             scope: components["schemas"]["EntryScope"];
             filter?: components["schemas"]["EntryFilter"];
             display?: components["schemas"]["DisplayValues"];
         };
         /**
          * @description A saved Shelf. Its Scope and Filter can be sent to `listEntries`
-         *     as they are. The path of each location is returned in normal form,
-         *     with `.` and `..` resolved.
+         *     as they are. The path of each location and of each excluded place
+         *     is returned in normal form, with `.` and `..` resolved.
          */
         Shelf: {
             id: string;
             name: string;
+            type: components["schemas"]["ShelfType"];
             scope: components["schemas"]["EntryScope"];
             filter: components["schemas"]["EntryFilter"];
             display: components["schemas"]["DisplayValues"];
@@ -1553,6 +1568,15 @@ export interface components {
         /** @description The locations of a listing and how far it reads from them. */
         EntryScope: {
             locations: components["schemas"]["LibraryPath"][];
+            /**
+             * @description Places under which nothing is read or listed: the Entry
+             *     at each path and everything under it is left out of the
+             *     listing of every location, and a location at or under one adds
+             *     nothing and is not missing. A place that names nothing, or
+             *     that lies under no location, leaves nothing out. None when
+             *     omitted.
+             */
+            excludes?: components["schemas"]["LibraryPath"][];
             /** @description Whether to include descendants below each location. Defaults to `false`. */
             recursive?: boolean;
             /**

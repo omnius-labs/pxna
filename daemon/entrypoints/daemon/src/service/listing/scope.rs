@@ -8,6 +8,9 @@ use crate::{config::LibraryConfig, prelude::*, service::library::LibraryRelative
 /// How many locations a Scope has at most.
 pub const MAX_LOCATIONS: usize = 64;
 
+/// How many excluded places a Scope has at most.
+pub const MAX_EXCLUDES: usize = 64;
+
 /// One location of a Scope: a Library and a Library-relative path, as the client named it.
 ///
 /// The path is kept as it was given, because the response names the locations that were cut off, walked, or missing by it.
@@ -57,10 +60,12 @@ impl ScopeLocation {
     }
 }
 
-/// The locations of a listing, and whether it reads the descendants of the locations and the insides of archives.
+/// The locations of a listing, the excluded places under which nothing is read, and whether it reads the descendants of the locations and the insides of archives.
 #[derive(Debug, Clone)]
 pub struct Scope {
     locations: Vec<ScopeLocation>,
+    /// In the same form as the locations. Whether one names anything is not checked.
+    excludes: Vec<ScopeLocation>,
     recursive: bool,
     inside_archives: bool,
 }
@@ -73,22 +78,65 @@ impl Scope {
         }
         Ok(Self {
             locations,
+            excludes: Vec::new(),
             recursive,
             inside_archives,
         })
     }
 
-    /// The Scope a request names: its locations, in the order sent, and its choices.
+    /// The Scope with these excluded places. More than `MAX_EXCLUDES` are `InvalidInput`.
+    pub fn with_excludes(mut self, excludes: Vec<ScopeLocation>) -> Result<Self> {
+        if excludes.len() > MAX_EXCLUDES {
+            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("a scope has at most {MAX_EXCLUDES} excluded places: {}", excludes.len())));
+        }
+        self.excludes = excludes;
+        Ok(self)
+    }
+
+    /// The Scope a request names: its locations, in the order sent, its excluded places, and its choices.
     pub fn from_request(scope: &models::EntryScope) -> Result<Self> {
         Self::new(
             scope.locations.iter().map(ScopeLocation::from_request).collect::<Result<_>>()?,
             scope.recursive.unwrap_or(false),
             scope.inside_archives.unwrap_or(false),
+        )?
+        .with_excludes(
+            scope
+                .excludes
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(ScopeLocation::from_request)
+                .collect::<Result<_>>()?,
         )
     }
 
     pub fn locations(&self) -> &[ScopeLocation] {
         &self.locations
+    }
+
+    pub fn excludes(&self) -> &[ScopeLocation] {
+        &self.excludes
+    }
+
+    /// Whether the place at `segments` of `library_id` is an excluded place or under one, so that it adds nothing.
+    pub fn is_excluded(&self, library_id: &str, segments: &[String]) -> bool {
+        self.excludes
+            .iter()
+            .any(|exclude| exclude.library_id() == library_id && segments.starts_with(exclude.path().segments()))
+    }
+
+    /// The excluded places strictly under the folder at `segments` of `library_id`, as Library-relative paths in normal form: the ones a listing of that location leaves out.
+    pub fn excludes_under(&self, library_id: &str, segments: &[String]) -> Vec<String> {
+        let mut paths = self
+            .excludes
+            .iter()
+            .filter(|exclude| exclude.library_id() == library_id && exclude.path().segments().len() > segments.len() && exclude.path().segments().starts_with(segments))
+            .map(|exclude| exclude.path().absolute())
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths.dedup();
+        paths
     }
 
     pub fn recursive(&self) -> bool {
@@ -183,16 +231,19 @@ impl LocationPlace {
 /// A location that exists, with what the listing of it is built from.
 pub struct ResolvedLocation {
     location: ScopeLocation,
+    /// The excluded places under the location, which its listing leaves out.
+    excludes: Vec<String>,
     place: LocationPlace,
     folder: ResolvedStoragePath,
     entry: NestedFsEntry,
 }
 
 impl ResolvedLocation {
-    pub fn new(location: ScopeLocation, folder: ResolvedStoragePath, entry: NestedFsEntry, library_root: &Path) -> Result<Self> {
+    pub fn new(location: ScopeLocation, excludes: Vec<String>, folder: ResolvedStoragePath, entry: NestedFsEntry, library_root: &Path) -> Result<Self> {
         Ok(Self {
             place: LocationPlace::of_resolved(&location, &folder, library_root)?,
             location,
+            excludes,
             folder,
             entry,
         })
@@ -204,6 +255,11 @@ impl ResolvedLocation {
 
     pub fn place(&self) -> &LocationPlace {
         &self.place
+    }
+
+    /// The excluded places under the location, as Library-relative paths in normal form.
+    pub fn excludes(&self) -> &[String] {
+        &self.excludes
     }
 
     pub fn folder(&self) -> &ResolvedStoragePath {
@@ -275,6 +331,7 @@ mod tests {
     fn scope(recursive: bool, inside_archives: bool) -> Scope {
         Scope {
             locations: Vec::new(),
+            excludes: Vec::new(),
             recursive,
             inside_archives,
         }

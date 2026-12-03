@@ -71,25 +71,33 @@ The color scheme follows the OS's light and dark setting.
 On a wide screen, one screen is divided into the following regions.
 
 ```text
-+--------------------------------------------------------------------+
-| Toolbar (breadcrumb, search, operations, settings menu)            |
-+------------+----------------------------------------+--------------+
-| Library    | Grid or list                           | Info panel   |
-|   folder   |  [tile] [tile] [tile] [tile]           |  thumbnail   |
-|    archive |  [tile] [tile] [tile] [tile]           |  name, size  |
-| Shelf      |  [tile] [tile] [tile] [tile]           |  shooting info |
-+------------+----------------------------------------+--------------+
-| Status bar (count, selected count and total size)      [Activity]   |
-+--------------------------------------------------------------------+
++----------------------------------------------------------------------+
+| Toolbar (breadcrumb or Shelf name, search, operations, settings)     |
++------------------+---------------------------------+-----------------+
+| [Library|Shelf]  | Search bar (while open)         | Info panel      |
+|------------------|---------------------------------|  thumbnail      |
+| Library tab:     | Grid or list                    |  name, size     |
+|   tree           |  [tile] [tile] [tile] [tile]    |  shooting info  |
+| Shelf tab:       |  [tile] [tile] [tile] [tile]    |                 |
+|   Shelves, each  |                                 |                 |
+|   with its tree  |                                 |                 |
+|   or its months  |                                 |                 |
+|==================|                                 |                 |
+| Conditions panel |                                 |                 |
+| (Shelf tab only) |                                 |                 |
++------------------+---------------------------------+-----------------+
+| Status bar (count, selected count and total size)        [Activity]  |
++----------------------------------------------------------------------+
 ```
 
-The left area holds the navigation: the tree of Libraries under the heading "Library", and below it the list of Shelves under the heading "Shelf", with a button that creates one (§3.6).
+The left area holds the navigation, switched by the tabs "Library" and "Shelf" at its top, and the listing follows the tab, so the left area always shows the navigation of what is listed. The Library tab shows the tree of Libraries, and the listing shows folder view. The Shelf tab shows the list of Shelves with a button that creates one, and below it the conditions panel of the open Shelf, and the listing shows that Shelf (§3.6).
+Switching the tab opens the place last opened in that tab: the Library tab the last folder, as `/` does, and the Shelf tab the Shelf and Shelf node last opened, saved per device in `localStorage` under `pxna.lastShelf`, or else the default Shelf, or else the first Shelf; with no Shelf, the Shelf tab shows the button that creates one and an empty listing. A URL opened directly chooses the tab by its path, and pressing the tab that is already selected opens nothing.
 Because the navigation and the listing are laid out on one screen, the listing of contents is not interrupted by screen transitions when moving through the hierarchy or between Shelves.
 The width of the left area and the info panel can be changed by dragging the handle at the border with the listing. The handles can also be moved with the left and right arrow keys. The width ranges from 160 to 480 CSS px for the left area and 240 to 640 CSS px for the info panel, and when changed it is saved per device in the browser's `localStorage` and restored the next time it is opened. Narrow screens show no handles.
-The screen that lists a folder is called folder view, and opening a Shelf shows its listing in the same place with the conditions bar above it (§3.6). The open folder or Shelf is highlighted in the left area.
-The toolbar has a search button that opens an Unsaved Shelf (§3.6).
-The button is not marked while an Unsaved Shelf is open, because it is an action, and the conditions bar shows the Shelf's conditions.
-In folder view, the breadcrumb at the left of the toolbar starts below the Library, and nothing is shown at the Library root, because the tree already shows which Library is open.
+The screen that lists a folder is called folder view, and opening a Shelf or a Shelf node shows its listing in the same place. The open folder, Shelf, or Shelf node is highlighted in the left area.
+The toolbar has a search button, which opens the search bar above the listing of folder view or of a Shelf (§3.6).
+The button does not stay marked while a search is open: it opens the search bar rather than indicating the current view, and the bar itself shows the search.
+In folder view, the breadcrumb at the left of the toolbar locations below the Library, and nothing is shown at the Library root, because the tree already shows which Library is open.
 The info panel can be collapsed, and while collapsed the listing extends to the right edge.
 The activity panel is shown overlaid at the bottom right, and when collapsed becomes a button at the edge of the status bar (§3.7).
 
@@ -102,15 +110,16 @@ While the mouse is over a video tile, flipbook playback is performed (§3.3).
 
 At the top level of the tree, the Libraries that `GET /libraries` returns are listed.
 The current position is represented by a URL of `/browse/{libraryId}/{Library-relative path}`, and the Entry open in the viewer is put in the `view` query as a path relative to the current folder. For a direct child Entry, it is its name.
-A Shelf is at `/shelves/{id}`, and an Unsaved Shelf at `/search` with its Scope, Filter, and Layout in the query (§3.6). A Shelf spans Libraries, so its `view` carries the Library id followed by the Library-relative path.
+A Shelf is at `/shelves/{id}`, with the Shelf node open in it in the query `node` (§3.6), and `/shelves` opens the place the Shelf tab last opened, by redirecting with `replace` as `/` does for the Library tab; with no Shelf it stays and shows the Shelf tab with the button that creates one. A Shelf spans Libraries, so its `view` carries the Library id followed by the Library-relative path. A search is carried in the query of either URL (§3.6).
+A path the router does not know opens `/`.
 Library-relative paths are percent-encoded per segment, and positions inside archives are also put in with the paths joined as they are ([design.md §11.1](../design.md#represent-paths-inside-archives-by-joining-paths)).
 At `/`, the client opens the folder last opened in folder view, by redirecting with `replace` to that folder's `/browse/...` URL. The last folder is saved per device in the browser's `localStorage` under `pxna.lastFolder` as the Library id and the Library-relative path, on every folder view, without the viewer's `view` or `reveal`. When nothing is saved, or the saved Library no longer exists, it opens the root of the first Library that `GET /libraries` returns. When `GET /libraries/{libraryId}/entries/metadata?view=folder` answers `404` for the saved path other than `/`, it opens that Library's root; any other failure keeps the saved path and leaves the retry to folder view. When there is no Library, or the list cannot be read, `/` shows only the Libraries in the tree and nothing in the listing.
 
-On a narrow screen, the left area is folded into a drawer, and the info panel and the activity panel are not shown.
+On a narrow screen, the left area is folded into a drawer that holds the same tabs, tree, list of Shelves, and conditions panel, and the info panel and the activity panel are not shown. Switching a tab in the drawer keeps it open on the other tab, because the owner is looking for a place there, while choosing a folder or a Shelf closes it.
 Tapping a tile or list row once moves into a folder, moves into an archive or opens it in the viewer by how archives open, and opens an image or video in the viewer. A tap with Ctrl, ⌘, or Shift selects as on a wide screen, and a double tap does not open again.
 The context menu, toolbar operations that change Entries, drag and drop, and uploads are not shown.
 Tile size, the thumbnail shape, and sorting operations are shown even on narrow screens.
-Search is opened with the header's search button (§3.6).
+Search is opened with the header's search button, which shows the field for name terms in a row below the header (§3.6).
 
 When opened without a session, the initial setup screen is shown if the owner is not registered, or the login screen if registered, and once done it returns to the URL that was about to be opened.
 
@@ -143,7 +152,7 @@ The listing can be switched between grid and list.
 A list is a sequence of rows with columns for a small thumbnail, name, modification date, size, and kind, and can be sorted by the column headings.
 Pressing a heading sorts ascending by that key, and pressing the current key reverses the direction.
 A narrow screen's list uses rows with a small thumbnail and two lines of text. The name goes on the upper line and the modification date and size on the lower, and column headings are not shown. Sorting is chosen in the settings menu.
-While a Shelf reads descendants or has locations in several Libraries, a "場所" (Location) column is added to a wide screen's list, and on a narrow screen's list the location is shown at the start of the second line (§3.6). The "場所" column does not sort.
+While a Shelf or a search reads descendants or has locations in several Libraries, a "場所" (Location) column is added to a wide screen's list, and on a narrow screen's list the location is shown at the start of the second line (§3.6). The "場所" column does not sort.
 A list has no tiles, so the tile size operations (the menu slider, wheel, and keys) are not shown. The thumbnail shape is applied to the rows' small thumbnails.
 When switching between grid and list, as when moving between folders, the selection is cleared and the display returns to starting from the top of the listing.
 The default sort order is the natural order of names, with folder-like Entries placed first.
@@ -164,7 +173,7 @@ Therefore, it finds the frames' aspect ratio from the dimensions of the sprite s
 When stopped, the display returns to the first frame.
 
 The server also makes the sprite sheet at the time it generates the tile's thumbnail ([Thumbnail Design §6.2](./thumbnail.md#62-generate-together)).
-Therefore, this request is returned from the cache and playback starts immediately.
+Therefore, this request is returned from the cache and playback locations immediately.
 
 ### 3.4 Viewer
 
@@ -321,68 +330,86 @@ Unconfirmed nodes are displayed as expandable. Confirming whether there are chil
 
 ### 3.6 Shelves and Search
 
-A Shelf is opened from the list of Shelves in the left area, and its listing takes the place of a folder's in the same grid and list, with the conditions bar above it.
-A saved Shelf is at `/shelves/{id}`, whose query carries only `view` and, in the timeline Layout, `month`; its Scope, Filter, and display values are read from the daemon ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
-An Unsaved Shelf is at `/search`, whose query carries all of it.
+A Shelf is opened from the list of Shelves in the Shelf tab, and its listing takes the place of a folder's: in the grid or the list for a normal Shelf, and in the timeline Layout for a timeline Shelf (§3.10).
+Its Shelf type, Scope, Filter, and display values are read from the daemon ([design.md §6.5](../design.md#65-shelves-and-folder-settings)), so the URL `/shelves/{id}` carries only `node`, `view`, `month` in the timeline Layout, and the queries of a search.
+
+The row of the open Shelf in the list expands under it: a timeline Shelf to its years and months (§3.10), and a normal Shelf to its locations, each shown by its Library name and Library-relative path, which expand to the folders and archives under them as the Library tree does (§3.5). An excluded place and what is under it are not in this tree, which leaves them out itself, since the listing of a folder's direct children does not take excluded places ([API Design §3.3](./api.md#33-scope-and-filter)). The check of whether a folder has children ([API Design §6.4](./api.md#64-child-probe)) does not take them either, so a folder whose only child folder is an excluded place is shown as expandable and opens to nothing. A location under another location of the same Library is shown only under that one, and a location at or under an excluded place is not shown.
+Pressing the Shelf's row lists every location with the Shelf's conditions. Pressing a Shelf node lists from it with the same conditions: the node is the only location, and the choices of descendants and archives, the excluded places, and the Filter are the Shelf's.
+The node is put in `node` as the Library id followed by the Library-relative path with the leading `/` removed, and opening one pushes onto history. A node that no longer names a folder or archive is listed as a missing location.
+In a normal Shelf, opening a folder in the listing, or an archive that opens as a folder, moves to it as a Shelf node.
+
+The conditions panel lines up, from the top, the Shelf type ("通常" (Normal) or "タイムライン" (Timeline)), the locations, "サブフォルダを含める" (Include subfolders), "アーカイブの中も探す" (Also look inside archives), the excluded places under "無視リスト" (Ignore list), the field for name terms, the rating choice (すべて (All), 良い (Good), 悪い (Bad), 未評価 (Unrated)), a choice per tag word the user has created, and the kinds.
+The locations and the excluded places are lists whose items have ×, and each list's "追加…" (Add…) opens a popover with the tree of every Library, where each folder and archive has a checkbox, so either can be in several Libraries. When no location is checked, the locations are the roots of every Library, and saving the Shelf writes those roots as its locations.
+"アーカイブの中も探す" is read only along with the subfolders, so while "サブフォルダを含める" is off it is disabled and shown unchecked, in both types of Shelf and in the narrow drawer's panel. Its value stays in the draft and in the saved Shelf, so turning "サブフォルダを含める" on brings it back, and showing it disabled is not a change of the Shelf. What the Shelf's listing sends is the value as saved; the daemon ignores `insideArchives` without `recursive` ([API Design §3.3](./api.md#33-scope-and-filter)).
+A timeline Shelf offers only images and videos among the kinds, so choosing "タイムライン" keeps only those of the chosen kinds, or names both when none of them is chosen. Changing the type also removes from the URL what the chosen type does not use: choosing "タイムライン" removes `node`, and choosing "通常" removes `month` and keeps `node`. When it removes one, it keeps the search and removes `view` too.
+The panel is separated from the list of Shelves by a handle that changes its height, by dragging or with the up and down arrow keys, and folds into its heading. Its height and whether it is folded are saved per device in `localStorage`, as the widths are (§3.1).
+The Layout, the sort, the tile size, the thumbnail shape, and how an archive opens are in the settings menu (§3.9).
+
+"Shelf に追加…" (Add to Shelf…) in the context menu of a folder or archive, in the Library tree or the listing, adds it as a location of a Shelf chosen from a list, whose last item, "新しい Shelf…" (New Shelf…), creates a Shelf with that location.
+"無視リストに追加" (Add to ignore list) in the context menu of a folder or archive in a normal Shelf's tree or listing adds it to the open Shelf's excluded places.
+
+A change in the conditions panel applies to the listing at once and shows "保存" (Save) and "元に戻す" (Revert) in the panel; "保存" replaces the Shelf whole.
+Moving between the nodes of the Shelf keeps the changes, and leaving the Shelf without saving, for another Shelf, the Library tab, or another URL, asks whether to discard them.
+The button that creates a Shelf asks for a name and a Shelf type in a dialog, creates the Shelf, and opens it with the conditions panel unfolded. A normal Shelf starts with the roots of every Library without their descendants, so its first listing reads only the Libraries' direct children, and a timeline Shelf starts as the default Shelf does, with the roots of every Library, their descendants, the insides of archives, and images and videos. "新しい Shelf…" uses the same dialog and puts its folder as the only location.
+A Shelf is renamed and deleted from its context menu in the list of Shelves, and reordered by dragging it in the list.
+
+The toolbar's search button, and `/` pressed outside input fields and dialogs on a wide screen, open the search bar above the listing of folder view or of a Shelf and focus its field for name terms. Where there is no listing to search, as in the Shelf tab with no Shelf, the button is disabled.
+The bar lines up the field for name terms, the rating choice, a choice per tag word, the kinds, and, in folder view only, "サブフォルダを含めない" (Do not include subfolders) and "アーカイブの中も探す" (Also look inside archives). The "×" at its right end closes it and clears the search.
+In folder view, a search lists from the current folder: it is the only location, its descendants are read unless "サブフォルダを含めない" is on, the insides of archives are read when "アーカイブの中も探す" is on, and the bar's conditions are the Filter.
+The insides of archives are read only along with the descendants, so while "サブフォルダを含めない" is on, "アーカイブの中も探す" is disabled and shown unchecked, and the listing does not read the insides of archives. Its value stays in the URL (`archives=1` with `flat=1` is a valid URL), so turning "サブフォルダを含めない" off brings it back.
+In a Shelf, a search narrows what the Shelf's row or the open node lists: the Scope stays the Shelf's, and the Filter joins the Shelf's conditions and the search's so that both hold, with the name terms of both, the tag words of both, and the kinds that both allow. The bar does not offer a choice that the Shelf's Filter already decides against: no rating choice when the Shelf has one, and only the Shelf's kinds when it names kinds. A rating, or a kind that the Shelf does not name, in the URL of such a Shelf is ignored, so a hand-written URL cannot widen what the Shelf lists.
+Until the bar has a name term, a rating, a tag, or a kind, the listing is the folder's or the Shelf's as it is, whatever "サブフォルダを含めない" and "アーカイブの中も探す" are.
+
+A search is put in the query of the URL of the folder or the Shelf.
 
 | Query | Meaning |
 | --- | --- |
-| `location` | A location, repeated for each: the Library id followed by the Library-relative path with the leading `/` removed. If omitted, the root of every Library |
-| `flat=1` | Do not read the descendants of the locations. If omitted, they are read |
-| `archives=1` | Also read the insides of archives found under the locations. If omitted, such an archive is one Entry; a location that is an archive always reads its inside |
 | `q` | The name terms |
 | `rating` | Filtering by rating. `good`, `bad`, `none` (unrated) |
 | `tag` | Filtering by tag, repeated for each word. Entries with all the words match |
 | `kind` | A kind, repeated for each: `folder`, `archive`, `image`, `video`, `other`. If omitted, the default of [Listing and Search Design §5](./listing.md#5-name-search) |
-| `layout` | `grid`, `list`, or `timeline`. If omitted, the display preferences decide |
-| `view` | The Entry open in the viewer, as the Library id followed by the Library-relative path with the leading `/` removed (§3.1) |
-| `month` | In the timeline Layout, the month being viewed (`YYYY-MM`, §3.10) |
+| `flat=1` | In folder view, do not read the descendants of the current folder |
+| `archives=1` | In folder view, also read the insides of archives found under the current folder |
 
-Opening an old URL form replaces it with the corresponding `/search` URL: `lib` with `path` becomes `location`, `/search/{libraryId}` becomes a location at that Library's root, and `/browse/...` with `q` becomes that folder as the location, with `flat=1` unless `deep=1` was attached.
+Entered terms are shown on screen immediately and are put in the URL when they stop for 300 ms, and the other conditions are put in the URL immediately. Changing a search replaces the URL without pushing onto history.
+Terms that are only whitespace are treated as no terms. Queries that the place's URL does not use are ignored: `flat` and `archives` in a Shelf's URL, and the queries of the earlier forms of search, such as `start`, `lib`, `layout`, and `deep`.
+Moving to another folder, Shelf node, or Shelf, and switching the tab, close the bar and clear the search. Reload and the browser's back operation open the bar again with the search of the URL. The bar is open while the URL has any of the queries, even when the values are all dropped, so clearing the last condition does not close it; a bar opened with nothing entered has no query to restore, so a reload closes it.
+"このフォルダ内を検索" (Search in this folder) in the context menu of a tree folder or of empty space in the listing opens that folder in folder view with the search bar open; from the folder already open, it starts from an empty bar. The request belongs to that move: when the move does not happen, as when the question of discarding a Shelf's changes is answered with "編集を続ける", or ends in another place, a later visit to the folder does not open the bar, and choosing the item again asks anew.
+In a Shelf, `/` focuses the field for name terms of the bar, opening it if it is closed. Rate mode (§3.4) can be used in a Shelf's viewer, which allows narrowing to "未評価" (Unrated) and rating one after another.
 
-The conditions bar lines up, from the left, the locations, "サブフォルダを含めない" (Do not include subfolders), "アーカイブの中も探す" (Also look inside archives), the field for name terms, the rating choice (すべて (All), 良い (Good), 悪い (Bad), 未評価 (Unrated)), a choice per tag word the user has created, and the kinds.
-It folds into one row that names the conditions in effect.
-The locations are chosen in a popover with the tree of every Library, where each folder and archive has a checkbox, so the locations can be in several Libraries; when none is checked, the locations are the roots of every Library, as when `location` is omitted, and saving a Shelf writes those roots as its locations.
-"Shelf に追加…" (Add to Shelf…) in the context menu of a folder or archive, in the tree or the listing, adds it as a location of a Shelf chosen from a list, whose last item, "新しい Shelf…" (New Shelf…), asks for a name and creates a Shelf with that location.
-The Layout, the sort, the tile size, the thumbnail shape, and how an archive opens are in the settings menu (§3.9).
+While a Shelf or a search reads descendants or has locations in several Libraries, each Entry's parent folder is shown below the tile's name, in the "場所" (Location) column of a wide screen's list, and at the start of the second line of a narrow screen's list.
+When the listing has one location, as folder view, a Shelf node, and a Shelf of one location have, it is a path relative to the location, and an Entry directly under the location is shown as "."; otherwise it is the Library name followed by the Library-relative path of the parent folder.
+Opening a folder from a search in folder view moves to it in folder view. Opening an archive follows how archives open (§3.9), as in folder view (§3.4).
+Opening an image or video opens a viewer that moves back and forth among the Entries of the listing.
 
-Changing a condition of a saved Shelf applies to the listing at once and shows "保存" (Save) and "元に戻す" (Revert) in the bar; "保存" replaces the Shelf whole, and leaving the Shelf without saving asks whether to discard the changes.
-An Unsaved Shelf shows "Shelf として保存" (Save as Shelf), which asks for a name, creates the Shelf, and moves to its URL.
-The button that creates a Shelf in the left area opens an Unsaved Shelf with no conditions and the conditions bar unfolded, which becomes a Shelf by "Shelf として保存".
-A Shelf is renamed and deleted from its context menu in the list of Shelves, and reordered by dragging it in the list.
-
-The toolbar's search button, and `/` pressed outside input fields and dialogs on a wide screen, open the Unsaved Shelf last used while the tab is open, or else one over every Library with no conditions. The Entry open in the viewer is not restored.
-"このフォルダ内を検索" (Search in this folder) in the context menu of a tree folder or of empty space in the listing opens an Unsaved Shelf whose location is that folder, with no conditions.
-In a Shelf, `/` focuses the field for name terms. Rate mode (§3.4) can be used in a Shelf's viewer, which allows narrowing to "未評価" (Unrated) and rating one after another.
-An Unsaved Shelf whose only condition is its locations is not requested, and input is prompted, so opening search does not list every Library.
-
-While a Shelf reads descendants or has locations in several Libraries, each Entry's parent folder is shown below the tile's name, in the "場所" (Location) column of a wide screen's list, and at the start of the second line of a narrow screen's list.
-When the Shelf has one location, it is a path relative to the location, and an Entry directly under the location is shown as "."; otherwise it is the Library name followed by the Library-relative path of the parent folder.
-Opening a folder moves to it in folder view. Opening an archive follows how archives open (§3.9), as in folder view (§3.4).
-Opening an image or video opens a viewer that moves back and forth among the Shelf's Entries.
-
-On a wide screen, delete, download, cut, copy, rename, and "Show in folder" can be done in a Shelf. Changeability is decided per Entry from the `readonly` of its Library and of the Entry, and an operation is not offered when any selected Entry cannot be changed (§3.7). A selection spanning Libraries is deleted with one request per Library, and cut and copy keep the Entries grouped by Library. There is no current folder, so new folder, paste, upload, and move by drag are not shown.
+On a wide screen, delete, download, cut, copy, rename, and "Show in folder" can be done in a Shelf. Changeability is decided per Entry from the `readonly` of its Library and of the Entry, and an operation is not offered when any selected Entry cannot be changed (§3.7). A selection spanning Libraries is deleted with one request per Library, and cut and copy keep the Entries grouped by Library.
+While a normal Shelf's node is open, that node is the current folder: new folder, paste, and upload go into it as in folder view. Dropping Entries on a node of a normal Shelf's tree or on a folder tile moves or copies them into it as in folder view (§3.7). An Entry put there that the Shelf's conditions do not keep is not listed.
+The Shelf's row and a timeline Shelf have no current folder, so new folder, paste, and upload are not shown there.
+The context menu of a node in a normal Shelf's tree offers what the menu of a Library tree folder offers, with "Show in folder" and "無視リストに追加": new folder, paste, "このフォルダ内を検索", "Shelf に追加…", and, except at a Library's root, rename and delete. "Show in folder" on a node opens its parent folder in folder view and selects the node, or opens the Library's root for a node that is the root. A location of the tree is judged by its Library for the whole tree under it, and by its own folder and its kind for its row: a location in a read-only Library or in a read-only folder refuses drops and shows the four items that change a folder disabled (Rename and Delete are not in the menu at a Library's root), and a location that is an archive refuses drops and shows "New folder" and "Paste" disabled, as the Library tree's menu does for an archive, while its rename and delete act on the archive file.
+Entries of a normal Shelf's listing are dragged as in folder view (§3.7), from a selection within one Library onto a node or a folder tile of that Library, and a selection that spans Libraries is moved with cut and paste instead. The Entries of a timeline Shelf are not dragged, since it has no tree and no folder tile to drop on.
+Files dropped from the OS go into the open node when they land on the listing, and into that folder when they land on a folder tile of the listing, as in folder view; the Shelf's row takes none.
+Renaming, moving, or deleting the open node, or a folder above it, does not change `node`: the Shelf lists a path that names no folder as a missing location, and the tree under the row is read again with the Library ([§5.1](#shelves-allow-operations-up-to-renaming-and-putting-entries-in-an-open-node)).
+A search in folder view keeps the current folder, so its operations are those of folder view.
 The info panel shows the Library name in addition to the Library-relative path.
 "Show in folder" opens the selected Entry's parent folder in folder view, selects that Entry, and scrolls to the display position; for an Entry inside an archive, it opens the folder inside that archive.
-When the web client finishes changing Entries, the Shelves that list a changed Library are reread.
+When the web client finishes changing Entries, the Shelves that list a changed Library and their trees are reread.
 
-On narrow screens, while a Shelf is open, the field for name terms is always shown in a row below the header, and the other conditions are in a sheet opened from that row, whose button shows the number of the other conditions that narrow the listing. The left drawer holds the Libraries and the Shelves. The sheet ends with "保存" and "元に戻す", or with "Shelf として保存", and the button that creates a Shelf is with the Shelves in the drawer. Renaming, deleting, and reordering Shelves and "Shelf に追加…" are done from context menus and by dragging, which a narrow screen does not offer, as with Entry operations (§3.1).
-When any condition changes, the selection is cleared. This is so that Entries that became invisible do not remain in the status bar's count and total size.
-In an Unsaved Shelf, entered terms are shown on screen immediately and are put in the URL when they stop for 300 ms, and the other conditions are put in the URL immediately. Changing conditions replaces the URL without pushing onto history. Opening a Shelf pushes onto history, so the browser's back operation can return to the screen of the entrance.
-Terms that are only whitespace are treated as no terms.
+On narrow screens, the conditions panel is at the bottom of the left drawer, below the list of Shelves, and the button that creates a Shelf is with the Shelves in the drawer. The header's search button shows the field for name terms in a row below the header, and the other conditions of the search are in a sheet opened from that row, whose button shows the number of the other conditions that narrow the listing: the rating, each tag word, the kinds together, and "サブフォルダを含めない" while the search has a name term, a rating, a tag, or a kind, since alone it lists the folder as it is; "アーカイブの中も探す" widens the listing and is not counted. Renaming, deleting, and reordering Shelves, "Shelf に追加…", "無視リストに追加", and the operations that put Entries in a node are done from context menus and by dragging, which a narrow screen does not offer, as with Entry operations (§3.1).
+When any condition of a Shelf or a search changes, the selection is cleared. This is so that Entries that became invisible do not remain in the status bar's count and total size.
+Opening a Shelf pushes onto history, so the browser's back operation can return to the screen before it.
 
 A rating or tags list the images and videos under the locations that satisfy them, combined with the name terms, the kinds, and the Scope ([Rating and Tag Design §7.1](./rating-tags.md#71-filtering-listings)).
 A filtered listing is not reread when a rating or tag is given. The re-given result is reflected the next time the listing is opened and when the server returns a different identifier.
 
-The first page of a recursive Shelf does not return until the server's query of the name index, or its walk, finishes ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)).
-In the meantime it indicates that the listing is being read, and the request is canceled when a condition is changed or the Shelf is left.
+The first page of a recursive Shelf or search does not return until the server's query of the name index, or its walk, finishes ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)).
+In the meantime it indicates that the listing is being read, and the request is canceled when a condition is changed or the listing is left.
 The server stops the work when all requests waiting for it have been cut ([Listing and Search Design §4.1](./listing.md#41-the-unit-that-is-built)).
 When the response names locations walked because the name index did not answer, "索引を作成中のため、結果が不完全な場合があります。" (The index is being built, so the results may be incomplete.) is displayed above the results.
 When it names locations cut off, it indicates that the result is partial and urges moving those locations down.
-When it names missing locations, it lists them above the results and leads to editing the Shelf ([Listing and Search Design §5.3](./listing.md#53-listing-several-locations)).
-A Shelf that does not read the insides of archives does not look inside the archives under its locations; "アーカイブの中も探す" does, and a location that is an archive is always read inside.
+When it names missing locations, it lists them above the results and, in a Shelf, leads to editing it in the conditions panel ([Listing and Search Design §5.3](./listing.md#53-listing-several-locations)).
+A listing that does not read the insides of archives does not look inside the archives under its locations; "アーカイブの中も探す" does, and a location that is an archive is always read inside.
 
-Reload and the browser's back operation can return to the same Shelf's listing.
+Reload and the browser's back operation can return to the same Shelf, Shelf node, and search.
 
 ### 3.7 Entry Operations
 
@@ -421,8 +448,8 @@ Cut Entries are shown faintly until the paste request is accepted. A selection o
 Pasting across Libraries is also possible, and the move in that case runs in the background ([design.md §8.2](../design.md#82-determining-sync-and-async)).
 
 Dragging selected Entries and dropping them on a tree folder or a folder tile moves them, and dropping while holding ⌥ (Alt) copies them.
-Archives and `readonly` Libraries do not become drop targets. A drag that includes read-only items allows only copying with ⌥ (Alt) pressed.
-During a drag, the listing scrolls at its top and bottom edges, and staying for 1 second over a closed folder in the tree opens that folder.
+Archives and `readonly` Libraries do not become drop targets. A drag that includes read-only items allows only copying with ⌥ (Alt) pressed. A drag is of one Library's Entries and drops on a folder of that Library; in a Shelf too, a selection spanning Libraries does not start a drag (§3.6).
+During a drag, the listing scrolls at its top and bottom edges, and staying for 1 second over a closed folder in the tree opens that folder. The tree holds names only, so the details of the folder under the pointer are asked for during a drag, and the drop is refused until they say that it can be changed.
 
 Uploads are done by dropping files or folders from the OS onto the listing or a folder tile, or from the toolbar's file or folder selection.
 Files of 32 MiB or less use a one-shot write, and larger files use an upload session sending 16 MiB at a time ([design.md §8.7](../design.md#87-uploads)).
@@ -445,7 +472,7 @@ A conflict that arose between the check and the send is reported as a failure by
 The result of an operation is notified by a toast when it finished before the response, as a creation or a terminal Operation did, and shown in the activity panel for Operations still running and for uploads.
 The activity panel lists running and finished Operations and uploads, and shows each one's progress, the cancel operation, the skipped count, and the failed Entries and their reasons.
 The state of running Operations is requested every second to advance it.
-When an asynchronous operation starts, the activity panel is opened.
+When an asynchronous operation locations, the activity panel is opened.
 Items in the activity panel have a read state. When a collapsed panel is opened from the status bar button, the items lined up at that time become read and are shown faintly. The number in the button's parentheses counts only unread items, and is not shown when it is 0. Finished items can be removed from the list with the item's ×. Operations and uploads in progress are not made faint even when read, and cannot be removed until they finish. Read state and removal are kept only while the page is open, and on reload, the Operations reread from the server line up anew.
 
 After reload, Operations are reread with `GET /operations` and returned to the activity panel.
@@ -526,7 +553,7 @@ If writing back fails, the on-screen values are returned to the saved values and
 If writing back without rereading values another device saved first, the old whole that device had would be overwritten.
 There is one owner, and situations of changing display preferences in succession from multiple devices are few, so detecting conflicts by version is not provided.
 
-The timeline is a Layout that only a Shelf sets: the menu offers it in a Shelf whose Filter's kind names only images, videos, or both, not in one whose Filter names no kind (§3.10), and folder view and folder settings offer the grid and the list only.
+The timeline is the Layout of a timeline Shelf, which the Shelf type sets (§3.6, §3.10), so the menu does not offer it: a normal Shelf, folder view, and folder settings offer the grid and the list only, and a timeline Shelf shows no Layout choice. A timeline Shelf keeps its saved grid or list for the time its type is changed back to normal.
 The display preferences also hold `timelineLibraries`, outside the sets, which is read only to create the default Shelf ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
 
 Folder settings hold the same values for a folder and the folders under it, in the same shape, with any value left unset ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
@@ -541,25 +568,22 @@ Writing a folder's settings is sent, as the whole of that folder's settings, whe
 The menu also has how an archive opens, which in folder view goes where the switch sends the other values, and in a Shelf is the Shelf's value, with no choice selected while the Shelf leaves it to the folder settings and the display preferences.
 A folder's values are resolved value by value: from its own settings, then the nearest folder above it that sets the value, then the display preferences.
 In a Shelf, the Layout, the sort, the tile size, and the thumbnail shape are resolved from the display preferences and the Shelf, without folder settings, and how an archive opens from the Shelf, then the folder settings at or above the archive's path, then the display preferences.
-The menu's changes in a saved Shelf become its changes to save (§3.6), and in an Unsaved Shelf they are kept while the tab is open, the Layout in the URL.
+The menu's changes in a Shelf become its changes to save (§3.6). A search changes none of these values.
 
 ### 3.10 Timeline Layout
 
-The timeline Layout shows a Shelf's Entries in one sequence in descending order of timeline date, read through `listEntries` ([Listing and Search Design §4.6](./listing.md#46-pages-in-timeline-date-order)).
-It is offered only while the Shelf's Filter's kind names only images, videos, or both, and while it is chosen the conditions bar offers no other kind (§3.9); the default Shelf Timeline has it (§5.1).
+The timeline Layout shows a timeline Shelf's Entries in one sequence in descending order of timeline date, read through `listEntries` ([Listing and Search Design §4.6](./listing.md#46-pages-in-timeline-date-order)).
+Every timeline Shelf has it, and its Filter's kind names only images, videos, or both (§3.6); the default Shelf Timeline is one (§5.1).
 What is listed, the timeline dates, the order across Libraries, and the server's aggregation are authoritative in [Timeline Design](./timeline.md).
 
 The month being viewed is carried in the `month` query (`YYYY-MM`), put in the URL by scrolling without pushing onto history.
-The old URL `/timeline` is replaced by the URL of the default Shelf, keeping `month` and `view`, or, when the default Shelf no longer exists, by an Unsaved Shelf over every Library with the insides of archives, images and videos, and the timeline Layout.
-The older `/timeline/{libraryId}` is replaced by an Unsaved Shelf whose location is that Library's root, with images and videos, the insides of archives, and the timeline Layout, keeping `month` and putting that Library in front of `view`.
 
-On a wide screen, the row of the open Shelf in the left area's list of Shelves expands to the years and months with counts over its Scope and Filter.
-An Unsaved Shelf has no row in the list, so while one in the timeline Layout is open, a row named "検索" (Search) at the top of the list of Shelves holds its years and months the same way.
+The row of the open timeline Shelf in the list of Shelves expands to the years and months with counts over its Scope and Filter, and a search narrows the counts with the listing (§3.6).
 The years and months take the same shape as the folder tree: rows have the tree's height, a year is a node one level below the Shelf that can be expanded and collapsed, and its months are one level below it, with the counts lined up at the right edge.
 At first only the year of the month being viewed, or the newest year when there is none, is expanded. When the month being viewed moves into another year, that year is expanded too. Which years are expanded is kept only while the screen is open and is not saved.
 Pressing a month rereads from that month's newest Entry. Pressing the month being displayed again also rereads.
 The month being viewed by scrolling is highlighted.
-On a narrow screen, the same rows are in the left drawer.
+On a narrow screen, the same rows are in the left drawer's Shelf tab.
 
 The listing is a grid, and the order is fixed to newest first.
 Every time the day changes, a heading with the date and day of the week (2025年5月3日（土）, Saturday, May 3, 2025) is inserted and the row is broken.
@@ -574,7 +598,7 @@ When a month is chosen and when opened from the URL's `month`, the range already
 Going back or forward in history to another `month` also rereads from it; only the `month` that scrolling writes leaves the range as it is.
 Thumbnails are wanted under the same rules as folder view (§4).
 
-While the server is aggregating any of the Libraries of the Shelf's locations, "集計中" (Aggregating) and the number of files processed, summed over them, are shown, and per-month counts held in advance are reread every 10 seconds; counts the server makes on request, for a Scope of folders, a Scope that does not read descendants, or a name, rating, or tag condition, are reread only with the listing ([Timeline Design §7](./timeline.md#7-reading)).
+While the server is aggregating any of the Libraries of the Shelf's locations, "集計中" (Aggregating) and the number of files processed, summed over them, are shown, and per-month counts held in advance are reread every 10 seconds; counts the server makes on request, for a Scope of folders, a Scope that does not read descendants or has excluded places, or a name, rating, or tag condition, a search's included, are reread only with the listing ([Timeline Design §7](./timeline.md#7-reading)).
 Entries added by aggregation are not automatically inserted into the already loaded grid. Added Entries appear when "今すぐ更新" (Update now) is pressed and on the reread when a month is chosen again.
 The "今すぐ更新" button makes the server start aggregation of those Libraries.
 
@@ -1195,7 +1219,7 @@ The filmstrip assigns the same width to every Entry of the current listing, lays
 Images and videos show thumbnails and can be moved to by clicking, and at the positions of other Entries, an icon showing the kind is shown.
 
 **Reason**
-Folder view has no condition on kind (§3.6), and in a Shelf `totalCount` counts every Entry the Filter keeps, so a listing can hold Entries other than images and videos.
+A search can name any kind (§3.6), and in a Shelf `totalCount` counts every Entry the Filter keeps, so a listing can hold Entries other than images and videos.
 How many images there are and where they are in the listing is not known until all pages are read.
 If the filmstrip's positions are aligned with the listing's order, the overall width is decided from `totalCount` alone, and as with the listing, it can be displayed by reading only the page jumped to by scrolling (§3.5).
 The width is not varied by Entry kind because the positions of Entries on unread pages are computed without knowing their kind.
@@ -1214,7 +1238,7 @@ Only images would line up and which number could be shown, but for a listing of 
 #### The Web Client Represents the Current Position with the URL Path
 
 **Decision**
-The web client puts the current Library and Library-relative path in the URL path, and the Entry open in the viewer and an Unsaved Shelf's conditions in the query (§3.1).
+The web client puts the current Library and Library-relative path, or the open Shelf, in the URL path, and the Entry open in the viewer, the Shelf node, and a search in the query (§3.1).
 
 **Reason**
 Reload, bookmarks, and the browser's back operation can return to the same place.
@@ -1502,8 +1526,8 @@ Movement would be the same for images and videos, but a horizontal drag on the s
 
 **Decision**
 The top-level entrances of every client are the Libraries, the Shelves, and the settings.
-Opening search opens an Unsaved Shelf, and saving it makes it a Shelf; search from a folder opens an Unsaved Shelf whose Scope is that folder.
-A default Shelf named Timeline is created whose locations are the Libraries chosen in `timelineLibraries` that still exist, or every Library at its creation when none is saved or none remains, with the insides of archives read, images and videos in its Filter, and the timeline Layout ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
+Search is not an entrance of its own: it narrows what the folder or the Shelf being viewed lists ([Search Narrows What Is Being Viewed, for the Moment](#search-narrows-what-is-being-viewed-for-the-moment)).
+A default Shelf named Timeline is created whose locations are the Libraries chosen in `timelineLibraries` that still exist, or every Library at its creation when none is saved or none remains, with the insides of archives read, images and videos in its Filter, and the Shelf type timeline ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
 The owner can edit and delete it like any other Shelf.
 This replaces the switch of three choices between folder view, the timeline, and search mode.
 
@@ -1544,56 +1568,105 @@ It is easy to explain, but it would overlap the setting of how an archive opens 
 Separate Layouts for a grid of folders and a flat grid.
 They would repeat the Scope's choice of descendants and allow contradictory pairs, so we rejected it.
 
-#### Keep the Libraries and the Shelves in the Left Area
+#### Switch Between the Libraries and the Shelves with Tabs in the Left Area
 
 **Decision**
-The left area always holds the navigation: the tree of Libraries above, and the list of Shelves below with a button that creates one (§3.1).
+The left area has the tabs "Library" and "Shelf": the Library tab holds the tree of Libraries and the listing shows folder view, and the Shelf tab holds the list of Shelves with the button that creates one and the conditions panel, and the listing shows the open Shelf (§3.1).
+The tab and the listing change together.
 The toolbar has no switch between modes.
 
 **Reason**
-The two ways of browsing are the two entrances ([Enter Through the Libraries and the Shelves](#enter-through-the-libraries-and-the-shelves)), and keeping both in sight lets the owner move between a folder and a Shelf, or between two Shelves, in one press.
-A Shelf's conditions then need a place other than the left area, which the conditions bar gives ([Edit a Shelf's Conditions in a Bar Above the Listing](#edit-a-shelfs-conditions-in-a-bar-above-the-listing)).
+Each tab gives its navigation the full height of the left area: the tree of a Library and the tree under a normal Shelf both grow deep, and the conditions panel needs room below the Shelves.
+Changing the listing with the tab keeps what the left area shows and what the listing shows the same, so a Shelf's conditions are never shown beside a folder's listing.
+Each tab opens the place last opened in it ([Open the Place Last Opened When the Tab Is Switched](#open-the-place-last-opened-when-the-tab-is-switched)), so moving between a folder and a Shelf stays one press.
 
 **Rejected alternative 1**
-Tabs in the left area that switch between the tree and the list of Shelves.
-The tree would keep its full height, but moving from a folder to a Shelf would take two presses and hide where the owner came from, so we rejected it.
+The tree of Libraries above and the list of Shelves below in one column, with the conditions in a bar above the listing.
+It was the earlier form and kept both in sight, but a normal Shelf's tree and the conditions would have shared the height with the Library tree, so it gave way to the tabs.
 
 **Rejected alternative 2**
+Tabs that change only the left area and leave the listing as it is.
+The owner could look at the Library tree while a Shelf is listed, but the conditions panel would disappear while its Shelf is still listed, or stay beside a listing the tab does not name, so we rejected it.
+
+**Rejected alternative 3**
 The toolbar's switch of three choices between folder view, the timeline, and search mode.
 It was the earlier form and showed the current mode at a glance, but it gave way when the timeline and search became Shelves.
 
-#### Edit a Shelf's Conditions in a Bar Above the Listing
+#### Open the Place Last Opened When the Tab Is Switched
 
 **Decision**
-A Shelf's Scope and Filter are edited in a bar above its listing, which folds into one row, and a saved Shelf and an Unsaved Shelf use the same bar; a saved Shelf shows "保存" (Save) and "元に戻す" (Revert) while it has changes (§3.6).
-On narrow screens, the name terms are in a row below the header and the other conditions in a sheet.
-The Filter's kind is chosen in the bar, and folder view has no condition on kind.
+Switching to the Library tab opens the folder last opened in folder view, and switching to the Shelf tab opens the Shelf and the Shelf node last opened, both saved per device in `localStorage`; without a saved Shelf that still exists, the Shelf tab opens the default Shelf, or else the first Shelf (§3.1).
+Each tab is a link to its own entrance, `/` and `/shelves`, which redirect to that place, so the place is decided in one spot per tab and a tab can be opened in another browser tab.
+The tab already selected is not followed again, so pressing it does not move the owner from a place opened by hand to the saved one.
 
 **Reason**
-The left area keeps the navigation, so the conditions sit with the listing they narrow, and folding the bar leaves the listing its height once the conditions are set.
-One bar for both kinds of Shelf means search is a Shelf being edited, and saving it adds nothing to learn.
-The terms are what is changed most often, so on a narrow screen they stay at hand while the rest, which does not fit in one row, waits in a sheet.
-Narrowing a folder by kind is a Shelf whose location is that folder, which "このフォルダ内を検索" (Search in this folder) opens, so folder view needs no second way to narrow.
+Both tabs follow one rule, and the last folder was already saved for `/`; the Shelf tab gets the same kind of entrance.
+A device keeps its own place, as it keeps the widths of the left area and the info panel.
 
 **Rejected alternative 1**
-Putting the conditions in the left area in place of the tree, as search mode did.
-The conditions had the full height of the left area, but the Libraries and the other Shelves would disappear while a Shelf is edited, so it gave way to the bar.
+Remembering the last Shelf only while the browser tab is open.
+Less would be saved, but the two tabs would remember in different ways, and a reload would lose the Shelf, so we rejected it.
 
 **Rejected alternative 2**
-Editing a saved Shelf in a dialog, and an Unsaved Shelf in the bar.
-The listing would not change while a Shelf is edited, but there would be two editors of the same conditions, and the effect of a change would be seen only after closing the dialog, so we rejected it.
+Opening no Shelf and showing only the list of Shelves.
+It is predictable, but every switch would need one more press before anything is listed, so we rejected it.
 
-**Rejected alternative 3**
-A condition on kind in folder view too.
-A mixed folder could be narrowed in place, but there would be two ways to narrow a folder, so we rejected it.
-
-#### Choose Locations from a Tree of Every Library, and Add a Folder from Its Menu
+#### Show a Normal Shelf's Folders as a Tree Under It
 
 **Decision**
-A Shelf's locations are chosen in a popover with the tree of every Library, where each folder and archive has a checkbox, and "Shelf に追加…" (Add to Shelf…) in a folder's or archive's context menu adds it to a chosen Shelf (§3.6).
+While a normal Shelf is open, its row expands to its locations and to the folders and archives under them, without the excluded places, and a Shelf node lists from itself with the Shelf's conditions (§3.6).
+
+**Reason**
+A Shelf of folders, such as a shelf of books spread over several folders, is walked by its hierarchy as a Library is, and the tree is the shape in which the owner already finds folders.
+Listing a node with the Shelf's conditions keeps the meaning of "サブフォルダを含める" (Include subfolders) the same at every level.
+
+**Rejected alternative 1**
+Only the locations under the row, without expanding them.
+It would be simpler, but a Shelf could be walked only one level deep, so we rejected it.
+
+**Rejected alternative 2**
+A tree whose folders open in folder view.
+A Shelf would be a set of bookmarks, and its conditions would be lost as soon as a folder is opened, so we rejected it.
+
+**Rejected alternative 3**
+Sending the excluded places with the request that reads a folder's children, so that the daemon leaves them out.
+The tree would need no filter of its own, but the summary listing the tree reads would key its snapshots by the excluded places too, and the check of whether a folder has children would still count them, so we rejected it for a filter in the tree.
+
+#### Edit a Shelf's Conditions in a Panel Below the List of Shelves
+
+**Decision**
+A Shelf's type, Scope, and Filter are edited in the conditions panel below the list of Shelves in the Shelf tab, which changes its height and folds; a change applies to the listing at once, and "保存" (Save) and "元に戻す" (Revert) are shown while the Shelf has changes (§3.6).
+On narrow screens, the panel is at the bottom of the left drawer.
+
+**Reason**
+The conditions belong to the Shelf, so the panel shows them below the Shelf's row, where the owner chose the Shelf, and the listing keeps its height.
+A search, which is not saved, has its own bar above the listing ([Search Narrows What Is Being Viewed, for the Moment](#search-narrows-what-is-being-viewed-for-the-moment)), so what is saved and what is not are edited in different places.
+The same panel in the drawer means a narrow screen has no arrangement of its own to learn.
+
+**Rejected alternative 1**
+A bar above the listing that folds into one row, with the name terms in a row below the header and the rest in a sheet on narrow screens.
+It was the earlier form and sat with the listing it narrows, but it took height from the listing and held both what is saved and what is searched, which became separate, so it gave way to the panel.
+
+**Rejected alternative 2**
+A panel below the tree in the Library tab too, which shows the folder settings.
+The bottom of the left area would always hold the settings of what is listed, but the folder settings would move out of the settings menu, where they are changed with the values they save ([Save Folder Settings from the Settings Menu](#save-folder-settings-from-the-settings-menu)), so we rejected it.
+
+**Rejected alternative 3**
+Putting the conditions in the left area in place of the tree, as search mode did.
+The conditions had the full height of the left area, but the Libraries and the other Shelves would disappear while a Shelf is edited, so it gave way.
+
+**Rejected alternative 4**
+Editing a Shelf in a dialog.
+The listing would not change while a Shelf is edited, but the effect of a change would be seen only after closing the dialog, so we rejected it.
+
+#### Choose Locations and Excluded Places from a Tree of Every Library, and Add a Folder from Its Menu
+
+**Decision**
+A Shelf's locations and excluded places are chosen in a popover with the tree of every Library, where each folder and archive has a checkbox. "Shelf に追加…" (Add to Shelf…) in a folder's or archive's context menu adds it as a location of a chosen Shelf, and "無視リストに追加" (Add to ignore list) in a normal Shelf's tree or listing adds it to the open Shelf's excluded places (§3.6).
 
 **Reason**
 A Shelf names folders spread over Libraries, so the locations are chosen in any Library, and the tree is the shape in which the owner already finds folders.
+An excluded place is the other side of a location, a folder found the same way, so it is chosen the same way and kept by the daemon as the locations are ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
 Adding from the menu starts from the folder the owner is looking at, which is how a Shelf grows while walking the tree.
 
 **Rejected alternative 1**
@@ -1604,23 +1677,28 @@ It kept the request simple, but it gave way when a Scope came to have locations 
 Adding locations only from the context menu.
 There would be no tree in a popover, but removing or reviewing the locations of a Shelf would have no place, so we rejected it.
 
-#### Put a Saved Shelf's id in the URL and an Unsaved Shelf's Conditions in the Query
+**Rejected alternative 3**
+Excluding by name patterns such as `@eaDir` or `*.tmp`, or by both patterns and places.
+Every folder of a name could be left out wherever it is, but one particular folder would be hard to name, and matching names would be a new rule of the listing with storage and screens of its own, so we rejected it.
+
+#### Put a Shelf's id in the URL, and Its Node and a Search in the Query
 
 **Decision**
-A saved Shelf is at `/shelves/{id}` with only `view` and `month` in the query, and an Unsaved Shelf is at `/search` with its Scope, Filter, and Layout in the query (§3.6).
-The old timeline URLs go to the default Shelf, or to an Unsaved Shelf of the same listing when it no longer exists (§3.10).
+A Shelf is at `/shelves/{id}` with only `node`, `view`, `month`, and the queries of a search in the query, and a search in folder view is in the query of the folder's `/browse/...` URL (§3.1, §3.6).
+A path the router does not know opens `/`.
 
 **Reason**
-A saved Shelf is the daemon's, so its URL stays the same when it is edited, and a shared or reloaded URL shows its current conditions.
-An Unsaved Shelf exists only in its URL, so reload and the back operation return to the same listing.
+A Shelf is the daemon's, so its URL stays the same when it is edited, and a shared or reloaded URL shows its current conditions.
+A search exists only in its URL, so reload and the back operation return to the same listing.
+Pxna has one owner, who rarely keeps old URLs, so a path that is no longer known goes to the last folder instead of being translated.
 
 **Rejected alternative 1**
-Putting every condition in the URL of a saved Shelf too.
+Putting every condition in the URL of a Shelf too.
 A URL would show exactly what was seen, but it would disagree with the Shelf as soon as the Shelf is edited elsewhere, so we rejected it.
 
 **Rejected alternative 2**
-Keeping the timeline at `/timeline` beside the Shelves.
-Old URLs would stay as they are, but there would be two addresses for one listing, so it gave way to the redirect.
+Replacing the old URLs of search and the timeline, `/search`, `/search/{libraryId}`, `/timeline`, and `/timeline/{libraryId}`, with the listings they showed.
+It was the earlier form and kept old bookmarks working, but each old form needed a translation and tests of its own, and a search over several locations has no present form to go to, so it gave way.
 
 #### Do Not Apply Folder Settings Inside a Shelf, Except How an Archive Opens
 
@@ -1635,22 +1713,34 @@ How an archive opens belongs to the archive, and a book opened from a Shelf shou
 Applying the folder settings of the Shelf's location.
 It would carry a folder's look into a Shelf of that folder, but with several locations there is no one folder to take them from, so we rejected it.
 
-#### Offer the Timeline Layout Only in a Shelf of Images and Videos
+#### Make the Timeline a Shelf Type
 
 **Decision**
-The settings menu offers the timeline Layout only in a Shelf whose Filter's kind names only images, videos, or both, the conditions bar offers no other kind while it is chosen, and folder view and folder settings offer the grid and the list only (§3.9, §3.10).
+A Shelf has the Shelf type normal or timeline, saved with it and changed in the conditions panel.
+A timeline Shelf lists in the timeline Layout, names only images, videos, or both in its Filter's kind, and shows its years and months under its row; a normal Shelf lists in the grid or the list and shows its folders as a tree.
+Folder view and folder settings offer the grid and the list only (§3.6, §3.9, §3.10).
 
 **Reason**
+The two kinds of Shelves are browsed in different ways, by date and by folder, and the left area shows each one's own navigation, so which kind a Shelf is belongs to the Shelf rather than to a display value.
+Saving the type keeps the left area from changing when a value of the settings menu changes.
 The timeline order lists images and videos only ([Listing and Search Design §4.6](./listing.md#46-pages-in-timeline-date-order)), and folder view lists the direct children of every kind.
 
-**Rejected alternative**
+**Rejected alternative 1**
+Taking the kind of a Shelf from its Layout, the timeline Layout being offered in a Shelf of images and videos.
+It was the earlier form and stored nothing new, but choosing another Layout in the settings menu would swap the tree under the Shelf for its months, so it gave way.
+
+**Rejected alternative 2**
+A Shelf type fixed when the Shelf is created.
+The type would never change under the owner, but a Shelf made with the wrong type would have to be made again, so we rejected it.
+
+**Rejected alternative 3**
 Offering the timeline in folder view, over the images and videos of the folder.
 It would be one choice in the same menu, but the folders and other files of the listing would disappear when it is chosen, so we rejected it.
 
 #### Show a Timeline Shelf's Years and Months Under It in the Left Area
 
 **Decision**
-While a Shelf in the timeline Layout is open, its row in the list of Shelves expands to its years and months in the shape of the tree, and pressing a month rereads from that month (§3.10).
+While a timeline Shelf is open, its row in the list of Shelves expands to its years and months in the shape of the tree, and pressing a month rereads from that month (§3.10).
 
 **Reason**
 The list of years and months is the way to jump in time, and it belongs to the Shelf, so it sits under the Shelf, where the left area already shows the levels of a tree.
@@ -1687,28 +1777,74 @@ It saves the habit of turning it on, but moving to another folder and changing a
 Saving a change, while the switch is off, in the folder whose value it is.
 It reaches the value in one step, but changes every folder under that one from a menu opened somewhere below it, so we rejected it.
 
-#### Open Search with the Unsaved Shelf Last Used
+#### Search Narrows What Is Being Viewed, for the Moment
 
 **Decision**
-The toolbar's search button and `/` open the Unsaved Shelf last used while the tab is open, or one over every Library with no conditions the first time; "このフォルダ内を検索" (Search in this folder) opens one whose location is that folder with no conditions (§3.6).
-The conditions are put in the URL and are not saved in the display preferences.
+A search narrows what folder view or the open Shelf lists, and is opened with the toolbar's search button or `/`.
+In folder view it lists from the current folder, reading descendants unless "サブフォルダを含めない" (Do not include subfolders) is on; in a Shelf it keeps the Shelf's Scope and joins the Shelf's Filter so that both hold.
+It is put in the query of the URL, cleared when another folder, Shelf node, or Shelf is opened, and never saved (§3.6).
 
 **Reason**
-Returning to search usually continues the search before, and a folder's entrance means a search in that folder.
-A search worth keeping is saved as a Shelf, so the display preferences need not hold it.
+A search usually means a search where the owner is, and keeping it on the URL of that place leaves the owner there, while reload and the back operation still return to it.
+A Shelf is what the owner keeps on purpose, so a search that is never saved keeps the two apart: typing a term never gives a Shelf changes to save.
+Joining the two Filters keeps a search inside its Shelf, and not offering a choice the Shelf decides against keeps a search from widening a Shelf without the owner noticing.
+Clearing it on a move means a listing is never narrowed by a search the owner did not make there.
 
-**Rejected alternative**
-Opening every search with no conditions.
-It is predictable, but a search left for a moment would have to be typed again, so we rejected it.
+**Rejected alternative 1**
+Search as an Unsaved Shelf at `/search`, opened with the one last used, which "Shelf として保存" (Save as Shelf) turned into a Shelf.
+It was the earlier form, with one concept for search and Shelves, but searching left the folder being viewed, and composing a Shelf and searching were the same state, so it gave way.
 
-#### Shelves Allow Operations Up to Renaming
+**Rejected alternative 2**
+A search in a Shelf that replaces the Shelf's Filter.
+The owner could look past the Shelf's own conditions for a moment, but the search would no longer narrow the Shelf, so we rejected it.
+
+**Rejected alternative 3**
+Keeping a search while moving between folders.
+Many folders could be looked through narrowed to "未評価" (Unrated), but a folder opened later would be narrowed without the owner seeing why, so we rejected it.
+
+**Rejected alternative 4**
+A search of the direct children of the current folder only.
+It is the filter of a file manager and is quick, but a deep Entry would be found only by moving to its folder, while "サブフォルダを含めない" gives the same in one press, so we rejected it.
+
+**Rejected alternative 5**
+A search of the whole Library from any folder.
+It would give the same result anywhere, but it would have nothing to do with the folder being viewed, so we rejected it.
+
+**Rejected alternative 6**
+"Shelf として保存" in the search bar, which makes a Shelf of the current folder and the search.
+A search could become a Shelf in one step, but it would be a second way to make a Shelf with rules of its own for what the folder and the switches become, so we rejected it.
+
+**Rejected alternative 7**
+Reading a rating or a kind of a Shelf's URL that the Shelf decides against as it is, which lists nothing for a kind the Shelf does not name and lets a rating replace the Shelf's.
+It would follow the URL to the letter, but a hand-written or old URL would either widen the Shelf or show an empty listing with a bar that has no way to say why, so we rejected it and ignore what the bar does not offer.
+
+#### Create a Shelf by Naming It and Choosing Its Type
 
 **Decision**
-In a Shelf, delete, download, cut, copy, rename, and "Show in folder" can be done, also on a selection that spans Libraries. New folder, paste, upload, and move by drag are not provided (§3.6).
+The button that creates a Shelf asks for a name and a Shelf type and saves the Shelf at once: a normal Shelf with the roots of every Library without their descendants, and a timeline Shelf with the locations and Filter that the default Shelf has. "新しい Shelf…" (New Shelf…) does the same with its folder as the only location. The Shelf is then edited in the conditions panel (§3.6).
+
+**Reason**
+Every Shelf is saved, so no Shelf exists on one screen only.
+A normal Shelf without descendants reads only the direct children of the Libraries, so its first listing is quick before the owner chooses the locations.
+
+**Rejected alternative**
+A Shelf composed as a draft and saved when it is ready, as an Unsaved Shelf was.
+Nothing would be saved until the owner is satisfied, but a Shelf with no row in the list would need its own row, URL, and Layout rules, so we rejected it.
+
+#### Shelves Allow Operations Up to Renaming, and Putting Entries in an Open Node
+
+**Decision**
+In a Shelf, delete, download, cut, copy, rename, and "Show in folder" can be done, also on a selection that spans Libraries.
+While a normal Shelf's node is open, new folder, paste, and upload go into it, and dropping Entries on a node of its tree or on a folder tile moves or copies them there, from a selection within one Library and into a folder of that Library. The Shelf's row and a timeline Shelf, which have no current folder, offer neither new folder, paste, nor upload (§3.6).
+Renaming, moving, or deleting the open node or a folder above it leaves `node` as it is, and the Shelf lists it as a missing location.
 
 **Reason**
 While looking through a Shelf, one can delete a failed photo, save one locally, put one in the clipboard to move it, and fix a name, without moving to folder view.
-Operations that need a destination cannot decide it in a Shelf, which has no current folder.
+A node names one folder, so it can be a destination as the current folder of folder view is, and a shelf of books can be organized while it is walked.
+An Entry put in a node that the Shelf's conditions do not keep is not listed, which is the cost of organizing inside a Shelf.
+Operations that need a destination cannot decide it on the Shelf's row, whose locations are several.
+The Entries that the tree and the folder tiles take have to be dragged from the Shelf's listing, since the Library tree is in the other tab, so a normal Shelf's listing is dragged as folder view's is, within one Library.
+`node` is a place in the URL like folder view's path, which folder view does not rewrite when its folder is renamed, moved, or deleted, so a Shelf keeps it as well, and the missing location it lists is the state that §3.6 already designs.
 In the timeline Layout the order is decided by timeline date, so a rename does not move an Entry far; among Entries with the same timeline date they are ordered by path, so positions may swap.
 
 **Rejected alternative 1**
@@ -1718,6 +1854,22 @@ The implementation is the smallest, but to delete an unwanted photo one would ha
 **Rejected alternative 2**
 Up to delete, download, cut, and copy, without rename.
 It avoids name editing in a Shelf, but one would have to move to folder view merely to fix a name, so we rejected it.
+
+**Rejected alternative 3**
+Up to renaming everywhere in a Shelf, with nothing put in it.
+It was the earlier form, when a Shelf had no nodes, and nothing put in a Shelf could go unlisted, but organizing a shelf of books would mean moving to folder view for each folder, so it gave way.
+
+**Rejected alternative 4**
+New folder, paste, and upload in an open node, without drops on the nodes.
+There would be less to build, but the tree under a Shelf would look like the Library tree and refuse what the Library tree accepts, so we rejected it.
+
+**Rejected alternative 5**
+Dragging a selection that spans Libraries, with a source per Library, onto a node of any Library.
+Cut and paste already sends the Entries of each Library in turn, but a drag would move Entries between Libraries in the background without the clipboard's step, and folder view's tree refuses a drop from another Library, so we kept the drag within one Library and left cross-Library moves to cut and paste.
+
+**Rejected alternative 6**
+Rewriting `node` to the new path when the web client renames or moves the open node or a folder above it.
+It would keep the listing, but a change by the daemon's own work, by another client, or by a move of a folder that is only an ancestor of a location could not be followed in the same way, and folder view does not follow its own folder either, so we rejected it for the missing location of §3.6.
 
 ### 5.2 Deferred
 
@@ -1781,9 +1933,9 @@ When the Shelves are built and reading books in the viewer of §3.4 is the main 
 Summary listings and detail completion are implemented in [entries.ts](../../ui-web/src/library/entries.ts) and [listing.ts](../../ui-web/src/library/listing.ts). Support is confirmed with capabilities, and names and kinds are displayed first. The existence of children for visible rows is checked one request at a time by [ChildProbeQueue](../../ui-web/src/library/childProbes.ts). It cancels on leaving the screen and on snapshot change, and returns to unconfirmed after the remaining TTL. Waiting for a probe does not stop normal expansion.
 
 The web client is a Vite SPA that the daemon serves from `[web] dir`.
-It has initial setup and login, the toolbar (breadcrumb, search button, user menu), the left area with the tree and the list of Shelves, the grid and list, the status bar, selection, the image socket client, flipbook playback of videos, and the image viewer.
+It has initial setup and login, the toolbar (breadcrumb, search button, user menu), the left area with the tabs "Library" and "Shelf", the grid and list, the status bar, selection, the image socket client, flipbook playback of videos, and the image viewer.
 The video viewer chooses direct playback or HLS from media info, and on closing ends playback and the transcode session.
-The screen skeleton lines up the toolbar, the left area, the listing, and the status bar on a wide screen (the left area and the info panel change width with [ResizeHandle.tsx](../../ui-web/src/components/ResizeHandle.tsx)), and folds the left area into a drawer on a narrow screen ([AppShell.tsx](../../ui-web/src/components/AppShell.tsx)). The left area holds the tree under "Library" and, below it, the Shelves that `GET /shelves` returns under "Shelf" with the button that creates one ([ShelfList.tsx](../../ui-web/src/components/ShelfList.tsx)); the list keeps the default Shelf's id that `GET /shelves` returns. The color scheme follows the OS's light and dark setting.
+The screen skeleton lines up the toolbar, the left area, the listing, and the status bar on a wide screen (the left area and the info panel change width with [ResizeHandle.tsx](../../ui-web/src/components/ResizeHandle.tsx)), and folds the left area into a drawer on a narrow screen ([AppShell.tsx](../../ui-web/src/components/AppShell.tsx)). The left area starts with the tabs "Library" and "Shelf" ([AppShell.tsx](../../ui-web/src/components/AppShell.tsx)), which are links to `/` and `/shelves`; a Shelf screen selects the Shelf tab and every other screen the Library tab, and pressing the selected tab opens nothing. The Library tab holds the tree, and the Shelf tab holds the Shelves that `GET /shelves` returns with the button that creates one, which asks for a name and a Shelf type in [NewShelfDialog.tsx](../../ui-web/src/components/NewShelfDialog.tsx) ([ShelfList.tsx](../../ui-web/src/components/ShelfList.tsx)), the tree under the row of an open normal Shelf and the years and months under that of a timeline Shelf, and below them the open Shelf's conditions panel; the list keeps the default Shelf's id that `GET /shelves` returns. `/shelves` opens the Shelf saved under `pxna.lastShelf` as `{"id": …}` ([shelfReturn.ts](../../ui-web/src/library/shelfReturn.ts)) while it exists, else the default Shelf, else the first Shelf, and with none shows the Shelf tab with a hint; a saved Shelf's screen saves its id. The narrow drawer holds the same tabs, list, and panel, stays open when a tab is switched in it, until the destination mounts however long it takes to load, also when the question of discarding a Shelf's changes holds the navigation and "破棄" lets it go on, but not when "編集を続ける" cancels it or the drawer is closed first; the button that creates a Shelf leaves it open, and so does the tree under a normal Shelf's row until a node is pressed. The color scheme follows the OS's light and dark setting.
 Display preferences wait for loading at the entrance of authenticated screens, and run with defaults if they cannot be read. Changes are written back as a whole when they have stopped for 500 ms, and on failure return to the saved values.
 From the toolbar's settings menu ([SettingsMenu.tsx](../../ui-web/src/components/SettingsMenu.tsx)), the listing display, the grid's tile size, and the thumbnail shape can be chosen for the set currently in use, and so can sorting and how an archive opens, which are outside the sets. Wide and narrow screens are separate sets, and they switch when the screen width crosses 768 CSS px. The list's set does not show the tile size choice.
 The folder settings are read at the same entrance and after each change of Entries, resolved, and written in [folderSettings.ts](../../ui-web/src/library/folderSettings.ts); when they cannot be read, they are held as unread, and nothing writes them. Folder view takes its Layout, tile size, thumbnail shape, sort, and how an archive opens from the current folder resolved over them, and its settings menu has "このフォルダ以下に保存" and "リセット", names the folder a value comes from, and disables, like the list's column headers and the tile size shortcuts, a value that a folder sets while the switch is off (§3.9).
@@ -1791,11 +1943,13 @@ Opening an archive from the grid or the list, in folder view or in a Shelf, foll
 The listing's data is held per page by [library/listing.ts](../../ui-web/src/library/listing.ts). It reserves the overall height from the first page's `totalCount`, and reads the pages containing the visible rows and one screen of prefetch rows in the scrolling direction, 200 items at a time by `offset`. It shows frames at unread positions and cancels requests for pages that left the targets.
 The grid lines up square tiles following the tile size level. The list, on a wide screen, has the 5 columns of small thumbnail, name, modification date, size, and kind with sort headings, and on a narrow screen shows no headings and lines up two-line rows of the name and "更新日時 · サイズ" (modification date · size). On a narrow screen, a single tap on a tile or list row opens it ([useEntryInteraction.ts](../../ui-web/src/library/useEntryInteraction.ts)).
 When the folder, sorting, listing display, or a Shelf's conditions change, the display returns to starting from the top. When a page with a different snapshot id arrives, the other pages are discarded and the needed range is reread, keeping the scroll position.
-Range selection reads unread pages first, shows progress in the status bar, and selects after reading finishes. Loading is canceled by another operation, a folder move, or a snapshot change. It holds the selected paths and the size, kind, and changeability at the time of selection, so the count and total size, the destination of operations, and the selectable state can be decided regardless of the pages being loaded. On sorting and snapshot change only the start is discarded, and on changes of the folder, listing display, or a Shelf's conditions the selection is cleared.
-A saved Shelf at `/shelves/{id}` and an Unsaved Shelf at `/search` are one screen in [ShelfPage.tsx](../../ui-web/src/pages/ShelfPage.tsx). A saved Shelf's Scope, Filter, and display values are read from `GET /shelves` ([shelves.ts](../../ui-web/src/library/shelves.ts)), and an Unsaved Shelf's from the query of §3.6 ([location.ts](../../ui-web/src/location.ts)); an Unsaved Shelf without `location` starts at the root of every Library, and one whose only condition is its locations is not requested. A Shelf's Layout, sort, tile size, and thumbnail shape are taken value by value from the Shelf and then the display preferences; the timeline Layout is used only while the Shelf's kind names only images, videos, or both, and a Shelf that sets it with any other kind, or none, is shown in the grid. In a Shelf, the settings menu ([SettingsMenu.tsx](../../ui-web/src/components/SettingsMenu.tsx)) and the list's sort headings show and change the Shelf's values instead of the display preferences: a saved Shelf's changes go into its draft, and an Unsaved Shelf's Layout goes into its URL and its other values are kept for the tab ([searchReturn.ts](../../ui-web/src/library/searchReturn.ts)). A Shelf spans Libraries, so its Entries carry `/{libraryId}{Library-relative path}` as their path, and it shares the grid, list, viewer, selection, info panel, and Entry operations of §3.6.
-The conditions bar above the listing ([ShelfConditionsBar.tsx](../../ui-web/src/components/ShelfConditionsBar.tsx)) holds the locations, chosen in a popover with the checkbox mode of [Tree.tsx](../../ui-web/src/components/Tree.tsx) over every Library, "サブフォルダを含めない", "アーカイブの中も探す", the terms, the rating, a checkbox per tag word, and the kinds, and folds into one row that names the conditions in effect; it opens unfolded for an Unsaved Shelf that is not requested, and `/` unfolds it and focuses the terms. Terms are put in the conditions when input stops for 300 ms ([useDebouncedParam.ts](../../ui-web/src/library/useDebouncedParam.ts)), and the other conditions immediately. An Unsaved Shelf writes a change into its URL, replacing it, and its bar ends with "Shelf として保存", which asks for a name in [ShelfNameDialog.tsx](../../ui-web/src/components/ShelfNameDialog.tsx), creates the Shelf, and moves to its URL. A saved Shelf applies a change to the listing and holds the whole Shelf value as a draft; while the draft differs from the saved value, the bar ends with "保存", which replaces the Shelf whole, and "元に戻す", and leaving the Shelf asks whether to discard the draft, through the router's blocker for navigations and a `beforeunload` listener for reloading and closing; moving the viewer within the Shelf does not ask. A failed save keeps the draft and shows a toast. On a narrow screen the terms are in a row below the header and the rest in a sheet whose button shows the number of narrowing conditions, and the sheet ends with the save controls. The last Unsaved Shelf is kept for the tab by [searchReturn.ts](../../ui-web/src/library/searchReturn.ts) for the toolbar's search button ([Toolbar.tsx](../../ui-web/src/components/Toolbar.tsx)) and for `/` in folder view, and "このフォルダ内を検索" opens one whose location is the folder. The earlier `/search` with `lib` and `path`, `/search/{libraryId}`, and `/browse` with `q` and `deep=1` are replaced with a `/search` URL.
-The paged listing store in [listing.ts](../../ui-web/src/library/listing.ts) reads either a folder or a Shelf (`ListingSource`), and a Shelf's Scope and Filter are sent to `listEntries` as they are through `fetchShelfPage` in [entries.ts](../../ui-web/src/library/entries.ts), which turns each Entry's path into the keyed path and keeps the walked, cut-off, and missing locations. Grid, List, and the viewer take the source; the viewer moves among the Shelf's Entries. While a Shelf reads descendants or has locations in several Libraries, the parent folder is shown below the name in the grid, in the "場所" (Location) column in a wide screen's list, and at the start of the second line in a narrow screen's list: relative to the location, with "." for a direct child, when there is one location, and otherwise the Library name followed by the Library-relative path. During a recursive Shelf's first page, "検索中…" (Searching…) is displayed, and if there are no results, "一致する項目がありません。" (No matching items.) is displayed. Opening a folder or archive result moves to that position in folder view.
-The Shelf commands in [shelves.ts](../../ui-web/src/library/shelves.ts) create, replace, delete, and reorder Shelves and put the daemon's answers into the cached list, so the left area follows without a reread; a failed command changes nothing and shows a toast. On a wide screen, a Shelf's context menu in the left area renames it, through the name dialog and a replace of the whole Shelf, and deletes it after a confirmation, and dragging a Shelf in the list reorders it. "Shelf に追加…" in the context menu of a folder or an archive, in the tree and in the listing of folder view and of a Shelf ([ShelfMenu.tsx](../../ui-web/src/components/ShelfMenu.tsx)), adds it as the last location of the chosen Shelf, a location already present not being added again, or, with "新しい Shelf…", creates a Shelf whose only location it is, reading its descendants. A narrow screen offers neither the context menus nor the dragging.
+Range selection reads unread pages first, shows progress in the status bar, and selects after reading finishes. Loading is canceled by another operation, a folder move, or a snapshot change. It holds the selected paths and the size, kind, and changeability at the time of selection, so the count and total size, the destination of operations, and the selectable state can be decided regardless of the pages being loaded. On sorting and snapshot change only the location is discarded, and on changes of the folder, listing display, or a Shelf's conditions the selection is cleared.
+A Shelf at `/shelves/{id}` is one screen in [ShelfPage.tsx](../../ui-web/src/pages/ShelfPage.tsx). Its type, Scope, Filter, and display values are read from `GET /shelves` ([shelves.ts](../../ui-web/src/library/shelves.ts)), and its URL carries `node`, `view`, `month`, and the queries of a search (§3.6, [location.ts](../../ui-web/src/location.ts)). A Shelf's Layout, sort, tile size, and thumbnail shape are taken value by value from the Shelf and then the display preferences, the Layout being the grid or the list, and a timeline Shelf lists in the timeline Layout whatever it sets. In a Shelf, the settings menu ([SettingsMenu.tsx](../../ui-web/src/components/SettingsMenu.tsx)) and the list's sort headings show and change the Shelf's values instead of the display preferences, and the changes go into its draft. A Shelf spans Libraries, so its Entries carry `/{libraryId}{Library-relative path}` as their path, and it shares the grid, list, viewer, selection, info panel, and Entry operations of §3.6.
+The conditions panel ([ShelfConditionsPanel.tsx](../../ui-web/src/components/ShelfConditionsPanel.tsx)) is in the Shelf tab below the list of Shelves, and holds the Shelf type, the locations as a list with × whose "追加…" opens a popover with the checkbox mode of [Tree.tsx](../../ui-web/src/components/Tree.tsx) over every Library, "サブフォルダを含める" (the opposite of `recursive: false`), "アーカイブの中も探す" (disabled and shown unchecked while "サブフォルダを含める" is off, with its value kept in the draft), the ignore list as the locations are, the terms, the rating, a checkbox per tag word, and the kinds, in one column; choosing the timeline type keeps only the images and videos among the chosen kinds, or names both when none is chosen. Its handle on the top edge changes the height of its body, 280 CSS px at first and 96 to 640, by dragging and with the up and down keys, and its heading folds it; the height and whether it is folded are saved in `localStorage` under `pxna.conditionsHeight` and `pxna.conditionsFolded` ([conditionsPanel.ts](../../ui-web/src/library/conditionsPanel.ts)). Terms are put in the conditions when input stops for 300 ms ([useDebouncedParam.ts](../../ui-web/src/library/useDebouncedParam.ts)), and the other conditions immediately. A Shelf applies a change to the listing and holds the whole Shelf value, its type included, as a draft; a Shelf just created opens with the panel unfolded, once ([conditionsPanel.ts](../../ui-web/src/library/conditionsPanel.ts)); while the draft differs from the saved value, the panel ends with "保存", which replaces the Shelf whole, and "元に戻す", and leaving the Shelf asks whether to discard the draft, through the router's blocker for navigations and a `beforeunload` listener for reloading and closing; moving the viewer within the Shelf does not ask. A failed save keeps the draft and shows a toast.
+The search bar ([SearchBar.tsx](../../ui-web/src/components/SearchBar.tsx)) is above the listing of folder view and of a Shelf, and is opened by the toolbar's search button ([Toolbar.tsx](../../ui-web/src/components/Toolbar.tsx)) and by `/` on a wide screen, which [useSearchBar.ts](../../ui-web/src/library/useSearchBar.ts) holds with the rule that moving to another place closes it. It lines up the field for name terms, the rating, a checkbox per tag word, the kinds, and, in folder view, the two choices of the Scope, with "×" at the right end, using the fields of the conditions panel, and on a narrow screen puts the field in a row below the header and the other conditions in a sheet whose button shows their number. The search is read from and written to the URL by `searchConditions` and `browseHref` and `shelfHref` in [location.ts](../../ui-web/src/location.ts), terms after 300 ms and the other conditions at once, replacing the URL. Folder view lists a search through `fetchFolderSearchPage` in [entries.ts](../../ui-web/src/library/entries.ts), whose Entries keep their Library-relative paths, so the operations of the current folder stay; a Shelf lists its value with the search joined by `narrowedByShelfSearch` in [shelves.ts](../../ui-web/src/library/shelves.ts), which is never part of its draft. "このフォルダ内を検索" in the context menus of the tree and of the listing (`searchInFolder` in useSearchBar.ts) moves to the folder with a token in the history state of that move, and the bar of the place that the token names opens once when it shows that location; a move that is cancelled by a blocker, or that ends elsewhere, leaves a token that no location carries, and only the latest request is kept. Back, forward, and reload onto the entry open nothing, since the token is used once. When the folder is already shown, the move replaces its location.
+The paged listing store in [listing.ts](../../ui-web/src/library/listing.ts) reads either a folder or a Shelf (`ListingSource`), and a Shelf's Scope and Filter are sent to `listEntries` as they are through `fetchShelfPage` in [entries.ts](../../ui-web/src/library/entries.ts), which turns each Entry's path into the keyed path and keeps the walked, cut-off, and missing locations. Grid, List, and the viewer take the source; the viewer moves among the Shelf's Entries. While a Shelf reads descendants or has locations in several Libraries, the parent folder is shown below the name in the grid, in the "場所" (Location) column in a wide screen's list, and at the start of the second line in a narrow screen's list: relative to the location, with "." for a direct child, when there is one location, and otherwise the Library name followed by the Library-relative path. During a recursive Shelf's first page, "検索中…" (Searching…) is displayed, and if there are no results, "一致する項目がありません。" (No matching items.) is displayed. Opening a folder or archive result of a search in folder view moves to that position in folder view without the search.
+The Shelf commands in [shelves.ts](../../ui-web/src/library/shelves.ts) create, replace, delete, and reorder Shelves and put the daemon's answers into the cached list, so the left area follows without a reread; a failed command changes nothing and shows a toast. On a wide screen, a Shelf's context menu in the left area renames it, through the name dialog and a replace of the whole Shelf, and deletes it after a confirmation, and dragging a Shelf in the list reorders it. "Shelf に追加…" in the context menu of a folder or an archive, in the tree and in the listing of folder view and of a Shelf ([ShelfMenu.tsx](../../ui-web/src/components/ShelfMenu.tsx)), adds it as the last location of the chosen Shelf, a location already present not being added again, or, with "新しい Shelf…", opens the same dialog as the create button and creates a Shelf whose only location it is, without its descendants if the type is normal. A saved normal Shelf's tree ([ShelfTree.tsx](../../ui-web/src/components/ShelfTree.tsx)) is the tree with the Shelf's locations as its roots and its excluded places filtered out; pressing a node pushes `node` onto the Shelf's URL and lists from it with the Shelf's draft conditions, opening a folder in the listing, or an archive that opens as a folder, does the same, and "無視リストに追加" in the context menu of a node or of a folder or archive in the listing adds it to the draft's excluded places. A narrow screen offers neither the context menus nor the dragging.
+While a normal Shelf's node is open it is the current folder of the Shelf's listing: the toolbar's new folder, paste, and upload buttons, the keys, and files dropped on the listing go into it, as do Entries and files dropped on a folder tile of the listing or on a node of the tree, which refuse a read-only Library, a read-only folder, and an archive as folder view does, and the Entries of a normal Shelf's listing are dragged from a selection within one Library. A node's context menu is the Library tree folder's with "Show in folder" and "無視リストに追加". Each location below a Library's root is read as its Library lists it, to know its kind and whether it is read-only itself, and is taken as read-only until it is read. The tree holds names only, so a node's details are asked for while an Entry is dragged over it. The Shelf's row and a timeline Shelf show none of new folder, paste, and upload, and a search open in a node does not change the current folder.
 The tree reads folder-like Entries in order by `offset` and shows children after fetching all pages. When the snapshot's id changes, it rereads from the start.
 The image and video viewer also uses the same listing data, and finds the Entry that `view` of a directly opened URL points to with `locate`, so an Entry on any page opens (§3.5). Moving to the previous and next Entries stops at images and videos and skips the rest, and moves in one operation after finishing reading unread pages too. When the destination is known, it is opened at that position without waiting for the search. In standard and focus modes, the display images of the image before and after in the loaded range are prefetched; gallery mode wants no display images, only `fit` thumbnails and, while the mouse is over a video, that video's sprite sheet. The original image is fetched at a timing decided from the format, size, and the display preferences' value for swapping to the original image, and the size of the display image request is also decided by the same result ([viewer.ts](../../ui-web/src/viewer/viewer.ts)). Zoom is done with the wheel, a pinch, or a double tap, and flicks and the downward swipe are recognized from pointer samples in [gestures.ts](../../ui-web/src/viewer/gestures.ts) and connected in the image viewer of [Viewer.tsx](../../ui-web/src/components/Viewer.tsx); a mouse keeps dragging an enlarged image.
 The wide-screen viewer's header switches between standard, gallery, and focus modes ([displayMode.ts](../../ui-web/src/viewer/displayMode.ts)), with the gallery in [GalleryStrip.tsx](../../ui-web/src/components/GalleryStrip.tsx) and [gallery.ts](../../ui-web/src/viewer/gallery.ts), and the position meter in [PositionMeter.tsx](../../ui-web/src/components/PositionMeter.tsx) and [positionMeter.ts](../../ui-web/src/viewer/positionMeter.ts).
@@ -1819,10 +1973,10 @@ Size is not shown for folders and archives.
 When multiple items are selected, the count and total size are shown.
 The larger thumbnail and media info are requested only when the selection has not changed for 200 ms, and when the selection changes, the request already sent is canceled.
 For images, it shows the dimensions with the rotation applied and the items of shooting info that Exif has, and for videos the duration, resolution, and codecs.
-A Shelf in the timeline Layout (§3.10) shows a grid with daily headings ([TimelineGrid.tsx](../../ui-web/src/components/TimelineGrid.tsx)) read by cursor over its Scope and Filter, with `month` in its URL written by scrolling without pushing onto history; on a wide screen its row in the list of Shelves, or the row "検索" of an Unsaved Shelf, expands to its years and months ([ShelfMonths.tsx](../../ui-web/src/components/ShelfMonths.tsx)), as on a narrow screen in the drawer. While aggregation runs in a Library of its locations, the notice and the polling of §3.10 run, and the toolbar's "今すぐ更新" starts aggregation of those Libraries.
+A Shelf in the timeline Layout (§3.10) shows a grid with daily headings ([TimelineGrid.tsx](../../ui-web/src/components/TimelineGrid.tsx)) read by cursor over its Scope and Filter, with `month` in its URL written by scrolling without pushing onto history; on a wide screen its row in the list of Shelves expands to its years and months ([ShelfMonths.tsx](../../ui-web/src/components/ShelfMonths.tsx)), as on a narrow screen in the drawer. While aggregation runs in a Library of its locations, the notice and the polling of §3.10 run, and the toolbar's "今すぐ更新" starts aggregation of those Libraries.
 Loading is held by `TimelineStore` in [library/timeline.ts](../../ui-web/src/library/timeline.ts), which reads a Scope and a Filter as they are and points to Entries by absolute positions based on the start of the range first read, so even when reading is added toward the front, the positions of the selection and the viewer do not move.
 The viewer and filmstrip run on a `TimelineStore` that has the same `Listing` shape, and use the same parts as the folder view listing.
-`/timeline` is replaced by the default Shelf, keeping `month` and `view`, or by an Unsaved Shelf of the same listing when the list names no default Shelf, and `/timeline/{libraryId}` by an Unsaved Shelf of that Library's root ([router.tsx](../../ui-web/src/router.tsx)). `/` opens the folder saved by [folderReturn.ts](../../ui-web/src/library/folderReturn.ts) in `localStorage`, and "Show in folder" is received by `reveal` in the folder view URL.
+A path that [router.tsx](../../ui-web/src/router.tsx) does not know, including the earlier `/search` and `/timeline` URLs, opens `/`. `/` opens the folder saved by [folderReturn.ts](../../ui-web/src/library/folderReturn.ts) in `localStorage`, and "Show in folder" is received by `reveal` in the folder view URL.
 Timeline Entries carry `/{libraryId}{Library-relative path}` as their path, so the selection, the viewer, and the positions in the range tell Entries of different Libraries apart without change; the API helpers turn that path back into the Library and the Library-relative path with `entryAddress` in [location.ts](../../ui-web/src/location.ts).
 Ratings and tags are read and written by the queries and saving in [ratingTags.ts](../../ui-web/src/library/ratingTags.ts). In the info panel, [EntryTags.tsx](../../ui-web/src/components/EntryTags.tsx) handles displaying the rating and attaching and detaching tags. The viewer's rate mode is handled by [Viewer.tsx](../../ui-web/src/components/Viewer.tsx), shared by the viewers of folder view and the Shelves in every Layout.
 The tree subscribes with [useTreeListing.ts](../../ui-web/src/library/useTreeListing.ts) to levels that are expanded and whose ancestors are not closed, and shares the page and generation management of [listing.ts](../../ui-web/src/library/listing.ts).
@@ -1839,7 +1993,7 @@ Only the dependencies must be respected.
 | C11 | Discard the states of folder and archive tiles and want them again when the listing is reread after the daemon's own change (§4) | None |
 | C14 | Open the trash of a Library, restore a chosen Entry, and empty the trash, and change the delete confirmation to say that targets move to the trash | M25 of [design.md §12.2](../design.md#122-roadmap) |
 
-C11 corresponds to part of M20, and C14 to M25 of [design.md §12.2](../design.md#122-roadmap).
-M13, which corresponds to C8b, M14, which corresponds to C9a and C9b, M15, which corresponds to C10, M17, which corresponds to the timeline screen, M19, which corresponds to C12, M24, which corresponds to C13, and M30, which corresponds to C15 to C18, are complete.
+C11 corresponds to part of M20 and C14 to M25 of [design.md §12.2](../design.md#122-roadmap).
+M13, which corresponds to C8b, M14, which corresponds to C9a and C9b, M15, which corresponds to C10, M17, which corresponds to the timeline screen, M19, which corresponds to C12, M24, which corresponds to C13, M30, which corresponds to C15 to C18, and C19 to C22, which make up M36, are complete.
 
 For confirmed defects, see [issues.md](../issues.md).

@@ -4,14 +4,18 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { librariesQuery } from "../library/queries";
 import { type Shelf, type ShelfList, shelvesQuery } from "../library/shelves";
+import { stubResizeObserver } from "../testing/preferences";
 import { AddToShelfSubmenu, NewShelfDialogHost } from "./ShelfMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "./ui/context-menu";
 
-const { api, toast } = vi.hoisted(() => ({
+const { api, toast, navigate } = vi.hoisted(() => ({
+    navigate: vi.fn(),
     api: { POST: vi.fn(), PUT: vi.fn() },
     toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() },
 }));
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 vi.mock("../api/client", async (original) => ({
     ...(await original<typeof import("../api/client")>()),
     api,
@@ -21,6 +25,7 @@ vi.mock("sonner", () => ({ toast }));
 const books: Shelf = {
     id: "b",
     name: "Books",
+    type: "normal",
     scope: { locations: [{ libraryId: "photos", path: "/books" }], recursive: true },
     filter: { kinds: ["archive"] },
     display: {},
@@ -31,12 +36,16 @@ const failed = () => ({ error: { code: "InvalidRequest" }, response: new Respons
 const host = document.createElement("div");
 const root = createRoot(host);
 let client: QueryClient;
+let restoreObserver: () => void = () => {};
 
 beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     document.body.append(host);
+    restoreObserver = stubResizeObserver();
     client = new QueryClient();
     client.setQueryData(shelvesQuery.queryKey, { shelves: [books] });
+    client.setQueryData(librariesQuery.queryKey, [{ id: "photos", name: "Photos", readonly: false }]);
+    navigate.mockReset();
     api.POST.mockReset();
     api.PUT.mockReset();
     for (const fn of Object.values(toast)) fn.mockReset();
@@ -45,6 +54,7 @@ afterEach(async () => {
     await act(async () => root.render(null));
     client.clear();
     host.remove();
+    restoreObserver();
 });
 
 async function open(location = { libraryId: "photos", path: "/comics" }) {
@@ -97,7 +107,7 @@ it("adds the folder as the last location of the chosen Shelf, replacing it whole
     await choose("Books");
     expect(api.PUT).toHaveBeenCalledWith("/shelves/{shelfId}", {
         params: { path: { shelfId: "b" } },
-        body: { name: "Books", scope: saved.scope, filter: books.filter, display: {} },
+        body: { name: "Books", type: "normal", scope: saved.scope, filter: books.filter, display: {} },
     });
     expect(client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves[0]?.scope.locations).toHaveLength(2);
     expect(toast.success).toHaveBeenCalledWith("Added to “Books”.");
@@ -116,7 +126,7 @@ it("sends nothing for a location the Shelf already has, and shows a toast when a
     expect(client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves[0]).toEqual(books);
 });
 
-it("creates a Shelf whose only location is the folder from New Shelf…", async () => {
+it("asks for a name and a type, and creates a Shelf whose only location is the folder, from New Shelf…", async () => {
     const created: Shelf = { ...books, id: "c", name: "Comics" };
     api.POST.mockResolvedValueOnce(failed()).mockResolvedValueOnce(ok(created, 201));
     await open();
@@ -128,7 +138,7 @@ it("creates a Shelf whose only location is the folder from New Shelf…", async 
     });
     const save = () =>
         [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find(
-            (button) => button.textContent === "Save as Shelf",
+            (button) => button.textContent === "Create",
         )!;
     await act(async () => save().click());
     expect(toast.error).toHaveBeenCalledWith("Could not create the Shelf.");
@@ -137,11 +147,13 @@ it("creates a Shelf whose only location is the folder from New Shelf…", async 
     expect(api.POST).toHaveBeenLastCalledWith("/shelves", {
         body: {
             name: "Comics",
-            scope: { locations: [{ libraryId: "photos", path: "/comics" }], recursive: true },
+            type: "normal",
+            scope: { locations: [{ libraryId: "photos", path: "/comics" }], recursive: false },
             filter: {},
             display: {},
         },
     });
     expect(client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves.map((shelf) => shelf.id)).toEqual(["b", "c"]);
+    expect(navigate).toHaveBeenCalledWith({ href: "/shelves/c" });
     expect(document.querySelector("[role=dialog]")).toBeNull();
 });

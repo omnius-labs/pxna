@@ -4,19 +4,26 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ApiError } from "../api/client";
 import { describeError } from "../i18n/errors";
 import { CROSS_LIBRARY_SCOPE, entryAddress, relativePath, type ShelfLocation } from "../location";
-import { type Entry, type FolderListing, fetchEntryDetails, fetchListingPage, fetchShelfPage } from "./entries";
+import {
+    type Entry,
+    type FolderListing,
+    fetchEntryDetails,
+    fetchFolderSearchPage,
+    fetchListingPage,
+    fetchShelfPage,
+} from "./entries";
 import { refreshFolderSettings } from "./folderSettings";
 import type { SortPreference } from "./preferences";
-import type { EntryFilter, EntryScope } from "./shelves";
+import type { EntryFilter, EntryScope, FolderSearch } from "./shelves";
 import { refreshTimeline } from "./timeline";
 
 export const PAGE_SIZE = 200;
 export type PageStatus = "idle" | "loading" | "loaded" | "error";
 
-/// Where a listing comes from: the direct children of a folder, or a Shelf's Scope and Filter, which are sent to `listEntries` as they are.
-/// The Entries of a Shelf have the key that `scopedKey` makes from the Library and the path.
+/// Where a listing comes from: the direct children of a folder, which a search narrows into what is read from it, or a Shelf's Scope and Filter,
+/// which are sent to `listEntries` as they are. The Entries of a Shelf have the key that `scopedKey` makes from the Library and the path.
 export type ListingSource =
-    | { kind: "folder"; libraryId: string; path: string }
+    | { kind: "folder"; libraryId: string; path: string; search?: FolderSearch }
     | { kind: "shelf"; scope: EntryScope; filter: EntryFilter };
 
 /// The scope of a listing's Entry paths: the Library id for a folder, `CROSS_LIBRARY_SCOPE` for a Shelf.
@@ -75,6 +82,16 @@ export function folderPageKey(
         sort.key === "name" || sort.key === "kind" ? "summary-or-legacy" : "detailed",
         pageIndex,
     ] as const;
+}
+
+export function folderSearchPageKey(
+    libraryId: string,
+    path: string,
+    search: FolderSearch,
+    sort: SortPreference,
+    pageIndex: number,
+) {
+    return ["entries", libraryId, path, "search", JSON.stringify(search), sort.key, sort.order, pageIndex] as const;
 }
 
 export function shelfPageKey(scope: EntryScope, filter: EntryFilter, sort: SortPreference, pageIndex: number) {
@@ -191,14 +208,24 @@ class FolderListingStore implements Listing {
         this.syncObservers();
     }
     private key(index: number): readonly unknown[] {
-        return this.source.kind === "folder"
+        if (this.source.kind === "shelf") return shelfPageKey(this.source.scope, this.source.filter, this.sort, index);
+        return this.source.search === undefined
             ? folderPageKey(this.source.libraryId, this.source.path, this.sort, index, this.foldersOnly)
-            : shelfPageKey(this.source.scope, this.source.filter, this.sort, index);
+            : folderSearchPageKey(this.source.libraryId, this.source.path, this.source.search, this.sort, index);
     }
     private fetchPage(index: number, signal: AbortSignal): Promise<FolderListing> {
         const order = { sort: this.sort.key, order: this.sort.order };
         if (this.source.kind === "shelf")
             return fetchShelfPage(this.source.scope, this.source.filter, index * PAGE_SIZE, order, signal);
+        if (this.source.search !== undefined)
+            return fetchFolderSearchPage(
+                this.source.libraryId,
+                this.source.path,
+                this.source.search,
+                index * PAGE_SIZE,
+                order,
+                signal,
+            );
         return fetchListingPage(
             this.client,
             this.source.libraryId,
@@ -215,6 +242,15 @@ class FolderListingStore implements Listing {
                 this.source.scope,
                 this.source.filter,
                 { locate, locateLibraryId: libraryId },
+                order,
+                signal,
+            );
+        if (this.source.search !== undefined)
+            return fetchFolderSearchPage(
+                this.source.libraryId,
+                this.source.path,
+                this.source.search,
+                { locate },
                 order,
                 signal,
             );
@@ -330,10 +366,10 @@ class FolderListingStore implements Listing {
         this.detailScheduled = true;
         queueMicrotask(() => {
             this.detailScheduled = false;
-            this.locationDetails();
+            this.startDetails();
         });
     }
-    private locationDetails() {
+    private startDetails() {
         if (this.detailJob) return;
         const index = this.desiredDetailPages().find(
             (page) => this.pages.get(page)?.summary && !this.detailPages.has(page),
@@ -474,7 +510,7 @@ const stores = new WeakMap<QueryClient, Map<string, FolderListingStore>>();
 
 function sourceKey(source: ListingSource, sort: SortPreference, foldersOnly: boolean): string {
     return source.kind === "folder"
-        ? JSON.stringify([source.libraryId, source.path, sort.key, sort.order, foldersOnly])
+        ? JSON.stringify([source.libraryId, source.path, sort.key, sort.order, foldersOnly, source.search ?? null])
         : JSON.stringify([CROSS_LIBRARY_SCOPE, ...shelfPageKey(source.scope, source.filter, sort, 0).slice(0, -1)]);
 }
 
@@ -534,6 +570,7 @@ export async function refreshLibrary(client: QueryClient, libraryId: string): Pr
             predicate: (query) => query.queryKey[3] === "tree",
         }),
         client.invalidateQueries({ queryKey: ["folder", libraryId] }),
+        client.invalidateQueries({ queryKey: ["entry-face", libraryId] }),
         timeline,
         // The daemon carries folder settings with renames and moves, and drops them with deletions.
         refreshFolderSettings(client),

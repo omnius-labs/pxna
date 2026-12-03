@@ -3,17 +3,9 @@ import { t } from "i18next";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
-import {
-    createShelf,
-    locationShelfValue,
-    replaceShelf,
-    savedShelfValue,
-    shelfInput,
-    shelvesQuery,
-    withLocation,
-} from "../library/shelves";
+import { replaceShelf, savedShelfValue, shelfInput, shelvesQuery, withLocation } from "../library/shelves";
 import type { ShelfLocation } from "../location";
-import { ShelfNameDialog } from "./ShelfNameDialog";
+import { NewShelfDialog } from "./NewShelfDialog";
 import {
     ContextMenuItem,
     ContextMenuSeparator,
@@ -71,26 +63,15 @@ export function AddToShelfSubmenu({ location }: { location: ShelfLocation }) {
     );
 }
 
-/// The name dialog of "新しい Shelf…", which creates a Shelf whose only location is the chosen folder. The frame of the screens renders it once.
+/// The dialog of "新しい Shelf…", which asks for a name and a Shelf type and creates a Shelf whose only location is the chosen folder. The frame of the screens renders it once.
 export function NewShelfDialogHost() {
-    const client = useQueryClient();
     const location = useSyncExternalStore(subscribe, () => pendingLocation);
     if (location === undefined) return null;
     return (
-        <ShelfNameDialog
+        <NewShelfDialog
             key={`${location.libraryId}:${location.path}`}
-            title={t("shelf.nameTitle")}
-            submitLabel={t("shelf.saveAs")}
+            location={location}
             onClose={() => setPendingLocation(undefined)}
-            onSubmit={async (name) => {
-                try {
-                    await createShelf(client, shelfInput(name, locationShelfValue(location)));
-                    toast.success(t("shelf.created", { name }));
-                } catch (error) {
-                    toast.error(t("shelf.createFailed"));
-                    throw error;
-                }
-            }}
         />
     );
 }

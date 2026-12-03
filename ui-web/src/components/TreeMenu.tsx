@@ -6,7 +6,8 @@ import { folderListingStore } from "../library/listing";
 import { folderQuery } from "../library/queries";
 import { useTransfer } from "../library/transfer";
 import type { TreeNode } from "../library/tree";
-import { unsavedShelfHref } from "../location";
+import { searchInFolder } from "../library/useSearchBar";
+import { browseHref, parentPath, type ShelfLocation } from "../location";
 import { AddToShelfSubmenu } from "./ShelfMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
@@ -17,6 +18,7 @@ export function TreeMenu({
     onCreate,
     onRename,
     onDelete,
+    shelfNode,
 }: {
     node: TreeNode;
     narrow: boolean;
@@ -24,6 +26,8 @@ export function TreeMenu({
     onCreate(): void;
     onRename(): void;
     onDelete(): void;
+    /// Given for a node of the tree under a normal Shelf, whose menu adds "Show in folder" and "無視リストに追加" to the folder menu.
+    shelfNode?: { ignore?: (place: ShelfLocation) => void };
 }) {
     const transfer = useTransfer();
     const navigate = useNavigate();
@@ -40,7 +44,7 @@ export function TreeMenu({
     }, [open, narrow, node.libraryId, node.path, client, detailOwner]);
     const folder = useQuery({ ...folderQuery(node.libraryId, node.path), enabled: !narrow && open });
     if (narrow) return children;
-    const canCreate = !node.readonly && folder.isSuccess && !folder.data.metadata.readonly;
+    const canCreate = node.kind === "folder" && !node.readonly && folder.isSuccess && !folder.data.metadata.readonly;
     return (
         <ContextMenu onOpenChange={setOpen}>
             <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
@@ -70,17 +74,36 @@ export function TreeMenu({
                     {t("common.paste")}
                 </ContextMenuItem>
                 <ContextMenuItem
-                    onSelect={() =>
-                        void navigate({
-                            href: unsavedShelfHref({
-                                locations: [{ libraryId: node.libraryId, path: node.path }],
-                                tags: [],
-                            }),
-                        })
-                    }
+                    onSelect={() => {
+                        searchInFolder(navigate, node.libraryId, node.path);
+                    }}
                 >
                     {t("common.searchInFolder")}
                 </ContextMenuItem>
+                {shelfNode !== undefined && (
+                    <>
+                        <ContextMenuItem
+                            onSelect={() =>
+                                void navigate({
+                                    href: browseHref({
+                                        libraryId: node.libraryId,
+                                        path: node.path === "/" ? "/" : parentPath(node.path),
+                                        ...(node.path === "/" ? {} : { reveal: node.path.split("/").at(-1) }),
+                                    }),
+                                })
+                            }
+                        >
+                            {t("common.showInFolder")}
+                        </ContextMenuItem>
+                        {shelfNode.ignore !== undefined && (
+                            <ContextMenuItem
+                                onSelect={() => shelfNode.ignore?.({ libraryId: node.libraryId, path: node.path })}
+                            >
+                                {t("shelf.addToIgnore")}
+                            </ContextMenuItem>
+                        )}
+                    </>
+                )}
                 <AddToShelfSubmenu location={{ libraryId: node.libraryId, path: node.path }} />
                 {node.path !== "/" && (
                     <>

@@ -52,6 +52,28 @@ describe("tree", () => {
         ]);
     });
 
+    it("roots the tree at the locations of a Shelf, and leaves out the excluded places and what is under them", () => {
+        const expanded = new Set(["photos:/a", "photos:/a/old"]);
+        const children = new Map([
+            ["photos:/a", [folder("/a/old"), folder("/a/new"), folder("/a/older")]],
+            ["photos:/a/old", [folder("/a/old/x")]],
+        ]);
+        const roots = [
+            { id: "photos", name: "Photos/a", path: "/a" },
+            { id: "videos", name: "Videos" },
+        ];
+        const excluded = (libraryId: string, path: string) =>
+            libraryId === "photos" && (path === "/a/old" || path.startsWith("/a/old/"));
+        const nodes = flattenTree(roots, expanded, children, new Map(), excluded);
+        expect(nodes.map((node) => [node.key, node.name, node.level])).toEqual([
+            ["photos:/a", "Photos/a", 1],
+            ["photos:/a/new", "new", 2],
+            ["photos:/a/older", "older", 2],
+            ["videos:/", "Videos", 1],
+        ]);
+        expect(nodes[0]?.path).toBe("/a");
+    });
+
     it("moves the focus and expands with arrow keys", () => {
         const nodes = flattenTree(
             libraries,

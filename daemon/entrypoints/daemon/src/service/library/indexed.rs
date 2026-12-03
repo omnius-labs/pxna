@@ -50,7 +50,7 @@ impl IndexedListing {
     /// The Entries under `location` that match `conditions`, at most `max_entries` of them. `None` means the index could not answer, so the caller walks.
     ///
     /// The limit counts matches that still exist: the index is read in batches, and an Entry that has gone does not take a place.
-    pub async fn entries(&self, library: &LibraryConfig, location: &str, conditions: &IndexConditions, max_entries: usize) -> Result<Option<ListingEntries>> {
+    pub async fn entries(&self, library: &LibraryConfig, location: &str, conditions: &IndexConditions, max_entries: usize, excludes: &[String]) -> Result<Option<ListingEntries>> {
         let terms = conditions.terms().to_vec();
         let inside_archives = conditions.inside_archives();
         let query = |kinds| NameQuery {
@@ -59,6 +59,7 @@ impl IndexedListing {
             terms: terms.clone(),
             kinds,
             inside_archives,
+            excludes: excludes.to_vec(),
         };
         // Ratings and tags belong to images and videos only, so a rating or tag condition narrows the kinds to them.
         let rated_kinds = conditions.kinds().intersect(EntryKinds::media());
@@ -76,7 +77,10 @@ impl IndexedListing {
                 None => false,
             },
             IndexCandidates::Paths(paths) => {
-                let under = paths.into_iter().filter(|path| Self::is_under(location, path)).collect::<Vec<_>>();
+                let under = paths
+                    .into_iter()
+                    .filter(|path| Self::is_under(location, path) && !ListingEntries::is_excluded(excludes, path))
+                    .collect::<Vec<_>>();
                 match self.names.lookup(&library.id, &under, &terms, rated_kinds, inside_archives).await {
                     Some(hits) => {
                         for batch in hits.chunks(READ_BATCH) {
@@ -331,7 +335,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_location_only_finds_what_is_under_it_test() -> TestResult {
+    async fn a_start_only_finds_what_is_under_it_test() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "a/target.txt", b"1")?;
@@ -459,7 +463,7 @@ mod tests {
         let library = state.conf.libraries[0].clone();
         // Hold every permit of the detail batch, so the reads of the attributes wait.
         let permits = state.library.details.clone().acquire_many_owned(4).await?;
-        let reading = tokio::spawn(async move { indexed.entries(&library, "/", &conditions, 100).await });
+        let reading = tokio::spawn(async move { indexed.entries(&library, "/", &conditions, 100, &[]).await });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!reading.is_finished());
         state.names.fail_for_test();

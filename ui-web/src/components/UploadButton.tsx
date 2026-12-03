@@ -1,7 +1,7 @@
 import { t } from "i18next";
 import { FolderUp, Upload } from "lucide-react";
 import { useRef } from "react";
-import { useEntryActions } from "../library/actionContext";
+import { currentFolder, useEntryActions } from "../library/actionContext";
 import { useTransfer } from "../library/transfer";
 import { filesToInputs } from "../library/upload";
 export function UploadButton() {
@@ -9,15 +9,13 @@ export function UploadButton() {
     const transfer = useTransfer();
     const files = useRef<HTMLInputElement>(null);
     const folders = useRef<HTMLInputElement>(null);
-    if (!actions || actions.narrow) return null;
+    const folder = actions ? currentFolder(actions) : undefined;
+    if (!actions || actions.narrow || folder === undefined) return null;
     const disabled = !actions.canCreate || !!transfer?.busy;
     const selected = (input: HTMLInputElement) => {
         const entries = Array.from(input.files ?? []);
         input.value = "";
-        void transfer?.upload?.(filesToInputs(entries), {
-            libraryId: actions.libraryId,
-            path: actions.folderPath ?? "/",
-        });
+        void transfer?.upload?.(filesToInputs(entries), folder);
     };
     return (
         <div className="flex items-center gap-1">

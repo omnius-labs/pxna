@@ -1,10 +1,11 @@
 import { t } from "i18next";
 import { useRef, useState } from "react";
 
-import { MAX_SHELF_NAME } from "../library/shelves";
+import { MAX_SHELF_NAME, type ShelfType } from "../library/shelves";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 
 /// Why a Shelf's name is refused, or `undefined` when it is accepted: 1 to 100 characters after surrounding whitespace is trimmed.
 export function shelfNameError(name: string): string | undefined {
@@ -19,15 +20,25 @@ interface ShelfNameDialogProps {
     /// The name the field starts with.
     initial?: string;
     submitLabel: string;
+    /// Asks for the Shelf type too, "通常" (Normal) or "タイムライン" (Timeline), which is normal until another is chosen.
+    chooseType?: boolean;
     onClose(): void;
-    /// Called with the trimmed name. The dialog stays open while it runs, and closes when it resolves.
-    onSubmit(name: string): Promise<void>;
+    /// Called with the trimmed name and the chosen type, which is normal when the dialog does not ask. The dialog stays open while it runs, and closes when it resolves.
+    onSubmit(name: string, type: ShelfType): Promise<void>;
 }
 
-/// The dialog that asks for a Shelf's name, for saving a search, creating a Shelf, and renaming one.
-export function ShelfNameDialog({ title, initial = "", submitLabel, onClose, onSubmit }: ShelfNameDialogProps) {
+/// The dialog that asks for a Shelf's name, and for its type when creating one, for saving a search, creating a Shelf, and renaming one.
+export function ShelfNameDialog({
+    title,
+    initial = "",
+    submitLabel,
+    chooseType,
+    onClose,
+    onSubmit,
+}: ShelfNameDialogProps) {
     const input = useRef<HTMLInputElement>(null);
     const [name, setName] = useState(initial);
+    const [type, setType] = useState<ShelfType>("normal");
     const [busy, setBusy] = useState(false);
     const error = shelfNameError(name);
     const unchanged = initial !== "" && name.trim() === initial;
@@ -36,7 +47,7 @@ export function ShelfNameDialog({ title, initial = "", submitLabel, onClose, onS
         if (busy || error !== undefined || unchanged) return;
         setBusy(true);
         try {
-            await onSubmit(name.trim());
+            await onSubmit(name.trim(), type);
             onClose();
         } catch {
             input.current?.focus();
@@ -80,6 +91,35 @@ export function ShelfNameDialog({ title, initial = "", submitLabel, onClose, onS
                         onChange={(event) => setName(event.target.value)}
                     />
                     {name !== "" && error !== undefined && <p className="text-sm text-destructive">{error}</p>}
+                    {chooseType && (
+                        <RadioGroup
+                            aria-label={t("shelf.type")}
+                            value={type}
+                            disabled={busy}
+                            onValueChange={(value) => setType(value === "timeline" ? "timeline" : "normal")}
+                            className="grid gap-2"
+                        >
+                            {(["normal", "timeline"] as const).map((candidate) => (
+                                <label
+                                    key={candidate}
+                                    htmlFor={`shelf-new-type-${candidate}`}
+                                    className="flex cursor-pointer items-start gap-2"
+                                >
+                                    <RadioGroupItem
+                                        id={`shelf-new-type-${candidate}`}
+                                        value={candidate}
+                                        className="mt-0.5"
+                                    />
+                                    <span>
+                                        <span className="block">{t(`shelf.type_${candidate}`)}</span>
+                                        <span className="block text-xs text-muted-foreground">
+                                            {t(`shelf.type_${candidate}_hint`)}
+                                        </span>
+                                    </span>
+                                </label>
+                            ))}
+                        </RadioGroup>
+                    )}
                     <DialogFooter>
                         <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
                             {t("common.cancel")}

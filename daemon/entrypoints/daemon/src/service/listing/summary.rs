@@ -93,6 +93,7 @@ impl SummaryOptions {
             inside_archives: false,
             scoped: false,
             timeline: false,
+            excludes: Vec::new(),
             offset: query.offset.unwrap_or(0),
             limit: ListOptions::parse_limit(query.limit)?,
         }))
