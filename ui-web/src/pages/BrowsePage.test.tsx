@@ -12,7 +12,7 @@ import { preferencesQuery, type SortPreference } from "../library/preferences";
 import { librariesQuery } from "../library/queries";
 import { tagVocabularyQuery } from "../library/ratingTags";
 import type { Selection } from "../library/selection";
-import { folderPlace, requestSearchBar } from "../library/useSearchBar";
+import { searchInFolder } from "../library/useSearchBar";
 import type { BrowseLocation } from "../location";
 import { el } from "../testing/elements";
 import { testEntry } from "../testing/entries";
@@ -294,7 +294,8 @@ it("opens the bar with the search that the URL carries, as after a reload, and l
             path: "/videos",
             search: {
                 recursive: false,
-                insideArchives: true,
+                // "Also look inside archives" has no effect along with "Do not include subfolders", which the URL still holds.
+                insideArchives: false,
                 filter: { query: "cat", rating: "none", tags: ["sea"], kinds: ["image"] },
             },
         });
@@ -361,17 +362,19 @@ it("treats terms that are only whitespace as none, so the listing stays the fold
 it('opens the bar of the folder that "Search in this folder" asks for, once it is shown, also when it is the open folder', async () => {
     const h = await harness("/browse/photos/videos?q=cat");
     try {
-        requestSearchBar(folderPlace("photos", "/videos/sub"));
-        await act(async () => h.router.navigate({ href: "/browse/photos/videos/sub" }));
+        await act(async () => searchInFolder((options) => h.router.navigate(options), "photos", "/videos/sub"));
         await wait(() => expect(searchBar(h.host)).not.toBeNull());
         expect(document.activeElement).toBe(nameField(h.host));
         expect(nameField(h.host)?.value).toBe("");
         await act(async () => el<HTMLElement>(h.host, '[aria-label="Close search"]').click());
         expect(searchBar(h.host)).toBeNull();
         // The open folder has its bar opened too, without moving.
-        requestSearchBar(folderPlace("photos", "/videos/sub"));
+        const length = h.router.history.length;
+        await act(async () => searchInFolder((options) => h.router.navigate(options), "photos", "/videos/sub"));
         await wait(() => expect(searchBar(h.host)).not.toBeNull());
+        expect(document.activeElement).toBe(nameField(h.host));
         expect(h.router.state.location.href).toBe("/browse/photos/videos/sub");
+        expect(h.router.history.length).toBe(length);
     } finally {
         await h.dispose();
     }
@@ -599,6 +602,108 @@ it.each([
         await openArchive(h);
         await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos/book.zip"));
         expect(post).toHaveBeenCalledTimes(1);
+    } finally {
+        await h.dispose();
+    }
+});
+
+const archivesBox = () => el<HTMLElement>(document, "#search-archives");
+const flatBox = () => el<HTMLElement>(document, "#search-flat");
+
+it('disables "Also look inside archives" while "Do not include subfolders" is on, keeping its value in the URL for when it is off', async () => {
+    const h = await harness("/browse/photos/videos?q=cat&flat=1&archives=1");
+    try {
+        expect(archivesBox().getAttribute("aria-checked")).toBe("false");
+        expect(archivesBox().hasAttribute("disabled")).toBe(true);
+        expect(seen.grid?.source).toMatchObject({ search: { recursive: false, insideArchives: false } });
+        expect(h.router.state.location.href).toContain("archives=1");
+        // Turning the subfolders back on restores the choice.
+        await act(async () => flatBox().click());
+        await wait(() => expect(h.router.state.location.search).not.toHaveProperty("flat"));
+        expect(h.router.state.location.href).toContain("archives=1");
+        expect(archivesBox().getAttribute("aria-checked")).toBe("true");
+        expect(archivesBox().hasAttribute("disabled")).toBe(false);
+        expect(seen.grid?.source).toMatchObject({ search: { recursive: true, insideArchives: true } });
+        // Chosen in the other order, flat after archives.
+        await act(async () => h.router.navigate({ href: "/browse/photos/videos?q=cat" }));
+        await act(async () => archivesBox().click());
+        await wait(() => expect(h.router.state.location.search).toMatchObject({ archives: "1" }));
+        expect(seen.grid?.source).toMatchObject({ search: { recursive: true, insideArchives: true } });
+        await act(async () => flatBox().click());
+        await wait(() => expect(h.router.state.location.search).toMatchObject({ flat: "1", archives: "1" }));
+        expect(archivesBox().getAttribute("aria-checked")).toBe("false");
+        expect(seen.grid?.source).toMatchObject({ search: { recursive: false, insideArchives: false } });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("disables the same choice in the sheet of the narrow screen, and does not count flat while the search narrows nothing", async () => {
+    const h = await harness("/browse/photos/videos?flat=1&archives=1", true, [], true);
+    try {
+        const bar = el(h.host, "section[aria-label=Search]");
+        const button = el<HTMLButtonElement>(bar, 'button[aria-label="Conditions (0)"]');
+        expect(button.textContent).toBe("");
+        await act(async () => button.click());
+        expect(archivesBox().getAttribute("aria-checked")).toBe("false");
+        expect(archivesBox().hasAttribute("disabled")).toBe(true);
+        expect(flatBox().getAttribute("aria-checked")).toBe("true");
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("counts flat on the narrow screen once a name term, a rating, or a tag narrows the search", async () => {
+    for (const [query, count] of [
+        ["flat=1", "0"],
+        ["flat=1&q=cat", "1"],
+        ["flat=1&rating=good", "2"],
+        ["flat=1&tag=sea", "2"],
+    ] as const) {
+        const h = await harness(`/browse/photos/videos?${query}`, true, [], true);
+        try {
+            expect(
+                el<HTMLButtonElement>(el(h.host, "section[aria-label=Search]"), 'button[aria-label^="Conditions"]')
+                    .textContent,
+            ).toBe(count === "0" ? "" : count);
+        } finally {
+            await h.dispose();
+        }
+    }
+});
+
+it("does not open the bar again on back or forward, after a move that never happened, or for a request that a later one replaced", async () => {
+    const h = await harness("/browse/photos/videos");
+    try {
+        await act(async () => searchInFolder((options) => h.router.navigate(options), "photos", "/videos/sub"));
+        await wait(() => expect(searchBar(h.host)).not.toBeNull());
+        await act(async () => el<HTMLElement>(h.host, '[aria-label="Close search"]').click());
+        expect(searchBar(h.host)).toBeNull();
+        await act(async () => h.router.navigate({ href: "/browse/photos/other" }));
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos/other"));
+        // Back to the entry whose token was used, and forward again.
+        await act(async () => h.router.history.back());
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos/videos/sub"));
+        expect(searchBar(h.host)).toBeNull();
+        await act(async () => h.router.history.forward());
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos/other"));
+        expect(searchBar(h.host)).toBeNull();
+        // A request whose move never happened opens nothing on a later visit to its folder.
+        searchInFolder(() => undefined, "photos", "/videos/sub");
+        await act(async () => h.router.navigate({ href: "/browse/photos/videos/sub" }));
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos/videos/sub"));
+        expect(searchBar(h.host)).toBeNull();
+        await act(async () => h.router.navigate({ href: "/browse/photos/other" }));
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos/other"));
+        // Such a request is dropped by the next one, so its token opens nothing.
+        let stale: { href: string; state?: { searchBar: string } } | undefined;
+        searchInFolder((options) => (stale = options), "photos", "/videos/sub");
+        await act(async () => searchInFolder((options) => h.router.navigate(options), "photos", "/videos"));
+        await wait(() => expect(searchBar(h.host)).not.toBeNull());
+        await act(async () => el<HTMLElement>(h.host, '[aria-label="Close search"]').click());
+        await act(async () => h.router.navigate({ href: stale?.href ?? "/", state: stale?.state ?? {} }));
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos/videos/sub"));
+        expect(searchBar(h.host)).toBeNull();
     } finally {
         await h.dispose();
     }

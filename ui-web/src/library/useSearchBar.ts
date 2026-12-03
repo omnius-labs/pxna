@@ -1,23 +1,42 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useRouterState } from "@tanstack/react-router";
+import { useCallback, useEffect, useState } from "react";
 
-import type { SearchConditions } from "../location";
+import { browseHref, type SearchConditions } from "../location";
 import { isTypingTarget } from "./shortcuts";
 
-/// The place whose search bar is to be opened when it is shown, which "このフォルダ内を検索" asks for before it moves there.
-let requestedPlace: string | undefined;
-const requestListeners = new Set<() => void>();
+/// The requests that "このフォルダ内を検索" made, by the token that the move to the folder carries in its history state, to the place that is to open its bar.
+/// The token travels with the move itself, so a move that is cancelled (the dialog that asks whether to discard a Shelf's unsaved changes, answered with cancel)
+/// or that ends elsewhere leaves a token that no location carries, and a later visit to the folder has none.
+const requests = new Map<string, string>();
+let lastToken = 0;
+/// The places whose screen is shown now, with what shows their bar.
+const shownPlaces = new Map<string, () => void>();
 
-/// Asks for the search bar of `place` to be open, with its field focused, once the screen of that place shows. `place` is what `useSearchBar` is given.
-export function requestSearchBar(place: string): void {
-    requestedPlace = place;
-    for (const listener of requestListeners) listener();
+declare module "@tanstack/history" {
+    interface HistoryState {
+        /// The token of a request to open the search bar of the place that the location shows.
+        searchBar?: string;
+    }
 }
 
-function subscribeRequest(listener: () => void): () => void {
-    requestListeners.add(listener);
-    return () => {
-        requestListeners.delete(listener);
-    };
+/// Moves to the folder in folder view and asks for its search bar to be open, with its field focused, once that move shows the folder.
+/// When the folder is already shown, the move replaces its location instead of adding to the history.
+export function searchInFolder(
+    navigate: (options: { href: string; state?: { searchBar: string }; replace?: boolean }) => unknown,
+    libraryId: string,
+    path: string,
+): void {
+    const place = folderPlace(libraryId, path);
+    // `crypto.randomUUID` is only in secure contexts, and the web client can be served over plain http.
+    const token = `${Date.now()}-${++lastToken}`;
+    // Only the latest request is kept, so the tokens of moves that never happened do not pile up.
+    requests.clear();
+    requests.set(token, place);
+    void navigate({
+        href: browseHref({ libraryId, path }),
+        state: { searchBar: token },
+        ...(shownPlaces.has(place) ? { replace: true } : {}),
+    });
 }
 
 /// The place name of a folder, which `useSearchBar` is given in folder view.
@@ -57,12 +76,20 @@ export function useSearchBar({ place, search, narrow, write }: SearchBarOptions)
         setFocusRequest((count) => count + 1);
     }, []);
 
-    const requested = useSyncExternalStore(subscribeRequest, () => requestedPlace);
     useEffect(() => {
-        if (requested !== place) return;
-        requestedPlace = undefined;
+        shownPlaces.set(place, show);
+        return () => {
+            if (shownPlaces.get(place) === show) shownPlaces.delete(place);
+        };
+    }, [place, show]);
+
+    // The request opens the bar once, for the location that the move made.
+    const token = useRouterState({ select: (state) => state.location.state.searchBar });
+    useEffect(() => {
+        if (token === undefined || requests.get(token) !== place) return;
+        requests.delete(token);
         show();
-    }, [requested, place, show]);
+    }, [token, place, show]);
 
     useEffect(() => {
         if (narrow) return;

@@ -143,6 +143,16 @@ describe("a search", () => {
         ).toBe(5);
     });
 
+    it("counts flat only while the search narrows something, since alone it lists the folder as it is", () => {
+        expect(narrowingConditionCount({ flat: true, tags: [] })).toBe(0);
+        expect(narrowingConditionCount({ flat: true, archives: true, tags: [] })).toBe(0);
+        expect(narrowingConditionCount({ flat: true, query: "x", tags: [] })).toBe(1);
+        expect(narrowingConditionCount({ flat: true, query: "  ", tags: [] })).toBe(0);
+        expect(narrowingConditionCount({ flat: true, rating: "good", tags: [] })).toBe(2);
+        expect(narrowingConditionCount({ flat: true, tags: ["t"] })).toBe(2);
+        expect(narrowingConditionCount({ flat: true, kinds: ["image"], tags: [] })).toBe(2);
+    });
+
     it("lists a folder from itself with the descendants unless flat and the insides of archives when asked, or lists the folder as it is", () => {
         expect(folderSearchOf(undefined)).toBeUndefined();
         expect(folderSearchOf({ tags: [], flat: true, archives: true })).toBeUndefined();
@@ -153,8 +163,14 @@ describe("a search", () => {
         });
         expect(folderSearchOf({ tags: ["t"], flat: true, archives: true, kinds: ["image"] })).toEqual({
             recursive: false,
-            insideArchives: true,
+            insideArchives: false,
             filter: { tags: ["t"], kinds: ["image"] },
+        });
+        // The insides of archives are looked into only along with the descendants.
+        expect(folderSearchOf({ tags: ["t"], archives: true })).toEqual({
+            recursive: true,
+            insideArchives: true,
+            filter: { tags: ["t"] },
         });
     });
 });

@@ -73,7 +73,9 @@ export function SearchBar({ search, onChange, onClose, folder, offer, focusReque
                     <CheckField
                         id="search-archives"
                         label={t("shelf.insideArchives")}
-                        checked={!!conditions.archives}
+                        // The insides of archives are looked into only along with the subfolders. The choice stays in the URL for when they are included again.
+                        checked={!conditions.flat && !!conditions.archives}
+                        disabled={!!conditions.flat}
                         onCheckedChange={(checked) => onChange({ ...conditions, archives: checked || undefined })}
                     />
                 </>

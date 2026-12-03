@@ -208,7 +208,12 @@ export function CheckField({
                 disabled={disabled}
                 onCheckedChange={(next) => onCheckedChange(next === true)}
             />
-            <label htmlFor={id} className="cursor-pointer whitespace-nowrap">
+            <label
+                htmlFor={id}
+                className={
+                    disabled ? "cursor-not-allowed whitespace-nowrap opacity-50" : "cursor-pointer whitespace-nowrap"
+                }
+            >
                 {label}
             </label>
         </div>
@@ -314,7 +319,9 @@ function OtherConditions({ conditions, onChange, idPrefix }: ConditionsProps & {
             <CheckField
                 id={`${idPrefix}-archives`}
                 label={t("shelf.insideArchives")}
-                checked={!!conditions.archives}
+                // The insides of archives are read only along with the subfolders. The choice stays in the draft for when they are included again.
+                checked={!conditions.flat && !!conditions.archives}
+                disabled={!!conditions.flat}
                 onCheckedChange={(checked) => onChange({ ...conditions, archives: checked || undefined })}
             />
             <PlaceList
