@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
 import { ClipboardPaste, Download, FolderPlus, FolderSearch, Pencil, Trash2 } from "lucide-react";
 import { type ReactNode, useRef } from "react";
-import { actionAvailability, useEntryActions } from "../library/actionContext";
+import { actionAvailability, currentFolder, useEntryActions } from "../library/actionContext";
 import { beginEntryDrag, endEntryDrag, useEntryDrop } from "../library/dnd";
 import { type Entry, entryKind, isFolderLike } from "../library/entries";
 import { selectionItem, selectionValue } from "../library/selection";
@@ -24,18 +24,31 @@ export function EntryMenu({
     const transfer = useTransfer();
     const navigate = useNavigate();
     const actions = useEntryActions();
-    const dropAllowed = allowDrop && !actions?.crossLibrary;
+    // A folder tile or a file's archive is a place; in a screen over several Libraries its path carries its Library, which may be another than the selection's.
+    const place = (path: string) =>
+        actions?.crossLibrary ? entryAddress(CROSS_LIBRARY_SCOPE, path) : { libraryId: actions?.libraryId ?? "", path };
+    const placeReadonly = (path: string) =>
+        !actions ||
+        (actions.crossLibrary ? (actions.readonlyLibrary?.(place(path).libraryId) ?? true) : actions.libraryReadonly);
+    const folder = actions ? currentFolder(actions) : undefined;
+    // Entries are dragged where the screen lists one Library, and in a Shelf whose tree and folder tiles take them.
+    const dragDrop = !actions?.crossLibrary || actions.drag === true;
+    const dropAllowed = allowDrop && dragDrop;
     const drop = useEntryDrop(
-        entry?.kind === "folder" && dropAllowed && actions
-            ? { libraryId: actions.libraryId, path: entry.path }
-            : undefined,
+        entry?.kind === "folder" && dropAllowed && actions ? place(entry.path) : undefined,
         !actions ||
             actions.narrow ||
-            actions.libraryReadonly ||
-            (entry ? entry.metadata?.readonly !== false || !!entry.file?.archive : !actions.canCreate),
+            (entry
+                ? placeReadonly(entry.path) || entry.metadata?.readonly !== false || !!entry.file?.archive
+                : (!actions.crossLibrary && actions.libraryReadonly) || !actions.canCreate),
         undefined,
-        actions && !actions.crossLibrary && (!entry || (entry.kind === "folder" && allowDrop) || !!entry.file?.archive)
-            ? { libraryId: actions.libraryId, path: entry?.path ?? actions.folderPath ?? "/" }
+        // Files from the OS go into the current folder, or into a folder tile of the screen that has one.
+        actions &&
+            folder !== undefined &&
+            (entry ? dragDrop && ((entry.kind === "folder" && allowDrop) || !!entry.file?.archive) : true)
+            ? entry
+                ? place(entry.path)
+                : folder
             : undefined,
     );
     const preserveFocus = useRef(false);
@@ -59,7 +72,7 @@ export function EntryMenu({
                 <div
                     {...drop}
                     className="h-full data-[drop-state=allowed]:rounded data-[drop-state=allowed]:ring-2 data-[drop-state=allowed]:ring-ring data-[drop-state=blocked]:cursor-not-allowed data-[drop-state=blocked]:ring-2 data-[drop-state=blocked]:ring-destructive"
-                    draggable={!!entry && !actions.editing && !actions.crossLibrary}
+                    draggable={!!entry && !actions.editing && dragDrop}
                     onDragStart={(event) => {
                         event.stopPropagation();
                         if (!entry || actions.editing) {
@@ -68,16 +81,25 @@ export function EntryMenu({
                         }
                         const items = actions.selection.items.has(entry.path)
                             ? actions.selection.items
-                            : new Map([[entry.path, selectionValue(selectionItem(entry, actions.libraryReadonly))]]);
+                            : new Map([[entry.path, selectionValue(selectionItem(entry, placeReadonly(entry.path)))]]);
+                        // What is dragged is one Library's, as a drop moves it within that Library.
+                        const libraries = new Set([...items.keys()].map((path) => place(path).libraryId));
+                        if (libraries.size !== 1) {
+                            event.preventDefault();
+                            return;
+                        }
                         if (!actions.selection.items.has(entry.path))
                             actions.setSelection({ items, anchor: undefined });
+                        const dragLibrary = [...libraries][0] ?? actions.libraryId;
                         beginEntryDrag(event.dataTransfer, {
                             mode: "cut",
-                            libraryId: actions.libraryId,
+                            libraryId: dragLibrary,
                             entries: [...items].map(([path, item]) => ({
-                                path,
+                                path: place(path).path,
                                 folder: item.folder,
-                                readonly: actions.libraryReadonly || item.readonly,
+                                readonly:
+                                    (actions.crossLibrary ? placeReadonly(path) : actions.libraryReadonly) ||
+                                    item.readonly,
                             })),
                         });
                     }}
@@ -87,7 +109,7 @@ export function EntryMenu({
                         if (entry && !actions.selection.items.has(entry.path))
                             actions.setSelection({
                                 items: new Map([
-                                    [entry.path, selectionValue(selectionItem(entry, actions.libraryReadonly))],
+                                    [entry.path, selectionValue(selectionItem(entry, placeReadonly(entry.path)))],
                                 ]),
                                 anchor: undefined,
                             });
@@ -104,7 +126,7 @@ export function EntryMenu({
                     }
                 }}
             >
-                {!actions.crossLibrary && (
+                {folder !== undefined && (
                     <ContextMenuItem
                         disabled={!available.create}
                         onSelect={() => {
@@ -133,22 +155,19 @@ export function EntryMenu({
                 <ContextMenuItem disabled={!actions.selection.items.size} onSelect={() => actions.copy?.()}>
                     {t("common.copy")}
                 </ContextMenuItem>
-                {!actions.crossLibrary && (
+                {folder !== undefined && (
                     <ContextMenuItem
                         disabled={
                             !transfer?.canPaste ||
                             (entry
                                 ? entry.kind !== "folder" ||
-                                  actions.libraryReadonly ||
+                                  placeReadonly(entry.path) ||
                                   entry.metadata?.readonly !== false
                                 : !actions.canCreate)
                         }
                         onSelect={() => {
                             requestAnimationFrame(() => {
-                                void transfer?.paste({
-                                    libraryId: actions.libraryId,
-                                    path: entry?.path ?? actions.folderPath ?? "/",
-                                });
+                                void transfer?.paste(entry ? place(entry.path) : folder);
                             });
                         }}
                     >
@@ -213,10 +232,11 @@ export function EntryToolbar() {
     const actions = useEntryActions();
     if (!actions || actions.narrow) return null;
     const available = actionAvailability(actions);
+    const folder = currentFolder(actions);
     const downloadName = [...actions.selection.items.keys()][0]?.split("/").at(-1);
     return (
         <div className="flex items-center gap-1">
-            {!actions.crossLibrary && (
+            {folder !== undefined && (
                 <button
                     type="button"
                     aria-label={t("common.newFolder")}
@@ -248,14 +268,14 @@ export function EntryToolbar() {
             >
                 <Trash2 className="size-4" />
             </button>
-            {!actions.crossLibrary && (
+            {folder !== undefined && (
                 <button
                     type="button"
                     aria-label={t("common.paste")}
                     title={t("entryMenu.pasteTitle")}
                     disabled={!transfer?.canPaste || !actions.canCreate}
                     onClick={() => {
-                        void transfer?.paste({ libraryId: actions.libraryId, path: actions.folderPath ?? "/" });
+                        void transfer?.paste(folder);
                     }}
                     className="rounded p-1.5 disabled:opacity-40"
                 >

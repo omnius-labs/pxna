@@ -131,7 +131,7 @@ export function EntryNameDialog() {
     if (!actions || actions.narrow || !editing) return null;
     const target: NameTarget =
         editing.type === "create"
-            ? { type: "create", libraryId: actions.libraryId, parent: editing.parent }
+            ? { type: "create", libraryId: editing.libraryId ?? actions.libraryId, parent: editing.parent }
             : { type: "rename", libraryId: actions.libraryId, path: editing.path, folder: editing.folder };
     return <NameDialog target={target} onClose={actions.finish} onDone={() => actions.setSelection(emptySelection)} />;
 }

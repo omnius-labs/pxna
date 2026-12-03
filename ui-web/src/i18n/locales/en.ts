@@ -299,7 +299,6 @@ export const en = {
         addToIgnore: "Add to ignore list",
         ignored: "Added to the ignore list of “{{name}}”.",
         alreadyIgnored: "Already in the ignore list of “{{name}}”.",
-        nodeMenu: "Folder menu",
         createSubmit: "Create",
         includeSubfolders: "Include subfolders",
         insideArchives: "Also look inside archives",

@@ -298,7 +298,6 @@ export const ja = {
         addToIgnore: "無視リストに追加",
         ignored: "「{{name}}」の無視リストに追加しました。",
         alreadyIgnored: "「{{name}}」の無視リストにはすでにあります。",
-        nodeMenu: "フォルダのメニュー",
         createSubmit: "作る",
         includeSubfolders: "サブフォルダを含める",
         insideArchives: "アーカイブの中も探す",

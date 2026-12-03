@@ -1,11 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { t } from "i18next";
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEntryActions } from "../library/actionContext";
-import { useEntryDrop } from "../library/dnd";
-import { PAGE_SIZE } from "../library/listing";
+import { ENTRY_MIME, useEntryDrop } from "../library/dnd";
+import { folderListingStore, PAGE_SIZE } from "../library/listing";
 import { useNarrowScreen } from "../library/preferences";
 import { librariesQuery } from "../library/queries";
 import { emptySelection } from "../library/selection";
@@ -24,7 +24,6 @@ import { type BrowseLocation, browseHref, type ShelfStart } from "../location";
 import { DeleteDialog, type DeleteTarget } from "./DeleteDialog";
 import { EntryIcon } from "./EntryIcon";
 import { NameDialog, type NameTarget } from "./NameDialog";
-import { ShelfNodeMenu } from "./ShelfMenu";
 import { TreeMenu } from "./TreeMenu";
 import { Checkbox } from "./ui/checkbox";
 
@@ -37,9 +36,9 @@ interface TreeProps {
     roots?: readonly TreeLibrary[];
     /// The folders and archives left out with everything under them, which are the excluded places of the open Shelf.
     excluded?: TreeExcluded;
-    /// Offers "無視リストに追加" in the context menu of a node, and nothing else, which is how the tree under a Shelf is changed. Without `onSelect`, it has no effect.
+    /// Adds "無視リストに追加" to the context menu of a node of the tree under a normal Shelf's row. Without `onSelect`, it has no effect.
     ignore?: (place: ShelfStart) => void;
-    /// フォルダを選んだとき。あれば、フォルダ表示へ移らずに呼び、メニューとドロップを出さない。
+    /// The folder pressed. When given, it is called in place of moving to folder view, and the tree is the one under a normal Shelf's row: its nodes take drops and have the folder menu with "Show in folder".
     onSelect?: (location: BrowseLocation) => void;
     /// Checkboxes on every folder and archive, for choosing a Shelf's starts. Pressing a row toggles its checkbox instead of opening it, and no menu or drop is offered.
     checks?: TreeChecks;
@@ -66,6 +65,8 @@ export function Tree({ location, libraryIds, roots, excluded, ignore, onSelect, 
     );
     const libraries = { data: shown };
     const picking = onSelect !== undefined || checks !== undefined;
+    // The tree under a normal Shelf's row: pressing a node lists from it, and its nodes take drops and have the folder menu as the Library tree's do.
+    const shelfTree = onSelect !== undefined && checks === undefined;
     const actions = useEntryActions();
     const narrow = useNarrowScreen();
     const [editing, setEditing] = useState<{ type: "create" | "rename"; node: TreeNode }>();
@@ -298,31 +299,27 @@ export function Tree({ location, libraryIds, roots, excluded, ignore, onSelect, 
         }
     };
 
-    // The context menu of a row: "無視リストに追加" alone for a node of the tree under a Shelf, and the folder menu otherwise.
-    const withMenu = (node: TreeNode, row: ReactNode) =>
-        ignore !== undefined && onSelect !== undefined ? (
-            <ShelfNodeMenu node={node} narrow={narrow} ignore={ignore}>
-                {row}
-            </ShelfNodeMenu>
-        ) : (
-            <TreeMenu
-                node={node}
-                narrow={narrow || picking}
-                onCreate={() => {
-                    toggle(node.key, true);
-                    setEditing({ type: "create", node });
-                }}
-                onRename={() => setEditing({ type: "rename", node })}
-                onDelete={() =>
-                    setDeletion({
-                        libraryId: node.libraryId,
-                        items: new Map([[node.path, { folder: node.kind === "folder" }]]),
-                    })
-                }
-            >
-                {row}
-            </TreeMenu>
-        );
+    // The context menu of a row: the folder menu, which a node of the tree under a Shelf has with "Show in folder" and "無視リストに追加" too.
+    const withMenu = (node: TreeNode, row: ReactNode) => (
+        <TreeMenu
+            node={node}
+            narrow={narrow || (picking && !shelfTree)}
+            {...(shelfTree ? { shelfNode: ignore === undefined ? {} : { ignore } } : {})}
+            onCreate={() => {
+                toggle(node.key, true);
+                setEditing({ type: "create", node });
+            }}
+            onRename={() => setEditing({ type: "rename", node })}
+            onDelete={() =>
+                setDeletion({
+                    libraryId: node.libraryId,
+                    items: new Map([[node.path, { folder: node.kind === "folder" }]]),
+                })
+            }
+        >
+            {row}
+        </TreeMenu>
+    );
 
     const loadingKeys = new Set(
         [...listings].filter(([, store]) => store.pageStatus(0) === "loading").map(([key]) => key),
@@ -378,7 +375,7 @@ export function Tree({ location, libraryIds, roots, excluded, ignore, onSelect, 
                                 ) : (
                                     <TreeDropTarget
                                         node={node}
-                                        narrow={narrow || picking}
+                                        narrow={narrow || (picking && !shelfTree)}
                                         onExpand={() => toggle(node.key, true)}
                                     >
                                         {withMenu(
@@ -483,16 +480,44 @@ function TreeDropTarget({
     onExpand(): void;
     children: ReactNode;
 }) {
+    const client = useQueryClient();
+    const [detailOwner] = useState(() => ({}));
+    const [over, setOver] = useState(false);
+    // The tree holds names only, and whether a folder is read-only is in its details, so they are asked for while an Entry is dragged over the row.
+    useEffect(() => {
+        if (!over || narrow || node.parentKey === undefined) return;
+        const parent = node.path.slice(0, node.path.lastIndexOf("/")) || "/";
+        const store = folderListingStore(client, node.libraryId, parent, { key: "name", order: "asc" }, true);
+        store.setDetailPriority(detailOwner, [node.path]);
+        return () => store.releaseDetailPriority(detailOwner);
+    }, [over, narrow, node.libraryId, node.path, client, detailOwner]);
+    useEffect(() => {
+        const end = () => setOver(false);
+        window.addEventListener("dragend", end);
+        window.addEventListener("drop", end);
+        return () => {
+            window.removeEventListener("dragend", end);
+            window.removeEventListener("drop", end);
+        };
+    }, []);
     const drop = useEntryDrop(
         node.kind === "folder" ? { libraryId: node.libraryId, path: node.path } : undefined,
         narrow || node.readonly,
         node.kind === "folder" && node.expandable && !node.expanded ? onExpand : undefined,
     );
     return (
+        // biome-ignore lint/a11y/noStaticElementInteractions: HTML5 drag and drop handlers; the keyboard operates the tree through its menu
         <div
             {...drop}
             role="presentation"
             className="data-[drop-state=allowed]:ring-2 data-[drop-state=allowed]:ring-ring data-[drop-state=blocked]:cursor-not-allowed data-[drop-state=blocked]:ring-2 data-[drop-state=blocked]:ring-destructive"
+            onDragEnter={(event) => {
+                if (event.dataTransfer.types.includes(ENTRY_MIME)) setOver(true);
+            }}
+            onDragLeave={(event) => {
+                drop.onDragLeave(event);
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false);
+            }}
         >
             {children}
         </div>
