@@ -3,8 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { ENTRY_MIME, endEntryDrag } from "../library/dnd";
 import type { Entry } from "../library/entries";
-import { refreshLibrary } from "../library/listing";
+import { folderListingStore, refreshLibrary } from "../library/listing";
+import { TransferContext, type TransferState } from "../library/transfer";
+import type { ShelfStart } from "../location";
 import { entryPage } from "../testing/entryPages";
 import { seedFolderSettings, stubChangingMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { Tree, type TreeChecks } from "./Tree";
@@ -83,6 +86,8 @@ async function harness(
     blockLaterPages = false,
     probes: boolean | "ready" = false,
     checks?: TreeChecks,
+    shelf?: { onSelect: (location: { libraryId: string; path: string }) => void; ignore: (place: ShelfStart) => void },
+    transfer?: TransferState,
 ) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const folder = (path: string): Entry => ({
@@ -179,7 +184,9 @@ async function harness(
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
-                <Tree location={{ libraryId: "ops", path: "/" }} checks={checks} />
+                <TransferContext.Provider value={transfer}>
+                    <Tree location={{ libraryId: "ops", path: "/" }} checks={checks} {...shelf} />
+                </TransferContext.Provider>
             </QueryClientProvider>,
         ),
     );
@@ -452,6 +459,171 @@ it("opens an archive as a folder even where archives open in the viewer", async 
         seedFolderSettings(h.client, [{ libraryId: "ops", path: "/", display: { archiveOpen: "viewer" } }]);
         await act(async () => h.item("pack.zip").click());
         expect(navigate).toHaveBeenLastCalledWith({ href: "/browse/ops/pack.zip" });
+    } finally {
+        await h.dispose();
+    }
+});
+
+const menuLabels = () => [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+
+it("gives a node of the tree under a Shelf the folder menu with Show in folder and Add to ignore list, and each works", async () => {
+    const onSelect = vi.fn();
+    const ignore = vi.fn();
+    const h = await harness(false, 0, false, false, undefined, { onSelect, ignore });
+    try {
+        await h.menu("tree");
+        expect(menuLabels()).toEqual([
+            "New folder",
+            "Paste",
+            "Search in this folder",
+            "Show in folder",
+            "Add to ignore list",
+            "Add to Shelf…",
+            "Rename",
+            "Delete",
+        ]);
+        await h.select("Show in folder");
+        expect(navigate).toHaveBeenLastCalledWith({ href: "/browse/ops?reveal=tree" });
+        await h.menu("tree");
+        await h.select("Add to ignore list");
+        expect(ignore).toHaveBeenLastCalledWith({ libraryId: "ops", path: "/tree" });
+        await h.menu("tree");
+        await h.select("Search in this folder");
+        expect(requestSearchBar).toHaveBeenLastCalledWith("folder:ops:/tree");
+        expect(navigate).toHaveBeenLastCalledWith({ href: "/browse/ops/tree" });
+        await h.menu("tree");
+        await h.select("New folder");
+        await wait(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Create in: /tree"));
+        await h.type("made");
+        await wait(() => expect(h.item("made")).toBeDefined());
+        expect(post.mock.calls[0]?.[1].body).toEqual({ path: "/tree/made", createParents: false });
+        expect(onSelect).not.toHaveBeenCalled();
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("renames and deletes a node of the tree under a Shelf as the Library tree does", async () => {
+    const h = await harness(false, 0, false, false, undefined, { onSelect: vi.fn(), ignore: vi.fn() });
+    try {
+        await h.menu("tree");
+        await h.select("Rename");
+        await h.type("tree2");
+        await wait(() => expect(h.item("tree2")).toBeDefined());
+        expect(post.mock.calls[0]?.[0]).toMatch(/move$/);
+        await h.menu("tree2");
+        await h.select("Delete");
+        await act(async () =>
+            [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')]
+                .find((b) => b.textContent === "Delete")
+                ?.click(),
+        );
+        await wait(() => expect(h.item("tree2")).toBeUndefined());
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("takes drops on the nodes of the tree under a Shelf: a move, and a copy with Alt, and none into a read-only folder or an archive", async () => {
+    const transfer = {
+        busy: false,
+        canPaste: true,
+        paste: vi.fn().mockResolvedValue(undefined),
+        transfer: vi.fn().mockResolvedValue(undefined),
+    };
+    const h = await harness(false, 0, false, false, undefined, { onSelect: vi.fn(), ignore: vi.fn() }, transfer);
+    const values = new Map<string, string>([
+        [ENTRY_MIME, JSON.stringify({ libraryId: "ops", entries: [{ path: "/photo.png", folder: false }] })],
+    ]);
+    const data = { types: [ENTRY_MIME], dropEffect: "none", getData: (key: string) => values.get(key) ?? "" };
+    const drop = async (name: string, altKey: boolean) =>
+        act(async () => {
+            const event = new Event("drop", { bubbles: true, cancelable: true });
+            Object.assign(event, { dataTransfer: data, altKey, relatedTarget: null });
+            h.item(name).dispatchEvent(event);
+        });
+    try {
+        await drop("tree", false);
+        expect(transfer.transfer).toHaveBeenLastCalledWith(
+            { mode: "cut", libraryId: "ops", entries: [{ path: "/photo.png", folder: false }] },
+            { libraryId: "ops", path: "/tree" },
+        );
+        await drop("tree", true);
+        expect(transfer.transfer).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "copy" }), {
+            libraryId: "ops",
+            path: "/tree",
+        });
+        transfer.transfer.mockClear();
+        await drop("pack.zip", false);
+        await drop("Ro", false);
+        expect(transfer.transfer).not.toHaveBeenCalled();
+    } finally {
+        endEntryDrag();
+        await h.dispose();
+    }
+});
+
+it("takes no drops and has no menu on the tree that chooses starts", async () => {
+    const transfer = { busy: false, canPaste: true, paste: vi.fn(), transfer: vi.fn() };
+    const h = await harness(false, 0, false, false, { isChecked: () => false, onToggle: vi.fn() }, undefined, transfer);
+    try {
+        await h.menu("tree");
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+        const event = new Event("drop", { bubbles: true, cancelable: true });
+        Object.assign(event, {
+            dataTransfer: {
+                types: [ENTRY_MIME],
+                getData: () => JSON.stringify({ libraryId: "ops", entries: [{ path: "/a", folder: false }] }),
+            },
+        });
+        await act(async () => h.item("tree").dispatchEvent(event));
+        expect(transfer.transfer).not.toHaveBeenCalled();
+    } finally {
+        endEntryDrag();
+        await h.dispose();
+    }
+});
+
+it("gives the tree under a Shelf no menu and no drop on a narrow screen", async () => {
+    const transfer = { busy: false, canPaste: true, paste: vi.fn(), transfer: vi.fn() };
+    const h = await harness(true, 0, false, false, undefined, { onSelect: vi.fn(), ignore: vi.fn() }, transfer);
+    try {
+        await h.menu("tree");
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+        const event = new Event("drop", { bubbles: true, cancelable: true });
+        Object.assign(event, {
+            dataTransfer: {
+                types: [ENTRY_MIME],
+                getData: () => JSON.stringify({ libraryId: "ops", entries: [{ path: "/a", folder: false }] }),
+            },
+        });
+        await act(async () => h.item("tree").dispatchEvent(event));
+        expect(transfer.transfer).not.toHaveBeenCalled();
+    } finally {
+        endEntryDrag();
+        await h.dispose();
+    }
+});
+
+it("asks for the details of a node while an Entry is dragged over it, since a drop needs to know whether it is read-only", async () => {
+    const h = await harness(false, 0, false, false, undefined, { onSelect: vi.fn(), ignore: vi.fn() });
+    const store = folderListingStore(h.client, "ops", "/", { key: "name", order: "asc" }, true);
+    const ask = vi.spyOn(store, "setDetailPriority");
+    const release = vi.spyOn(store, "releaseDetailPriority");
+    const fire = (type: string, data: object) =>
+        act(async () => {
+            const event = new Event(type, { bubbles: true, cancelable: true });
+            Object.assign(event, { dataTransfer: data, relatedTarget: null });
+            h.item("tree").dispatchEvent(event);
+        });
+    try {
+        // Files from the OS and a drag that is not of Entries do not ask.
+        await fire("dragenter", { types: ["Files"] });
+        expect(ask).not.toHaveBeenCalled();
+        await fire("dragenter", { types: [ENTRY_MIME] });
+        expect(ask).toHaveBeenLastCalledWith(expect.anything(), ["/tree"]);
+        await fire("dragleave", { types: [ENTRY_MIME] });
+        expect(release).toHaveBeenCalled();
     } finally {
         await h.dispose();
     }

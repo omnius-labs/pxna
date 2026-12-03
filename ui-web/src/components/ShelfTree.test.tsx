@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { librariesQuery } from "../library/queries";
+import { entryQuery, librariesQuery } from "../library/queries";
 import type { TreeExcluded, TreeLibrary } from "../library/tree";
 import type { BrowseLocation, ShelfStart } from "../location";
 import { ShelfTree } from "./ShelfTree";
@@ -60,10 +60,54 @@ async function render(props: Partial<Parameters<typeof ShelfTree>[0]>) {
 
 it("roots the tree at the starts, each shown by its Library name and Library-relative path", async () => {
     await render({ starts: [place("photos", "/trips"), place("videos", "/"), place("photos", "/a/b")] });
+    // A start below a Library's root is not known to be writable until it has been read, which the tree takes as read-only.
     expect(tree.props?.roots).toEqual([
-        { id: "photos", name: "Photos/trips", path: "/trips" },
-        { id: "videos", name: "Videos", path: "/" },
-        { id: "photos", name: "Photos/a/b", path: "/a/b" },
+        { id: "photos", name: "Photos/trips", path: "/trips", readonly: false },
+        { id: "videos", name: "Videos", path: "/", readonly: false },
+        { id: "photos", name: "Photos/a/b", path: "/a/b", readonly: false },
+    ]);
+});
+
+it("gives a start the read-only state of its Library apart from its own, and its kind", async () => {
+    client.setQueryData(librariesQuery.queryKey, [
+        { id: "photos", name: "Photos", readonly: false },
+        { id: "vault", name: "Vault", readonly: true },
+        { id: "vault2", name: "Vault2", readonly: true },
+    ]);
+    const face = (path: string, kind: "folder" | "file", readonly: boolean) =>
+        client.setQueryData(entryQuery("photos", path).queryKey, {
+            path,
+            name: path.slice(1),
+            kind,
+            metadata: { size: 0, readonly },
+            ...(kind === "file" ? { file: { archive: true } } : {}),
+        } as never);
+    face("/locked", "folder", true);
+    face("/work", "folder", false);
+    face("/pack.zip", "file", false);
+    client.setQueryData(entryQuery("vault", "/dir").queryKey, {
+        path: "/dir",
+        name: "dir",
+        kind: "folder",
+        metadata: { size: 0, readonly: false },
+    } as never);
+    await render({
+        starts: [
+            place("photos", "/locked"),
+            place("photos", "/work"),
+            place("photos", "/pack.zip"),
+            place("vault", "/dir"),
+            place("vault2", "/"),
+        ],
+    });
+    expect(
+        tree.props?.roots.map(({ name, readonly, ownReadonly, kind }) => ({ name, readonly, ownReadonly, kind })),
+    ).toEqual([
+        { name: "Photos/locked", readonly: false, ownReadonly: true, kind: "folder" },
+        { name: "Photos/work", readonly: false, ownReadonly: false, kind: "folder" },
+        { name: "Photos/pack.zip", readonly: false, ownReadonly: false, kind: "archive" },
+        { name: "Vault/dir", readonly: true, ownReadonly: false, kind: "folder" },
+        { name: "Vault2", readonly: true, ownReadonly: undefined, kind: undefined },
     ]);
 });
 

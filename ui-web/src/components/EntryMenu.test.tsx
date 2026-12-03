@@ -4,8 +4,16 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { actionAvailability, EntryActionContext, type EntryActionState } from "../library/actionContext";
+import { ENTRY_MIME, endEntryDrag } from "../library/dnd";
+import { TransferContext } from "../library/transfer";
 import { testEntry } from "../testing/entries";
 import { EntryMenu, EntryToolbar } from "./EntryMenu";
+
+/// The value of a lookup that the test knows succeeds.
+function need<T>(value: T | null | undefined): T {
+    if (value === null || value === undefined) throw new Error("expected a value");
+    return value;
+}
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
@@ -435,5 +443,296 @@ it("offers no Open as folder on a folder", async () => {
     } finally {
         await act(async () => root.unmount());
         host.remove();
+    }
+});
+
+/// A screen over several Libraries, as a normal Shelf's is: its Entries are keyed `/{libraryId}{path}`, and `videos` is read-only.
+const shelfState = (): EntryActionState => ({
+    ...state(),
+    libraryId: "*",
+    crossLibrary: true,
+    drag: true,
+    readonlyLibrary: (libraryId) => libraryId === "videos",
+});
+const transferState = () => ({
+    busy: false,
+    canPaste: true,
+    paste: vi.fn().mockResolvedValue(undefined),
+    upload: vi.fn().mockResolvedValue(undefined),
+    transfer: vi.fn().mockResolvedValue(undefined),
+});
+const tile = (path: string, folder = true) => ({
+    path,
+    name: path.split("/").at(-1) ?? path,
+    kind: folder ? ("folder" as const) : ("file" as const),
+    metadata: { size: 0, readonly: false },
+});
+async function renderShelf(actions: EntryActionState, transfer: ReturnType<typeof transferState>, entries: string[]) {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () =>
+        root.render(
+            <QueryClientProvider client={new QueryClient()}>
+                <TransferContext.Provider value={transfer}>
+                    <EntryActionContext.Provider value={actions}>
+                        {entries.map((path) => (
+                            <EntryMenu key={path} entry={tile(path, !path.endsWith(".png"))}>
+                                <span>{path}</span>
+                            </EntryMenu>
+                        ))}
+                        <EntryMenu>
+                            <span data-space>space</span>
+                        </EntryMenu>
+                        <EntryToolbar />
+                    </EntryActionContext.Provider>
+                </TransferContext.Provider>
+            </QueryClientProvider>,
+        ),
+    );
+    const triggers = () => [...host.querySelectorAll<HTMLElement>('[data-slot="context-menu-trigger"]')];
+    return {
+        host,
+        triggers,
+        space: () => need(triggers().at(-1)),
+        dispose: async () => {
+            await act(async () => root.unmount());
+            host.remove();
+        },
+    };
+}
+const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+const toolbarButtons = (host: HTMLElement) =>
+    [...host.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+const openContextMenu = (element: Element) =>
+    act(async () => element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
+/// The drag a browser makes: one `DataTransfer` shared by the events of a drag.
+function dragData() {
+    const values = new Map<string, string>();
+    return {
+        types: [ENTRY_MIME],
+        effectAllowed: "none",
+        dropEffect: "none",
+        setData: (key: string, value: string) => values.set(key, value),
+        getData: (key: string) => values.get(key) ?? "",
+    };
+}
+const fire = (element: Element, type: string, dataTransfer: unknown, altKey = false) =>
+    act(async () => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.assign(event, { dataTransfer, altKey, relatedTarget: null });
+        element.dispatchEvent(event);
+    });
+
+it("offers new folder and paste in a Shelf only where the open node is its current folder, and sends them there", async () => {
+    const transfer = transferState();
+    const actions = { ...shelfState(), canCreate: true, destination: { libraryId: "photos", path: "/trips/a" } };
+    const view = await renderShelf(actions, transfer, []);
+    try {
+        expect(toolbarButtons(view.host)).toEqual(expect.arrayContaining(["New folder", "Paste"]));
+        await act(async () => need(view.host.querySelector<HTMLButtonElement>('button[aria-label="Paste"]')).click());
+        expect(transfer.paste).toHaveBeenLastCalledWith({ libraryId: "photos", path: "/trips/a" });
+        await openContextMenu(view.space());
+        expect(menuItems().map((item) => item.textContent)).toEqual(expect.arrayContaining(["New folder", "Paste"]));
+        await act(async () => need(menuItems().find((item) => item.textContent === "Paste")).click());
+        await vi.waitFor(() =>
+            expect(transfer.paste).toHaveBeenLastCalledWith({ libraryId: "photos", path: "/trips/a" }),
+        );
+    } finally {
+        await view.dispose();
+    }
+    const row = await renderShelf({ ...shelfState(), canCreate: false }, transfer, []);
+    try {
+        expect(toolbarButtons(row.host)).not.toContain("New folder");
+        expect(toolbarButtons(row.host)).not.toContain("Paste");
+        expect(toolbarButtons(row.host)).toContain("Show in folder");
+        await openContextMenu(row.space());
+        const labels = menuItems().map((item) => item.textContent);
+        expect(labels).not.toContain("New folder");
+        expect(labels).not.toContain("Paste");
+    } finally {
+        await row.dispose();
+    }
+});
+
+it("pastes into a folder tile of a Shelf in the Library the tile is in, and refuses a tile of a read-only Library", async () => {
+    const transfer = transferState();
+    const actions = { ...shelfState(), canCreate: true, destination: { libraryId: "photos", path: "/trips/a" } };
+    const view = await renderShelf(actions, transfer, ["/videos/book", "/photos/trips/b"]);
+    try {
+        await openContextMenu(need(view.triggers()[0]));
+        const readonly = need(menuItems().find((item) => item.textContent === "Paste"));
+        expect(readonly.getAttribute("aria-disabled")).toBe("true");
+        await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+        await openContextMenu(need(view.triggers()[1]));
+        const writable = need(
+            menuItems().find((item) => item.textContent === "Paste" && item.getAttribute("aria-disabled") !== "true"),
+        );
+        await act(async () => writable.click());
+        await vi.waitFor(() =>
+            expect(transfer.paste).toHaveBeenLastCalledWith({ libraryId: "photos", path: "/trips/b" }),
+        );
+    } finally {
+        await view.dispose();
+    }
+});
+
+it("moves Entries dragged in a Shelf into a folder tile, copies with Alt, and refuses read-only places and a selection across Libraries", async () => {
+    const transfer = transferState();
+    const actions = { ...shelfState(), canCreate: false };
+    const view = await renderShelf(actions, transfer, [
+        "/photos/trips/b",
+        "/videos/book",
+        "/photos/x.png",
+        "/videos/y.png",
+    ]);
+    const [target, readonlyTarget, dragged, readonlyDragged] = view.triggers();
+    try {
+        const data = dragData();
+        await fire(need(dragged), "dragstart", data);
+        expect(actions.setSelection).toHaveBeenCalledTimes(1);
+        await fire(need(target), "drop", data);
+        expect(transfer.transfer).toHaveBeenLastCalledWith(
+            { mode: "cut", libraryId: "photos", entries: [{ path: "/x.png", folder: false }] },
+            { libraryId: "photos", path: "/trips/b" },
+        );
+        const copy = dragData();
+        await fire(need(dragged), "dragstart", copy);
+        await fire(need(target), "drop", copy, true);
+        expect(transfer.transfer).toHaveBeenLastCalledWith(
+            expect.objectContaining({ mode: "copy", libraryId: "photos" }),
+            { libraryId: "photos", path: "/trips/b" },
+        );
+        // A folder of a read-only Library, and another Library than the dragged Entry's, are refused.
+        transfer.transfer.mockClear();
+        const refused = dragData();
+        await fire(need(dragged), "dragstart", refused);
+        await fire(need(readonlyTarget), "drop", refused);
+        expect(transfer.transfer).not.toHaveBeenCalled();
+        endEntryDrag();
+        // A folder of a read-only Library takes no drop, also from its own Library with Alt not pressed.
+        const fromReadonly = dragData();
+        await fire(need(readonlyDragged), "dragstart", fromReadonly);
+        await fire(need(readonlyTarget), "drop", fromReadonly);
+        expect(transfer.transfer).not.toHaveBeenCalled();
+        endEntryDrag();
+        // A drag of a selection that spans Libraries does not start.
+        const spanning = {
+            ...actions,
+            selection: {
+                items: new Map([
+                    ["/photos/x.png", { size: 1, folder: false, readonly: false, entry: testEntry("/photos/x.png") }],
+                    ["/videos/y.png", { size: 1, folder: false, readonly: true, entry: testEntry("/videos/y.png") }],
+                ]),
+                anchor: undefined,
+            },
+        };
+        await view.dispose();
+        const again = await renderShelf(spanning, transfer, ["/photos/x.png"]);
+        const start = new Event("dragstart", { bubbles: true, cancelable: true });
+        Object.defineProperty(start, "dataTransfer", { value: dragData() });
+        await act(async () => need(again.triggers()[0]).dispatchEvent(start));
+        expect(start.defaultPrevented).toBe(true);
+        await again.dispose();
+    } finally {
+        endEntryDrag();
+    }
+});
+
+it("does not drag the Entries of a Shelf that has no tree to drop them on", async () => {
+    const transfer = transferState();
+    const view = await renderShelf({ ...shelfState(), drag: false }, transfer, ["/photos/trips/b"]);
+    try {
+        expect(need(view.triggers()[0]).getAttribute("draggable")).toBe("false");
+        const data = dragData();
+        await fire(need(view.triggers()[0]), "drop", data);
+        expect(transfer.transfer).not.toHaveBeenCalled();
+    } finally {
+        await view.dispose();
+    }
+});
+
+it("uploads files dropped from the OS into the open node, and into a folder tile of a Shelf, and nowhere on its row", async () => {
+    const files = { types: ["Files"], dropEffect: "none", files: [new File(["x"], "x.png")], items: [] };
+    const nodeTransfer = transferState();
+    const node = await renderShelf(
+        { ...shelfState(), canCreate: true, destination: { libraryId: "photos", path: "/trips/a" } },
+        nodeTransfer,
+        ["/photos/trips/b"],
+    );
+    try {
+        await fire(node.space(), "drop", files);
+        await vi.waitFor(() =>
+            expect(nodeTransfer.upload).toHaveBeenLastCalledWith([expect.objectContaining({ path: "x.png" })], {
+                libraryId: "photos",
+                path: "/trips/a",
+            }),
+        );
+        await fire(need(node.triggers()[0]), "drop", files);
+        await vi.waitFor(() =>
+            expect(nodeTransfer.upload).toHaveBeenLastCalledWith([expect.objectContaining({ path: "x.png" })], {
+                libraryId: "photos",
+                path: "/trips/b",
+            }),
+        );
+    } finally {
+        await node.dispose();
+    }
+    const rowTransfer = transferState();
+    const row = await renderShelf(shelfState(), rowTransfer, ["/photos/trips/b"]);
+    try {
+        await fire(row.space(), "drop", files);
+        await fire(need(row.triggers()[0]), "drop", files);
+        expect(rowTransfer.upload).not.toHaveBeenCalled();
+    } finally {
+        await row.dispose();
+    }
+});
+
+it("judges an Entry that is not selected by its own Library when it is dragged or its menu is opened, not by the selection's", async () => {
+    const transfer = transferState();
+    const readonlySelected = {
+        ...shelfState(),
+        selection: {
+            items: new Map([
+                ["/videos/y.png", { size: 1, folder: false, readonly: true, entry: testEntry("/videos/y.png") }],
+            ]),
+            anchor: undefined,
+        },
+        // What the Shelf says about a selection that includes a read-only Library's Entry.
+        libraryReadonly: true,
+    };
+    const view = await renderShelf(readonlySelected, transfer, ["/photos/x.png"]);
+    try {
+        const tileTrigger = need(view.triggers()[0]);
+        const start = new Event("dragstart", { bubbles: true, cancelable: true });
+        Object.defineProperty(start, "dataTransfer", { value: dragData() });
+        await act(async () => tileTrigger.dispatchEvent(start));
+        const dragged = vi.mocked(readonlySelected.setSelection).mock.calls.at(-1)?.[0].items.get("/photos/x.png");
+        expect(dragged?.readonly).toBe(false);
+        vi.mocked(readonlySelected.setSelection).mockClear();
+        await openContextMenu(tileTrigger);
+        const selected = vi.mocked(readonlySelected.setSelection).mock.calls.at(-1)?.[0].items.get("/photos/x.png");
+        expect(selected?.readonly).toBe(false);
+    } finally {
+        endEntryDrag();
+        await view.dispose();
+    }
+});
+
+it("uploads nothing from the OS into a current folder that cannot be changed", async () => {
+    const files = { types: ["Files"], dropEffect: "none", files: [new File(["x"], "x.png")], items: [] };
+    const transfer = transferState();
+    const view = await renderShelf(
+        { ...shelfState(), canCreate: false, destination: { libraryId: "photos", path: "/trips/locked" } },
+        transfer,
+        ["/photos/trips/b"],
+    );
+    try {
+        await fire(view.space(), "drop", files);
+        expect(transfer.upload).not.toHaveBeenCalled();
+    } finally {
+        await view.dispose();
     }
 });

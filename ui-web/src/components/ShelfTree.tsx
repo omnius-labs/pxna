@@ -1,7 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { librariesQuery } from "../library/queries";
+import { entryKind } from "../library/entries";
+import { entryQuery, librariesQuery } from "../library/queries";
 import type { TreeLibrary } from "../library/tree";
 import { pathSegments, type ShelfStart } from "../location";
 import { Tree } from "./Tree";
@@ -35,25 +36,49 @@ export function ShelfTree({ starts, excludes, node, onSelect, ignore }: ShelfNod
         () => new Map((libraries.data ?? []).map((library) => [library.id, library.name])),
         [libraries.data],
     );
+    const readonlyLibraries = useMemo(
+        () => new Set((libraries.data ?? []).filter((library) => library.readonly).map((library) => library.id)),
+        [libraries.data],
+    );
     const startsKey = JSON.stringify(starts);
     const excludesKey = JSON.stringify(excludes);
-    const roots = useMemo<TreeLibrary[]>(() => {
-        const shown = starts.filter(
-            (start, index) =>
-                !excludes.some((place) => isAtOrUnder(start, place)) &&
-                !starts.some(
-                    (other, otherIndex) =>
-                        otherIndex !== index &&
-                        isAtOrUnder(start, other) &&
-                        (!isAtOrUnder(other, start) || otherIndex < index),
-                ),
-        );
-        return shown.map((start) => ({
-            id: start.libraryId,
-            name: `${names.get(start.libraryId) ?? start.libraryId}${start.path === "/" ? "" : start.path}`,
-            path: start.path,
-        }));
-    }, [startsKey, excludesKey, names]);
+    const shown = useMemo(
+        () =>
+            starts.filter(
+                (start, index) =>
+                    !excludes.some((place) => isAtOrUnder(start, place)) &&
+                    !starts.some(
+                        (other, otherIndex) =>
+                            otherIndex !== index &&
+                            isAtOrUnder(start, other) &&
+                            (!isAtOrUnder(other, start) || otherIndex < index),
+                    ),
+            ),
+        [startsKey, excludesKey],
+    );
+    // A start below a Library's root is read as the Library lists it, which tells a folder from an archive and says whether it is read-only itself.
+    const faces = useQueries({
+        queries: shown.map((start) => ({ ...entryQuery(start.libraryId, start.path), enabled: start.path !== "/" })),
+    });
+    const facesKey = faces
+        .map((face) => (face.data ? `${face.data.kind}:${face.data.metadata?.readonly}` : "-"))
+        .join(",");
+    const roots = useMemo<TreeLibrary[]>(
+        () =>
+            shown.map((start, index) => {
+                const face = faces[index]?.data;
+                return {
+                    id: start.libraryId,
+                    name: `${names.get(start.libraryId) ?? start.libraryId}${start.path === "/" ? "" : start.path}`,
+                    path: start.path,
+                    readonly: readonlyLibraries.has(start.libraryId),
+                    ...(face === undefined
+                        ? {}
+                        : { kind: entryKind(face), ownReadonly: face.metadata?.readonly !== false }),
+                };
+            }),
+        [shown, facesKey, names, readonlyLibraries],
+    );
     const excluded = useMemo(
         () => (libraryId: string, path: string) => excludes.some((place) => isAtOrUnder({ libraryId, path }, place)),
         [excludesKey],

@@ -7,7 +7,7 @@ import { folderQuery } from "../library/queries";
 import { useTransfer } from "../library/transfer";
 import type { TreeNode } from "../library/tree";
 import { folderPlace, requestSearchBar } from "../library/useSearchBar";
-import { browseHref } from "../location";
+import { browseHref, parentPath, type ShelfStart } from "../location";
 import { AddToShelfSubmenu } from "./ShelfMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
@@ -18,6 +18,7 @@ export function TreeMenu({
     onCreate,
     onRename,
     onDelete,
+    shelfNode,
 }: {
     node: TreeNode;
     narrow: boolean;
@@ -25,6 +26,8 @@ export function TreeMenu({
     onCreate(): void;
     onRename(): void;
     onDelete(): void;
+    /// Given for a node of the tree under a normal Shelf, whose menu adds "Show in folder" and "無視リストに追加" to the folder menu.
+    shelfNode?: { ignore?: (place: ShelfStart) => void };
 }) {
     const transfer = useTransfer();
     const navigate = useNavigate();
@@ -41,7 +44,7 @@ export function TreeMenu({
     }, [open, narrow, node.libraryId, node.path, client, detailOwner]);
     const folder = useQuery({ ...folderQuery(node.libraryId, node.path), enabled: !narrow && open });
     if (narrow) return children;
-    const canCreate = !node.readonly && folder.isSuccess && !folder.data.metadata.readonly;
+    const canCreate = node.kind === "folder" && !node.readonly && folder.isSuccess && !folder.data.metadata.readonly;
     return (
         <ContextMenu onOpenChange={setOpen}>
             <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
@@ -78,6 +81,30 @@ export function TreeMenu({
                 >
                     {t("common.searchInFolder")}
                 </ContextMenuItem>
+                {shelfNode !== undefined && (
+                    <>
+                        <ContextMenuItem
+                            onSelect={() =>
+                                void navigate({
+                                    href: browseHref({
+                                        libraryId: node.libraryId,
+                                        path: node.path === "/" ? "/" : parentPath(node.path),
+                                        ...(node.path === "/" ? {} : { reveal: node.path.split("/").at(-1) }),
+                                    }),
+                                })
+                            }
+                        >
+                            {t("common.showInFolder")}
+                        </ContextMenuItem>
+                        {shelfNode.ignore !== undefined && (
+                            <ContextMenuItem
+                                onSelect={() => shelfNode.ignore?.({ libraryId: node.libraryId, path: node.path })}
+                            >
+                                {t("shelf.addToIgnore")}
+                            </ContextMenuItem>
+                        )}
+                    </>
+                )}
                 <AddToShelfSubmenu start={{ libraryId: node.libraryId, path: node.path }} />
                 {node.path !== "/" && (
                     <>

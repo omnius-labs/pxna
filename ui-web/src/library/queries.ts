@@ -24,6 +24,20 @@ export function folderQuery(libraryId: string, path: string) {
     });
 }
 
+/// An Entry as its Library lists it: a folder as a folder, and a file, an archive included, as a file. A start of a Shelf is read this way, since renaming or deleting an archive acts on its file.
+export function entryQuery(libraryId: string, path: string) {
+    return queryOptions({
+        queryKey: ["entry-face", libraryId, path],
+        queryFn: async ({ signal }) =>
+            unwrap(
+                await api.GET("/libraries/{libraryId}/entries/metadata", {
+                    params: { path: { libraryId }, query: { path } },
+                    signal,
+                }),
+            ).entry,
+    });
+}
+
 /// 画像か動画のメディア情報。動画の再生と情報パネルが同じキーで共有し、同時の要求と結果をまとめる。
 export function mediaInfoQuery(scope: string, scopedPath: string) {
     const { libraryId, path } = entryAddress(scope, scopedPath);

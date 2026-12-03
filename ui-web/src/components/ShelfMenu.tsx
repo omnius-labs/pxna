@@ -1,21 +1,17 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "i18next";
-import { type ReactNode, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
 import { replaceShelf, savedShelfValue, shelfInput, shelvesQuery, withStart } from "../library/shelves";
-import type { TreeNode } from "../library/tree";
 import type { ShelfStart } from "../location";
 import { NewShelfDialog } from "./NewShelfDialog";
 import {
-    ContextMenu,
-    ContextMenuContent,
     ContextMenuItem,
     ContextMenuSeparator,
     ContextMenuSub,
     ContextMenuSubContent,
     ContextMenuSubTrigger,
-    ContextMenuTrigger,
 } from "./ui/context-menu";
 
 /// The folder whose "新しい Shelf…" was chosen. The menu closes when an item is chosen, so the dialog lives outside it, in `NewShelfDialogHost`.
@@ -77,30 +73,5 @@ export function NewShelfDialogHost() {
             start={start}
             onClose={() => setPendingStart(undefined)}
         />
-    );
-}
-
-/// The context menu of a node of the tree under a normal Shelf, which has "無視リストに追加" (Add to ignore list) for the folder or archive.
-export function ShelfNodeMenu({
-    node,
-    narrow,
-    ignore,
-    children,
-}: {
-    node: TreeNode;
-    narrow: boolean;
-    ignore: (place: ShelfStart) => void;
-    children: ReactNode;
-}) {
-    if (narrow) return children;
-    return (
-        <ContextMenu>
-            <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-            <ContextMenuContent aria-label={t("shelf.nodeMenu")}>
-                <ContextMenuItem onSelect={() => ignore({ libraryId: node.libraryId, path: node.path })}>
-                    {t("shelf.addToIgnore")}
-                </ContextMenuItem>
-            </ContextMenuContent>
-        </ContextMenu>
     );
 }

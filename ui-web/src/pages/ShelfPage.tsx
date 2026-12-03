@@ -19,6 +19,7 @@ import { ShelfConditionsPanel } from "../components/ShelfConditionsPanel";
 import type { ShelfNodesProps } from "../components/ShelfTree";
 import { StatusBar } from "../components/StatusBar";
 import { TimelineGrid } from "../components/TimelineGrid";
+import { UploadButton } from "../components/UploadButton";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -35,11 +36,12 @@ import { EntryActionContext, type EntryEditing } from "../library/actionContext"
 import { useClipboard } from "../library/clipboard";
 import { takePanelUnfold } from "../library/conditionsPanel";
 import { type Entry, entryKind, entryPlace, isFolderLike } from "../library/entries";
+import { canMutate } from "../library/entryActions";
 import { type ArchiveOpen, useArchiveOpening } from "../library/folderSettings";
 import { useInfoPanel } from "../library/infoPanel";
 import type { ListingSource } from "../library/listing";
 import { type SortPreference, useNarrowScreen, usePreferences } from "../library/preferences";
-import { librariesQuery } from "../library/queries";
+import { folderQuery, librariesQuery } from "../library/queries";
 import { emptySelection, type Selection, selectionBytes } from "../library/selection";
 import { rememberShelf } from "../library/shelfReturn";
 import {
@@ -69,6 +71,7 @@ import {
     timelineStatusQuery,
     useTimelineStore,
 } from "../library/timeline";
+import { useTransfer } from "../library/transfer";
 import type { SelectionProgress } from "../library/useEntryInteraction";
 import { shelfPlace, useSearchBar } from "../library/useSearchBar";
 import {
@@ -416,6 +419,7 @@ function ShelfScreen({
     const { preferences, set, narrow, updateSet } = usePreferences();
     const infoPanel = useInfoPanel();
     const clipboard = useClipboard();
+    const transfer = useTransfer();
 
     const libraryList = libraries.data ?? [];
     const readonlyLibraries = new Set(libraryList.filter((library) => library.readonly).map((library) => library.id));
@@ -474,6 +478,24 @@ function ShelfScreen({
     }
     const finish = useCallback(() => setEditing(undefined), []);
 
+    // The open node of a normal Shelf is its current folder, where new folder, paste, and upload go. The Shelf's row and a timeline Shelf have none.
+    const destination = nodes?.node;
+    const destinationFolder = useQuery({
+        ...folderQuery(destination?.libraryId ?? "", destination?.path ?? "/"),
+        enabled: !narrow && destination !== undefined,
+    });
+    const canCreate =
+        !narrow &&
+        destination !== undefined &&
+        destinationFolder.isSuccess &&
+        // A refetch that fails keeps the old data and the success status until its retries end, so a failed attempt since the last success counts.
+        destinationFolder.failureReason === null &&
+        canMutate({ readonly: isReadonlyLibrary(destination.libraryId) }, destinationFolder.data);
+    const create = useCallback(() => {
+        if (canCreate && destination)
+            setEditing({ type: "create", parent: destination.path, libraryId: destination.libraryId });
+    }, [canCreate, destination]);
+
     // No change is offered while a selected Entry is in a read-only Library. A selection that spans Libraries is changed with one request per Library.
     const libraryReadonly = [...selection.items.keys()].some((key) =>
         isReadonlyLibrary(entryAddress(CROSS_LIBRARY_SCOPE, key).libraryId),
@@ -523,7 +545,20 @@ function ShelfScreen({
             )
                 return;
             const command = clipboardCommand(event);
-            if (
+            if (command === "paste" && canCreate && destination && transfer?.canPaste) {
+                event.preventDefault();
+                void transfer.paste(destination);
+            } else if (
+                event.altKey &&
+                event.shiftKey &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                event.code === "KeyN" &&
+                canCreate
+            ) {
+                event.preventDefault();
+                create();
+            } else if (
                 (command === "cut" || command === "copy") &&
                 selection.items.size > 0 &&
                 (command === "copy" || canDelete)
@@ -544,7 +579,20 @@ function ShelfScreen({
         };
         window.addEventListener("keydown", keyDown);
         return () => window.removeEventListener("keydown", keyDown);
-    }, [narrow, canDelete, canRename, requestDelete, rename, selection.items.size, cut, copy]);
+    }, [
+        narrow,
+        canDelete,
+        canRename,
+        requestDelete,
+        rename,
+        selection.items.size,
+        cut,
+        copy,
+        canCreate,
+        create,
+        destination,
+        transfer,
+    ]);
 
     const selectedFile = selection.items.size === 1 ? [...selection.items][0] : undefined;
     const downloadHref =
@@ -590,11 +638,11 @@ function ShelfScreen({
                 archives,
                 libraryReadonly,
                 narrow,
-                canCreate: false,
+                canCreate,
                 selection,
                 setSelection,
                 editing,
-                create: () => {},
+                create,
                 cut,
                 copy,
                 rename,
@@ -602,6 +650,9 @@ function ShelfScreen({
                 delete: requestDelete,
                 finish,
                 crossLibrary: true,
+                ...(destination === undefined ? {} : { destination }),
+                readonlyLibrary: isReadonlyLibrary,
+                drag: nodes !== undefined,
                 reveal,
                 ...(nodes?.ignore === undefined ? {} : { ignore: nodes.ignore }),
             }}
@@ -637,6 +688,7 @@ function ShelfScreen({
                 actions={
                     <>
                         <EntryToolbar />
+                        <UploadButton />
                         {layout === "timeline" && (
                             <Button
                                 variant="ghost"

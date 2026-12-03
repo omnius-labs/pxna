@@ -570,6 +570,7 @@ export async function refreshLibrary(client: QueryClient, libraryId: string): Pr
             predicate: (query) => query.queryKey[3] === "tree",
         }),
         client.invalidateQueries({ queryKey: ["folder", libraryId] }),
+        client.invalidateQueries({ queryKey: ["entry-face", libraryId] }),
         timeline,
         // The daemon carries folder settings with renames and moves, and drops them with deletions.
         refreshFolderSettings(client),

@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { ListingNotices } from "../components/ListingNotices";
+import { type EntryActionState, useEntryActions } from "../library/actionContext";
 import { requestPanelUnfold } from "../library/conditionsPanel";
 import type { Entry } from "../library/entries";
 import { librariesQuery } from "../library/queries";
@@ -19,12 +20,19 @@ import { entryPage } from "../testing/entryPages";
 import { seedFolderSettings, stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { loadRouterAt } from "../testing/router";
 
+/// The value of a lookup that the test knows succeeds.
+function need<T>(value: T | null | undefined): T {
+    if (value === null || value === undefined) throw new Error("expected a value");
+    return value;
+}
+
 const grid = vi.hoisted(() => ({
     source: undefined as unknown,
     place: undefined as unknown,
     expectIndex: undefined as unknown,
     tileSize: undefined as unknown,
     shape: undefined as unknown,
+    actions: undefined as EntryActionState | undefined,
 }));
 const shell = vi.hoisted(() => ({
     shelf: undefined as
@@ -73,10 +81,25 @@ vi.mock("../components/AppShell", () => ({
         );
     },
 }));
-const commands = vi.hoisted(() => ({ POST: vi.fn(), PUT: vi.fn() }));
+const commands = vi.hoisted(() => ({
+    GET: vi.fn(),
+    POST: vi.fn(),
+    PUT: vi.fn(),
+    transfer: {
+        busy: false,
+        canPaste: true,
+        paste: vi.fn(),
+        upload: vi.fn(),
+        transfer: vi.fn(),
+    },
+}));
+vi.mock("../library/transfer", async (original) => ({
+    ...(await original<typeof import("../library/transfer")>()),
+    useTransfer: () => commands.transfer,
+}));
 vi.mock("../api/client", async (original) => {
     const actual = await original<typeof import("../api/client")>();
-    return { ...actual, api: { ...actual.api, POST: commands.POST, PUT: commands.PUT } };
+    return { ...actual, api: { ...actual.api, GET: commands.GET, POST: commands.POST, PUT: commands.PUT } };
 });
 vi.mock("../components/StatusBar", () => ({
     StatusBar: ({ selectedCount }: { selectedCount: number }) => <footer>{selectedCount}</footer>,
@@ -103,6 +126,7 @@ vi.mock("../components/Grid", () => ({
         onOpen: (entry: Entry) => void;
         onSelectionChange: (selection: Selection) => void;
     }) => {
+        grid.actions = useEntryActions();
         grid.source = source;
         grid.place = place;
         grid.expectIndex = expectIndex;
@@ -187,6 +211,7 @@ vi.mock("../components/TimelineGrid", () => ({
         store: { anchor: unknown };
         onVisibleMonth: (month: string | undefined) => void;
     }) => {
+        grid.actions = useEntryActions();
         timelineGrid.onVisibleMonth = onVisibleMonth;
         timelineGrid.anchor = store.anchor;
         return <span data-timeline-grid />;
@@ -213,14 +238,19 @@ const trips: Shelf = {
     display: { wide: { view: "grid", tileSize: 5 } },
 };
 
-async function harness(href: string, prepare?: (client: QueryClient) => void, storage: Record<string, string> = {}) {
+async function harness(
+    href: string,
+    prepare?: (client: QueryClient) => void,
+    storage: Record<string, string> = {},
+    narrow = false,
+) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     window.localStorage.clear();
     for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value);
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
-    const restore = stubMatchMedia(false);
+    const restore = stubMatchMedia(narrow);
     const restoreObserver = stubResizeObserver();
     const router = await loadRouterAt(href);
     const client = router.options.context.queryClient;
@@ -267,6 +297,12 @@ const cancel = () =>
             .click(),
     );
 afterEach(() => {
+    commands.GET.mockReset();
+    commands.POST.mockReset();
+    commands.PUT.mockReset();
+    commands.transfer.paste.mockReset();
+    commands.transfer.upload.mockReset();
+    commands.transfer.transfer.mockReset();
     grid.source = undefined;
     grid.place = undefined;
     grid.expectIndex = undefined;
@@ -1111,6 +1147,218 @@ it("drops the selection when a search condition changes even though joining it l
         await wait(() => expect(h.router.state.location.href).toBe("/shelves/g1?tag=a"));
         expect(grid.source).toEqual(shelfListed(tagged, tagged.filter));
         expect(h.host.querySelector("footer")?.textContent).toBe("0");
+    } finally {
+        await h.dispose();
+    }
+});
+
+/// The folder metadata of `GET /libraries/{libraryId}/entries/metadata`: a folder of a writable Library, or one that is read-only.
+function answerFolders(readonly = false) {
+    commands.GET.mockImplementation(async (route: string, options: { params: { query: { path: string } } }) => {
+        if (!route.endsWith("/metadata")) throw new Error(`not mocked: ${route}`);
+        const path = options.params.query.path;
+        return ok({ entry: { path, name: path.split("/").at(-1), kind: "folder", metadata: { size: 0, readonly } } });
+    });
+}
+const toolbar = (host: HTMLElement) => el(host, "[data-actions]");
+const toolbarButton = (host: HTMLElement, label: string) =>
+    toolbar(host).querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+const fileInputs = (host: HTMLElement) => toolbar(host).querySelectorAll<HTMLInputElement>('input[type="file"]');
+const chord = (init: KeyboardEventInit) =>
+    act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
+    });
+
+it("puts a new folder, a paste, and an upload into the node a normal Shelf has open", async () => {
+    answerFolders();
+    const h = await harness("/shelves/s1?node=photos%2Ftrips%2Fa");
+    try {
+        await wait(() => expect(toolbarButton(h.host, "New folder")?.disabled).toBe(false));
+        expect(toolbarButton(h.host, "Paste")?.disabled).toBe(false);
+        await act(async () => need(toolbarButton(h.host, "Paste")).click());
+        expect(commands.transfer.paste).toHaveBeenLastCalledWith({ libraryId: "photos", path: "/trips/a" });
+        await chord({ key: "v", ctrlKey: true });
+        expect(commands.transfer.paste).toHaveBeenCalledTimes(2);
+        // The upload button and the keys go into the node as well.
+        const files = need(fileInputs(h.host)[0]);
+        expect(files.disabled).toBe(false);
+        Object.defineProperty(files, "files", { value: [new File(["x"], "x.png")], configurable: true });
+        await act(async () => files.dispatchEvent(new Event("change", { bubbles: true })));
+        expect(commands.transfer.upload).toHaveBeenLastCalledWith([expect.objectContaining({ path: "x.png" })], {
+            libraryId: "photos",
+            path: "/trips/a",
+        });
+        // A new folder is made in the node's Library, under the node.
+        commands.POST.mockResolvedValue(ok({ entry: { path: "/trips/a/made", name: "made", kind: "folder" } }, 201));
+        await chord({ key: "N", code: "KeyN", altKey: true, shiftKey: true });
+        await wait(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("/trips/a"));
+        const input = need(document.querySelector<HTMLInputElement>('input[aria-label="Name"]'));
+        await act(async () => {
+            need(Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set).call(input, "made");
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await act(async () =>
+            need(document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')).click(),
+        );
+        await wait(() =>
+            expect(commands.POST).toHaveBeenCalledWith("/libraries/{libraryId}/entries/folders", {
+                params: { path: { libraryId: "photos" } },
+                body: { path: "/trips/a/made", createParents: false },
+            }),
+        );
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("offers no new folder, paste, or upload on the Shelf's row, in a timeline Shelf, in a read-only Library's node, or on a narrow screen", async () => {
+    answerFolders();
+    const row = await harness("/shelves/s1");
+    try {
+        expect(toolbarButton(row.host, "New folder")).toBeNull();
+        expect(toolbarButton(row.host, "Paste")).toBeNull();
+        expect(fileInputs(row.host).length).toBe(0);
+        await chord({ key: "v", ctrlKey: true });
+        await chord({ key: "N", code: "KeyN", altKey: true, shiftKey: true });
+        expect(commands.transfer.paste).not.toHaveBeenCalled();
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+        await row.dispose();
+    }
+    const timeline = await harness("/shelves/t1", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [timelineShelf] }),
+    );
+    try {
+        expect(toolbarButton(timeline.host, "New folder")).toBeNull();
+        expect(toolbarButton(timeline.host, "Paste")).toBeNull();
+        expect(fileInputs(timeline.host).length).toBe(0);
+    } finally {
+        await timeline.dispose();
+    }
+    // A node in a read-only Library is a folder where nothing can be put.
+    const readonly = await harness("/shelves/s1?node=videos%2Fa");
+    try {
+        expect(toolbarButton(readonly.host, "New folder")?.disabled).toBe(true);
+        expect(toolbarButton(readonly.host, "Paste")?.disabled).toBe(true);
+        expect(fileInputs(readonly.host)[0]?.disabled).toBe(true);
+        await chord({ key: "v", ctrlKey: true });
+        expect(commands.transfer.paste).not.toHaveBeenCalled();
+    } finally {
+        await readonly.dispose();
+    }
+    const narrow = await harness("/shelves/s1?node=photos%2Ftrips%2Fa", undefined, {}, true);
+    try {
+        expect(toolbarButton(narrow.host, "New folder")).toBeNull();
+        expect(fileInputs(narrow.host).length).toBe(0);
+    } finally {
+        await narrow.dispose();
+    }
+});
+
+it("keeps the node as the current folder while a search is open in it", async () => {
+    answerFolders();
+    const h = await harness("/shelves/s1?node=photos%2Ftrips%2Fa&q=clip");
+    try {
+        await wait(() => expect(toolbarButton(h.host, "Paste")?.disabled).toBe(false));
+        await act(async () => need(toolbarButton(h.host, "Paste")).click());
+        expect(commands.transfer.paste).toHaveBeenLastCalledWith({ libraryId: "photos", path: "/trips/a" });
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("gives the listing the node as the current folder, and lets Entries be dragged only where a tree and folder tiles take them", async () => {
+    answerFolders();
+    const node = await harness("/shelves/s1?node=photos%2Ftrips%2Fa");
+    try {
+        expect(grid.actions).toMatchObject({
+            crossLibrary: true,
+            drag: true,
+            destination: { libraryId: "photos", path: "/trips/a" },
+        });
+        expect(grid.actions?.readonlyLibrary?.("videos")).toBe(true);
+        expect(grid.actions?.readonlyLibrary?.("photos")).toBe(false);
+        await wait(() => expect(grid.actions?.canCreate).toBe(true));
+    } finally {
+        await node.dispose();
+    }
+    const row = await harness("/shelves/s1");
+    try {
+        expect(grid.actions).toMatchObject({ crossLibrary: true, drag: true, canCreate: false });
+        expect(grid.actions?.destination).toBeUndefined();
+    } finally {
+        await row.dispose();
+    }
+    const timeline = await harness("/shelves/t1", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [timelineShelf] }),
+    );
+    try {
+        expect(grid.actions).toMatchObject({ crossLibrary: true, drag: false, canCreate: false });
+        expect(grid.actions?.destination).toBeUndefined();
+    } finally {
+        await timeline.dispose();
+    }
+});
+
+it("keeps the node in the URL and offers nothing to put in it when it no longer names a folder", async () => {
+    commands.GET.mockResolvedValue({ error: { code: "NotFound" }, response: new Response(null, { status: 404 }) });
+    const h = await harness("/shelves/s1?node=photos%2Ftrips%2Fgone");
+    try {
+        await wait(() => expect(grid.actions?.canCreate).toBe(false));
+        expect(h.router.state.location.href).toBe("/shelves/s1?node=photos%2Ftrips%2Fgone");
+        expect(shell.shelf?.nodes?.node).toEqual({ libraryId: "photos", path: "/trips/gone" });
+        expect(grid.source).toMatchObject({ scope: { starts: [{ libraryId: "photos", path: "/trips/gone" }] } });
+        expect(toolbarButton(h.host, "New folder")?.disabled).toBe(true);
+        expect(toolbarButton(h.host, "Paste")?.disabled).toBe(true);
+        expect(fileInputs(h.host)[0]?.disabled).toBe(true);
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("shows the buttons disabled and does nothing for the keys in a node whose folder is read-only", async () => {
+    answerFolders(true);
+    const h = await harness("/shelves/s1?node=photos%2Ftrips%2Flocked");
+    try {
+        await wait(() => expect(commands.GET).toHaveBeenCalled());
+        await wait(() => expect(grid.actions?.destination).toEqual({ libraryId: "photos", path: "/trips/locked" }));
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 30));
+        });
+        expect(grid.actions?.canCreate).toBe(false);
+        expect(toolbarButton(h.host, "New folder")?.disabled).toBe(true);
+        expect(toolbarButton(h.host, "Paste")?.disabled).toBe(true);
+        expect(fileInputs(h.host)[0]?.disabled).toBe(true);
+        await chord({ key: "v", ctrlKey: true });
+        await chord({ key: "N", code: "KeyN", altKey: true, shiftKey: true });
+        expect(commands.transfer.paste).not.toHaveBeenCalled();
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+        await h.dispose();
+    }
+});
+
+it("offers nothing to put in the node as soon as a read of its folder fails, before the retries end", async () => {
+    answerFolders();
+    const h = await harness("/shelves/s1?node=photos%2Ftrips%2Fa");
+    try {
+        await wait(() => expect(toolbarButton(h.host, "New folder")?.disabled).toBe(false));
+        expect(grid.actions?.canCreate).toBe(true);
+        // The node is deleted: the next read answers 404, and the query retries after a second, keeping its old data meanwhile.
+        commands.GET.mockResolvedValue({ error: { code: "NotFound" }, response: new Response(null, { status: 404 }) });
+        await act(async () => {
+            void h.router.options.context.queryClient.invalidateQueries({ queryKey: ["folder", "photos", "/trips/a"] });
+        });
+        await wait(() => expect(grid.actions?.canCreate).toBe(false));
+        expect(h.router.state.location.href).toBe("/shelves/s1?node=photos%2Ftrips%2Fa");
+        expect(toolbarButton(h.host, "New folder")?.disabled).toBe(true);
+        expect(toolbarButton(h.host, "Paste")?.disabled).toBe(true);
+        expect(fileInputs(h.host)[0]?.disabled).toBe(true);
+        expect(fileInputs(h.host)[1]?.disabled).toBe(true);
+        await chord({ key: "v", ctrlKey: true });
+        await chord({ key: "N", code: "KeyN", altKey: true, shiftKey: true });
+        expect(commands.transfer.paste).not.toHaveBeenCalled();
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
     } finally {
         await h.dispose();
     }

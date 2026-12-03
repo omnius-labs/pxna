@@ -89,11 +89,11 @@ No term is added: Shelf node is already in [terms.md](../terms.md#2-term-list).
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Give the Entry actions a current folder, a Library check, and a drag flag | - | Not started |
-| [2](#s-2) | Put new folder, paste, and upload into the open node | 1 | Not started |
-| [3](#s-3) | Drag and drop the Entries of a normal Shelf's listing | 1 | Not started |
-| [4](#s-4) | Give the tree's nodes drops and the folder menu | - | Not started |
-| [5](#s-5) | Confirm in a browser and update the documents | 2, 3, 4 | Not started |
+| [1](#s-1) | Give the Entry actions a current folder, a Library check, and a drag flag | - | Done |
+| [2](#s-2) | Put new folder, paste, and upload into the open node | 1 | Done |
+| [3](#s-3) | Drag and drop the Entries of a normal Shelf's listing | 1 | Done |
+| [4](#s-4) | Give the tree's nodes drops and the folder menu | - | Done |
+| [5](#s-5) | Confirm in a browser and update the documents | 2, 3, 4 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Give the Entry Actions a Current Folder, a Library Check, and a Drag Flag
