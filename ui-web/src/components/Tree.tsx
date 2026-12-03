@@ -20,7 +20,7 @@ import {
 } from "../library/tree";
 import { useChildProbes } from "../library/useChildProbes";
 import { useTreeListing } from "../library/useTreeListing";
-import { type BrowseLocation, browseHref, type ShelfStart } from "../location";
+import { type BrowseLocation, browseHref, type ShelfLocation } from "../location";
 import { DeleteDialog, type DeleteTarget } from "./DeleteDialog";
 import { EntryIcon } from "./EntryIcon";
 import { NameDialog, type NameTarget } from "./NameDialog";
@@ -32,15 +32,15 @@ interface TreeProps {
     location?: BrowseLocation;
     /// 並べる Library。省略すると、すべての Library を並べる。
     libraryIds?: readonly string[];
-    /// The roots to list in place of the Libraries: the starts of a Shelf, each a folder or an archive. A root whose Library does not exist is not shown.
+    /// The roots to list in place of the Libraries: the locations of a Shelf, each a folder or an archive. A root whose Library does not exist is not shown.
     roots?: readonly TreeLibrary[];
     /// The folders and archives left out with everything under them, which are the excluded places of the open Shelf.
     excluded?: TreeExcluded;
     /// Adds "無視リストに追加" to the context menu of a node of the tree under a normal Shelf's row. Without `onSelect`, it has no effect.
-    ignore?: (place: ShelfStart) => void;
+    ignore?: (place: ShelfLocation) => void;
     /// The folder pressed. When given, it is called in place of moving to folder view, and the tree is the one under a normal Shelf's row: its nodes take drops and have the folder menu with "Show in folder".
     onSelect?: (location: BrowseLocation) => void;
-    /// Checkboxes on every folder and archive, for choosing a Shelf's starts. Pressing a row toggles its checkbox instead of opening it, and no menu or drop is offered.
+    /// Checkboxes on every folder and archive, for choosing a Shelf's locations. Pressing a row toggles its checkbox instead of opening it, and no menu or drop is offered.
     checks?: TreeChecks;
 }
 

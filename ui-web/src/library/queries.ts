@@ -24,7 +24,7 @@ export function folderQuery(libraryId: string, path: string) {
     });
 }
 
-/// An Entry as its Library lists it: a folder as a folder, and a file, an archive included, as a file. A start of a Shelf is read this way, since renaming or deleting an archive acts on its file.
+/// An Entry as its Library lists it: a folder as a folder, and a file, an archive included, as a file. A location of a Shelf is read this way, since renaming or deleting an archive acts on its file.
 export function entryQuery(libraryId: string, path: string) {
     return queryOptions({
         queryKey: ["entry-face", libraryId, path],

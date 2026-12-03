@@ -18,7 +18,7 @@ export interface TreeNode {
     childIndex?: number;
 }
 
-/// A root of the tree: a Library, or a start of a Shelf, which is a folder or an archive in a Library.
+/// A root of the tree: a Library, or a location of a Shelf, which is a folder or an archive in a Library.
 export interface TreeLibrary {
     id: string;
     name: string;

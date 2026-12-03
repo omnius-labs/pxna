@@ -206,7 +206,7 @@ export function EntryMenu({
                 )}
                 {entry && isFolderLike(entry) && (
                     <AddToShelfSubmenu
-                        start={
+                        location={
                             actions.crossLibrary
                                 ? entryAddress(CROSS_LIBRARY_SCOPE, entry.path)
                                 : { libraryId: actions.libraryId, path: entry.path }

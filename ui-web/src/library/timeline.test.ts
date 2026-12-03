@@ -42,10 +42,10 @@ const reply = (names: string[], cursors: { previous?: string; next?: string } = 
         cursors,
     );
 const names = (store: TimelineStore) => store.loadedItems.map((entry) => entry.entry.name);
-/// The page of the request of a call, and the Libraries of its starts.
+/// The page of the request of a call, and the Libraries of its locations.
 const page = (call: number) => post.mock.calls[call]?.[1].body.page;
 const libraries = (call: number) =>
-    post.mock.calls[call]?.[1].body.scope.starts.map((start: { libraryId: string }) => start.libraryId);
+    post.mock.calls[call]?.[1].body.scope.locations.map((location: { libraryId: string }) => location.libraryId);
 
 describe("TimelineStore", () => {
     it("keeps the page size in step with the listing page size", () => {

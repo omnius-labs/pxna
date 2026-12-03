@@ -52,7 +52,7 @@ describe("tree", () => {
         ]);
     });
 
-    it("roots the tree at the starts of a Shelf, and leaves out the excluded places and what is under them", () => {
+    it("roots the tree at the locations of a Shelf, and leaves out the excluded places and what is under them", () => {
         const expanded = new Set(["photos:/a", "photos:/a/old"]);
         const children = new Map([
             ["photos:/a", [folder("/a/old"), folder("/a/new"), folder("/a/older")]],

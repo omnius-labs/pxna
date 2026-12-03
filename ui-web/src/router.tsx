@@ -19,7 +19,7 @@ import {
     browseHref,
     isMonth,
     paramList,
-    parseStartParam,
+    parseLocationParam,
     SEARCH_KEYS,
     type SearchParam,
     type SearchQuery,
@@ -181,7 +181,7 @@ const shelfRoute = createRoute({
         const month = optionalString(search.month);
         return {
             ...searchQuery(search, ["q", "rating", "tag", "kind"]),
-            ...(node === undefined || parseStartParam(node) === undefined ? {} : { node }),
+            ...(node === undefined || parseLocationParam(node) === undefined ? {} : { node }),
             ...(view === undefined ? {} : { view }),
             ...(month === undefined || !isMonth(month) ? {} : { month }),
         };

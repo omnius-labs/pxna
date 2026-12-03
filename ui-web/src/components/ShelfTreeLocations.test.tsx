@@ -9,7 +9,7 @@ import { entryPage } from "../testing/entryPages";
 import { stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { ShelfTree } from "./ShelfTree";
 
-// The tree under a Shelf's row is drawn through `ShelfTree`, whose starts are rows of their own: `Tree.test.tsx` draws `Tree` with Library roots and cannot meet what a start lacks.
+// The tree under a Shelf's row is drawn through `ShelfTree`, whose locations are rows of their own: `Tree.test.tsx` draws `Tree` with Library roots and cannot meet what a location lacks.
 const { get, list, post, navigate } = vi.hoisted(() => ({
     get: vi.fn(),
     list: vi.fn(),
@@ -68,7 +68,7 @@ const entries: Record<string, { kind: "folder" | "file"; archive?: boolean; read
     "ops:/pack.zip": { kind: "file", archive: true, readonly: false },
     "ro:/dir": { kind: "folder", readonly: false },
 };
-const starts = ["w2:/", "ops:/work", "ops:/locked", "ops:/pack.zip", "ro2:/", "ro:/dir"].map((place) => {
+const locations = ["w2:/", "ops:/work", "ops:/locked", "ops:/pack.zip", "ro2:/", "ro:/dir"].map((place) => {
     const [libraryId, path] = place.split(":") as [string, string];
     return { libraryId, path };
 });
@@ -118,7 +118,7 @@ async function harness() {
         },
     );
     list.mockImplementation(async (options) => {
-        const [{ libraryId }] = options.body.scope.starts;
+        const [{ libraryId }] = options.body.scope.locations;
         return entryPage(libraryId, [], { totalCount: 0 });
     });
     post.mockResolvedValue(response({ operation: { status: "succeeded", failedEntries: [] } }, 202));
@@ -138,7 +138,7 @@ async function harness() {
         root.render(
             <QueryClientProvider client={client}>
                 <TransferContext.Provider value={transfer}>
-                    <ShelfTree starts={starts} excludes={[]} node={undefined} onSelect={vi.fn()} ignore={vi.fn()} />
+                    <ShelfTree locations={locations} excludes={[]} node={undefined} onSelect={vi.fn()} ignore={vi.fn()} />
                 </TransferContext.Provider>
             </QueryClientProvider>,
         ),
@@ -149,7 +149,7 @@ async function harness() {
         ) as HTMLElement;
     await wait(() => expect(item("Ops/pack.zip")).toBeDefined());
     await wait(() => expect(item("Ro/dir")).toBeDefined());
-    // The reads of the starts' own state are in before anything is tried.
+    // The reads of the locations' own state are in before anything is tried.
     await wait(() => expect(client.isFetching()).toBe(0));
     return {
         transfer,
@@ -199,7 +199,7 @@ const menuOf = async (row: HTMLElement) => {
     return state;
 };
 
-// What each start allows: a drop and the four menu items that change a folder.
+// What each location allows: a drop and the four menu items that change a folder.
 const cases: [string, { drop: boolean; create: boolean; paste: boolean; rename: boolean; delete: boolean }][] = [
     ["W2", { drop: true, create: true, paste: true, rename: false, delete: false }],
     ["Ops/work", { drop: true, create: true, paste: true, rename: true, delete: true }],
@@ -209,7 +209,7 @@ const cases: [string, { drop: boolean; create: boolean; paste: boolean; rename: 
     ["Ro/dir", { drop: false, create: false, paste: false, rename: false, delete: false }],
 ];
 it.each(cases)(
-    "treats the start %s as its Library, its folder, and its kind say, for a drop and for the menu",
+    "treats the location %s as its Library, its folder, and its kind say, for a drop and for the menu",
     async (name, expected) => {
         expect(names).toContain(name);
         const h = await harness();
@@ -224,7 +224,7 @@ it.each(cases)(
             await drop(h.item(name), libraryOf(name), true);
             expect(h.transfer.transfer).toHaveBeenCalledTimes(expected.drop ? 2 : 0);
             const menu = await menuOf(h.item(name));
-            // The items that change a folder are shown, disabled where the start cannot be changed, as the Library tree's menu shows them.
+            // The items that change a folder are shown, disabled where the location cannot be changed, as the Library tree's menu shows them.
             expect(menu).toHaveProperty("New folder");
             expect(menu).toHaveProperty("Paste");
             expect(menu["New folder"]).toBe(expected.create);
@@ -245,11 +245,11 @@ it.each(cases)(
     },
 );
 
-/// Opens the menu of a start and chooses an item, as the owner does.
+/// Opens the menu of a location and chooses an item, as the owner does.
 async function choose(row: HTMLElement, label: string) {
     await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
     await wait(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0));
-    // The start's own folder is asked for once its menu is open, and the items are enabled when it answers.
+    // The location's own folder is asked for once its menu is open, and the items are enabled when it answers.
     await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 30));
     });
@@ -275,14 +275,14 @@ const confirmDelete = () =>
     );
 const requests = (route: string) => post.mock.calls.filter(([called]) => called === route);
 
-// Each enabled item acts on the start itself, in its Library, and an archive start's rename and delete act on its file.
+// Each enabled item acts on the location itself, in its Library, and an archive location's rename and delete act on its file.
 const operations: [string, string, string, "file" | "folder"][] = [
     ["W2", "w2", "/", "folder"],
     ["Ops/work", "ops", "/work", "folder"],
     ["Ops/pack.zip", "ops", "/pack.zip", "file"],
 ];
 it.each(operations)(
-    "sends what the menu of the start %s does to the start itself",
+    "sends what the menu of the location %s does to the location itself",
     async (name, library, path, face) => {
         const h = await harness();
         try {
@@ -344,7 +344,7 @@ it.each(operations)(
 );
 
 it.each(["Ops/locked", "Ro2", "Ro/dir"])(
-    "sends nothing for the disabled items of the read-only start %s",
+    "sends nothing for the disabled items of the read-only location %s",
     async (name) => {
         const h = await harness();
         try {

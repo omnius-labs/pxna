@@ -63,7 +63,7 @@ import {
 import { clipboardCommand, isTypingTarget } from "../library/shortcuts";
 import {
     refreshTimeline,
-    startLibraries,
+    locationLibraries,
     startTimelineScan,
     type TimelineAnchor,
     type TimelineSource,
@@ -79,11 +79,11 @@ import {
     CROSS_LIBRARY_SCOPE,
     entryAddress,
     parentPath,
-    parseStartParam,
+    parseLocationParam,
     relativePath,
     type SearchConditions,
     type ShelfConditions,
-    type ShelfStart,
+    type ShelfLocation,
     searchConditions,
     shelfHref,
     viewKey,
@@ -132,7 +132,7 @@ export function SavedShelfPage() {
             name={shelf.name}
             view={search.view}
             month={search.month}
-            node={search.node === undefined ? undefined : parseStartParam(search.node)}
+            node={search.node === undefined ? undefined : parseLocationParam(search.node)}
             search={searchConditions(search, false)}
         />
     );
@@ -154,8 +154,8 @@ function SavedShelfScreen({
     name: string;
     view?: string;
     month?: string;
-    /// The folder or archive of the Shelf's tree that the listing starts from, instead of the Shelf's starts.
-    node?: ShelfStart | undefined;
+    /// The folder or archive of the Shelf's tree that the listing starts from, instead of the Shelf's locations.
+    node?: ShelfLocation | undefined;
     /// The search in the URL, or `undefined` while it has none. It narrows what the Shelf's row or the node lists and is never part of the draft.
     search?: SearchConditions | undefined;
 }) {
@@ -173,7 +173,7 @@ function SavedShelfScreen({
     // A node lists from itself with the Shelf's other conditions, and only a normal Shelf has them.
     const listedNode = current.type === "normal" ? node : undefined;
     const inNode: ShelfValue =
-        listedNode === undefined ? current : { ...current, scope: { ...current.scope, starts: [listedNode] } };
+        listedNode === undefined ? current : { ...current, scope: { ...current.scope, locations: [listedNode] } };
     // A search keeps the Scope and joins the Filters, so both hold.
     const listed = narrowedByShelfSearch(inNode, search);
     const searchBar = useSearchBar({
@@ -246,7 +246,7 @@ function SavedShelfScreen({
                 nodes={
                     current.type === "normal"
                         ? {
-                              starts: current.scope.starts,
+                              locations: current.scope.locations,
                               excludes: current.scope.excludes ?? [],
                               node: listedNode,
                               onSelect: (selected) =>
@@ -618,13 +618,13 @@ function ShelfScreen({
     };
     const changeView = (name: string | undefined) => void navigate({ href: viewHref(name), replace: true });
 
-    // The parent folder shown while a Shelf reads descendants or has starts in several Libraries: relative to the start when there is one start, or else the Library name followed by the Library-relative path.
-    const starts = value.scope.starts;
+    // The parent folder shown while a Shelf reads descendants or has locations in several Libraries: relative to the location when there is one location, or else the Library name followed by the Library-relative path.
+    const locations = value.scope.locations;
     const place = (() => {
-        const severalLibraries = new Set(starts.map((start) => start.libraryId)).size > 1;
+        const severalLibraries = new Set(locations.map((location) => location.libraryId)).size > 1;
         if (!value.scope.recursive && !severalLibraries) return undefined;
         const names = new Map(libraryList.map((library) => [library.id, library.name]));
-        const only = starts.length === 1 ? starts[0] : undefined;
+        const only = locations.length === 1 ? locations[0] : undefined;
         return (entry: Entry) => {
             const address = entryAddress(CROSS_LIBRARY_SCOPE, entry.path);
             if (only !== undefined) return entryPlace(only.path, { ...entry, path: address.path });
@@ -836,7 +836,7 @@ const STATUS_POLL_MS = 2_000;
 const MONTHS_POLL_MS = 10_000;
 
 interface ShelfTimelineState {
-    /// Where reading starts: the month chosen or opened, or the newest Entry.
+    /// Where reading locations: the month chosen or opened, or the newest Entry.
     anchor: TimelineAnchor;
     /// Changes whenever reading starts again, so that the range and the selection are made anew.
     rangeKey: string;
@@ -867,7 +867,7 @@ function useShelfTimeline({
 }): ShelfTimelineState {
     const navigate = useNavigate();
     const client = useQueryClient();
-    const libraryIds = useMemo(() => startLibraries(source), [source]);
+    const libraryIds = useMemo(() => locationLibraries(source), [source]);
     // The screen makes `monthHref` anew on each render, so the effect below reads the latest one through a ref.
     const hrefRef = useRef(monthHref);
     hrefRef.current = monthHref;

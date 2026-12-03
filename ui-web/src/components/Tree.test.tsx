@@ -7,7 +7,7 @@ import { ENTRY_MIME, endEntryDrag } from "../library/dnd";
 import type { Entry } from "../library/entries";
 import { folderListingStore, refreshLibrary } from "../library/listing";
 import { TransferContext, type TransferState } from "../library/transfer";
-import type { ShelfStart } from "../location";
+import type { ShelfLocation } from "../location";
 import { entryPage } from "../testing/entryPages";
 import { seedFolderSettings, stubChangingMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { Tree, type TreeChecks } from "./Tree";
@@ -32,7 +32,7 @@ vi.mock("../api/client", async (original) => {
 });
 /// The listings asked for: the folder and the offset of each page.
 const listed = () =>
-    list.mock.calls.map(([options]) => ({ path: options.body.scope.starts[0].path, offset: options.body.page.offset }));
+    list.mock.calls.map(([options]) => ({ path: options.body.scope.locations[0].path, offset: options.body.page.offset }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 // jsdom は layout を計算しないので、viewport と scroll だけを固定する。
 vi.mock("@tanstack/react-virtual", async () => {
@@ -81,7 +81,7 @@ async function harness(
     blockLaterPages = false,
     probes: boolean | "ready" = false,
     checks?: TreeChecks,
-    shelf?: { onSelect: (location: { libraryId: string; path: string }) => void; ignore: (place: ShelfStart) => void },
+    shelf?: { onSelect: (location: { libraryId: string; path: string }) => void; ignore: (place: ShelfLocation) => void },
     transfer?: TransferState,
 ) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -127,7 +127,7 @@ async function harness(
         throw new Error(route);
     });
     list.mockImplementation(async (options) => {
-        const [{ libraryId, path }] = options.body.scope.starts;
+        const [{ libraryId, path }] = options.body.scope.locations;
         const entries = libraryId === "ro" ? [] : (children.get(path) ?? []);
         const offset = options.body.page.offset ?? 0;
         if (blockLaterPages && offset > 0) return new Promise(() => {});
@@ -561,7 +561,7 @@ it("takes drops on the nodes of the tree under a Shelf: a move, and a copy with 
     }
 });
 
-it("takes no drops and has no menu on the tree that chooses starts", async () => {
+it("takes no drops and has no menu on the tree that chooses locations", async () => {
     const transfer = { busy: false, canPaste: true, paste: vi.fn(), transfer: vi.fn() };
     const h = await harness(false, 0, false, false, { isChecked: () => false, onToggle: vi.fn() }, undefined, transfer);
     try {

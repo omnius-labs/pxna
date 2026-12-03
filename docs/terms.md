@@ -38,7 +38,7 @@ Design rationale, implementation status, defects, and external behavior are each
 | Folder-like Entry | all | - | `foldersFirst`, `foldersOnly` | A collective name for an Entry whose `kind` is `folder` and an Entry whose file detail `archive` is true | - |
 | Trash | all | - | - | A reserved hidden folder at the root of a Library where deleted Entries are moved, so they can be restored until the owner empties it | deleted folder |
 | Shelf | all | `ShelfService`, `Shelf` | `/api/v1/shelves`, `/shelves`, `/shelves/{id}` (web URL) | A saved way to browse the tree that holds a Shelf type, a Scope, a Filter, and display values. It names folders and rules, never member Entries, and the daemon keeps it for every client | bookmark, album, collection |
-| Shelf type | all | `ShelfType` | `type` of a Shelf (`normal`, `timeline`), "種別" (Type) | Which of two kinds a Shelf is: a normal Shelf, which shows the folders under its starts as a tree and lists in the grid or the list, or a timeline Shelf, which lists in the timeline Layout and shows its years and months | Shelf mode, Shelf Layout |
+| Shelf type | all | `ShelfType` | `type` of a Shelf (`normal`, `timeline`), "種別" (Type) | Which of two kinds a Shelf is: a normal Shelf, which shows the folders under its locations as a tree and lists in the grid or the list, or a timeline Shelf, which lists in the timeline Layout and shows its years and months | Shelf mode, Shelf Layout |
 | Folder settings | all | `FolderSetting` | `/api/v1/libraries/{id}/entries/folder-settings`, "このフォルダ以下に保存" (Save for this folder and below) | Display settings saved for one folder and inherited by the folders under it, applied between the display preferences and a Shelf | per-folder preferences |
 | Background work | all | - | - | Work the daemon starts on its own and no request waits for, such as aggregation | job |
 | block | storage | `ArchiveBlockId` | `-` | The unit extracted in one decode. One entry for ZIP and non-solid 7z | - |
@@ -66,12 +66,12 @@ Design rationale, implementation status, defects, and external behavior are each
 | Browse index | listing | `SummaryIndex` | `[listing] summary_index_capacity_bytes` | Derived state that reuses summary listings of already browsed direct children across restarts after checking their version and expiry | search index |
 | Name index | listing | `NameIndex` | - | Derived state, updated by aggregation and the daemon's own changes, that holds the normalized names of a Library's non-hidden Entries, the insides of archives included, and answers recursive listings with conditions or over the insides of archives | search index |
 | Child probe | listing | `ChildProbe` | `probeFolderChildren` | An operation that checks the expansion hint of a visible row with a shallow enumeration that stops at the first folder-like child | recursive check |
-| Recursive listing | listing | - | `recursive=true` | A listing over a Scope that reads the descendants of its starts and returns the Entries the Filter keeps, from the name index or by walking | subtree search, global search |
+| Recursive listing | listing | - | `recursive=true` | A listing over a Scope that reads the descendants of its locations and returns the Entries the Filter keeps, from the name index or by walking | subtree search, global search |
 | Locate | listing | - | `locate` (a request parameter) | A listing request parameter that names an Entry and returns the page holding it, in place of the page at an `offset`; in `listEntries` it names the Entry by its Library id and Library-relative path. It is distinct from the web client's `Listing.locate`, which finds an Entry only among the pages already read | find position, seek |
-| Scope | listing | - | `scope` (`starts`, `excludes`, `recursive`, `insideArchives`) in the request of `listEntries` | The part of a listing request that names what is read: one or more starts, the excluded places, whether descendants are included, and whether the insides of archives are read | range, source |
+| Scope | listing | - | `scope` (`locations`, `excludes`, `recursive`, `insideArchives`) in the request of `listEntries` | The part of a listing request that names what is read: one or more locations, the excluded places, whether descendants are included, and whether the insides of archives are read | range, source |
 | Excluded place | listing | - | `excludes` of `scope` (an object of a Library id and a Library-relative path), "無視リスト" (Ignore list) | A folder or archive named in a Scope, under which nothing is read or listed | ignore pattern, blacklist |
-| Start | listing | - | `starts` of `scope` (an object of a Library id and a Library-relative path) | One pair of a Library and a Library-relative path in a Scope, from which a listing reads | root, source folder |
-| Missing start | listing | - | - | A start whose folder or Library no longer exists, or that names a file that is neither a folder nor an archive, which `listEntries` skips and names in its response | broken start |
+| [Location](./terms/listing.md#t-location) | listing | `ScopeLocation`, `ShelfLocation`, `TimelineLocation` | `locations` of `scope` (an object of a Library id and a Library-relative path) | One pair of a Library and a Library-relative path in a Scope, from which a listing reads | start, root, source folder |
+| Missing location | listing | - | `missingLocations` of `warnings` | A location whose folder or Library no longer exists, or that names a file that is neither a folder nor an archive, which `listEntries` skips and names in its response | missing start, broken location |
 | Filter | listing | - | `filter` (`query`, `rating`, `tags`, `kinds`) in the request of `listEntries` | The conditions by which a listing keeps Entries: name, rating, tags, and kind | criteria |
 | Activity panel | client | - | - | A list, overlaid at the bottom right of the web client, of the progress and results of Operations and uploads | transfer panel |
 | Info panel | client | - | `pxna.infoPanelOpen` (a `localStorage` key) | The web display, placed to the right of a listing, of the details and media info of the selected Entry | inspector |
@@ -292,7 +292,7 @@ If they are treated as one setting, choosing the timeline would change the viewe
 A Scope is the part of a listing request that names what is read, and the Scope column of §2 says which concern a term belongs to (all, listing, client, and so on).
 
 **What goes wrong if they are confused**
-If the column is read as a listing's Scope, a term marked `listing` looks like something a Scope reads, and the starts of a Scope look like a concern.
+If the column is read as a listing's Scope, a term marked `listing` looks like something a Scope reads, and the locations of a Scope look like a concern.
 
 <a id="t-view-vs-kind"></a>
 #### View and kind

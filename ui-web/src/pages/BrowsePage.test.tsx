@@ -573,7 +573,7 @@ it("opens an archive in the viewer at its first image in its own sort when its f
         await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos/book.zip?view=002.png"));
         expect(post).toHaveBeenCalledWith("/entries", {
             body: {
-                scope: { starts: [{ libraryId: "photos", path: "/videos/book.zip" }], recursive: false },
+                scope: { locations: [{ libraryId: "photos", path: "/videos/book.zip" }], recursive: false },
                 filter: { kinds: ["image", "video"] },
                 options: { foldersFirst: true },
                 sort: "name",

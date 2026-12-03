@@ -6,12 +6,12 @@ import { toast } from "sonner";
 import { requestPanelUnfold } from "../library/conditionsPanel";
 import { librariesQuery } from "../library/queries";
 import { createShelf, newShelfValue, shelfInput } from "../library/shelves";
-import { type ShelfStart, shelfHref } from "../location";
+import { type ShelfLocation, shelfHref } from "../location";
 import { ShelfNameDialog } from "./ShelfNameDialog";
 
 /// The dialog that creates a Shelf by a name and a Shelf type and opens it with the conditions panel unfolded.
-/// With `start`, that folder or archive is the only start; without it, the starts are the roots of every Library.
-export function NewShelfDialog({ start, onClose }: { start?: ShelfStart; onClose(): void }) {
+/// With `location`, that folder or archive is the only location; without it, the locations are the roots of every Library.
+export function NewShelfDialog({ location, onClose }: { location?: ShelfLocation; onClose(): void }) {
     const client = useQueryClient();
     const navigate = useNavigate();
     const libraries = useQuery(librariesQuery);
@@ -22,12 +22,12 @@ export function NewShelfDialog({ start, onClose }: { start?: ShelfStart; onClose
             chooseType
             onClose={onClose}
             onSubmit={async (name, type) => {
-                const starts =
-                    start === undefined
+                const locations =
+                    location === undefined
                         ? (libraries.data ?? []).map((library) => ({ libraryId: library.id, path: "/" }))
-                        : [start];
+                        : [location];
                 try {
-                    const shelf = await createShelf(client, shelfInput(name, newShelfValue(type, starts)));
+                    const shelf = await createShelf(client, shelfInput(name, newShelfValue(type, locations)));
                     requestPanelUnfold(shelf.id);
                     void navigate({ href: shelfHref(shelf.id) });
                 } catch (error) {

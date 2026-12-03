@@ -2,7 +2,7 @@ use omnius_pxna_interface::models;
 
 use crate::service::listing::{ListOptions, ListingSource, MergedPage, MergedSources, SearchItem, SearchPage};
 
-/// A Library's listing for the search API, which has no starts.
+/// A Library's listing for the search API, which has no locations.
 pub type SearchSource = ListingSource;
 
 /// Library ごとの一覧を、並べ方の順に 1 つの列へまとめる。まとめた列は持たず、ページを切るたびに先頭からまとめ直す。
@@ -159,11 +159,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn locate_search_matches_an_entry_below_a_start_test() {
+    async fn locate_search_matches_an_entry_below_a_location_test() {
         let snapshots = ListingSnapshots::new(Default::default(), Arc::new(FakeClockUtc::new(DateTime::from_timestamp(1_800_000_000, 0).unwrap())));
         let a = snapshot(&snapshots, "a", ListingEntries::from_entries(vec![entry("sub/2.png"), entry("sub/1.png")])).await;
         let results = SearchResults::new(vec![SearchSource::new("a", a, options(0, 1))]);
-        let found = results.locate(&options(0, 1), "a", "/sub/2.png").expect("the Entry below the start has a position");
+        let found = results.locate(&options(0, 1), "a", "/sub/2.png").expect("the Entry below the location has a position");
         assert_eq!(found.offset, 1);
         assert_eq!(found, results.page(&options(1, 1)));
     }

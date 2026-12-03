@@ -258,14 +258,14 @@ impl TimelineService {
         self.index.page(library_ids, anchor, limit).await
     }
 
-    /// The rows of `reading` as a sequence to merge, which `ScopeTimeline` reads the index through. A start in a Library that does not exist is `NotFound`.
+    /// The rows of `reading` as a sequence to merge, which `ScopeTimeline` reads the index through. A location in a Library that does not exist is `NotFound`.
     pub fn rows(&self, reading: TimelineReading) -> Result<RowSequence> {
         let libraries = reading.libraries().map(str::to_string).collect::<Vec<_>>();
         self.libraries(&libraries)?;
         Ok(RowSequence::new(self.index.clone(), reading))
     }
 
-    /// The order of the matches of `snapshot`, the snapshot of a start in `library_id`, by the timeline dates of their rows. A Library that does not exist is `NotFound`.
+    /// The order of the matches of `snapshot`, the snapshot of a location in `library_id`, by the timeline dates of their rows. A Library that does not exist is `NotFound`.
     pub async fn snapshot_timeline(&self, snapshot: &Arc<ListingSnapshot>, library_id: &str, options: &ListOptions) -> Result<SnapshotTimeline> {
         self.library(library_id)?;
         snapshot.timeline(library_id, options, &self.index).await

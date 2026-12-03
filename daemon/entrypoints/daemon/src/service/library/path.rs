@@ -48,9 +48,9 @@ impl LibraryRelativePath {
         &self.segments
     }
 
-    /// Joins a path relative to the start of the listing with the start into one path.
-    pub fn join(start: &str, locate: &str) -> Result<Self> {
-        Self::parse(&format!("{}/{}", start.trim_end_matches('/'), locate))
+    /// Joins a path relative to the location of the listing with the location into one path.
+    pub fn join(location: &str, locate: &str) -> Result<Self> {
+        Self::parse(&format!("{}/{}", location.trim_end_matches('/'), locate))
     }
 
     /// The Library-relative path with a leading `/`.

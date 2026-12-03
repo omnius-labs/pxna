@@ -118,14 +118,14 @@ export class TimelineStore implements Listing {
     private focus: string | undefined;
     holders = 0;
 
-    /// The Libraries of the starts, whose aggregation and changes concern this range.
+    /// The Libraries of the locations, whose aggregation and changes concern this range.
     readonly libraryIds: readonly string[];
 
     constructor(
         readonly source: TimelineSource,
         readonly anchor: TimelineAnchor,
     ) {
-        this.libraryIds = startLibraries(source);
+        this.libraryIds = locationLibraries(source);
     }
 
     subscribe = (listener: () => void) => {
@@ -443,7 +443,7 @@ export interface TimelineSource {
 export function librariesTimeline(libraryIds: readonly string[]): TimelineSource {
     return {
         scope: {
-            starts: libraryIds.map((libraryId) => ({ libraryId, path: "/" })),
+            locations: libraryIds.map((libraryId) => ({ libraryId, path: "/" })),
             recursive: true,
             insideArchives: true,
         },
@@ -451,9 +451,9 @@ export function librariesTimeline(libraryIds: readonly string[]): TimelineSource
     };
 }
 
-/// The Libraries of a timeline's starts, once each, in the order of the starts.
-export function startLibraries(source: TimelineSource): string[] {
-    return [...new Set(source.scope.starts.map((start) => start.libraryId))];
+/// The Libraries of a timeline's locations, once each, in the order of the locations.
+export function locationLibraries(source: TimelineSource): string[] {
+    return [...new Set(source.scope.locations.map((location) => location.libraryId))];
 }
 
 function sourceKey(source: TimelineSource): string {
@@ -524,10 +524,10 @@ export async function refreshTimeline(client: QueryClient, libraryIds: readonly 
     ]);
 }
 
-/// The months of a timeline with their counts. The key starts with the Libraries of the starts, which rereading after a change looks at.
+/// The months of a timeline with their counts. The key starts with the Libraries of the locations, which rereading after a change looks at.
 export function timelineMonthsQuery(source: TimelineSource) {
     return queryOptions({
-        queryKey: ["timeline", "months", startLibraries(source), sourceKey(source)],
+        queryKey: ["timeline", "months", locationLibraries(source), sourceKey(source)],
         queryFn: async ({ signal }): Promise<TimelineMonth[]> =>
             unwrap(await api.POST("/entries/months", { body: { scope: source.scope, filter: source.filter }, signal }))
                 .months,

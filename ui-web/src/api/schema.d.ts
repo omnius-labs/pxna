@@ -166,8 +166,8 @@ export interface paths {
         /**
          * Create a Shelf
          * @description Creates a Shelf and puts it last. The Scope and the Filter are checked as
-         *     the body of `listEntryMonths` is, and the starts for form only, so a
-         *     start may name nothing. A user has at most 200 Shelves.
+         *     the body of `listEntryMonths` is, and the locations for form only, so a
+         *     location may name nothing. A user has at most 200 Shelves.
          */
         post: operations["createShelf"];
         delete?: never;
@@ -336,39 +336,39 @@ export interface paths {
         put?: never;
         /**
          * List the Entries of a Scope
-         * @description Lists the Entries of a Scope, the `starts` of `scope` with its
+         * @description Lists the Entries of a Scope, the `locations` of `scope` with its
          *     `recursive` and `insideArchives`, through a `filter` of `query`,
          *     `rating`, `tags`, and `kinds`, as one sequence ordered by
          *     `sort`, `order`, and `options.foldersFirst`, and returns them as
          *     one Entry page. Each item comes with its Library id. Entries that
          *     compare equal, which only happens for the same path in
-         *     different Libraries, follow the order of the starts. It is the
+         *     different Libraries, follow the order of the locations. It is the
          *     only listing: a folder, the tree, a search, the timeline, a
          *     Shelf, and the summary of a folder's direct children are each a
          *     Scope and a Filter. The request is a POST because it carries a
          *     body; it changes nothing.
          *
-         *     A start is a `LibraryPath`: a Library id and a path relative to
+         *     A location is a `LibraryPath`: a Library id and a path relative to
          *     the Library with its leading `/` (`/` for the root), read as a
-         *     folder, so an archive is its root. A start whose Library id is
+         *     folder, so an archive is its root. A location whose Library id is
          *     not of the form of a configured one, or whose path is not a
-         *     Library-relative path, is 400. A start that another start covers
-         *     adds nothing, the same start given twice included. A start
-         *     inside an archive is covered by a recursive start above it only
+         *     Library-relative path, is 400. A location that another location covers
+         *     adds nothing, the same location given twice included. A location
+         *     inside an archive is covered by a recursive location above it only
          *     with `insideArchives`.
          *
-         *     A start whose folder was deleted, whose Library is not
+         *     A location whose folder was deleted, whose Library is not
          *     configured, or that names a file that is neither a folder nor an
-         *     archive is skipped and named in `warnings.missingStarts`, with
-         *     the path it was given; the other starts are listed. A start that
+         *     archive is skipped and named in `warnings.missingLocations`, with
+         *     the path it was given; the other locations are listed. A location that
          *     is an archive, or inside one, is walked inside that archive, and
          *     reads the archives nested in it only with `insideArchives`.
          *
          *     A recursive listing without `kinds` returns no folder, and, with
          *     `insideArchives`, none of the archives it reads like folders. A
-         *     start that is walked because the name index of its Library is not
+         *     location that is walked because the name index of its Library is not
          *     usable returns its archives like other files and is named in
-         *     `warnings.walkedStarts`. With `kinds` it returns exactly the
+         *     `warnings.walkedLocations`. With `kinds` it returns exactly the
          *     named kinds, symbolic links counted as `other`. A listing of
          *     direct children without `kinds` returns every kind. Hidden
          *     entries, whose names start with `.`, and the entries inside them
@@ -381,23 +381,23 @@ export interface paths {
          *     set, `page.snapshot` also changes whenever the user rates or
          *     tags anything.
          *
-         *     Recursive traversal is cut off per start at the configured entry
-         *     limit, and the starts cut off are listed in
-         *     `warnings.cutOffStarts`.
+         *     Recursive traversal is cut off per location at the configured entry
+         *     limit, and the locations cut off are listed in
+         *     `warnings.cutOffLocations`.
          *
          *     `page.kind` is `offset` for every sort except `timeline_date`,
          *     and `cursor` with it; the other kind is 400. An `offset` page is
          *     cut from a snapshot at `page.offset`, or, with `page.locate`,
-         *     which names an Entry as a start is named, at the page that holds
+         *     which names an Entry as a location is named, at the page that holds
          *     it; `locate` together with `offset` is 400, and an Entry that is
          *     not in the sequence is 404. The response page carries
          *     `offset`, `totalCount`, and `snapshot`.
          *
          *     `options.fields` of `summary` reads the direct children of one
-         *     start in `name` or `kind` order and returns `summaries`, each
+         *     location in `name` or `kind` order and returns `summaries`, each
          *     with the path, name, kind, and archive hint, in place of
          *     `items`; the details are read with `listEntryMetadata`. A
-         *     summary with `recursive`, with more than one start, or with
+         *     summary with `recursive`, with more than one location, or with
          *     another sort is 400. Otherwise the page carries `items`.
          *
          *     With `sort` of `timeline_date` the Entries are the images and
@@ -416,11 +416,11 @@ export interface paths {
          *
          *     Without a name, rating, or tag condition the Entries come from
          *     the timeline index that the daemon builds in the background,
-         *     as of the last aggregation, and a start that is an archive, or
+         *     as of the last aggregation, and a location that is an archive, or
          *     inside one, returns every row under it, the Entries of the
          *     archives nested in it included. With one, the Entries are the
-         *     matches of each start, which carry the attributes read from the
-         *     file system, and the starts cut off and walked are named as
+         *     matches of each location, which carry the attributes read from the
+         *     file system, and the locations cut off and walked are named as
          *     above; a match that has no timeline date yet is not returned.
          */
         post: operations["listEntries"];
@@ -450,7 +450,7 @@ export interface paths {
          *     condition the counts are sums held in advance; otherwise they
          *     are counted from the Entries of the Scope on each request.
          *     `kinds` may name only `image` and `video`; any other kind is
-         *     400. The starts cut off, walked, and missing are named by
+         *     400. The locations cut off, walked, and missing are named by
          *     `listEntries` alone. The request is a POST because it carries a
          *     body; it changes nothing.
          */
@@ -1242,7 +1242,7 @@ export interface components {
         };
         /**
          * @description A saved Shelf. Its Scope and Filter can be sent to `listEntries`
-         *     as they are. The path of each start and of each excluded place
+         *     as they are. The path of each location and of each excluded place
          *     is returned in normal form, with `.` and `..` resolved.
          */
         Shelf: {
@@ -1556,32 +1556,32 @@ export interface components {
             libraryIds: components["schemas"]["LibraryId"][];
         };
         /**
-         * @description A place in a Library: a start of a Scope, an Entry, or a folder.
-         *     A listing keeps the path of a start as it was given, so its
-         *     response names a start by the path it was sent with. A saved
+         * @description A place in a Library: a location of a Scope, an Entry, or a folder.
+         *     A listing keeps the path of a location as it was given, so its
+         *     response names a location by the path it was sent with. A saved
          *     Shelf and the folder settings return their paths in normal form.
          */
         LibraryPath: {
             libraryId: components["schemas"]["LibraryId"];
             path: components["schemas"]["RelativePath"];
         };
-        /** @description The starts of a listing and how far it reads from them. */
+        /** @description The locations of a listing and how far it reads from them. */
         EntryScope: {
-            starts: components["schemas"]["LibraryPath"][];
+            locations: components["schemas"]["LibraryPath"][];
             /**
              * @description Places under which nothing is read or listed: the Entry
              *     at each path and everything under it is left out of the
-             *     listing of every start, and a start at or under one adds
+             *     listing of every location, and a location at or under one adds
              *     nothing and is not missing. A place that names nothing, or
-             *     that lies under no start, leaves nothing out. None when
+             *     that lies under no location, leaves nothing out. None when
              *     omitted.
              */
             excludes?: components["schemas"]["LibraryPath"][];
-            /** @description Whether to include descendants below each start. Defaults to `false`. */
+            /** @description Whether to include descendants below each location. Defaults to `false`. */
             recursive?: boolean;
             /**
              * @description Whether the Scope reads the archives found under its
-             *     starts like folders, down to the nesting limit. It
+             *     locations like folders, down to the nesting limit. It
              *     changes nothing without `recursive`.
              *     Defaults to `false`.
              */
@@ -1647,7 +1647,7 @@ export interface components {
             includeHidden?: boolean;
             /**
              * @description `full` returns `items` with their Entries; `summary`
-             *     returns `summaries` for the direct children of one start.
+             *     returns `summaries` for the direct children of one location.
              *     Defaults to `full`.
              * @enum {string}
              */
@@ -1671,7 +1671,7 @@ export interface components {
              * @description Defaults to `0`.
              */
             offset?: number;
-            /** @description The Entry to find, named as a start is named. Not with `offset`. */
+            /** @description The Entry to find, named as a location is named. Not with `offset`. */
             locate?: components["schemas"]["LibraryPath"];
             /** @description A cursor from `next`; returns the Entries older than it. */
             after?: string;
@@ -1683,7 +1683,7 @@ export interface components {
              */
             month?: string;
             /**
-             * @description The Entry to start around, named as a start is named. The
+             * @description The Entry to start around, named as a location is named. The
              *     page has it near its middle, and an Entry that is not in
              *     the sequence is 404.
              */
@@ -1743,7 +1743,7 @@ export interface components {
             totalCount?: number;
             /**
              * @description Opaque identifier of the merged listing. It changes when
-             *     the listing of any start is rebuilt.
+             *     the listing of any location is rebuilt.
              */
             snapshot?: string;
             /** @description Cursor for the page of newer Entries. */
@@ -1752,20 +1752,20 @@ export interface components {
             next?: string;
         };
         EntryWarnings: {
-            /** @description Starts, as they were given, whose recursive traversal was cut off at the entry limit. */
-            cutOffStarts: components["schemas"]["LibraryPath"][];
+            /** @description Locations, as they were given, whose recursive traversal was cut off at the entry limit. */
+            cutOffLocations: components["schemas"]["LibraryPath"][];
             /**
-             * @description Starts, as they were given, that the name index would
+             * @description Locations, as they were given, that the name index would
              *     answer from a local folder but that were walked because
              *     the index of their Library is not usable.
              */
-            walkedStarts: components["schemas"]["LibraryPath"][];
+            walkedLocations: components["schemas"]["LibraryPath"][];
             /**
-             * @description Starts, as they were given, that were skipped because
+             * @description Locations, as they were given, that were skipped because
              *     their folder or Library does not exist or they name a
              *     file that is neither a folder nor an archive.
              */
-            missingStarts: components["schemas"]["LibraryPath"][];
+            missingLocations: components["schemas"]["LibraryPath"][];
         };
         Capabilities: {
             summaryListing: boolean;

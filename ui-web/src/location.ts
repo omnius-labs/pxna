@@ -9,8 +9,8 @@ export interface BrowseLocation {
     search?: SearchConditions;
 }
 
-/// A start of a Shelf: a Library and a Library-relative path, `/` for the root.
-export interface ShelfStart {
+/// A location of a Shelf: a Library and a Library-relative path, `/` for the root.
+export interface ShelfLocation {
     libraryId: string;
     path: string;
 }
@@ -22,15 +22,15 @@ export const ENTRY_KIND_NAMES: readonly EntryKindName[] = ["folder", "archive", 
 /// How a listing arranges its Entries.
 export type ShelfLayout = "grid" | "list" | "timeline";
 
-/// The conditions of a Shelf as the conditions panel edits them: the Scope's starts, excluded places and two choices, and the Filter.
+/// The conditions of a Shelf as the conditions panel edits them: the Scope's locations, excluded places and two choices, and the Filter.
 export interface ShelfConditions {
-    /// The starts, in the order given. Absent means the root of every Library, Libraries added later included.
-    starts?: readonly ShelfStart[];
+    /// The locations, in the order given. Absent means the root of every Library, Libraries added later included.
+    locations?: readonly ShelfLocation[];
     /// The excluded places, in the order given. Nothing under them is read.
-    excludes?: readonly ShelfStart[];
-    /// Do not read the descendants of the starts.
+    excludes?: readonly ShelfLocation[];
+    /// Do not read the descendants of the locations.
     flat?: boolean;
-    /// Also read the insides of archives found under the starts.
+    /// Also read the insides of archives found under the locations.
     archives?: boolean;
     query?: string;
     /// The rating filter. `none` chooses unrated images and videos.
@@ -131,13 +131,13 @@ export function browseLocation(
     return location;
 }
 
-/// The query value of a start: the Library id followed by the Library-relative path without the leading `/`.
-export function startParam(start: ShelfStart): string {
-    return [start.libraryId, ...pathSegments(start.path)].join("/");
+/// The query value of a location: the Library id followed by the Library-relative path without the leading `/`.
+export function locationParam(location: ShelfLocation): string {
+    return [location.libraryId, ...pathSegments(location.path)].join("/");
 }
 
-/// Reads a start from its query value. An empty value names no start.
-export function parseStartParam(value: string): ShelfStart | undefined {
+/// Reads a location from its query value. An empty value names no location.
+export function parseLocationParam(value: string): ShelfLocation | undefined {
     const [libraryId, ...segments] = pathSegments(value);
     return libraryId === undefined ? undefined : { libraryId, path: joinPath(segments) };
 }
@@ -201,11 +201,11 @@ export function shelfHref(
     id: string,
     view?: string,
     month?: string,
-    node?: ShelfStart,
+    node?: ShelfLocation,
     search?: SearchConditions,
 ): string {
     const params = new URLSearchParams();
-    if (node !== undefined) params.set("node", startParam(node));
+    if (node !== undefined) params.set("node", locationParam(node));
     if (view !== undefined) params.set("view", view);
     if (month !== undefined && isMonth(month)) params.set("month", month);
     appendSearch(params, search, false);

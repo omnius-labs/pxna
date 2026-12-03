@@ -10,7 +10,7 @@ use crate::{
     },
 };
 
-/// An Entry of a snapshot with the timeline date of its row, which is what a start with a name, rating, or tag condition lists in timeline-date order.
+/// An Entry of a snapshot with the timeline date of its row, which is what a location with a name, rating, or tag condition lists in timeline-date order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineMatch {
     pub library: String,
@@ -87,21 +87,21 @@ impl SnapshotTimeline {
         Self { snapshot, order }
     }
 
-    /// The Library of the snapshot's start.
+    /// The Library of the snapshot's location.
     pub fn library(&self) -> &str {
         &self.order.library
     }
 
     /// The matches older than `cursor`, or the newest without one, newest first, at most `limit`.
     pub fn older(&self, cursor: Option<&TimelineCursor>, limit: usize) -> Vec<TimelineMatch> {
-        let start = cursor.map_or(0, |cursor| self.after(cursor));
-        self.matches(start, start.saturating_add(limit))
+        let location = cursor.map_or(0, |cursor| self.after(cursor));
+        self.matches(location, location.saturating_add(limit))
     }
 
     /// The matches dated before `date`, which is `YYYY-MM-DDTHH:MM:SS`, newest first, at most `limit`.
     pub fn older_than_date(&self, date: &str, limit: usize) -> Vec<TimelineMatch> {
-        let start = self.order.items.partition_point(|item| item.date.text().as_str() >= date);
-        self.matches(start, start.saturating_add(limit))
+        let location = self.order.items.partition_point(|item| item.date.text().as_str() >= date);
+        self.matches(location, location.saturating_add(limit))
     }
 
     /// The `limit` matches newer than `cursor` that are nearest to it, newest first.
@@ -161,9 +161,9 @@ impl SnapshotTimeline {
         self.order.items.partition_point(|item| self.compare(item, cursor) != Ordering::Greater)
     }
 
-    fn matches(&self, start: usize, end: usize) -> Vec<TimelineMatch> {
+    fn matches(&self, location: usize, end: usize) -> Vec<TimelineMatch> {
         let items = &self.order.items;
-        items[start.min(items.len())..end.min(items.len())]
+        items[location.min(items.len())..end.min(items.len())]
             .iter()
             .map(|item| TimelineMatch {
                 library: self.order.library.clone(),

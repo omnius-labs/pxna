@@ -7,7 +7,7 @@ import { folderQuery } from "../library/queries";
 import { useTransfer } from "../library/transfer";
 import type { TreeNode } from "../library/tree";
 import { searchInFolder } from "../library/useSearchBar";
-import { browseHref, parentPath, type ShelfStart } from "../location";
+import { browseHref, parentPath, type ShelfLocation } from "../location";
 import { AddToShelfSubmenu } from "./ShelfMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
@@ -27,7 +27,7 @@ export function TreeMenu({
     onRename(): void;
     onDelete(): void;
     /// Given for a node of the tree under a normal Shelf, whose menu adds "Show in folder" and "無視リストに追加" to the folder menu.
-    shelfNode?: { ignore?: (place: ShelfStart) => void };
+    shelfNode?: { ignore?: (place: ShelfLocation) => void };
 }) {
     const transfer = useTransfer();
     const navigate = useNavigate();
@@ -104,7 +104,7 @@ export function TreeMenu({
                         )}
                     </>
                 )}
-                <AddToShelfSubmenu start={{ libraryId: node.libraryId, path: node.path }} />
+                <AddToShelfSubmenu location={{ libraryId: node.libraryId, path: node.path }} />
                 {node.path !== "/" && (
                     <>
                         <ContextMenuItem

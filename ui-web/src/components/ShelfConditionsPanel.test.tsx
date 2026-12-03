@@ -109,7 +109,7 @@ it("lines up the conditions from the top and reports each change", async () => {
     const text = host.querySelector("section")!.textContent!;
     const order = [
         "Type",
-        "Starts",
+        "Locations",
         "Every Library",
         "Include subfolders",
         "Also look inside archives",
@@ -158,16 +158,16 @@ it("lines up the conditions from the top and reports each change", async () => {
 const add = (label: string) => host.querySelector(`button[aria-label="${label}: Add…"]`);
 const remove = (place: string) => host.querySelector(`button[aria-label="Remove ${place}"]`);
 
-it("lists the starts with × and chooses more from the tree of every Library, and no start means every Library", async () => {
+it("lists the locations with × and chooses more from the tree of every Library, and no location means every Library", async () => {
     await renderPanel({ tags: [] });
     expect(host.textContent).toContain("Every Library");
-    await click(add("Starts"));
+    await click(add("Locations"));
     await click(document.querySelector('[data-place="photos:/a"]'));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: [{ libraryId: "photos", path: "/a" }] });
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], locations: [{ libraryId: "photos", path: "/a" }] });
 
     const two: ShelfConditions = {
         tags: [],
-        starts: [
+        locations: [
             { libraryId: "photos", path: "/a" },
             { libraryId: "videos", path: "/" },
         ],
@@ -176,20 +176,20 @@ it("lists the starts with × and chooses more from the tree of every Library, an
     await renderPanel(two);
     expect(host.textContent).toContain("Photos/a");
     expect(host.textContent).toContain("Videos");
-    await click(add("Starts"));
+    await click(add("Locations"));
     expect(document.querySelector('[data-place="photos:/a"]')?.getAttribute("aria-pressed")).toBe("true");
     await click(document.querySelector('[data-place="photos:/a"]'));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: [{ libraryId: "videos", path: "/" }] });
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], locations: [{ libraryId: "videos", path: "/" }] });
     await click(remove("Photos/a"));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: [{ libraryId: "videos", path: "/" }] });
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], locations: [{ libraryId: "videos", path: "/" }] });
 
     await act(async () => root.render(null));
-    await renderPanel({ tags: [], starts: [{ libraryId: "photos", path: "/a" }] });
+    await renderPanel({ tags: [], locations: [{ libraryId: "photos", path: "/a" }] });
     await click(remove("Photos/a"));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], starts: undefined });
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], locations: undefined });
 });
 
-it("edits the ignore list as the starts are edited, and an empty list leaves no excluded places", async () => {
+it("edits the ignore list as the locations are edited, and an empty list leaves no excluded places", async () => {
     await renderPanel({ tags: [] });
     expect(host.textContent).toContain("Ignore list");
     await click(add("Ignore list"));

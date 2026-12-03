@@ -27,7 +27,7 @@ function answerShelves(list: { shelves: { id: string; name: string }[]; defaultS
                         ...list,
                         shelves: list.shelves.map((shelf) => ({
                             ...shelf,
-                            scope: { starts: [{ libraryId: "photos", path: "/" }], recursive: true },
+                            scope: { locations: [{ libraryId: "photos", path: "/" }], recursive: true },
                             filter: {},
                             display: {},
                         })),

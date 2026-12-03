@@ -33,7 +33,7 @@ Line numbers change, so recheck the relevant location when filing and when fixin
 | [A copy that replaces an Entry keeps the folder settings at its path](./issues/copy-keeps-replaced-folder-settings.md) | Low | 2026-11-29 | - |
 | [The player does not report an ended video session when the browser plays HLS itself](./issues/native-hls-hides-evicted-session.md) | Low | 2026-11-28 | - |
 | ["Refresh now" rereads the timeline before the aggregation it starts has finished](./issues/refresh-rereads-before-its-aggregation.md) | Low | 2026-11-29 | - |
-| [An open Shelf keeps its old starts after the daemon moves them](./issues/open-shelf-keeps-old-starts.md) | Medium | 2026-11-29 | - |
+| [An open Shelf keeps its old locations after the daemon moves them](./issues/open-shelf-keeps-old-locations.md) | Medium | 2026-11-29 | - |
 | [The sort controls overflow the settings menu in English](./issues/sort-controls-overflow-the-settings-menu.md) | Low | 2026-11-29 | - |
 | [Saving a Shelf lists its old conditions once](./issues/saving-a-shelf-lists-its-old-conditions-once.md) | Low | 2026-12-03 | - |
 | ["Search in this folder" from the tree does not focus the field in the open folder](./issues/tree-search-does-not-focus-the-field.md) | Low | 2026-12-03 | - |

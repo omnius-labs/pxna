@@ -63,7 +63,7 @@ The boundaries with other concerns are as follows.
 
 ## 3. What Is Listed
 
-What the timeline lists is the images and videos under the starts of the Scope that the Filter keeps; a Filter that names only images or only videos keeps that kind.
+What the timeline lists is the images and videos under the locations of the Scope that the Filter keeps; a Filter that names only images or only videos keeps that kind.
 Whether something is an image or a video is decided with the same table of extensions as thumbnail targets ([Thumbnail Design §3](./thumbnail.md#3-determining-the-target)).
 Folders, archives themselves, and other files are not listed.
 
@@ -230,34 +230,34 @@ Range aggregation also performs the check just before writing (§6.1) and record
 
 ## 7. Reading
 
-`listEntries` in timeline-date order reads the starts of a Scope through a Filter as one sequence ([Listing and Search Design §4.6](./listing.md#46-pages-in-timeline-date-order)).
+`listEntries` in timeline-date order reads the locations of a Scope through a Filter as one sequence ([Listing and Search Design §4.6](./listing.md#46-pages-in-timeline-date-order)).
 Entries are ordered by timeline date, newest first, and Entries with the same timeline date are ordered by Library id and then by Library-relative path.
 The position of a page is pointed at by the timeline date, Library id, and Library-relative path of the Entry at the page's edge (a cursor), and the Entries before or after it are returned.
 A cursor carries no Scope or Filter, so it keeps its meaning only when read again with the same ones.
 Instead of a cursor, specifying a month returns from that month's newest Entry, and naming an Entry returns a range containing that Entry in the center.
 
-Each start is read from the index in one of two ways.
-A start that is the root of a Library follows the rows in the index's order, which puts the timeline date first, not the Library, so that several Libraries are read together.
-A start that is a folder or an archive takes the rows under its path through the primary key and orders them by timeline date, so the cost of a page grows with the Entries under the start, not with the Library.
-When the Scope does not read the descendants of its starts, both kinds of start take the rows under the start's path through the primary key and keep only its direct children, since the date order would skip the whole Library to find them; the insides of an archive among those children are its descendants and are not read.
-When the Scope does not read the insides of archives, only rows whose path is their local file's are read, except under a start that is an archive or a path inside one, which always reads that archive's inside ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)), the archives nested in it included, since the rows do not tell a nested archive's Entries apart (§9.1).
-The rows under an excluded place of the Scope are left out of both ways of reading a start, and of the matches below, as in other listings ([Listing and Search Design §5.3](./listing.md#53-listing-several-starts)).
-The per-start sequences are merged in the order above, and an Entry reached from two starts is listed once, as in other listings ([Listing and Search Design §5.3](./listing.md#53-listing-several-starts)).
+Each location is read from the index in one of two ways.
+A location that is the root of a Library follows the rows in the index's order, which puts the timeline date first, not the Library, so that several Libraries are read together.
+A location that is a folder or an archive takes the rows under its path through the primary key and orders them by timeline date, so the cost of a page grows with the Entries under the location, not with the Library.
+When the Scope does not read the descendants of its locations, both kinds of location take the rows under the location's path through the primary key and keep only its direct children, since the date order would skip the whole Library to find them; the insides of an archive among those children are its descendants and are not read.
+When the Scope does not read the insides of archives, only rows whose path is their local file's are read, except under a location that is an archive or a path inside one, which always reads that archive's inside ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)), the archives nested in it included, since the rows do not tell a nested archive's Entries apart (§9.1).
+The rows under an excluded place of the Scope are left out of both ways of reading a location, and of the matches below, as in other listings ([Listing and Search Design §5.3](./listing.md#53-listing-several-locations)).
+The per-location sequences are merged in the order above, and an Entry reached from two locations is listed once, as in other listings ([Listing and Search Design §5.3](./listing.md#53-listing-several-locations)).
 
-When the Filter has a name, rating, or tag condition, the candidates are the matches of each start's listing, which the name index answers or a walk finds ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)), and they are ordered by the timeline dates of their rows.
-An archive start is then walked, so its matches include the Entries of the archives nested in it only when the Scope reads the insides of archives, unlike its rows without a condition (§9.1).
-Without a condition, when the Scope reads descendants, a start at or under another start that is an archive or inside one is not read: the resolution of the starts keeps it when the insides of archives are not read, while its rows are already among the other start's, and the months would otherwise count them twice.
-That order is computed once from the rows of the matches and kept in the start's snapshot, as the other orders of a snapshot are ([Listing and Search Design §4.1](./listing.md#41-the-unit-that-is-built)), and pages and per-month counts are cut from it.
+When the Filter has a name, rating, or tag condition, the candidates are the matches of each location's listing, which the name index answers or a walk finds ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)), and they are ordered by the timeline dates of their rows.
+An archive location is then walked, so its matches include the Entries of the archives nested in it only when the Scope reads the insides of archives, unlike its rows without a condition (§9.1).
+Without a condition, when the Scope reads descendants, a location at or under another location that is an archive or inside one is not read: the resolution of the locations keeps it when the insides of archives are not read, while its rows are already among the other location's, and the months would otherwise count them twice.
+That order is computed once from the rows of the matches and kept in the location's snapshot, as the other orders of a snapshot are ([Listing and Search Design §4.1](./listing.md#41-the-unit-that-is-built)), and pages and per-month counts are cut from it.
 A match without a row, which is not an image or video or has not been aggregated yet, is not listed.
-The matches are bounded per start by the recursion limit and are walked while the name index is not usable, so in this case the response names the starts cut off or walked, as other listings over a Scope do.
+The matches are bounded per location by the recursion limit and are walked while the name index is not usable, so in this case the response names the locations cut off or walked, as other listings over a Scope do.
 
 The Entries of a page are returned as the same `FileSystemEntry` as listings, with the Library, the timeline date, and the timeline date source added.
-Without a condition the Entry is built from its row; with one it is the Entry of the start's snapshot, whose attributes were read from the file system, with the date of its row (§9.1).
+Without a condition the Entry is built from its row; with one it is the Entry of the location's snapshot, whose attributes were read from the file system, with the date of its row (§9.1).
 The Entry of a file that vanished externally is also returned until the next aggregation.
 
 The per-month counts take the same Scope and Filter and are returned by `listEntryMonths` as a sequence in newest-month-first order ([Listing and Search Design §8.1](./listing.md#serve-the-listing-at-entries-and-its-per-month-counts-at-entriesmonths)).
-A kind other than images and videos is `InvalidInput` there too, and the response holds the months alone; the starts cut off, walked, and missing are named by `listEntries` (§9.1).
-When every start is the root of a Library, the Scope reads descendants and has no excluded place, and the Filter has no name, rating, or tag condition, they are the sums of the counts held per Library, kind, and whether the Entry is inside an archive (§5), taking the kinds the Filter keeps and leaving out the insides of archives when the Scope does not read them.
+A kind other than images and videos is `InvalidInput` there too, and the response holds the months alone; the locations cut off, walked, and missing are named by `listEntries` (§9.1).
+When every location is the root of a Library, the Scope reads descendants and has no excluded place, and the Filter has no name, rating, or tag condition, they are the sums of the counts held per Library, kind, and whether the Entry is inside an archive (§5), taking the kinds the Filter keeps and leaving out the insides of archives when the Scope does not read them.
 Otherwise they are counted on each request from the rows, or from the matches, that the same reading would return, so their cost grows with the Entries in the Scope (§9.2).
 
 ## 8. Configuration
@@ -420,7 +420,7 @@ It needs no configuration, but each app's naming convention would require a daem
 #### Start Aggregation Periodically and Manually
 
 **Decision**
-Aggregation starts when `[timeline] scan_interval_secs` has passed since the last one finished, and on a request from the web client.
+Aggregation locations when `[timeline] scan_interval_secs` has passed since the last one finished, and on a request from the web client.
 A Library whose index is empty at daemon startup is also aggregated immediately (§6.3).
 
 **Reason**
@@ -567,7 +567,7 @@ As long as the timeline date does not change, the position before and after a cu
 With a fixed index, Entries neither overlap nor go missing between pages.
 When aggregation adds an Entry at a position falling within the range of pages already read, that Entry does not appear in the continuation from an existing cursor, and appears when reread.
 The screen does not insert it automatically into the already loaded grid, and adds it with a reread operation ([Client Design §3.10](./client.md#310-timeline-layout)).
-The index's B-tree in sort order can be followed as is, so for a Library root a page at any position can be returned at the same cost, and for other starts a page skips no rows outside the start ("Read a Library Root by the Date Order and a Folder Start by Its Path" below).
+The index's B-tree in sort order can be followed as is, so for a Library root a page at any position can be returned at the same cost, and for other locations a page skips no rows outside the location ("Read a Library Root by the Date Order and a Folder Location by Its Path" below).
 The timeline has no upper limit on count and does not reserve the overall height in advance ([Client Design §5.1](./client.md#the-timeline-does-not-reserve-the-overall-height-and-reads-the-continuation)), so specifying a month is enough for the use of jumping to any position.
 
 **Rejected alternative**
@@ -615,11 +615,11 @@ One reading path for every Layout keeps the timeline's filters the same as those
 Keeping the timeline as its own mode over a set of Libraries.
 It is what exists, and it let photos spread over Libraries per device or per storage be seen in the order they were taken, but it could not be narrowed to folders, ratings, or tags, and it would be a second way to choose a range, so it gave way to the Layout, which keeps reading several Libraries together.
 
-#### Read a Library Root by the Date Order and a Folder Start by Its Path
+#### Read a Library Root by the Date Order and a Folder Location by Its Path
 
 **Decision**
-In timeline-date order, a start at the root of a Library follows the index's date order, and a start at a folder or an archive takes the rows under its path through the primary key and orders them by timeline date (§7).
-A Scope that does not read descendants takes the direct children of every start in the same way as a folder start.
+In timeline-date order, a location at the root of a Library follows the index's date order, and a location at a folder or an archive takes the rows under its path through the primary key and orders them by timeline date (§7).
+A Scope that does not read descendants takes the direct children of every location in the same way as a folder location.
 
 **Reason**
 A Library root needs every row of the Library, which the date order gives a page at a time.
@@ -628,14 +628,14 @@ The rows under a path are one range of the primary key, so a folder's page costs
 The cost of ordering a large folder has not been measured (§9.2).
 
 **Rejected alternative**
-Following the date order for every start and keeping the rows under its path.
-One query shape would serve every start, but a small folder would cost as much as its Library, so we rejected it.
+Following the date order for every location and keeping the rows under its path.
+One query shape would serve every location, but a small folder would cost as much as its Library, so we rejected it.
 
 #### Apply Name, Rating, and Tag Conditions over the Matches of the Name Index
 
 **Decision**
-In timeline-date order, a Filter with a name, rating, or tag condition is answered by ordering the matches of the name index for each start by the timeline dates of their rows (§7).
-The matches are bounded by the recursion limit as in other listings, and the response names the starts cut off or walked.
+In timeline-date order, a Filter with a name, rating, or tag condition is answered by ordering the matches of the name index for each location by the timeline dates of their rows (§7).
+The matches are bounded by the recursion limit as in other listings, and the response names the locations cut off or walked.
 
 **Reason**
 The name index already answers these conditions for a Scope, with normalized names, trigrams, and the sets of rated and tagged paths ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)), and the timeline index has none of them.
@@ -661,11 +661,11 @@ It would state the fact directly, but it repeats what the two paths already say,
 
 **Decision**
 The counts are held per Library, month, kind, and whether the Entry is inside an archive.
-The per-month counts over a Scope and a Filter are their sums when every start is a Library root, descendants are read, no place is excluded, and the Filter has no name, rating, or tag condition; otherwise they are counted on each request (§7).
+The per-month counts over a Scope and a Filter are their sums when every location is a Library root, descendants are read, no place is excluded, and the Filter has no name, rating, or tag condition; otherwise they are counted on each request (§7).
 
 **Reason**
 A timeline of the images alone, or of a whole Library without the insides of archives, is a common Shelf, and four counts per month and Library let it keep the counts held in advance.
-A Scope of folders, an excluded place, or a name, rating, or tag condition narrows the counts in ways no count per Library can give, so they are counted from the rows, which costs every Entry in the Scope; that cost is deferred with the cost of ordering a folder start (§9.2).
+A Scope of folders, an excluded place, or a name, rating, or tag condition narrows the counts in ways no count per Library can give, so they are counted from the rows, which costs every Entry in the Scope; that cost is deferred with the cost of ordering a folder location (§9.2).
 
 **Rejected alternative 1**
 Holding the counts per Library only, and counting every narrower Filter on request.
@@ -678,7 +678,7 @@ Any Scope of folders could be summed, but the index would grow by every folder a
 #### Order the Matches of a Condition Once per Snapshot
 
 **Decision**
-In timeline-date order, the matches of a start with a name, rating, or tag condition are ordered by the timeline dates of their rows once, when the order is first asked of the start's snapshot, and the order is kept in the snapshot (§7).
+In timeline-date order, the matches of a location with a name, rating, or tag condition are ordered by the timeline dates of their rows once, when the order is first asked of the location's snapshot, and the order is kept in the snapshot (§7).
 Pages are cut from it by cursor, and the per-month counts are counted from it.
 
 **Reason**
@@ -702,15 +702,15 @@ The counts always equal the rows counted by month (§5), so the rows already hol
 Discarding the index and aggregating again.
 No migration would be written, but every image and video, those inside archives included, would be read again for dates the rows already hold, so we rejected it.
 
-#### Read Every Row Under an Archive Start
+#### Read Every Row Under an Archive Location
 
 **Decision**
-In timeline-date order, a start that is an archive or a path inside one reads every row under its path, the Entries of the archives nested in it included, whether or not the Scope reads the insides of archives (§7).
+In timeline-date order, a location that is an archive or a path inside one reads every row under its path, the Entries of the archives nested in it included, whether or not the Scope reads the insides of archives (§7).
 
 **Reason**
-A row holds the outermost archive as its local file, so the rows under an archive start do not tell which of them are inside a nested archive, and the rule of the orders cut from snapshots, which read nested archives only with the insides ([Listing and Search Design §8.1](./listing.md#walk-a-start-that-is-an-archive)), could be applied only by opening the archive.
+A row holds the outermost archive as its local file, so the rows under an archive location do not tell which of them are inside a nested archive, and the rule of the orders cut from snapshots, which read nested archives only with the insides ([Listing and Search Design §8.1](./listing.md#walk-a-location-that-is-an-archive)), could be applied only by opening the archive.
 
-With a name, rating, or tag condition the start is walked like any archive start ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)), so its matches follow that rule instead, and the timeline then lists what the grid lists.
+With a name, rating, or tag condition the location is walked like any archive location ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)), so its matches follow that rule instead, and the timeline then lists what the grid lists.
 
 **Rejected alternative**
 Leaving out the Entries of nested archives by the archive marks of the name index.
@@ -719,26 +719,26 @@ The timeline would list what the grid lists, but every page would join the two i
 #### Return the Attributes the Snapshot Read for the Matches of a Condition
 
 **Decision**
-In timeline-date order, the Entry of a match of a name, rating, or tag condition is the Entry of the start's snapshot, with the timeline date and its source of its row added, and the Entry of a start without a condition is built from its row (§7).
+In timeline-date order, the Entry of a match of a name, rating, or tag condition is the Entry of the location's snapshot, with the timeline date and its source of its row added, and the Entry of a location without a condition is built from its row (§7).
 
 **Reason**
 The snapshot already read the match's attributes from the file system and dropped the matches that had gone ([Listing and Search Design §5.2](./listing.md#52-answering-recursive-listings-with-conditions)), so its Entry is newer than the row, which is as old as the last aggregation.
-A start without a condition has no snapshot, and its rows hold what the timeline has always returned.
+A location without a condition has no snapshot, and its rows hold what the timeline has always returned.
 
 **Rejected alternative**
 Building every Entry from its row.
-Both kinds of start would return the same shape of Entry from one source, but the newer attributes of the matches would be thrown away, so we rejected it.
+Both kinds of location would return the same shape of Entry from one source, but the newer attributes of the matches would be thrown away, so we rejected it.
 
 #### Return Only the Months from the Per-Month Counts
 
 **Decision**
-`listEntryMonths` returns the months and their counts alone, and the starts cut off, walked, and missing are named only by `listEntries` (§7).
+`listEntryMonths` returns the months and their counts alone, and the locations cut off, walked, and missing are named only by `listEntries` (§7).
 
 **Reason**
-The web client shows the months of the open Shelf beside its pages ([Client Design §3.10](./client.md#310-timeline-layout)), which are read with the same Scope and Filter and name those starts (§7), and the months keep the schema `TimelineMonths` that clients already read ([Listing and Search Design §8.1](./listing.md#serve-the-listing-at-entries-and-its-per-month-counts-at-entriesmonths)).
+The web client shows the months of the open Shelf beside its pages ([Client Design §3.10](./client.md#310-timeline-layout)), which are read with the same Scope and Filter and name those locations (§7), and the months keep the schema `TimelineMonths` that clients already read ([Listing and Search Design §8.1](./listing.md#serve-the-listing-at-entries-and-its-per-month-counts-at-entriesmonths)).
 
 **Rejected alternative**
-Adding the three lists of starts to the months.
+Adding the three lists of locations to the months.
 A client that read only the months would learn of them too, but the months are shown beside those pages, and the schema could no longer be shared, so we rejected it.
 
 ### 9.2 Deferred
@@ -747,8 +747,8 @@ A client that read only the months would learn of them too, but the months are s
 
 **Current state**
 Three readings cost in proportion to the Entries they cover, not to a page (§7).
-A start at a folder or an archive orders the rows under its path for each page.
-A name, rating, or tag condition orders the name index's matches, up to the recursion limit per start, for each page.
+A location at a folder or an archive orders the rows under its path for each page.
+A name, rating, or tag condition orders the name index's matches, up to the recursion limit per location, for each page.
 The per-month counts of a Scope of folders or of such a condition are counted from all those rows on each request.
 None of them has been measured.
 The client rereads counts held in advance every 10 seconds during aggregation, but counts made on request only when the listing is read again ([Client Design §3.10](./client.md#310-timeline-layout)).
@@ -801,8 +801,8 @@ For archives, `FileStorageArchive::block_groups` and `extract_group` extract eac
 For renames and moves within the same Library, `renamed` reassigns the rows' paths.
 The timeline of a Shelf is read through `listEntries` over its Scope and Filter in timeline-date order and its months through `listEntryMonths`; `GET /timeline/status` and `POST /timeline/scans` each take a set of Libraries, and `OperationService::follow_scan` follows a requested aggregation with a `timelineScan` Operation, joining the aggregation already running for the Library.
 `TimelineIndex` holds the per-month counts per Library, month, kind, and whether the Entry is inside an archive; a migration recounts them from the rows, and triggers keep them in step with the rows, raising a count by an upsert, so an upsert that changes a row's kind or local file moves it too.
-A `TimelineReading` of starts reads the rows of a Scope in timeline-date order (§7): the roots of Libraries together by the date order, every other start by the range of its path, with the kinds, the descendants, and the insides of archives, and `count_months` sums the held counts for whole Libraries with no excluded place and otherwise counts the rows; the rows at and under an excluded place are left out of every query of the reading by a condition on their Library and path. The timeline of whole Libraries is the same reading over their roots.
-`ListingSnapshot::timeline` keeps the order of a start's matches of a name, rating, or tag condition by the dates of their rows (`TimelineIndex::rows_of`), and `ScopeTimeline` merges these sequences for `listEntries` with `sort=timeline_date` and `listEntryMonths` ([Listing and Search Design §9.1](./listing.md#91-current-code)).
+A `TimelineReading` of locations reads the rows of a Scope in timeline-date order (§7): the roots of Libraries together by the date order, every other location by the range of its path, with the kinds, the descendants, and the insides of archives, and `count_months` sums the held counts for whole Libraries with no excluded place and otherwise counts the rows; the rows at and under an excluded place are left out of every query of the reading by a condition on their Library and path. The timeline of whole Libraries is the same reading over their roots.
+`ListingSnapshot::timeline` keeps the order of a location's matches of a name, rating, or tag condition by the dates of their rows (`TimelineIndex::rows_of`), and `ScopeTimeline` merges these sequences for `listEntries` with `sort=timeline_date` and `listEntryMonths` ([Listing and Search Design §9.1](./listing.md#91-current-code)).
 A video's `creation_time` is read by `MediaTools::probe_creation_time`.
 `TimelineScanner` passes the direct children of every non-hidden folder it enumerates to the name index with the scan's generation, and sweeps it next to the timeline index. `TimelineService` marks a Library's name index usable after a full aggregation, and startup also starts a full aggregation for a Library whose name index is not usable ([Listing and Search Design §9.1](./listing.md#91-current-code)).
 
@@ -813,7 +813,7 @@ Only the dependencies must be respected.
 
 | No. | Content | Dependencies assumed | State |
 | --- | --- | --- | --- |
-| TL1 | Read timeline-date order for `listEntries` over a Scope and a Filter, with Library roots by the date order, folder starts by their paths, conditions over the name index's matches, and the insides of archives left out by the local file except under an archive start (§7) | L4 of [Listing and Search Design §9.2](./listing.md#92-roadmap) | Done |
+| TL1 | Read timeline-date order for `listEntries` over a Scope and a Filter, with Library roots by the date order, folder locations by their paths, conditions over the name index's matches, and the insides of archives left out by the local file except under an archive location (§7) | L4 of [Listing and Search Design §9.2](./listing.md#92-roadmap) | Done |
 | TL2 | Hold the per-month counts per kind and whether inside an archive, and return them over a Scope and a Filter, summed in advance for whole Libraries without conditions (§5, §7) | TL1 | Done |
 | TL3 | Remove the timeline's own page and month APIs, which `listEntries` and the counts over a Scope replace (§9.1), once no client calls them | TL2 | Done |
 

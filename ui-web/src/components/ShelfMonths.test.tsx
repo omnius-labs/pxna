@@ -13,7 +13,7 @@ import { ShelfMonths, type ShelfMonthsProps } from "./ShelfMonths";
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 
 const source = {
-    scope: { starts: [{ libraryId: "photos", path: "/" }], recursive: true },
+    scope: { locations: [{ libraryId: "photos", path: "/" }], recursive: true },
     filter: { kinds: ["image" as const] },
 };
 const shelf = (id: string, name: string): Shelf => ({

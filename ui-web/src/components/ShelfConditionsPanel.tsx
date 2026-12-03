@@ -15,7 +15,7 @@ import {
     type EntryKindName,
     parseRatingFilter,
     type ShelfConditions,
-    type ShelfStart,
+    type ShelfLocation,
 } from "../location";
 import { ResizeHandle } from "./ResizeHandle";
 import { Tree } from "./Tree";
@@ -50,13 +50,13 @@ const ratingOptions = () =>
         { value: "none", label: t("rating.none") },
     ] as const;
 
-function sameStart(a: ShelfStart, b: ShelfStart): boolean {
+function sameLocation(a: ShelfLocation, b: ShelfLocation): boolean {
     return a.libraryId === b.libraryId && a.path === b.path;
 }
 
-/// The label of a start: the Library name followed by the Library-relative path.
-function startLabel(start: ShelfStart, names: ReadonlyMap<string, string>): string {
-    return `${names.get(start.libraryId) ?? start.libraryId}${start.path === "/" ? "" : start.path}`;
+/// The label of a location: the Library name followed by the Library-relative path.
+function locationLabel(location: ShelfLocation, names: ReadonlyMap<string, string>): string {
+    return `${names.get(location.libraryId) ?? location.libraryId}${location.path === "/" ? "" : location.path}`;
 }
 
 function useLibraryNames(): Map<string, string> {
@@ -99,8 +99,8 @@ function PlaceList({
     label: string;
     /// What the list shows while it has no place.
     empty: string;
-    places: readonly ShelfStart[];
-    onChange: (next: ShelfStart[]) => void;
+    places: readonly ShelfLocation[];
+    onChange: (next: ShelfLocation[]) => void;
     names: ReadonlyMap<string, string>;
 }) {
     return (
@@ -124,12 +124,12 @@ function PlaceList({
                             <Tree
                                 checks={{
                                     isChecked: (libraryId, path) =>
-                                        places.some((place) => sameStart(place, { libraryId, path })),
+                                        places.some((place) => sameLocation(place, { libraryId, path })),
                                     onToggle: (libraryId, path, checked) =>
                                         onChange(
                                             checked
                                                 ? [...places, { libraryId, path }]
-                                                : places.filter((place) => !sameStart(place, { libraryId, path })),
+                                                : places.filter((place) => !sameLocation(place, { libraryId, path })),
                                         ),
                                 }}
                             />
@@ -143,15 +143,15 @@ function PlaceList({
                 <ul className="flex flex-col">
                     {places.map((place) => (
                         <li key={`${place.libraryId}:${place.path}`} className="flex items-center gap-1">
-                            <span className="min-w-0 flex-1 truncate" title={startLabel(place, names)}>
-                                {startLabel(place, names)}
+                            <span className="min-w-0 flex-1 truncate" title={locationLabel(place, names)}>
+                                {locationLabel(place, names)}
                             </span>
                             <Button
                                 variant="ghost"
                                 size="icon"
                                 className="size-6 shrink-0"
-                                aria-label={t("shelf.remove", { place: startLabel(place, names) })}
-                                onClick={() => onChange(places.filter((candidate) => !sameStart(candidate, place)))}
+                                aria-label={t("shelf.remove", { place: locationLabel(place, names) })}
+                                onClick={() => onChange(places.filter((candidate) => !sameLocation(candidate, place)))}
                             >
                                 <X />
                             </Button>
@@ -298,17 +298,17 @@ export function KindsField({
     );
 }
 
-/// The starts, "Include subfolders", "Also look inside archives", and the ignore list. `flat` is the opposite of including subfolders.
+/// The locations, "Include subfolders", "Also look inside archives", and the ignore list. `flat` is the opposite of including subfolders.
 function OtherConditions({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
     const names = useLibraryNames();
     return (
         <>
             <PlaceList
-                label={t("shelf.starts")}
+                label={t("shelf.locations")}
                 empty={t("shelf.everyLibrary")}
-                places={conditions.starts ?? []}
+                places={conditions.locations ?? []}
                 names={names}
-                onChange={(next) => onChange({ ...conditions, starts: next.length === 0 ? undefined : next })}
+                onChange={(next) => onChange({ ...conditions, locations: next.length === 0 ? undefined : next })}
             />
             <CheckField
                 id={`${idPrefix}-flat`}

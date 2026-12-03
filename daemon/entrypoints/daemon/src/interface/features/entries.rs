@@ -16,7 +16,7 @@ use crate::{
     interface::{ApiServer, binary_body::BinaryBody, session::Claims},
     service::{
         library::ReadRange,
-        listing::{ListOptions, MarkSelection, Scope, ScopeEntry, ScopeListing, ScopeStart, SummaryOptions},
+        listing::{ListOptions, MarkSelection, Scope, ScopeEntry, ScopeListing, ScopeLocation, SummaryOptions},
         mutation::LibraryMutation,
         timeline::{ScopeTimeline, ScopeTimelinePage, TimelineAnchor, TimelineCursor, TimelineIndex},
     },
@@ -197,7 +197,7 @@ impl apis::entries::Entries for ApiServer {
                     if body.page.as_ref().is_some_and(|page| page.offset.is_some()) {
                         return Err(Error::new(ErrorKind::InvalidInput).with_message("locate and offset cannot be given together"));
                     }
-                    let entry = ScopeStart::from_request(locate)?;
+                    let entry = ScopeLocation::from_request(locate)?;
                     self.state
                         .library
                         .list_entries_located(&scope, &selections, &options, entry.library_id(), &entry.path().absolute())
@@ -305,18 +305,18 @@ impl ApiServer {
         }
     }
 
-    /// The summary of the direct children of the one start, as an Entry page of `summaries` cut by `offset` or at `locate`.
+    /// The summary of the direct children of the one location, as an Entry page of `summaries` cut by `offset` or at `locate`.
     async fn list_summary(&self, request: &models::EntryListRequest) -> crate::result::Result<models::EntryPage> {
         let options = SummaryOptions::from_entries(request)?;
-        let start = ScopeStart::from_request(&request.scope.starts[0])?;
-        let library_id = start.library_id();
-        let path = start.path().absolute();
+        let location = ScopeLocation::from_request(&request.scope.locations[0])?;
+        let library_id = location.library_id();
+        let path = location.path().absolute();
         let page = match request.page.as_ref().and_then(|page| page.locate.as_ref()) {
             Some(locate) => {
                 if request.page.as_ref().is_some_and(|page| page.offset.is_some()) {
                     return Err(Error::new(ErrorKind::InvalidInput).with_message("locate and offset cannot be given together"));
                 }
-                let entry = ScopeStart::from_request(locate)?;
+                let entry = ScopeLocation::from_request(locate)?;
                 if entry.library_id() != library_id {
                     return Err(Error::new(ErrorKind::NotFound).with_message("the entry is not in the listing"));
                 }
@@ -402,7 +402,7 @@ impl ApiServer {
             TimelineIndex::month_end(month)?;
             TimelineAnchor::Month(month.clone())
         } else if let Some(around) = &request.around {
-            let entry = ScopeStart::from_request(around)?;
+            let entry = ScopeLocation::from_request(around)?;
             TimelineAnchor::Around {
                 library: entry.library_id().to_string(),
                 path: entry.path().absolute(),
@@ -418,8 +418,8 @@ impl ApiServer {
         if !options.marks().is_active() {
             return Ok(selections);
         }
-        for start in scope.starts() {
-            let library_id = start.library_id();
+        for location in scope.locations() {
+            let library_id = location.library_id();
             if selections.contains_key(library_id) || self.state.library.get_library(library_id).is_err() {
                 continue;
             }
@@ -436,9 +436,9 @@ impl From<ScopeListing> for models::EntryPage {
         info.total_count = Some(listing.total_count);
         info.snapshot = Some(listing.snapshot);
         let warnings = models::EntryWarnings::new(
-            listing.cut_off_starts.iter().map(ScopeStart::to_response).collect(),
-            listing.walked_starts.iter().map(ScopeStart::to_response).collect(),
-            listing.missing_starts.iter().map(ScopeStart::to_response).collect(),
+            listing.cut_off_locations.iter().map(ScopeLocation::to_response).collect(),
+            listing.walked_locations.iter().map(ScopeLocation::to_response).collect(),
+            listing.missing_locations.iter().map(ScopeLocation::to_response).collect(),
         );
         let mut response = models::EntryPage::new(info, warnings);
         response.items = Some(listing.entries.into_iter().map(models::ScopedEntry::from).collect());
@@ -462,9 +462,9 @@ impl From<ScopeTimelinePage> for models::EntryPage {
         info.previous = page.previous.map(|cursor| cursor.encode());
         info.next = page.next.map(|cursor| cursor.encode());
         let warnings = models::EntryWarnings::new(
-            page.cut_off_starts.iter().map(ScopeStart::to_response).collect(),
-            page.walked_starts.iter().map(ScopeStart::to_response).collect(),
-            page.missing_starts.iter().map(ScopeStart::to_response).collect(),
+            page.cut_off_locations.iter().map(ScopeLocation::to_response).collect(),
+            page.walked_locations.iter().map(ScopeLocation::to_response).collect(),
+            page.missing_locations.iter().map(ScopeLocation::to_response).collect(),
         );
         let mut response = models::EntryPage::new(info, warnings);
         response.items = Some(items);
@@ -643,38 +643,38 @@ mod tests {
             .collect())
     }
 
-    /// The starts that a response names in `field`, each as its Library id and its path as given, the root without its `/`.
+    /// The locations that a response names in `field`, each as its Library id and its path as given, the root without its `/`.
     fn strings(body: &Value, field: &str) -> Vec<String> {
         body["warnings"][field]
             .as_array()
-            .map(|starts| {
-                starts
+            .map(|locations| {
+                locations
                     .iter()
-                    .map(|start| {
-                        let path = start["path"].as_str().unwrap_or_default();
-                        format!("{}{}", start["libraryId"].as_str().unwrap_or_default(), if path == "/" { "" } else { path })
+                    .map(|location| {
+                        let path = location["path"].as_str().unwrap_or_default();
+                        format!("{}{}", location["libraryId"].as_str().unwrap_or_default(), if path == "/" { "" } else { path })
                     })
                     .collect()
             })
             .unwrap_or_default()
     }
 
-    /// A start or an Entry as the body holds it, from the text `library/path`: the Library id and the path with its leading `/`.
+    /// A location or an Entry as the body holds it, from the text `library/path`: the Library id and the path with its leading `/`.
     fn library_path(value: &str) -> Value {
         let (library_id, path) = value.split_once('/').unwrap_or((value, ""));
         json!({"libraryId": library_id, "path": format!("/{path}")})
     }
 
-    /// The JSON body of a request, from the parameters in the compact form `start=photos/x&start=videos&recursive=true&kind=image&sort=name`.
-    /// Each `start`, `locate`, and `around` is a `library/path` text that becomes an object of `libraryId` and `path`.
+    /// The JSON body of a request, from the parameters in the compact form `location=photos/x&location=videos&recursive=true&kind=image&sort=name`.
+    /// Each `location`, `locate`, and `around` is a `library/path` text that becomes an object of `libraryId` and `path`.
     fn body_of(spec: &str) -> Value {
-        let mut starts = Vec::new();
+        let mut locations = Vec::new();
         let (mut scope, mut filter, mut body) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
         let (mut options, mut page) = (serde_json::Map::new(), serde_json::Map::new());
         for (key, value) in spec.split('&').filter(|pair| !pair.is_empty()).map(|pair| pair.split_once('=').unwrap_or((pair, ""))) {
             let number = || value.parse::<u64>().map(Value::from).unwrap_or_else(|_| json!(value));
             match key {
-                "start" => starts.push(library_path(value)),
+                "location" => locations.push(library_path(value)),
                 "recursive" | "insideArchives" => {
                     scope.insert(key.to_string(), json!(value == "true"));
                 }
@@ -713,7 +713,7 @@ mod tests {
                 }
             }
         }
-        scope.insert("starts".to_string(), Value::Array(starts));
+        scope.insert("locations".to_string(), Value::Array(locations));
         body.insert("scope".to_string(), Value::Object(scope));
         if !options.is_empty() {
             body.insert("options".to_string(), Value::Object(options));
@@ -759,13 +759,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lists_starts_in_two_libraries_as_one_sequence_with_joined_pages_test() -> TestResult {
+    async fn lists_locations_in_two_libraries_as_one_sequence_with_joined_pages_test() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         write_pairs(&fixture)?;
         let router = router(&fixture);
         let token = login(&router).await?;
 
-        let query = "start=photos/x&start=videos/x&recursive=true&sort=name";
+        let query = "location=photos/x&location=videos/x&recursive=true&sort=name";
         let all = get(&router, &token, &format!("{query}&limit=100")).await?;
         assert_eq!(all.status, StatusCode::OK, "{}", all.body);
         let expected = [
@@ -776,17 +776,17 @@ mod tests {
             "videos:/x/y.txt",
             "photos:/x/z.txt",
         ];
-        assert_eq!(listed(&all.body)?, expected, "the same path follows the order of the starts");
+        assert_eq!(listed(&all.body)?, expected, "the same path follows the order of the locations");
         assert_eq!((&all.body["page"]["totalCount"], &all.body["page"]["offset"]), (&json!(6), &json!(0)));
         assert!(
             all.body["page"]["snapshot"].as_str().is_some_and(|snapshot| snapshot.contains(',')),
-            "the ids of the two starts are joined"
+            "the ids of the two locations are joined"
         );
-        for field in ["cutOffStarts", "walkedStarts", "missingStarts"] {
+        for field in ["cutOffLocations", "walkedLocations", "missingLocations"] {
             assert_eq!(all.body["warnings"][field], json!([]), "{field}");
         }
 
-        let reversed = get(&router, &token, "start=videos/x&start=photos/x&recursive=true&sort=name&limit=100").await?;
+        let reversed = get(&router, &token, "location=videos/x&location=photos/x&recursive=true&sort=name&limit=100").await?;
         assert_eq!(&listed(&reversed.body)?[2..4], ["videos:/x/same.png", "photos:/x/same.png"]);
 
         for limit in [1, 2, 4] {
@@ -826,12 +826,12 @@ mod tests {
         let token = login(&router).await?;
         let (router_ref, token_ref) = (&router, &token);
         let list = |extra: &str| {
-            let query = format!("start=photos/x&sort=name&limit=100&{extra}");
+            let query = format!("location=photos/x&sort=name&limit=100&{extra}");
             async move { get(router_ref, token_ref, &query).await }
         };
         let link = cfg!(unix).then_some("photos:/x/link.png");
 
-        // The index is not usable, so the start is walked and its archive is a file like the others.
+        // The index is not usable, so the location is walked and its archive is a file like the others.
         let default = list("recursive=true").await?;
         let mut expected = vec!["photos:/x/clip.mp4", "photos:/x/note.txt", "photos:/x/pack.7z", "photos:/x/sub/deep.png"];
         expected.extend(link);
@@ -875,7 +875,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_insides_of_archives_come_from_the_index_and_from_an_archive_start_test() -> TestResult {
+    async fn the_insides_of_archives_come_from_the_index_and_from_an_archive_location_test() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let root = fixture._dir.path().join("library");
         std::fs::write(root.join("photos/plain.png"), b"x")?;
@@ -883,18 +883,18 @@ mod tests {
         let token = login(&router).await?;
         let state = fixture.server.state.clone();
 
-        // Before the aggregation a walk under a local folder reads no archive, so the archives are files, and the start is named as walked.
-        let before = get(&router, &token, "start=photos/photos&recursive=true&insideArchives=true&limit=100").await?;
+        // Before the aggregation a walk under a local folder reads no archive, so the archives are files, and the location is named as walked.
+        let before = get(&router, &token, "location=photos/photos&recursive=true&insideArchives=true&limit=100").await?;
         let mut found = listed(&before.body)?;
         found.sort();
         assert_eq!(
             found,
             ["photos:/photos/a.7z", "photos:/photos/notes.txt", "photos:/photos/outer.7z", "photos:/photos/plain.png"]
         );
-        assert_eq!(strings(&before.body, "walkedStarts"), ["photos/photos"]);
+        assert_eq!(strings(&before.body, "walkedLocations"), ["photos/photos"]);
 
         aggregate(&state, "photos").await?;
-        let inside = get(&router, &token, "start=photos/photos&recursive=true&insideArchives=true&limit=100").await?;
+        let inside = get(&router, &token, "location=photos/photos&recursive=true&insideArchives=true&limit=100").await?;
         let mut found = listed(&inside.body)?;
         found.sort();
         assert_eq!(
@@ -908,79 +908,82 @@ mod tests {
             ],
             "the insides from the index, nested archives down to the limit, and none of the archives"
         );
-        assert!(strings(&inside.body, "walkedStarts").is_empty());
+        assert!(strings(&inside.body, "walkedLocations").is_empty());
         // With no name, rating, or tag condition too, and the name condition reaches inside.
-        let named = get(&router, &token, "start=photos/photos&recursive=true&insideArchives=true&query=x.png&limit=100").await?;
+        let named = get(&router, &token, "location=photos/photos&recursive=true&insideArchives=true&query=x.png&limit=100").await?;
         assert_eq!(listed(&named.body)?, ["photos:/photos/a.7z/dir/x.png", "photos:/photos/outer.7z/inner.7z/x.png"]);
-        let images = get(&router, &token, "start=photos/photos&recursive=true&insideArchives=true&kind=image&limit=100").await?;
+        let images = get(&router, &token, "location=photos/photos&recursive=true&insideArchives=true&kind=image&limit=100").await?;
         assert_eq!(listed(&images.body)?.len(), 3);
 
         // Without the insides each archive is one Entry and nothing inside it is listed.
-        let outside = get(&router, &token, "start=photos/photos&recursive=true&query=x.png&limit=100").await?;
+        let outside = get(&router, &token, "location=photos/photos&recursive=true&query=x.png&limit=100").await?;
         assert!(listed(&outside.body)?.is_empty());
-        let archives = get(&router, &token, "start=photos/photos&recursive=true&kind=archive&limit=100").await?;
+        let archives = get(&router, &token, "location=photos/photos&recursive=true&kind=archive&limit=100").await?;
         assert_eq!(listed(&archives.body)?, ["photos:/photos/a.7z", "photos:/photos/outer.7z"]);
 
-        // A start that is an archive is walked inside whatever the Scope reads, and reads the archives nested in it only with the insides.
-        let archive = get(&router, &token, "start=photos/photos/a.7z&recursive=true&limit=100").await?;
+        // A location that is an archive is walked inside whatever the Scope reads, and reads the archives nested in it only with the insides.
+        let archive = get(&router, &token, "location=photos/photos/a.7z&recursive=true&limit=100").await?;
         assert_eq!(listed(&archive.body)?, ["photos:/photos/a.7z/dir/x.png", "photos:/photos/a.7z/y.txt"]);
-        assert!(strings(&archive.body, "walkedStarts").is_empty(), "an archive start is walked as intended");
-        let outer = get(&router, &token, "start=photos/photos/outer.7z&recursive=true&limit=100").await?;
+        assert!(strings(&archive.body, "walkedLocations").is_empty(), "an archive location is walked as intended");
+        let outer = get(&router, &token, "location=photos/photos/outer.7z&recursive=true&limit=100").await?;
         assert_eq!(listed(&outer.body)?, ["photos:/photos/outer.7z/inner.7z"], "the nested archive is one Entry");
-        let outer_inside = get(&router, &token, "start=photos/photos/outer.7z&recursive=true&insideArchives=true&limit=100").await?;
+        let outer_inside = get(&router, &token, "location=photos/photos/outer.7z&recursive=true&insideArchives=true&limit=100").await?;
         assert_eq!(listed(&outer_inside.body)?, ["photos:/photos/outer.7z/inner.7z/x.png"]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn covered_and_duplicated_starts_add_nothing_test() -> TestResult {
+    async fn covered_and_duplicated_locations_add_nothing_test() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         write_pairs(&fixture)?;
         let router = router(&fixture);
         let token = login(&router).await?;
         let state = fixture.server.state.clone();
-        let base = get(&router, &token, "start=photos/x&recursive=true&limit=100").await?;
+        let base = get(&router, &token, "location=photos/x&recursive=true&limit=100").await?;
         assert_eq!(base.body["page"]["totalCount"], 3);
 
-        for starts in [
-            "start=photos/x&start=photos/x",
-            "start=photos/x&start=photos/x/",
-            "start=photos/x/../x&start=photos/x",
-            "start=photos&start=photos/x",
+        for locations in [
+            "location=photos/x&location=photos/x",
+            "location=photos/x&location=photos/x/",
+            "location=photos/x/../x&location=photos/x",
+            "location=photos&location=photos/x",
         ] {
-            let response = get(&router, &token, &format!("{starts}&recursive=true&limit=100&kind=image&kind=other&kind=video")).await?;
+            let response = get(&router, &token, &format!("{locations}&recursive=true&limit=100&kind=image&kind=other&kind=video")).await?;
             let direct = get(
                 &router,
                 &token,
-                &format!("{}&recursive=true&limit=100&kind=image&kind=other&kind=video", starts.split('&').next().unwrap_or_default()),
+                &format!(
+                    "{}&recursive=true&limit=100&kind=image&kind=other&kind=video",
+                    locations.split('&').next().unwrap_or_default()
+                ),
             )
             .await?;
-            assert_eq!(response.body["page"]["totalCount"], direct.body["page"]["totalCount"], "{starts}");
-            assert_eq!(listed(&response.body)?, listed(&direct.body)?, "{starts}");
+            assert_eq!(response.body["page"]["totalCount"], direct.body["page"]["totalCount"], "{locations}");
+            assert_eq!(listed(&response.body)?, listed(&direct.body)?, "{locations}");
         }
-        // Without recursion only the same start is dropped: the direct children of the root and of `x` are both listed, `x` once.
-        let flat = get(&router, &token, "start=photos/x&start=photos/x&start=photos&limit=100").await?;
+        // Without recursion only the same location is dropped: the direct children of the root and of `x` are both listed, `x` once.
+        let flat = get(&router, &token, "location=photos/x&location=photos/x&location=photos&limit=100").await?;
         assert_eq!(
             listed(&flat.body)?,
             ["photos:/x/a.png", "photos:/photos", "photos:/x/same.png", "photos:/x", "photos:/x/z.txt"]
         );
         assert_eq!(flat.body["page"]["totalCount"], 5);
 
-        // A start inside an archive is covered by a recursive start above it only with the insides, which the index answers once it is usable.
+        // A location inside an archive is covered by a recursive location above it only with the insides, which the index answers once it is usable.
         aggregate(&state, "photos").await?;
-        let root = get(&router, &token, "start=photos&recursive=true&limit=1000").await?;
-        let with_archive = get(&router, &token, "start=photos&start=photos/photos/a.7z&recursive=true&limit=1000").await?;
-        let inside_only = get(&router, &token, "start=photos/photos/a.7z&recursive=true&limit=1000").await?;
+        let root = get(&router, &token, "location=photos&recursive=true&limit=1000").await?;
+        let with_archive = get(&router, &token, "location=photos&location=photos/photos/a.7z&recursive=true&limit=1000").await?;
+        let inside_only = get(&router, &token, "location=photos/photos/a.7z&recursive=true&limit=1000").await?;
         assert_eq!(
             with_archive.body["page"]["totalCount"].as_u64(),
             Some(root.body["page"]["totalCount"].as_u64().unwrap_or_default() + inside_only.body["page"]["totalCount"].as_u64().unwrap_or_default()),
-            "without the insides the root lists the archive as one Entry, and the archive start adds its insides"
+            "without the insides the root lists the archive as one Entry, and the archive location adds its insides"
         );
-        let root_inside = get(&router, &token, "start=photos&recursive=true&insideArchives=true&limit=1000").await?;
+        let root_inside = get(&router, &token, "location=photos&recursive=true&insideArchives=true&limit=1000").await?;
         let covered = get(
             &router,
             &token,
-            "start=photos&start=photos/photos/a.7z&start=photos/photos/a.7z/dir&recursive=true&insideArchives=true&limit=1000",
+            "location=photos&location=photos/photos/a.7z&location=photos/photos/a.7z/dir&recursive=true&insideArchives=true&limit=1000",
         )
         .await?;
         assert_eq!(
@@ -992,42 +995,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_starts_are_named_and_the_others_listed_test() -> TestResult {
+    async fn missing_locations_are_named_and_the_others_listed_test() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         write_pairs(&fixture)?;
         let router = router(&fixture);
         let token = login(&router).await?;
 
-        // A deleted folder, a Library that is not configured, and a plain file; one of them under a start that covers its path.
+        // A deleted folder, a Library that is not configured, and a plain file; one of them under a location that covers its path.
         let response = get(
             &router,
             &token,
-            "start=photos/gone&start=nolibrary/x&start=photos/x&start=photos/photos/notes.txt&start=photos/x/missing&recursive=true&limit=100",
+            "location=photos/gone&location=nolibrary/x&location=photos/x&location=photos/photos/notes.txt&location=photos/x/missing&recursive=true&limit=100",
         )
         .await?;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         assert_eq!(listed(&response.body)?, ["photos:/x/a.png", "photos:/x/same.png", "photos:/x/z.txt"]);
         assert_eq!(
-            strings(&response.body, "missingStarts"),
+            strings(&response.body, "missingLocations"),
             ["photos/gone", "nolibrary/x", "photos/photos/notes.txt", "photos/x/missing"]
         );
         assert_eq!(response.body["page"]["totalCount"], 3);
 
-        // The starts that are missing are named on every page.
-        let later = get(&router, &token, "start=photos/gone&start=photos/x&recursive=true&limit=1&offset=2").await?;
-        assert_eq!(strings(&later.body, "missingStarts"), ["photos/gone"]);
+        // The locations that are missing are named on every page.
+        let later = get(&router, &token, "location=photos/gone&location=photos/x&recursive=true&limit=1&offset=2").await?;
+        assert_eq!(strings(&later.body, "missingLocations"), ["photos/gone"]);
 
-        // With every start missing the result is empty and every start is named.
-        let none = get(&router, &token, "start=photos/gone&start=nolibrary&start=photos/photos/notes.txt&recursive=true").await?;
+        // With every location missing the result is empty and every location is named.
+        let none = get(&router, &token, "location=photos/gone&location=nolibrary&location=photos/photos/notes.txt&recursive=true").await?;
         assert_eq!(none.status, StatusCode::OK, "{}", none.body);
         assert_eq!(listed(&none.body)?, Vec::<String>::new());
         assert_eq!((&none.body["page"]["totalCount"], &none.body["page"]["offset"]), (&json!(0), &json!(0)));
-        assert_eq!(strings(&none.body, "missingStarts"), ["photos/gone", "nolibrary", "photos/photos/notes.txt"]);
+        assert_eq!(strings(&none.body, "missingLocations"), ["photos/gone", "nolibrary", "photos/photos/notes.txt"]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_start_through_a_plain_file_is_missing_test() -> TestResult {
+    async fn a_location_through_a_plain_file_is_missing_test() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         write_pairs(&fixture)?;
         let router = router(&fixture);
@@ -1036,17 +1039,17 @@ mod tests {
         let response = get(
             &router,
             &token,
-            "start=photos/photos/notes.txt/x&start=photos/x&start=photos/photos/notes.txt/x/y/z&recursive=true&limit=100",
+            "location=photos/photos/notes.txt/x&location=photos/x&location=photos/photos/notes.txt/x/y/z&recursive=true&limit=100",
         )
         .await?;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         assert_eq!(listed(&response.body)?, ["photos:/x/a.png", "photos:/x/same.png", "photos:/x/z.txt"]);
-        assert_eq!(strings(&response.body, "missingStarts"), ["photos/photos/notes.txt/x", "photos/photos/notes.txt/x/y/z"]);
+        assert_eq!(strings(&response.body, "missingLocations"), ["photos/photos/notes.txt/x", "photos/photos/notes.txt/x/y/z"]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_walked_start_and_a_cut_off_start_are_named_test() -> TestResult {
+    async fn a_walked_location_and_a_cut_off_location_are_named_test() -> TestResult {
         let listing = ListingConfig {
             recursive_max_entries: 3,
             ..Default::default()
@@ -1069,20 +1072,20 @@ mod tests {
         let token = login(&router).await?;
         let state = fixture.server.state.clone();
 
-        // The index of `photos` is not usable, so its start is walked, and the walk is cut off at the limit.
-        let before = get(&router, &token, "start=photos/big&start=videos&query=sun&recursive=true&limit=100").await?;
+        // The index of `photos` is not usable, so its location is walked, and the walk is cut off at the limit.
+        let before = get(&router, &token, "location=photos/big&location=videos&query=sun&recursive=true&limit=100").await?;
         assert_eq!(before.body["page"]["totalCount"], 4);
-        assert_eq!(strings(&before.body, "walkedStarts"), ["photos/big", "videos"]);
-        assert_eq!(strings(&before.body, "cutOffStarts"), ["photos/big"]);
+        assert_eq!(strings(&before.body, "walkedLocations"), ["photos/big", "videos"]);
+        assert_eq!(strings(&before.body, "cutOffLocations"), ["photos/big"]);
 
-        // A walk that is the intended answer is not named, and neither is a start answered by the index.
-        let plain = get(&router, &token, "start=photos/big&recursive=true&limit=100").await?;
-        assert!(strings(&plain.body, "walkedStarts").is_empty());
+        // A walk that is the intended answer is not named, and neither is a location answered by the index.
+        let plain = get(&router, &token, "location=photos/big&recursive=true&limit=100").await?;
+        assert!(strings(&plain.body, "walkedLocations").is_empty());
         aggregate(&state, "photos").await?;
         aggregate(&state, "videos").await?;
-        let after = get(&router, &token, "start=photos/big&start=videos&query=sun&recursive=true&limit=100").await?;
-        assert!(strings(&after.body, "walkedStarts").is_empty());
-        assert_eq!(strings(&after.body, "cutOffStarts"), ["photos/big"], "the limit counts the matches of the index too");
+        let after = get(&router, &token, "location=photos/big&location=videos&query=sun&recursive=true&limit=100").await?;
+        assert!(strings(&after.body, "walkedLocations").is_empty());
+        assert_eq!(strings(&after.body, "cutOffLocations"), ["photos/big"], "the limit counts the matches of the index too");
         Ok(())
     }
 
@@ -1092,7 +1095,7 @@ mod tests {
         write_pairs(&fixture)?;
         let router = router(&fixture);
         let token = login(&router).await?;
-        let query = "start=photos/x&start=videos/x&recursive=true&sort=name&limit=2";
+        let query = "location=photos/x&location=videos/x&recursive=true&sort=name&limit=2";
 
         for (target, offset) in [
             ("photos/x/a.png", 0),
@@ -1124,55 +1127,55 @@ mod tests {
         write_pairs(&fixture)?;
         let router = router(&fixture);
         let token = login(&router).await?;
-        let sixty_five = (0..65).map(|number| format!("start=photos/{number}")).collect::<Vec<_>>().join("&");
-        let sixty_four = (0..64).map(|number| format!("start=photos/{number}")).collect::<Vec<_>>().join("&");
+        let sixty_five = (0..65).map(|number| format!("location=photos/{number}")).collect::<Vec<_>>().join("&");
+        let sixty_four = (0..64).map(|number| format!("location=photos/{number}")).collect::<Vec<_>>().join("&");
 
         let accepted = get(&router, &token, &sixty_four).await?;
         assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
-        assert_eq!(strings(&accepted.body, "missingStarts").len(), 64);
+        assert_eq!(strings(&accepted.body, "missingLocations").len(), 64);
 
         let invalid = [
             sixty_five,
             String::new(),
             "recursive=true".to_string(),
-            "start=".to_string(),
-            "start=/photos".to_string(),
-            "start=photos/../..".to_string(),
-            "start=photos/a\\b".to_string(),
-            "start=photos&locate=photos/x/a.png&offset=0".to_string(),
-            "start=photos&locate=/x".to_string(),
-            "start=photos&locate=photos/../..".to_string(),
-            "start=photos&sort=bogus".to_string(),
-            "start=photos&sort=timeline".to_string(),
-            "start=photos&order=sideways".to_string(),
-            "start=photos&kind=bogus".to_string(),
-            "start=photos&kind=Image".to_string(),
-            "start=photos&rating=great".to_string(),
-            "start=photos&limit=0".to_string(),
-            "start=photos&limit=1001".to_string(),
+            "location=".to_string(),
+            "location=/photos".to_string(),
+            "location=photos/../..".to_string(),
+            "location=photos/a\\b".to_string(),
+            "location=photos&locate=photos/x/a.png&offset=0".to_string(),
+            "location=photos&locate=/x".to_string(),
+            "location=photos&locate=photos/../..".to_string(),
+            "location=photos&sort=bogus".to_string(),
+            "location=photos&sort=timeline".to_string(),
+            "location=photos&order=sideways".to_string(),
+            "location=photos&kind=bogus".to_string(),
+            "location=photos&kind=Image".to_string(),
+            "location=photos&rating=great".to_string(),
+            "location=photos&limit=0".to_string(),
+            "location=photos&limit=1001".to_string(),
         ];
         for query in invalid {
             let response = get(&router, &token, &query).await?;
             assert_eq!(response.status, StatusCode::BAD_REQUEST, "{:.80}: {}", query, response.body);
         }
-        let unauthenticated = send(&router, http::Method::POST, ENTRIES, &[], Some(body_of("start=photos"))).await?;
+        let unauthenticated = send(&router, http::Method::POST, ENTRIES, &[], Some(body_of("location=photos"))).await?;
         assert_eq!(unauthenticated.status, StatusCode::UNAUTHORIZED);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_start_or_an_entry_that_is_not_a_library_path_is_invalid_input_test() -> TestResult {
+    async fn a_location_or_an_entry_that_is_not_a_library_path_is_invalid_input_test() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         write_pairs(&fixture)?;
         let router = router(&fixture);
         let token = login(&router).await?;
         let headers = &[("authorization", token.as_str())];
         let long = "a".repeat(65);
-        let start = |library_id: &str, path: &str| json!({"libraryId": library_id, "path": path});
+        let location = |library_id: &str, path: &str| json!({"libraryId": library_id, "path": path});
 
         let mut bodies = vec![
-            json!({"scope": {"starts": []}}),
-            json!({"scope": {"starts": (0..65).map(|number| start("photos", &format!("/{number}"))).collect::<Vec<_>>()}}),
+            json!({"scope": {"locations": []}}),
+            json!({"scope": {"locations": (0..65).map(|number| location("photos", &format!("/{number}"))).collect::<Vec<_>>()}}),
         ];
         for (library_id, path) in [
             ("", "/x"),
@@ -1187,15 +1190,15 @@ mod tests {
             ("photos", "/a\\b"),
             ("photos", "/C:/x"),
         ] {
-            bodies.push(json!({"scope": {"starts": [start("photos", "/x"), start(library_id, path)]}}));
-            bodies.push(json!({"scope": {"starts": [start("photos", "/x")]}, "page": {"kind": "offset", "locate": start(library_id, path)}}));
-            bodies.push(json!({"scope": {"starts": [start("photos", "/x")]}, "sort": "timeline_date", "page": {"kind": "cursor", "around": start(library_id, path)}}));
+            bodies.push(json!({"scope": {"locations": [location("photos", "/x"), location(library_id, path)]}}));
+            bodies.push(json!({"scope": {"locations": [location("photos", "/x")]}, "page": {"kind": "offset", "locate": location(library_id, path)}}));
+            bodies.push(json!({"scope": {"locations": [location("photos", "/x")]}, "sort": "timeline_date", "page": {"kind": "cursor", "around": location(library_id, path)}}));
         }
         for body in &bodies {
             for uri in [ENTRIES, &format!("{ENTRIES}/months")] {
                 let response = send(&router, http::Method::POST, uri, headers, Some(body.clone())).await?;
-                // The months request has no `locate` and no `around`, which it ignores, so it answers the starts only.
-                let sorted_out = uri.ends_with("/months") && body.get("page").is_some() && body["scope"]["starts"].as_array().is_some_and(|starts| starts.len() == 1);
+                // The months request has no `locate` and no `around`, which it ignores, so it answers the locations only.
+                let sorted_out = uri.ends_with("/months") && body.get("page").is_some() && body["scope"]["locations"].as_array().is_some_and(|locations| locations.len() == 1);
                 if sorted_out {
                     continue;
                 }
@@ -1207,55 +1210,55 @@ mod tests {
             json!({}),
             json!({"filter": {}}),
             json!({"scope": {}}),
-            json!({"scope": {"starts": "photos/x"}}),
-            json!({"scope": {"starts": ["photos/x"]}}),
+            json!({"scope": {"locations": "photos/x"}}),
+            json!({"scope": {"locations": ["photos/x"]}}),
         ] {
             let response = send(&router, http::Method::POST, ENTRIES, headers, Some(body.clone())).await?;
             assert!(response.status.is_client_error(), "{body}: {}", response.status);
         }
-        // A Library that is not configured is a start that is missing.
+        // A Library that is not configured is a location that is missing.
         let response = send(
             &router,
             http::Method::POST,
             ENTRIES,
             headers,
-            Some(json!({"scope": {"starts": [start("nolibrary", "/x"), start("photos", "/")]}})),
+            Some(json!({"scope": {"locations": [location("nolibrary", "/x"), location("photos", "/")]}})),
         )
         .await?;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-        assert_eq!(response.body["warnings"]["missingStarts"], json!([start("nolibrary", "/x")]));
+        assert_eq!(response.body["warnings"]["missingLocations"], json!([location("nolibrary", "/x")]));
         Ok(())
     }
 
     #[tokio::test]
-    async fn starts_are_named_in_the_response_as_objects_with_the_path_given_test() -> TestResult {
+    async fn locations_are_named_in_the_response_as_objects_with_the_path_given_test() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         write_pairs(&fixture)?;
         let router = router(&fixture);
         let token = login(&router).await?;
         let headers = &[("authorization", token.as_str())];
-        let start = |library_id: &str, path: &str| json!({"libraryId": library_id, "path": path});
+        let location = |library_id: &str, path: &str| json!({"libraryId": library_id, "path": path});
 
         let body = json!({"scope": {
             "recursive": true,
-            "starts": [start("photos", "/gone/"), start("nolibrary", "/"), start("photos", "/gone/"), start("photos", "/x/../gone"), start("photos", "/x")],
+            "locations": [location("photos", "/gone/"), location("nolibrary", "/"), location("photos", "/gone/"), location("photos", "/x/../gone"), location("photos", "/x")],
         }});
         let response = send(&router, http::Method::POST, ENTRIES, headers, Some(body)).await?;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         assert_eq!(
-            response.body["warnings"]["missingStarts"],
-            json!([start("photos", "/gone/"), start("nolibrary", "/"), start("photos", "/x/../gone")]),
-            "as given, and a start given twice once"
+            response.body["warnings"]["missingLocations"],
+            json!([location("photos", "/gone/"), location("nolibrary", "/"), location("photos", "/x/../gone")]),
+            "as given, and a location given twice once"
         );
         assert_eq!(response.body["page"]["totalCount"], 3);
-        for field in ["cutOffStarts", "walkedStarts"] {
+        for field in ["cutOffLocations", "walkedLocations"] {
             assert_eq!(response.body["warnings"][field], json!([]), "{field}");
         }
         // The Filter and the choices of the Scope are optional, and `filter` may be empty.
         for body in [
-            json!({"scope": {"starts": [start("photos", "/x")]}}),
-            json!({"scope": {"starts": [start("photos", "/x")]}, "filter": {}}),
-            json!({"scope": {"starts": [start("photos", "/x")], "recursive": false, "insideArchives": false}, "filter": {"tags": [], "kinds": []}}),
+            json!({"scope": {"locations": [location("photos", "/x")]}}),
+            json!({"scope": {"locations": [location("photos", "/x")]}, "filter": {}}),
+            json!({"scope": {"locations": [location("photos", "/x")], "recursive": false, "insideArchives": false}, "filter": {"tags": [], "kinds": []}}),
         ] {
             let response = send(&router, http::Method::POST, ENTRIES, headers, Some(body.clone())).await?;
             assert_eq!(response.status, StatusCode::OK, "{body}: {}", response.body);
@@ -1268,7 +1271,7 @@ mod tests {
             ENTRIES,
             headers,
             Some(
-                json!({"scope": {"starts": [start("photos", "/x"), start("videos", "/x")], "recursive": true}, "sort": "name", "page": {"kind": "offset", "limit": 2, "locate": start("videos", "/x/y.txt")}}),
+                json!({"scope": {"locations": [location("photos", "/x"), location("videos", "/x")], "recursive": true}, "sort": "name", "page": {"kind": "offset", "limit": 2, "locate": location("videos", "/x/y.txt")}}),
             ),
         )
         .await?;
@@ -1284,7 +1287,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_summary_lists_the_direct_children_of_one_start_and_locates_an_entry_test() -> TestResult {
+    async fn a_summary_lists_the_direct_children_of_one_location_and_locates_an_entry_test() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let shelf = fixture._dir.path().join("library/shelf");
         std::fs::create_dir_all(&shelf)?;
@@ -1295,24 +1298,24 @@ mod tests {
         let router = router(&fixture);
         let token = login(&router).await?;
 
-        let located = get(&router, &token, "start=photos/shelf&fields=summary&limit=1&locate=photos/shelf/b.png").await?;
+        let located = get(&router, &token, "location=photos/shelf&fields=summary&limit=1&locate=photos/shelf/b.png").await?;
         assert_eq!(located.status, StatusCode::OK, "{}", located.body);
         assert!(located.body.get("items").is_none(), "a summary carries summaries in place of items");
         assert_eq!(located.body["page"]["offset"], 1);
         assert_eq!(located.body["summaries"][0]["summary"]["name"], "b.png");
         assert_eq!(located.body["summaries"][0]["libraryId"], "photos");
         assert!(located.body["summaries"][0]["summary"].get("metadata").is_none(), "a summary has no metadata");
-        let same = get(&router, &token, "start=photos/shelf&fields=summary&limit=1&offset=1").await?;
+        let same = get(&router, &token, "location=photos/shelf&fields=summary&limit=1&offset=1").await?;
         assert_eq!(located.body["summaries"], same.body["summaries"]);
         assert_eq!(located.body["page"]["snapshot"], same.body["page"]["snapshot"]);
 
         for (spec, status) in [
-            ("start=photos/shelf&fields=summary&locate=photos/shelf/a.png&offset=0", StatusCode::BAD_REQUEST),
-            ("start=photos/shelf&fields=summary&locate=photos/shelf/missing.png", StatusCode::NOT_FOUND),
-            ("start=photos/shelf&fields=summary&recursive=true", StatusCode::BAD_REQUEST),
-            ("start=photos/shelf&start=videos&fields=summary", StatusCode::BAD_REQUEST),
-            ("start=photos/shelf&fields=summary&sort=size", StatusCode::BAD_REQUEST),
-            ("start=photos/shelf&fields=summary&kind=image", StatusCode::BAD_REQUEST),
+            ("location=photos/shelf&fields=summary&locate=photos/shelf/a.png&offset=0", StatusCode::BAD_REQUEST),
+            ("location=photos/shelf&fields=summary&locate=photos/shelf/missing.png", StatusCode::NOT_FOUND),
+            ("location=photos/shelf&fields=summary&recursive=true", StatusCode::BAD_REQUEST),
+            ("location=photos/shelf&location=videos&fields=summary", StatusCode::BAD_REQUEST),
+            ("location=photos/shelf&fields=summary&sort=size", StatusCode::BAD_REQUEST),
+            ("location=photos/shelf&fields=summary&kind=image", StatusCode::BAD_REQUEST),
         ] {
             assert_eq!(get(&router, &token, spec).await?.status, status, "{spec}");
         }
@@ -1329,20 +1332,20 @@ mod tests {
         let router = router(&fixture);
         let token = login(&router).await?;
 
-        let plain = get(&router, &token, "start=photos/photos&sort=name").await?;
+        let plain = get(&router, &token, "location=photos/photos&sort=name").await?;
         assert!(!listed(&plain.body)?.iter().any(|path| path.contains("/.")), "{:?}", listed(&plain.body)?);
-        let hidden = get(&router, &token, "start=photos/photos&sort=name&includeHidden=true").await?;
+        let hidden = get(&router, &token, "location=photos/photos&sort=name&includeHidden=true").await?;
         let paths = listed(&hidden.body)?;
         assert!(
             paths.contains(&"photos:/photos/.hidden".to_string()) && paths.contains(&"photos:/photos/.dot.png".to_string()),
             "{paths:?}"
         );
-        let deep = get(&router, &token, "start=photos/photos&recursive=true&includeHidden=true&sort=name").await?;
+        let deep = get(&router, &token, "location=photos/photos&recursive=true&includeHidden=true&sort=name").await?;
         assert!(
             listed(&deep.body)?.contains(&"photos:/photos/.hidden/h.png".to_string()),
             "a recursive listing walks hidden folders when asked"
         );
-        let tree = get(&router, &token, "start=photos/photos&kind=folder&kind=archive&includeHidden=true&fields=summary").await?;
+        let tree = get(&router, &token, "location=photos/photos&kind=folder&kind=archive&includeHidden=true&fields=summary").await?;
         let names = tree.body["summaries"]
             .as_array()
             .ok_or("summaries is missing")?
@@ -1354,7 +1357,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_archive_start_lists_its_root_with_the_content_types_of_images_test() -> TestResult {
+    async fn an_archive_location_lists_its_root_with_the_content_types_of_images_test() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let photos = fixture._dir.path().join("library/photos");
         std::fs::write(photos.join("Pic.PNG"), b"png")?;
@@ -1362,11 +1365,11 @@ mod tests {
         let router = router(&fixture);
         let token = login(&router).await?;
 
-        let root = get(&router, &token, "start=photos/photos/a.7z&sort=name").await?;
+        let root = get(&router, &token, "location=photos/photos/a.7z&sort=name").await?;
         assert_eq!(listed(&root.body)?, ["photos:/photos/a.7z/dir", "photos:/photos/a.7z/y.txt"]);
         assert_eq!(root.body["items"][0]["entry"]["kind"], "folder");
 
-        let folder = get(&router, &token, "start=photos/photos&sort=name").await?;
+        let folder = get(&router, &token, "location=photos/photos&sort=name").await?;
         let content_type = |name: &str| {
             folder.body["items"]
                 .as_array()
@@ -1434,8 +1437,8 @@ mod tests {
         let router = router(&fixture);
         let token = login(&router).await?;
         for uri in [
-            format!("{ENTRIES}?start=photos/x&recursive=true"),
-            format!("{ENTRIES}/months?start=photos/x&recursive=true"),
+            format!("{ENTRIES}?location=photos/x&recursive=true"),
+            format!("{ENTRIES}/months?location=photos/x&recursive=true"),
             ENTRIES.to_string(),
             format!("{ENTRIES}/months"),
         ] {
@@ -1452,7 +1455,7 @@ mod tests {
         let router = router(&fixture);
         let setup = send(&router, http::Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
         let cookie = cookie(&setup)?;
-        let body = body_of("start=photos/x&recursive=true&limit=100");
+        let body = body_of("location=photos/x&recursive=true&limit=100");
 
         for uri in [ENTRIES.to_string(), format!("{ENTRIES}/months")] {
             let same = send(
@@ -1504,7 +1507,7 @@ mod tests {
             .await?;
             assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
         }
-        let query = "start=photos/x&start=videos/x&recursive=true&limit=100";
+        let query = "location=photos/x&location=videos/x&recursive=true&limit=100";
         let good = get(&router, &token, &format!("{query}&rating=good")).await?;
         assert_eq!(listed(&good.body)?, ["photos:/x/a.png", "videos:/x/b.png"]);
         let unrated = get(&router, &token, &format!("{query}&rating=none")).await?;
@@ -1558,7 +1561,7 @@ mod tests {
     }
 
     const TIMELINE: &str = "sort=timeline_date&limit=100";
-    const BOTH: &str = "start=photos&start=videos&recursive=true";
+    const BOTH: &str = "location=photos&location=videos&recursive=true";
     const OUTSIDE_ORDER: [&str; 6] = [
         "photos:/photos/p1.png",
         "videos:/x/v1.mp4",
@@ -1648,7 +1651,7 @@ mod tests {
             (Some("2024-03-15"), Some("modified"))
         );
         assert_eq!(first["entry"]["name"], "p1.png");
-        for field in ["cutOffStarts", "walkedStarts", "missingStarts"] {
+        for field in ["cutOffLocations", "walkedLocations", "missingLocations"] {
             assert!(strings(&all.body, field).is_empty());
         }
         let first_page = get(&router, &token, &format!("{BOTH}&sort=timeline_date&limit=2")).await?;
@@ -1666,7 +1669,7 @@ mod tests {
         let gap = get(&router, &token, &format!("{BOTH}&{TIMELINE}&month=2024-01")).await?;
         assert_eq!(listed(&gap.body)?, ["photos:/top.png", "videos:/v2.png"]);
 
-        // Around names an Entry in the form of a start and puts it near the middle.
+        // Around names an Entry in the form of a location and puts it near the middle.
         let around = get(&router, &token, &format!("{BOTH}&sort=timeline_date&limit=3&around=photos/photos/p2.mp4")).await?;
         assert_eq!(listed(&around.body)?, ["videos:/x/v1.mp4", "photos:/photos/p2.mp4", "photos:/photos/sub/p3.png"]);
         for missing in ["photos/photos/notes.txt", "photos/nope.png", "videos/photos/p1.png", "other/x.png"] {
@@ -1686,42 +1689,49 @@ mod tests {
             async move {
                 let response = get(&router, &token, &format!("{query}&{TIMELINE}")).await?;
                 assert_eq!(response.status, StatusCode::OK, "{query}: {}", response.body);
-                TestResult::Ok((listed(&response.body)?, strings(&response.body, "missingStarts")))
+                TestResult::Ok((listed(&response.body)?, strings(&response.body, "missingLocations")))
             }
         };
 
         assert_eq!(
-            list("start=photos/photos&recursive=true").await?.0,
+            list("location=photos/photos&recursive=true").await?.0,
             ["photos:/photos/p1.png", "photos:/photos/p2.mp4", "photos:/photos/sub/p3.png"],
             "only the rows under the folder, and nothing inside its archives"
         );
-        let inside = list("start=photos/photos&recursive=true&insideArchives=true").await?.0;
+        let inside = list("location=photos/photos&recursive=true&insideArchives=true").await?.0;
         assert_eq!(inside.len(), 3 + 2, "the image inside a.7z and the one inside the archive nested in outer.7z");
         assert!(inside.contains(&"photos:/photos/a.7z/dir/x.png".to_string()) && inside.contains(&"photos:/photos/outer.7z/inner.7z/x.png".to_string()));
-        assert_eq!(list("start=photos/photos").await?.0, ["photos:/photos/p1.png", "photos:/photos/p2.mp4"], "direct children");
-        assert_eq!(list("start=photos/photos&insideArchives=true").await?.0, ["photos:/photos/p1.png", "photos:/photos/p2.mp4"]);
+        assert_eq!(
+            list("location=photos/photos").await?.0,
+            ["photos:/photos/p1.png", "photos:/photos/p2.mp4"],
+            "direct children"
+        );
+        assert_eq!(
+            list("location=photos/photos&insideArchives=true").await?.0,
+            ["photos:/photos/p1.png", "photos:/photos/p2.mp4"]
+        );
 
-        // A start that is an archive, or inside one, reads every row under it, the nested archives included, with or without insideArchives.
+        // A location that is an archive, or inside one, reads every row under it, the nested archives included, with or without insideArchives.
         for query in [
-            "start=photos/photos/outer.7z&recursive=true",
-            "start=photos/photos/outer.7z&recursive=true&insideArchives=true",
-            "start=photos/photos/outer.7z/inner.7z&recursive=true",
+            "location=photos/photos/outer.7z&recursive=true",
+            "location=photos/photos/outer.7z&recursive=true&insideArchives=true",
+            "location=photos/photos/outer.7z/inner.7z&recursive=true",
         ] {
             assert_eq!(list(query).await?.0, ["photos:/photos/outer.7z/inner.7z/x.png"], "{query}");
         }
-        assert!(list("start=photos/photos/a.7z").await?.0.is_empty(), "`dir/x.png` is not a direct child of the archive");
-        assert_eq!(list("start=photos/photos/a.7z&recursive=true").await?.0, ["photos:/photos/a.7z/dir/x.png"]);
+        assert!(list("location=photos/photos/a.7z").await?.0.is_empty(), "`dir/x.png` is not a direct child of the archive");
+        assert_eq!(list("location=photos/photos/a.7z&recursive=true").await?.0, ["photos:/photos/a.7z/dir/x.png"]);
 
         // The kinds: both without `kind`, and only the named ones with it.
         assert_eq!(
-            list("start=photos&start=videos&recursive=true&kind=video").await?.0,
+            list("location=photos&location=videos&recursive=true&kind=video").await?.0,
             ["videos:/x/v1.mp4", "photos:/photos/p2.mp4"]
         );
         assert_eq!(
-            list("start=photos&start=videos&recursive=true&kind=image").await?.0,
+            list("location=photos&location=videos&recursive=true&kind=image").await?.0,
             ["photos:/photos/p1.png", "photos:/photos/sub/p3.png", "photos:/top.png", "videos:/v2.png"]
         );
-        assert_eq!(list("start=photos&start=videos&recursive=true&kind=image&kind=video").await?.0, OUTSIDE_ORDER);
+        assert_eq!(list("location=photos&location=videos&recursive=true&kind=image&kind=video").await?.0, OUTSIDE_ORDER);
         for kind in ["folder", "archive", "other"] {
             let response = get(&router, &token, &format!("{BOTH}&{TIMELINE}&kind=image&kind={kind}")).await?;
             assert_eq!(response.status, StatusCode::BAD_REQUEST, "{kind}");
@@ -1729,15 +1739,15 @@ mod tests {
             assert_eq!(response.status, StatusCode::BAD_REQUEST, "months {kind}");
         }
 
-        // Covered starts add nothing and missing starts are named.
-        let (covered, missing) = list("start=photos&start=photos/photos&start=nope/x&start=photos/gone&start=photos&recursive=true").await?;
-        assert_eq!(covered, list("start=photos&recursive=true").await?.0);
+        // Covered locations add nothing and missing locations are named.
+        let (covered, missing) = list("location=photos&location=photos/photos&location=nope/x&location=photos/gone&location=photos&recursive=true").await?;
+        assert_eq!(covered, list("location=photos&recursive=true").await?.0);
         assert_eq!(missing, ["nope/x", "photos/gone"]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn timeline_date_order_applies_conditions_and_names_cut_off_and_walked_starts_test() -> TestResult {
+    async fn timeline_date_order_applies_conditions_and_names_cut_off_and_walked_locations_test() -> TestResult {
         let listing = ListingConfig {
             recursive_max_entries: 3,
             ..Default::default()
@@ -1761,13 +1771,13 @@ mod tests {
         let state = fixture.server.state.clone();
 
         // The index of `photos` is not usable and nothing is aggregated, so the matches are found by a walk and have no timeline date yet.
-        let query = "start=photos/big&start=videos&query=sun&recursive=true";
+        let query = "location=photos/big&location=videos&query=sun&recursive=true";
         let before = get(&router, &token, &format!("{query}&{TIMELINE}")).await?;
         assert_eq!(before.status, StatusCode::OK, "{}", before.body);
         assert!(listed(&before.body)?.is_empty(), "a match without a row is not returned");
-        assert_eq!(strings(&before.body, "walkedStarts"), ["photos/big", "videos"]);
+        assert_eq!(strings(&before.body, "walkedLocations"), ["photos/big", "videos"]);
         assert_eq!(
-            strings(&before.body, "cutOffStarts"),
+            strings(&before.body, "cutOffLocations"),
             ["photos/big", "videos"],
             "the walk counts the folders and files of `videos` too"
         );
@@ -1776,9 +1786,9 @@ mod tests {
         aggregate(&state, "photos").await?;
         aggregate(&state, "videos").await?;
         let after = get(&router, &token, &format!("{query}&{TIMELINE}")).await?;
-        assert!(strings(&after.body, "walkedStarts").is_empty());
-        assert_eq!(strings(&after.body, "cutOffStarts"), ["photos/big"]);
-        assert_eq!(listed(&after.body)?.len(), 3 + 1, "the matches of each start up to the limit");
+        assert!(strings(&after.body, "walkedLocations").is_empty());
+        assert_eq!(strings(&after.body, "cutOffLocations"), ["photos/big"]);
+        assert_eq!(listed(&after.body)?.len(), 3 + 1, "the matches of each location up to the limit");
         let dates = after.body["items"]
             .as_array()
             .ok_or("entries")?
@@ -1791,15 +1801,15 @@ mod tests {
         assert_eq!(counted.status, StatusCode::OK, "{}", counted.body);
         assert_eq!(month_counts(&counted.body), [("2024-03".to_string(), 4)]);
         // Without a condition there is no limit, no walk, and nothing to name.
-        let plain = get(&router, &token, &format!("start=photos/big&start=videos&recursive=true&{TIMELINE}")).await?;
+        let plain = get(&router, &token, &format!("location=photos/big&location=videos&recursive=true&{TIMELINE}")).await?;
         assert_eq!(listed(&plain.body)?.len(), 9);
-        assert!(strings(&plain.body, "cutOffStarts").is_empty() && strings(&plain.body, "walkedStarts").is_empty());
+        assert!(strings(&plain.body, "cutOffLocations").is_empty() && strings(&plain.body, "walkedLocations").is_empty());
 
         // A name condition over the whole Scope keeps the images that have it, in the order of the rows.
         let named = get(&router, &token, &format!("{BOTH}&query=png&{TIMELINE}")).await?;
         let images = get(&router, &token, &format!("{BOTH}&kind=image&{TIMELINE}")).await?;
         assert_eq!(listed(&named.body)?.len(), 3 + 1, "the matches of `photos`, cut at the limit of 3, and of `videos`");
-        assert_eq!(strings(&named.body, "cutOffStarts"), ["photos"]);
+        assert_eq!(strings(&named.body, "cutOffLocations"), ["photos"]);
         assert_eq!(listed(&images.body)?.len(), 4 + 6);
 
         // A rating condition keeps the rated matches, and a write of ratings changes what the next read returns.
@@ -1840,18 +1850,18 @@ mod tests {
         let router = router(&fixture);
         let token = login(&router).await?;
         let mut checked = 0;
-        for starts in [
-            "start=photos&start=videos",
-            "start=videos",
-            "start=photos/photos",
-            "start=photos/photos&start=videos/x",
-            "start=photos/photos/outer.7z&start=videos",
-            "start=photos/photos/a.7z",
+        for locations in [
+            "location=photos&location=videos",
+            "location=videos",
+            "location=photos/photos",
+            "location=photos/photos&location=videos/x",
+            "location=photos/photos/outer.7z&location=videos",
+            "location=photos/photos/a.7z",
         ] {
             for choices in ["recursive=true", "recursive=true&insideArchives=true", "recursive=false"] {
                 for kinds in ["", "&kind=image", "&kind=video", "&kind=image&kind=video"] {
                     for query in ["", "&query=png", "&query=x"] {
-                        let filter = format!("{starts}&{choices}{kinds}{query}");
+                        let filter = format!("{locations}&{choices}{kinds}{query}");
                         let seen = walk(&router, &token, &filter, 3).await?;
                         let pages = get(&router, &token, &format!("{filter}&{TIMELINE}")).await?;
                         let mut counted = Vec::<(String, u64)>::new();
@@ -1900,7 +1910,7 @@ mod tests {
             "month=2024-2",
             "month=202402",
             "around=/photos/p1.png",
-            "start=",
+            "location=",
         ] {
             let response = get(&router, &token, &format!("{BOTH}&sort=timeline_date&{query}")).await?;
             assert_eq!(response.status, StatusCode::BAD_REQUEST, "{query}: {}", response.body);

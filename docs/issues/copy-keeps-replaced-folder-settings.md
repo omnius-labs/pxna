@@ -26,7 +26,7 @@ A move that replaces its destination removes the settings there through `ShelfSe
 
 ## Impact
 
-Only folder settings at the replaced path are affected; Shelf starts keep naming the path, as they do for a move.
+Only folder settings at the replaced path are affected; Shelf locations keep naming the path, as they do for a move.
 It shows only when the owner had saved folder settings for the replaced folder, or for a folder inside the replaced archive, and then copies over it with overwrite.
 The web client saves folder settings from the settings menu, so it can happen; it has not been observed.
 

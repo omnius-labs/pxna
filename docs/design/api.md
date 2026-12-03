@@ -61,7 +61,7 @@ An operation that reads or writes one face only does not take it:
 
 | Face | Operations |
 | --- | --- |
-| Folder only | The starts of a Scope, the child probe, folder creation, and the folder settings. An archive given here is its root |
+| Folder only | The locations of a Scope, the child probe, folder creation, and the folder settings. An archive given here is its root |
 | File only | Content, media information, ratings, and tags. An archive given here is the archive file |
 
 The readonly rules are those of [design.md §8.6](../design.md#86-archives-and-readonly).
@@ -82,10 +82,10 @@ The Scope names what is read:
 
 | Field | Meaning |
 | --- | --- |
-| `starts` | One to 64 places, each a Library id and a Library-relative path, read as folders |
-| `excludes` | Zero to 64 places of the same form, under which nothing is read or listed ([Listing and Search Design §5.3](./listing.md#53-listing-several-starts)); none when omitted. The summary of direct children (§6.1) does not take them |
-| `recursive` | Whether the descendants of each start are read |
-| `insideArchives` | Whether archives under the starts are read like folders; nothing without `recursive` |
+| `locations` | One to 64 places, each a Library id and a Library-relative path, read as folders |
+| `excludes` | Zero to 64 places of the same form, under which nothing is read or listed ([Listing and Search Design §5.3](./listing.md#53-listing-several-locations)); none when omitted. The summary of direct children (§6.1) does not take them |
+| `recursive` | Whether the descendants of each location are read |
+| `insideArchives` | Whether archives under the locations are read like folders; nothing without `recursive` |
 
 The Filter names what is kept: `query`, `rating`, `tags`, and `kinds`, with the meanings of [Listing and Search Design §3](./listing.md#3-sorting-and-filtering) and [Rating and Tag Design §7.1](./rating-tags.md#71-filtering-listings).
 
@@ -179,7 +179,7 @@ The daemon's own state that names no Entry, such as the display preferences, the
 
 A read that carries a structured body uses `POST`.
 The three operations are `POST /entries`, `POST /entries/months`, and `POST /entries/metadata`, and they change no state.
-A Scope may name 64 starts with paths of up to 4,096 characters, and a metadata batch 200 places, which a URI cannot carry reliably.
+A Scope may name 64 locations with paths of up to 4,096 characters, and a metadata batch 200 places, which a URI cannot carry reliably.
 These reads meet the same `Origin` check as every other `POST` that carries a session cookie ([design.md §8.5](../design.md#85-csrf)); the web client sends `Origin` on them, and bearer requests are not checked.
 
 The HTTP `QUERY` method would state that these reads are safe and idempotent; it is deferred in §14.2.
@@ -214,20 +214,20 @@ A folder, a search, the timeline, a Shelf, and the summary of a folder's direct 
 
 | Listing | Request |
 | --- | --- |
-| A folder | One start, `recursive=false` |
-| The tree | One start, `recursive=false`, `kinds` of `folder` and `archive`, `includeHidden` as the tree shows |
-| A search in a folder | The folder as the one start, `recursive` and `insideArchives` as the search chooses, the search's Filter |
-| A Shelf | The Shelf's Scope and Filter as saved, or with a Shelf node as the one start |
+| A folder | One location, `recursive=false` |
+| The tree | One location, `recursive=false`, `kinds` of `folder` and `archive`, `includeHidden` as the tree shows |
+| A search in a folder | The folder as the one location, `recursive` and `insideArchives` as the search chooses, the search's Filter |
+| A Shelf | The Shelf's Scope and Filter as saved, or with a Shelf node as the one location |
 | A timeline Shelf | The Shelf's Scope and Filter, whose `kinds` are within `image` and `video`, with `sort=timeline_date` |
 | A search in a Shelf | The Shelf's Scope, and its Filter joined with the search's |
-| The summary of direct children | One start, `recursive=false`, `fields=summary`, `sort` of `name` or `kind` |
+| The summary of direct children | One location, `recursive=false`, `fields=summary`, `sort` of `name` or `kind` |
 
 A request has this shape:
 
 ```json
 {
   "scope": {
-    "starts": [{ "libraryId": "photos", "path": "/" }],
+    "locations": [{ "libraryId": "photos", "path": "/" }],
     "excludes": [{ "libraryId": "photos", "path": "/scans/old" }],
     "recursive": true,
     "insideArchives": true
@@ -247,8 +247,8 @@ A request has this shape:
 
 The listing reads the same snapshots, name index, and timeline index as before ([Listing and Search Design](./listing.md#1-about-this-document)); this structure changes how a listing is requested and returned, not how it is built.
 
-`fields=summary` keeps the rules of the summary listing ([Listing and Search Design §8.1](./listing.md#make-the-summary-listing-of-direct-children-a-separate-response-from-the-existing-detail-listing)): it reads the direct children of one start in name or kind order, and the page carries `summaries` in place of `items`, each with the path, name, kind, and archive hint, not `FileSystemEntry` values with placeholder sizes and times.
-A summary request with `recursive`, several starts, or another sort is `400`.
+`fields=summary` keeps the rules of the summary listing ([Listing and Search Design §8.1](./listing.md#make-the-summary-listing-of-direct-children-a-separate-response-from-the-existing-detail-listing)): it reads the direct children of one location in name or kind order, and the page carries `summaries` in place of `items`, each with the path, name, kind, and archive hint, not `FileSystemEntry` values with placeholder sizes and times.
+A summary request with `recursive`, several locations, or another sort is `400`.
 The details of the listed Entries are read with `POST /entries/metadata` (§6.5).
 
 ### 6.2 Page Anchors
@@ -279,19 +279,19 @@ Every listing returns the same envelope:
   ],
   "page": { "kind": "offset", "offset": 0, "totalCount": 1234, "snapshot": "..." },
   "warnings": {
-    "cutOffStarts": [],
-    "walkedStarts": [],
-    "missingStarts": [{ "libraryId": "photos", "path": "/missing" }]
+    "cutOffLocations": [],
+    "walkedLocations": [],
+    "missingLocations": [{ "libraryId": "photos", "path": "/missing" }]
   }
 }
 ```
 
-- Every item carries its `libraryId`, so a listing of one start has the same type as a listing of several. A summary carries `summaries`, each a `libraryId` and a `summary`, in place of `items`.
+- Every item carries its `libraryId`, so a listing of one location has the same type as a listing of several. A summary carries `summaries`, each a `libraryId` and a `summary`, in place of `items`.
 - `timelineDate` and `timelineDateSource` are present only with `sort=timeline_date`, in the form of [Timeline Design §4](./timeline.md#4-timeline-dates).
 - `page` echoes the effective page. An `offset` page carries `offset`, `totalCount`, and `snapshot`; a `cursor` page carries `previous` and `next`, either absent at an end.
 - `snapshot` identifies the snapshot an `offset` page was cut from, and a client detects a change by comparing it between pages, as it does now. A `cursor` page has none, because it follows the timeline index by cursor rather than a snapshot ([Listing and Search Design §4.6](./listing.md#46-pages-in-timeline-date-order)).
 - The response carries no `ETag`, because a `POST` is not revalidated.
-- `warnings` is always present, with the three lists of starts that [Listing and Search Design §5.3](./listing.md#53-listing-several-starts) defines.
+- `warnings` is always present, with the three lists of locations that [Listing and Search Design §5.3](./listing.md#53-listing-several-locations) defines.
 
 ### 6.4 Child Probe
 
@@ -524,7 +524,7 @@ The iOS app follows the contract it is built against, in its own repository.
 | `POST /libraries/{id}/files/copy` and `/folders/copy` | `POST /entries/copy` |
 | `POST /libraries/{id}/files/move` and `/folders/move` | `POST /entries/move` |
 | `POST /libraries/{id}/files/delete` and `/folders/delete` | `POST /entries/delete` |
-| `GET /libraries/{id}/folders/entries` | `POST /entries` with one start |
+| `GET /libraries/{id}/folders/entries` | `POST /entries` with one location |
 | `GET /libraries/{id}/folders/summaries` | `POST /entries` with `fields=summary` |
 | `GET /libraries/{id}/folders/children` | `GET /libraries/{id}/entries/child-probe` |
 | `POST /libraries/{id}/entries/details` | `POST /entries/metadata` |
@@ -587,7 +587,7 @@ This replaced the earlier decision that named a folder of the folder settings in
 **Reason**
 The previous contract put the same concept in different places: the path of a rating was in the query to read and in the body to write, and the folder settings named a folder in a body while the rating named an Entry in the query.
 One rule, decided by what an operation targets rather than by whether it changes a Library, lets a client build every single-Entry request the same way.
-The objection that a folder is named in two parts, unlike a start, now applies equally to every single-Entry operation, so it no longer marks an exception.
+The objection that a folder is named in two parts, unlike a location, now applies equally to every single-Entry operation, so it no longer marks an exception.
 
 **Rejected alternatives**
 Keeping the folder settings under `/settings/folder` with the folder in the body was rejected because it would be the one single-Entry operation in another shape.
@@ -600,7 +600,7 @@ Putting every single-Entry operation in a body was rejected because a `GET` has 
 They meet the `Origin` check of [design.md §8.5](../design.md#85-csrf) like every other `POST`.
 
 **Reason**
-A Scope of 64 starts and a batch of 200 places do not fit a URI reliably, and the decision "Carry a Scope and a Filter in the JSON Body of One POST Request" of [Listing and Search Design §8.1](./listing.md#carry-a-scope-and-a-filter-in-the-json-body-of-one-post-request) already chose a body for them.
+A Scope of 64 locations and a batch of 200 places do not fit a URI reliably, and the decision "Carry a Scope and a Filter in the JSON Body of One POST Request" of [Listing and Search Design §8.1](./listing.md#carry-a-scope-and-a-filter-in-the-json-body-of-one-post-request) already chose a body for them.
 The check depends only on the method and the session cookie; the web client sends `Origin` on every `POST`, and bearer requests are not checked, so an exception for these paths would help no client.
 
 **Rejected alternatives**
@@ -754,7 +754,7 @@ The sources of a copy or move and the targets of a delete are in one Library (§
 The current commands have one source Library, the Operation reports one, and no screen selects Entries across Libraries.
 
 **Condition for deciding**
-When a client offers a selection across Libraries, such as from a Shelf with starts in several Libraries.
+When a client offers a selection across Libraries, such as from a Shelf with locations in several Libraries.
 
 #### Idempotency Keys for Commands
 
@@ -778,7 +778,7 @@ The previous contract had neither, and this structure adds no capability of its 
 **Condition for deciding**
 When the owner needs to revoke a session of another device, or to change the password without the daemon's command line.
 
-#### Resuming an Upload Across Restarts, and Retrying a Commit with Another Policy
+#### Resuming an Upload Across Relocations, and Retrying a Commit with Another Policy
 
 **Current state**
 Upload sessions are in memory, so there is nothing to list after a restart, and a commit that meets a conflict ends with `409`.

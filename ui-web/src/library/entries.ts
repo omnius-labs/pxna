@@ -3,7 +3,7 @@ import { t } from "i18next";
 
 import { ApiError, api, unwrap } from "../api/client";
 import type { components } from "../api/schema";
-import { joinPath, pathSegments, relativePath, type ShelfStart, scopedKey } from "../location";
+import { joinPath, pathSegments, relativePath, type ShelfLocation, scopedKey } from "../location";
 import type { SortPreference } from "./preferences";
 import type { EntryFilter, EntryScope, FolderSearch } from "./shelves";
 
@@ -22,10 +22,10 @@ export interface FolderListing {
     /// Whether a recursive walk was cut off at the entry limit.
     truncated: boolean;
     summary?: boolean;
-    /// Whether the name index answered a Shelf, which is false when a start was walked. Only a Shelf tells it.
+    /// Whether the name index answered a Shelf, which is false when a location was walked. Only a Shelf tells it.
     indexed?: boolean;
-    /// The starts of a Shelf that name nothing. Only a Shelf tells it.
-    missingStarts?: ShelfStart[];
+    /// The locations of a Shelf that name nothing. Only a Shelf tells it.
+    missingLocations?: ShelfLocation[];
 }
 
 type EntryListRequest = components["schemas"]["EntryListRequest"];
@@ -41,10 +41,10 @@ async function listEntries(body: EntryListRequest, signal?: AbortSignal): Promis
     return unwrap(await api.POST("/entries", { body, signal }));
 }
 
-/// The offset page of a position. A `locate` names its Entry by its path below the start, which the request names from the Library root.
-function offsetPage(libraryId: string, start: string, position: PagePosition): EntryListRequest["page"] {
+/// The offset page of a position. A `locate` names its Entry by its path below the location, which the request names from the Library root.
+function offsetPage(libraryId: string, location: string, position: PagePosition): EntryListRequest["page"] {
     if (typeof position === "number") return { kind: "offset", offset: position, limit: PAGE_SIZE };
-    const path = joinPath([...pathSegments(start), ...pathSegments(position.locate)]);
+    const path = joinPath([...pathSegments(location), ...pathSegments(position.locate)]);
     return { kind: "offset", locate: { libraryId: position.locateLibraryId ?? libraryId, path }, limit: PAGE_SIZE };
 }
 
@@ -54,13 +54,13 @@ function offsetListing(page: EntryPage, entries: Entry[]): FolderListing {
         totalCount: page.page.totalCount ?? 0,
         offset: page.page.offset ?? 0,
         snapshot: page.page.snapshot ?? "",
-        truncated: page.warnings.cutOffStarts.length > 0,
+        truncated: page.warnings.cutOffLocations.length > 0,
     };
 }
 
-/// A folder that is gone, or a path that is not a folder, is a missing start of `listEntries`; the screens keep treating it as a missing folder.
-function requireStarts(page: EntryPage): EntryPage {
-    if (page.warnings.missingStarts.length > 0) throw new ApiError(404, "NotFound", "the folder does not exist");
+/// A folder that is gone, or a path that is not a folder, is a missing location of `listEntries`; the screens keep treating it as a missing folder.
+function requireLocations(page: EntryPage): EntryPage {
+    if (page.warnings.missingLocations.length > 0) throw new ApiError(404, "NotFound", "the folder does not exist");
     return page;
 }
 export const capabilitiesQuery = queryOptions({
@@ -170,10 +170,10 @@ export async function fetchFolderPage(
 ): Promise<FolderListing> {
     const query = options.query?.trim() ?? "";
     const kinds = options.foldersOnly ? FOLDER_KINDS : options.recursive ? EVERY_KIND : undefined;
-    const page = requireStarts(
+    const page = requireLocations(
         await listEntries(
             {
-                scope: { starts: [{ libraryId, path }], recursive: options.recursive ?? false },
+                scope: { locations: [{ libraryId, path }], recursive: options.recursive ?? false },
                 filter: { ...(query === "" ? {} : { query }), ...(kinds === undefined ? {} : { kinds }) },
                 options: { foldersFirst: options.foldersFirst ?? false, includeHidden: options.includeHidden ?? false },
                 ...(options.sort === undefined ? {} : { sort: options.sort }),
@@ -196,9 +196,9 @@ export async function firstViewableEntry(
     path: string,
     sort: SortPreference,
 ): Promise<string | undefined> {
-    const page = requireStarts(
+    const page = requireLocations(
         await listEntries({
-            scope: { starts: [{ libraryId, path }], recursive: false },
+            scope: { locations: [{ libraryId, path }], recursive: false },
             filter: { kinds: ["image", "video"] },
             options: { foldersFirst: true },
             sort: sort.key,
@@ -209,7 +209,7 @@ export async function firstViewableEntry(
     return page.items?.[0]?.entry.path;
 }
 
-/// A page of folder view narrowed by a search: the folder is the only start, and the search's choices and Filter go to `listEntries`.
+/// A page of folder view narrowed by a search: the folder is the only location, and the search's choices and Filter go to `listEntries`.
 /// Unlike a Shelf's, each Entry keeps its Library-relative path, so selection and operations stay those of folder view.
 /// A `locate` names its Entry by its path below the folder.
 export async function fetchFolderSearchPage(
@@ -220,11 +220,11 @@ export async function fetchFolderSearchPage(
     order: { sort: SortPreference["key"]; order: SortPreference["order"] },
     signal: AbortSignal,
 ): Promise<FolderListing> {
-    const page = requireStarts(
+    const page = requireLocations(
         await listEntries(
             {
                 scope: {
-                    starts: [{ libraryId, path }],
+                    locations: [{ libraryId, path }],
                     recursive: search.recursive,
                     insideArchives: search.insideArchives,
                 },
@@ -241,7 +241,7 @@ export async function fetchFolderSearchPage(
             page,
             (page.items ?? []).map(({ entry }) => entry),
         ),
-        indexed: page.warnings.walkedStarts.length === 0,
+        indexed: page.warnings.walkedLocations.length === 0,
     };
 }
 
@@ -276,8 +276,11 @@ export async function fetchShelfPage(
             page,
             (page.items ?? []).map(({ libraryId, entry }) => ({ ...entry, path: scopedKey(libraryId, entry.path) })),
         ),
-        indexed: page.warnings.walkedStarts.length === 0,
-        missingStarts: page.warnings.missingStarts.map((start) => ({ libraryId: start.libraryId, path: start.path })),
+        indexed: page.warnings.walkedLocations.length === 0,
+        missingLocations: page.warnings.missingLocations.map((location) => ({
+            libraryId: location.libraryId,
+            path: location.path,
+        })),
     };
 }
 
@@ -327,10 +330,10 @@ export async function fetchListingPage(
     if (!capabilities.summaryListing || !capabilities.entryDetails)
         return fetchFolderPage(libraryId, path, position, options, signal);
     const query = options.query?.trim() ?? "";
-    const page = requireStarts(
+    const page = requireLocations(
         await listEntries(
             {
-                scope: { starts: [{ libraryId, path }] },
+                scope: { locations: [{ libraryId, path }] },
                 filter: {
                     ...(query === "" ? {} : { query }),
                     ...(options.foldersOnly ? { kinds: FOLDER_KINDS } : {}),

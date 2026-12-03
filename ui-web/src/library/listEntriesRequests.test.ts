@@ -2,7 +2,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { fetchEntryDetails, fetchFolderPage, fetchFolderSearchPage, fetchListingPage, fetchShelfPage } from "./entries";
-import { librariesTimeline, refreshTimeline, startLibraries, TimelineStore, timelineMonthsQuery } from "./timeline";
+import { librariesTimeline, refreshTimeline, locationLibraries, TimelineStore, timelineMonthsQuery } from "./timeline";
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../api/client", async (original) => ({
@@ -15,7 +15,7 @@ const page = (items: unknown[], extra: Record<string, unknown> = {}) =>
     ok({
         items,
         page: { kind: "offset", offset: 0, totalCount: items.length, snapshot: "s" },
-        warnings: { cutOffStarts: [], walkedStarts: [], missingStarts: [] },
+        warnings: { cutOffLocations: [], walkedLocations: [], missingLocations: [] },
         ...extra,
     });
 const file = { path: "/photos/a.png", name: "a.png", kind: "file", metadata: { size: 1, readonly: false } };
@@ -25,12 +25,12 @@ afterEach(() => {
     post.mockReset();
 });
 
-it("lists one folder as one start, naming every kind when it reads descendants", async () => {
+it("lists one folder as one location, naming every kind when it reads descendants", async () => {
     post.mockResolvedValue(page([{ libraryId: "lib", entry: file }]));
     const listing = await fetchFolderPage("lib", "/photos", 200, { recursive: true, query: " a ", foldersFirst: true });
     expect(post).toHaveBeenCalledWith("/entries", expect.anything());
     expect(post.mock.calls[0]?.[1].body).toEqual({
-        scope: { starts: [{ libraryId: "lib", path: "/photos" }], recursive: true },
+        scope: { locations: [{ libraryId: "lib", path: "/photos" }], recursive: true },
         filter: { query: "a", kinds: ["folder", "archive", "image", "video", "other"] },
         options: { foldersFirst: true, includeHidden: false },
         page: { kind: "offset", offset: 200, limit: 200 },
@@ -38,10 +38,10 @@ it("lists one folder as one start, naming every kind when it reads descendants",
     expect(listing).toMatchObject({ entries: [file], totalCount: 1, snapshot: "s", truncated: false });
 });
 
-it("locates an Entry from the Library root and treats a missing start as a missing folder", async () => {
+it("locates an Entry from the Library root and treats a missing location as a missing folder", async () => {
     post.mockResolvedValue(
         page([], {
-            warnings: { cutOffStarts: [], walkedStarts: [], missingStarts: [{ libraryId: "lib", path: "/x" }] },
+            warnings: { cutOffLocations: [], walkedLocations: [], missingLocations: [{ libraryId: "lib", path: "/x" }] },
         }),
     );
     await expect(fetchFolderPage("lib", "/x", { locate: "sub/a.png" }, { foldersOnly: true })).rejects.toMatchObject({
@@ -68,7 +68,7 @@ it("lists a search in folder view from the folder with the bar's Scope choices a
         new AbortController().signal,
     );
     expect(post.mock.calls[0]?.[1].body).toEqual({
-        scope: { starts: [{ libraryId: "lib", path: "/photos" }], recursive: false, insideArchives: true },
+        scope: { locations: [{ libraryId: "lib", path: "/photos" }], recursive: false, insideArchives: true },
         filter: { query: "cat", rating: "none", tags: ["t"], kinds: ["image"] },
         options: { foldersFirst: true },
         sort: "size",
@@ -79,10 +79,10 @@ it("lists a search in folder view from the folder with the bar's Scope choices a
     expect(listing).toMatchObject({ entries: [file], indexed: true });
 });
 
-it("locates an Entry of a search in folder view below the folder, and a missing folder is a missing start", async () => {
+it("locates an Entry of a search in folder view below the folder, and a missing folder is a missing location", async () => {
     post.mockResolvedValue(
         page([], {
-            warnings: { cutOffStarts: [], walkedStarts: [], missingStarts: [{ libraryId: "lib", path: "/x" }] },
+            warnings: { cutOffLocations: [], walkedLocations: [], missingLocations: [{ libraryId: "lib", path: "/x" }] },
         }),
     );
     await expect(
@@ -101,18 +101,18 @@ it("locates an Entry of a search in folder view below the folder, and a missing 
     });
 });
 
-it("sends a Shelf's Scope and Filter as they are, and holds its walked, cut-off, and missing starts", async () => {
+it("sends a Shelf's Scope and Filter as they are, and holds its walked, cut-off, and missing locations", async () => {
     post.mockResolvedValue(
         page([{ libraryId: "b", entry: file }], {
             warnings: {
-                cutOffStarts: [{ libraryId: "a", path: "/" }],
-                walkedStarts: [{ libraryId: "b", path: "/" }],
-                missingStarts: [{ libraryId: "b", path: "/gone" }],
+                cutOffLocations: [{ libraryId: "a", path: "/" }],
+                walkedLocations: [{ libraryId: "b", path: "/" }],
+                missingLocations: [{ libraryId: "b", path: "/gone" }],
             },
         }),
     );
     const scope = {
-        starts: [
+        locations: [
             { libraryId: "a", path: "/" },
             { libraryId: "b", path: "/gone" },
         ],
@@ -137,13 +137,13 @@ it("sends a Shelf's Scope and Filter as they are, and holds its walked, cut-off,
     expect(listing.entries[0]?.path).toBe("/b/photos/a.png");
     expect(listing.truncated).toBe(true);
     expect(listing.indexed).toBe(false);
-    expect(listing.missingStarts).toEqual([{ libraryId: "b", path: "/gone" }]);
+    expect(listing.missingLocations).toEqual([{ libraryId: "b", path: "/gone" }]);
 });
 
 it("sends a Shelf's Filter without kinds when it names none", async () => {
     post.mockResolvedValue(page([]));
     await fetchShelfPage(
-        { starts: [{ libraryId: "a", path: "/" }], recursive: true },
+        { locations: [{ libraryId: "a", path: "/" }], recursive: true },
         {},
         0,
         { sort: "name", order: "asc" },
@@ -152,7 +152,7 @@ it("sends a Shelf's Filter without kinds when it names none", async () => {
     expect(post.mock.calls[0]?.[1].body.filter).toEqual({});
 });
 
-it("reads the summary of direct children as summaries of one start", async () => {
+it("reads the summary of direct children as summaries of one location", async () => {
     get.mockResolvedValue(
         ok({ summaryListing: true, entryDetails: true, childProbes: false, performanceLogging: false }),
     );
@@ -160,7 +160,7 @@ it("reads the summary of direct children as summaries of one start", async () =>
         ok({
             summaries: [{ libraryId: "lib", summary: { path: "/z.zip", name: "z.zip", kind: "file", archive: true } }],
             page: { kind: "offset", offset: 0, totalCount: 1, snapshot: "s" },
-            warnings: { cutOffStarts: [], walkedStarts: [], missingStarts: [] },
+            warnings: { cutOffLocations: [], walkedLocations: [], missingLocations: [] },
         }),
     );
     const listing = await fetchListingPage(
@@ -172,7 +172,7 @@ it("reads the summary of direct children as summaries of one start", async () =>
         new AbortController().signal,
     );
     expect(post.mock.calls[0]?.[1].body).toEqual({
-        scope: { starts: [{ libraryId: "lib", path: "/" }] },
+        scope: { locations: [{ libraryId: "lib", path: "/" }] },
         filter: {},
         options: { fields: "summary", foldersFirst: false, includeHidden: false },
         sort: "kind",
@@ -198,7 +198,7 @@ it("counts the months of the timeline over the roots of its Libraries with the i
     expect(post.mock.calls[0]?.[0]).toBe("/entries/months");
     expect(post.mock.calls[0]?.[1].body).toEqual({
         scope: {
-            starts: [
+            locations: [
                 { libraryId: "a", path: "/" },
                 { libraryId: "b", path: "/" },
             ],
@@ -213,7 +213,7 @@ it("counts the months of the timeline over the roots of its Libraries with the i
 it("reads a Shelf's timeline and its months with its Scope and Filter as they are", async () => {
     const source = {
         scope: {
-            starts: [
+            locations: [
                 { libraryId: "a", path: "/trips" },
                 { libraryId: "b", path: "/" },
                 { libraryId: "a", path: "/x" },
@@ -222,12 +222,12 @@ it("reads a Shelf's timeline and its months with its Scope and Filter as they ar
         },
         filter: { query: "sea", kinds: ["image" as const] },
     };
-    expect(startLibraries(source)).toEqual(["a", "b"]);
+    expect(locationLibraries(source)).toEqual(["a", "b"]);
     post.mockResolvedValue(
         ok({
             items: [],
             page: { kind: "cursor" },
-            warnings: { cutOffStarts: [], walkedStarts: [], missingStarts: [] },
+            warnings: { cutOffLocations: [], walkedLocations: [], missingLocations: [] },
         }),
     );
     await new TimelineStore(source, { kind: "month", month: "2026-01" }).ensureInitial();
@@ -241,7 +241,7 @@ it("reads a Shelf's timeline and its months with its Scope and Filter as they ar
     const client = new QueryClient();
     await client.fetchQuery(timelineMonthsQuery(source));
     expect(post.mock.calls[1]?.[1].body).toEqual({ scope: source.scope, filter: source.filter });
-    // A change to one of the Libraries of the starts rereads the months.
+    // A change to one of the Libraries of the locations rereads the months.
     const invalidate = vi.spyOn(client, "invalidateQueries");
     await refreshTimeline(client, ["b"]);
     const predicate = invalidate.mock.calls[0]?.[0]?.predicate;

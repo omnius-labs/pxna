@@ -2,16 +2,16 @@ use std::sync::Arc;
 
 use omnius_pxna_interface::models;
 
-use crate::service::listing::{EntryPosition, ListOptions, ListSort, ListingSnapshot, ScopeStart};
+use crate::service::listing::{EntryPosition, ListOptions, ListSort, ListingSnapshot, ScopeLocation};
 
-/// One listing that is merged with others: a start's snapshot with that start's options, which carry the rating and tag selection of its Library.
+/// One listing that is merged with others: a location's snapshot with that location's options, which carry the rating and tag selection of its Library.
 pub struct ListingSource {
-    /// The start the client gave, which the search API does not have.
-    start: Option<ScopeStart>,
+    /// The location the client gave, which the search API does not have.
+    location: Option<ScopeLocation>,
     library_id: String,
     snapshot: Arc<ListingSnapshot>,
     options: ListOptions,
-    /// Whether the start is a local folder, which is where the name index can answer.
+    /// Whether the location is a local folder, which is where the name index can answer.
     local: bool,
 }
 
@@ -20,7 +20,7 @@ impl ListingSource {
     /// A Library's listing for the search API.
     pub fn new(library_id: &str, snapshot: Arc<ListingSnapshot>, options: ListOptions) -> Self {
         Self {
-            start: None,
+            location: None,
             library_id: library_id.to_string(),
             snapshot,
             options,
@@ -28,20 +28,20 @@ impl ListingSource {
         }
     }
 
-    /// The listing of `start`, which is `local` when it is a local folder and not an archive or a path inside one.
-    pub fn for_start(start: ScopeStart, snapshot: Arc<ListingSnapshot>, options: ListOptions, local: bool) -> Self {
+    /// The listing of `location`, which is `local` when it is a local folder and not an archive or a path inside one.
+    pub fn for_location(location: ScopeLocation, snapshot: Arc<ListingSnapshot>, options: ListOptions, local: bool) -> Self {
         Self {
-            library_id: start.library_id().to_string(),
-            start: Some(start),
+            library_id: location.library_id().to_string(),
+            location: Some(location),
             snapshot,
             options,
             local,
         }
     }
 
-    /// The start of the Scope this listing is of, or none for the search API.
-    pub fn start(&self) -> Option<&ScopeStart> {
-        self.start.as_ref()
+    /// The location of the Scope this listing is of, or none for the search API.
+    pub fn location(&self) -> Option<&ScopeLocation> {
+        self.location.as_ref()
     }
 
     pub fn library_id(&self) -> &str {

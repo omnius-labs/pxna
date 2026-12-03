@@ -4,7 +4,7 @@ import type { components } from "../api/schema";
 
 type Warnings = components["schemas"]["EntryWarnings"];
 
-export const NO_WARNINGS: Warnings = { cutOffStarts: [], walkedStarts: [], missingStarts: [] };
+export const NO_WARNINGS: Warnings = { cutOffLocations: [], walkedLocations: [], missingLocations: [] };
 
 /// A successful answer of the API client.
 export function answered<T>(data: T) {

@@ -25,7 +25,7 @@ const shelf = (id: string, name: string): Shelf => ({
     id,
     name,
     type: "normal",
-    scope: { starts: [{ libraryId: "photos", path: "/" }] },
+    scope: { locations: [{ libraryId: "photos", path: "/" }] },
     filter: {},
     display: {},
 });
@@ -160,7 +160,7 @@ it("asks for a name and a type from the create button, creates the Shelf, and op
             name: "Walk",
             type: "timeline",
             scope: {
-                starts: [
+                locations: [
                     { libraryId: "photos", path: "/" },
                     { libraryId: "videos", path: "/" },
                 ],
@@ -188,7 +188,7 @@ it("creates a normal Shelf of the roots of every Library without their descendan
         body: {
             name: "Books",
             type: "normal",
-            scope: { starts: [{ libraryId: "photos", path: "/" }], recursive: false },
+            scope: { locations: [{ libraryId: "photos", path: "/" }], recursive: false },
             filter: {},
             display: {},
         },

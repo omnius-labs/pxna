@@ -3,8 +3,8 @@ import { t } from "i18next";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
-import { replaceShelf, savedShelfValue, shelfInput, shelvesQuery, withStart } from "../library/shelves";
-import type { ShelfStart } from "../location";
+import { replaceShelf, savedShelfValue, shelfInput, shelvesQuery, withLocation } from "../library/shelves";
+import type { ShelfLocation } from "../location";
 import { NewShelfDialog } from "./NewShelfDialog";
 import {
     ContextMenuItem,
@@ -15,10 +15,10 @@ import {
 } from "./ui/context-menu";
 
 /// The folder whose "新しい Shelf…" was chosen. The menu closes when an item is chosen, so the dialog lives outside it, in `NewShelfDialogHost`.
-let pendingStart: ShelfStart | undefined;
+let pendingLocation: ShelfLocation | undefined;
 const listeners = new Set<() => void>();
-function setPendingStart(start: ShelfStart | undefined) {
-    pendingStart = start;
+function setPendingLocation(location: ShelfLocation | undefined) {
+    pendingLocation = location;
     for (const listener of listeners) listener();
 }
 function subscribe(listener: () => void) {
@@ -28,14 +28,14 @@ function subscribe(listener: () => void) {
     };
 }
 
-/// "Shelf に追加…" for a folder or an archive: the Shelves, each adding it as a start, and "新しい Shelf…" last.
-export function AddToShelfSubmenu({ start }: { start: ShelfStart }) {
+/// "Shelf に追加…" for a folder or an archive: the Shelves, each adding it as a location, and "新しい Shelf…" last.
+export function AddToShelfSubmenu({ location }: { location: ShelfLocation }) {
     const client = useQueryClient();
     const shelves = useQuery(shelvesQuery);
     const add = async (id: string) => {
         const shelf = shelves.data?.shelves.find((candidate) => candidate.id === id);
         if (shelf === undefined) return;
-        const value = withStart(savedShelfValue(shelf), start);
+        const value = withLocation(savedShelfValue(shelf), location);
         if (value === undefined) {
             toast.info(t("shelf.alreadyAdded", { name: shelf.name }));
             return;
@@ -57,21 +57,21 @@ export function AddToShelfSubmenu({ start }: { start: ShelfStart }) {
                     </ContextMenuItem>
                 ))}
                 {(shelves.data?.shelves ?? []).length > 0 && <ContextMenuSeparator />}
-                <ContextMenuItem onSelect={() => setPendingStart(start)}>{t("shelf.newShelf")}</ContextMenuItem>
+                <ContextMenuItem onSelect={() => setPendingLocation(location)}>{t("shelf.newShelf")}</ContextMenuItem>
             </ContextMenuSubContent>
         </ContextMenuSub>
     );
 }
 
-/// The dialog of "新しい Shelf…", which asks for a name and a Shelf type and creates a Shelf whose only start is the chosen folder. The frame of the screens renders it once.
+/// The dialog of "新しい Shelf…", which asks for a name and a Shelf type and creates a Shelf whose only location is the chosen folder. The frame of the screens renders it once.
 export function NewShelfDialogHost() {
-    const start = useSyncExternalStore(subscribe, () => pendingStart);
-    if (start === undefined) return null;
+    const location = useSyncExternalStore(subscribe, () => pendingLocation);
+    if (location === undefined) return null;
     return (
         <NewShelfDialog
-            key={`${start.libraryId}:${start.path}`}
-            start={start}
-            onClose={() => setPendingStart(undefined)}
+            key={`${location.libraryId}:${location.path}`}
+            location={location}
+            onClose={() => setPendingLocation(undefined)}
         />
     );
 }

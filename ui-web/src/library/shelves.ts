@@ -8,7 +8,7 @@ import {
     type SearchConditions,
     type ShelfConditions,
     type ShelfLayout,
-    type ShelfStart,
+    type ShelfLocation,
 } from "../location";
 import type { Preferences, SortPreference } from "./preferences";
 
@@ -96,17 +96,17 @@ export async function reorderShelves(client: QueryClient, ids: readonly string[]
     return list.shelves;
 }
 
-/// The value with `start` added as the last start, or `undefined` when the Shelf already has it.
-export function withStart(value: ShelfValue, start: ShelfStart): ShelfValue | undefined {
+/// The value with `location` added as the last location, or `undefined` when the Shelf already has it.
+export function withLocation(value: ShelfValue, location: ShelfLocation): ShelfValue | undefined {
     if (
-        value.scope.starts.some((candidate) => candidate.libraryId === start.libraryId && candidate.path === start.path)
+        value.scope.locations.some((candidate) => candidate.libraryId === location.libraryId && candidate.path === location.path)
     )
         return undefined;
-    return { ...value, scope: { ...value.scope, starts: [...value.scope.starts, { ...start }] } };
+    return { ...value, scope: { ...value.scope, locations: [...value.scope.locations, { ...location }] } };
 }
 
 /// The value with `place` added as the last excluded place, or `undefined` when the Shelf already has it.
-export function withExclude(value: ShelfValue, place: ShelfStart): ShelfValue | undefined {
+export function withExclude(value: ShelfValue, place: ShelfLocation): ShelfValue | undefined {
     const excludes = value.scope.excludes ?? [];
     if (excludes.some((candidate) => candidate.libraryId === place.libraryId && candidate.path === place.path))
         return undefined;
@@ -116,10 +116,10 @@ export function withExclude(value: ShelfValue, place: ShelfStart): ShelfValue | 
 /// The kinds a timeline Shelf names: images and videos.
 export const TIMELINE_KINDS: readonly EntryKindName[] = ["image", "video"];
 
-/// The value of a new Shelf of `type` over `starts`. A normal Shelf reads only the direct children of its starts, and a timeline Shelf is the default Shelf's:
+/// The value of a new Shelf of `type` over `locations`. A normal Shelf reads only the direct children of its locations, and a timeline Shelf is the default Shelf's:
 /// the descendants, the insides of archives, and images and videos.
-export function newShelfValue(type: ShelfType, starts: readonly ShelfStart[]): ShelfValue {
-    const scope = { starts: starts.map((start) => ({ ...start })) };
+export function newShelfValue(type: ShelfType, locations: readonly ShelfLocation[]): ShelfValue {
+    const scope = { locations: locations.map((location) => ({ ...location })) };
     if (type === "normal") return { type, scope: { ...scope, recursive: false }, filter: {}, display: {} };
     return {
         type,
@@ -142,15 +142,15 @@ export function withShelfType(value: ShelfValue, type: ShelfType): ShelfValue {
     return { ...value, type, filter: { ...value.filter, kinds: kept.length === 0 ? [...TIMELINE_KINDS] : kept } };
 }
 
-/// The value with `conditions` as its Scope and Filter, as the conditions panel edits them. Without starts, it starts at the root of every Library in `libraryIds`.
+/// The value with `conditions` as its Scope and Filter, as the conditions panel edits them. Without locations, it starts at the root of every Library in `libraryIds`.
 /// The type and the display values are the value's own.
 export function withConditions(
     value: ShelfValue,
     conditions: ShelfConditions,
     libraryIds: readonly string[],
 ): ShelfValue {
-    const starts: ShelfStart[] = conditions.starts
-        ? conditions.starts.map((start) => ({ ...start }))
+    const locations: ShelfLocation[] = conditions.locations
+        ? conditions.locations.map((location) => ({ ...location }))
         : libraryIds.map((libraryId) => ({ libraryId, path: "/" }));
     const query = conditions.query?.trim() ?? "";
     const filter: EntryFilter = {
@@ -163,7 +163,7 @@ export function withConditions(
     return {
         ...value,
         scope: {
-            starts,
+            locations,
             ...(excludes.length === 0 ? {} : { excludes }),
             recursive: !conditions.flat,
             insideArchives: !!conditions.archives,
@@ -256,7 +256,7 @@ export function narrowedByShelfSearch(value: ShelfValue, search: SearchCondition
     return { ...value, filter };
 }
 
-/// What folder view lists while a search narrows it: the current folder as the only start, with the descendants unless `flat`, the insides of archives
+/// What folder view lists while a search narrows it: the current folder as the only location, with the descendants unless `flat`, the insides of archives
 /// when `archives`, and the search's Filter. Its Entries keep their Library-relative paths, so the folder's operations stay.
 export interface FolderSearch {
     recursive: boolean;
@@ -296,12 +296,12 @@ export function resolveShelfDisplay(
     };
 }
 
-/// The conditions of a Shelf value, as the conditions panel shows and edits them. The starts are kept as they are, because they were fixed when the Shelf was saved.
+/// The conditions of a Shelf value, as the conditions panel shows and edits them. The locations are kept as they are, because they were fixed when the Shelf was saved.
 export function shelfConditionsOf(value: ShelfValue): ShelfConditions {
     const excludes = value.scope.excludes ?? [];
     const query = value.filter.query?.trim();
     return {
-        starts: value.scope.starts.map((start) => ({ ...start })),
+        locations: value.scope.locations.map((location) => ({ ...location })),
         ...(excludes.length === 0 ? {} : { excludes: excludes.map((place) => ({ ...place })) }),
         ...(value.scope.recursive === false ? { flat: true } : {}),
         ...(value.scope.insideArchives ? { archives: true } : {}),

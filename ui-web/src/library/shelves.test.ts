@@ -27,7 +27,7 @@ import {
     withExclude,
     withinOffer,
     withShelfType,
-    withStart,
+    withLocation,
 } from "./shelves";
 
 const api = vi.hoisted(() => ({ POST: vi.fn(), PUT: vi.fn(), DELETE: vi.fn() }));
@@ -36,14 +36,14 @@ vi.mock("../api/client", async (original) => ({
     api,
 }));
 
-const normal: ShelfValue = { type: "normal", scope: { starts: [], recursive: true }, filter: {}, display: {} };
+const normal: ShelfValue = { type: "normal", scope: { locations: [], recursive: true }, filter: {}, display: {} };
 
 describe("the conditions of a Shelf", () => {
-    it("start at the root of every Library without starts, and read descendants unless flat", () => {
+    it("start at the root of every Library without locations, and read descendants unless flat", () => {
         expect(withConditions(normal, { tags: [] }, ["a", "b"])).toEqual({
             type: "normal",
             scope: {
-                starts: [
+                locations: [
                     { libraryId: "a", path: "/" },
                     { libraryId: "b", path: "/" },
                 ],
@@ -61,7 +61,7 @@ describe("the conditions of a Shelf", () => {
             withConditions(
                 timeline,
                 {
-                    starts: [{ libraryId: "a", path: "/x" }],
+                    locations: [{ libraryId: "a", path: "/x" }],
                     excludes: [{ libraryId: "a", path: "/x/old" }],
                     flat: true,
                     archives: true,
@@ -75,7 +75,7 @@ describe("the conditions of a Shelf", () => {
         ).toEqual({
             type: "timeline",
             scope: {
-                starts: [{ libraryId: "a", path: "/x" }],
+                locations: [{ libraryId: "a", path: "/x" }],
                 excludes: [{ libraryId: "a", path: "/x/old" }],
                 recursive: false,
                 insideArchives: true,
@@ -85,10 +85,10 @@ describe("the conditions of a Shelf", () => {
         });
     });
 
-    it("are read back from a Shelf's value with its starts as they are", () => {
+    it("are read back from a Shelf's value with its locations as they are", () => {
         const value = withConditions(normal, { query: "x", tags: [] }, ["a", "b"]);
         expect(shelfConditionsOf(value)).toEqual({
-            starts: [
+            locations: [
                 { libraryId: "a", path: "/" },
                 { libraryId: "b", path: "/" },
             ],
@@ -97,7 +97,7 @@ describe("the conditions of a Shelf", () => {
         });
     });
 
-    it("count a Filter condition, not a start or a scope, as a condition of the request", () => {
+    it("count a Filter condition, not a location or a scope, as a condition of the request", () => {
         expect(hasFilterConditions({})).toBe(false);
         expect(hasFilterConditions({ query: "  " })).toBe(false);
         for (const filter of [
@@ -178,7 +178,7 @@ describe("a search", () => {
 describe("a search in a Shelf", () => {
     const shelf = (filter: ShelfValue["filter"], scope: Partial<ShelfValue["scope"]> = {}): ShelfValue => ({
         type: "normal",
-        scope: { starts: [{ libraryId: "a", path: "/x" }], recursive: false, ...scope },
+        scope: { locations: [{ libraryId: "a", path: "/x" }], recursive: false, ...scope },
         filter,
         display: {},
     });
@@ -218,18 +218,18 @@ describe("a search in a Shelf", () => {
 });
 
 describe("the type of a Shelf", () => {
-    const starts = [{ libraryId: "a", path: "/" }];
+    const locations = [{ libraryId: "a", path: "/" }];
 
-    it("gives a new normal Shelf its starts without their descendants, and a new timeline Shelf the default Shelf's reading", () => {
-        expect(newShelfValue("normal", starts)).toEqual({
+    it("gives a new normal Shelf its locations without their descendants, and a new timeline Shelf the default Shelf's reading", () => {
+        expect(newShelfValue("normal", locations)).toEqual({
             type: "normal",
-            scope: { starts, recursive: false },
+            scope: { locations, recursive: false },
             filter: {},
             display: {},
         });
-        expect(newShelfValue("timeline", starts)).toEqual({
+        expect(newShelfValue("timeline", locations)).toEqual({
             type: "timeline",
-            scope: { starts, recursive: true, insideArchives: true },
+            scope: { locations, recursive: true, insideArchives: true },
             filter: { kinds: ["image", "video"] },
             display: {},
         });
@@ -237,7 +237,7 @@ describe("the type of a Shelf", () => {
 
     it("keeps only the images and videos among the chosen kinds when it becomes timeline, or names both when none is chosen", () => {
         const value = (kinds?: EntryKindName[]) => ({
-            ...newShelfValue("normal", starts),
+            ...newShelfValue("normal", locations),
             filter: kinds === undefined ? {} : { kinds },
         });
         expect(withShelfType(value(["folder", "image"]), "timeline").filter).toEqual({ kinds: ["image"] });
@@ -250,7 +250,7 @@ describe("the type of a Shelf", () => {
     });
 
     it("adds an excluded place once, as the last one", () => {
-        const value = newShelfValue("normal", starts);
+        const value = newShelfValue("normal", locations);
         const added = withExclude(value, { libraryId: "a", path: "/old" });
         expect(added?.scope.excludes).toEqual([{ libraryId: "a", path: "/old" }]);
         expect(withExclude(added as ShelfValue, { libraryId: "a", path: "/old" })).toBeUndefined();
@@ -259,8 +259,8 @@ describe("the type of a Shelf", () => {
 
     it("shows the excluded places as conditions", () => {
         const value = {
-            ...newShelfValue("normal", starts),
-            scope: { starts, excludes: [{ libraryId: "a", path: "/old" }] },
+            ...newShelfValue("normal", locations),
+            scope: { locations, excludes: [{ libraryId: "a", path: "/old" }] },
         };
         expect(shelfConditionsOf(value).excludes).toEqual([{ libraryId: "a", path: "/old" }]);
     });
@@ -295,7 +295,7 @@ describe("the Shelf commands", () => {
         id,
         name,
         type: "normal",
-        scope: { starts: [{ libraryId: "p", path: "/" }] },
+        scope: { locations: [{ libraryId: "p", path: "/" }] },
         filter: {},
         display: {},
     });
@@ -316,7 +316,7 @@ describe("the Shelf commands", () => {
             body: {
                 name: "Cats",
                 type: "normal",
-                scope: { starts: [{ libraryId: "p", path: "/x" }], recursive: false },
+                scope: { locations: [{ libraryId: "p", path: "/x" }], recursive: false },
                 filter: {},
                 display: {},
             },
@@ -350,10 +350,10 @@ describe("the Shelf commands", () => {
         expect(ids()).toEqual(["a:a", "b:b"]);
     });
 
-    it("adds a start once", () => {
+    it("adds a location once", () => {
         const value = newShelfValue("normal", [{ libraryId: "p", path: "/x" }]);
-        expect(withStart(value, { libraryId: "p", path: "/x" })).toBeUndefined();
-        expect(withStart(value, { libraryId: "q", path: "/x" })?.scope.starts).toEqual([
+        expect(withLocation(value, { libraryId: "p", path: "/x" })).toBeUndefined();
+        expect(withLocation(value, { libraryId: "q", path: "/x" })?.scope.locations).toEqual([
             { libraryId: "p", path: "/x" },
             { libraryId: "q", path: "/x" },
         ]);
@@ -365,7 +365,7 @@ describe("the default Shelf in the cached list", () => {
         id,
         name: id,
         type: "normal",
-        scope: { starts: [{ libraryId: "p", path: "/" }] },
+        scope: { locations: [{ libraryId: "p", path: "/" }] },
         filter: {},
         display: {},
     });
