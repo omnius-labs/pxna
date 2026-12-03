@@ -7,8 +7,8 @@ import { beginEntryDrag, endEntryDrag, useEntryDrop } from "../library/dnd";
 import { type Entry, entryKind, isFolderLike } from "../library/entries";
 import { selectionItem, selectionValue } from "../library/selection";
 import { useTransfer } from "../library/transfer";
-import { folderPlace, requestSearchBar } from "../library/useSearchBar";
-import { browseHref, CROSS_LIBRARY_SCOPE, entryAddress } from "../location";
+import { searchInFolder } from "../library/useSearchBar";
+import { CROSS_LIBRARY_SCOPE, entryAddress } from "../location";
 import { AddToShelfSubmenu } from "./ShelfMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
@@ -183,8 +183,7 @@ export function EntryMenu({
                     <ContextMenuItem
                         onSelect={() => {
                             const path = actions.folderPath ?? "/";
-                            requestSearchBar(folderPlace(actions.libraryId, path));
-                            void navigate({ href: browseHref({ libraryId: actions.libraryId, path }) });
+                            searchInFolder(navigate, actions.libraryId, path);
                         }}
                     >
                         {t("common.searchInFolder")}

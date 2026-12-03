@@ -14,6 +14,7 @@ import { tagVocabularyQuery } from "../library/ratingTags";
 import type { Selection } from "../library/selection";
 import { type Shelf, shelvesQuery } from "../library/shelves";
 import { timelineStatusQuery } from "../library/timeline";
+import { searchInFolder } from "../library/useSearchBar";
 import { el } from "../testing/elements";
 import { testEntry } from "../testing/entries";
 import { entryPage } from "../testing/entryPages";
@@ -1361,5 +1362,113 @@ it("offers nothing to put in the node as soon as a read of its folder fails, bef
         expect(document.querySelector('[role="dialog"]')).toBeNull();
     } finally {
         await h.dispose();
+    }
+});
+
+it("drops the month from the URL when the type changes to normal, keeping the search and the node, and drops the node when it changes to timeline", async () => {
+    const h = await harness("/shelves/t1?month=2024-05&q=cat&view=photos%2Fa.png", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [timelineShelf] }),
+    );
+    try {
+        await act(async () => radio("normal").click());
+        await wait(() => expect(h.router.state.location.href).toBe("/shelves/t1?q=cat"));
+        const length = h.router.history.length;
+        await act(async () => radio("timeline").click());
+        // Nothing in the URL changes: there is no node to drop and no month to drop.
+        expect(h.router.state.location.href).toBe("/shelves/t1?q=cat");
+        expect(h.router.history.length).toBe(length);
+    } finally {
+        await h.dispose();
+    }
+    const withNode = await harness("/shelves/t1?node=photos%2Ftrips&month=2024-05", (client) =>
+        client.setQueryData(shelvesQuery.queryKey, { shelves: [timelineShelf] }),
+    );
+    try {
+        await act(async () => radio("normal").click());
+        await wait(() => expect(withNode.router.state.location.href).toBe("/shelves/t1?node=photos%2Ftrips"));
+        await act(async () => radio("timeline").click());
+        await wait(() => expect(withNode.router.state.location.href).toBe("/shelves/t1"));
+    } finally {
+        await withNode.dispose();
+    }
+});
+
+it("opens the search bar of a folder for the move that asked for it, and not for a later visit after the move was cancelled", async () => {
+    const h = await harness("/shelves/s1");
+    try {
+        const go = (libraryId: string, path: string) =>
+            act(async () => searchInFolder((options) => h.router.navigate(options), libraryId, path));
+        await act(async () => el<HTMLButtonElement>(conditionsPanel(h.host), "#shelf-panel-flat").click());
+        // The dialog that asks whether to discard the changes is answered with cancel.
+        await go("photos", "/trips");
+        await wait(() => expect(document.querySelector("[role=alertdialog]")).not.toBeNull());
+        await act(async () => dialogButton("Keep editing").click());
+        await wait(() => expect(document.querySelector("[role=alertdialog]")).toBeNull());
+        expect(h.router.state.location.pathname).toBe("/shelves/s1");
+        // A later visit to that folder does not open the bar.
+        await act(async () => h.router.navigate({ href: "/shelves/s1" }));
+        await act(async () => dialogButton("Discard")?.click());
+        await act(async () => h.router.navigate({ href: "/browse/photos/trips", ignoreBlocker: true }));
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos/trips"));
+        await wait(() => expect(h.host.querySelector("[data-grid]")).not.toBeNull());
+        expect(searchBar(h.host)).toBeNull();
+        // Choosing it again after a cancel, and answering with discard, opens the bar at the folder.
+        await act(async () => h.router.navigate({ href: "/shelves/s1" }));
+        await act(async () => el<HTMLButtonElement>(conditionsPanel(h.host), "#shelf-panel-flat").click());
+        await go("photos", "/trips");
+        await wait(() => expect(document.querySelector("[role=alertdialog]")).not.toBeNull());
+        await act(async () => dialogButton("Discard").click());
+        await wait(() => expect(h.router.state.location.pathname).toBe("/browse/photos/trips"));
+        await wait(() => expect(searchBar(h.host)).not.toBeNull());
+        expect(document.activeElement).toBe(nameField(h.host));
+    } finally {
+        await h.dispose();
+    }
+});
+
+it('disables "Also look inside archives" in the conditions panel while subfolders are not included, keeping its value, and does not count that as a change', async () => {
+    for (const narrow of [false, true]) {
+        for (const type of ["normal", "timeline"] as const) {
+            const saved: Shelf = {
+                ...trips,
+                id: "f1",
+                type,
+                scope: { ...trips.scope, recursive: false, insideArchives: true },
+                filter: { kinds: ["image", "video"] },
+            };
+            const h = await harness(
+                "/shelves/f1",
+                (client) => client.setQueryData(shelvesQuery.queryKey, { shelves: [saved] }),
+                {},
+                narrow,
+            );
+            try {
+                const archivesBox = () => el<HTMLElement>(conditionsPanel(h.host), "#shelf-panel-archives");
+                const flatBox = () => el<HTMLElement>(conditionsPanel(h.host), "#shelf-panel-flat");
+                expect(archivesBox().hasAttribute("disabled")).toBe(true);
+                expect(archivesBox().getAttribute("aria-checked")).toBe("false");
+                // Showing it as disabled changes nothing: there is no Save or Revert.
+                expect(barButton(h.host, "Save")).toBeUndefined();
+                // Including subfolders brings the kept value back, as a change.
+                await act(async () => flatBox().click());
+                expect(archivesBox().hasAttribute("disabled")).toBe(false);
+                expect(archivesBox().getAttribute("aria-checked")).toBe("true");
+                expect(barButton(h.host, "Save")).toBeDefined();
+                // Turning it off again leaves the draft as the Shelf is, so it is no change.
+                await act(async () => flatBox().click());
+                expect(archivesBox().hasAttribute("disabled")).toBe(true);
+                expect(archivesBox().getAttribute("aria-checked")).toBe("false");
+                expect(barButton(h.host, "Save")).toBeUndefined();
+                await act(async () => flatBox().click());
+                commands.PUT.mockResolvedValue(ok(saved));
+                await act(async () => (barButton(h.host, "Save") as HTMLElement).click());
+                expect(commands.PUT.mock.calls.at(-1)?.[1].body.scope).toMatchObject({
+                    recursive: true,
+                    insideArchives: true,
+                });
+            } finally {
+                await h.dispose();
+            }
+        }
     }
 });

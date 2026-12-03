@@ -235,9 +235,12 @@ function SavedShelfScreen({
                 type={current.type}
                 onTypeChange={(type) => {
                     setDraft(withShelfType(current, type));
-                    // A timeline Shelf has no tree, so the node is left.
-                    if (node !== undefined && type === "timeline")
-                        void navigate({ href: shelfHref(id, undefined, undefined, undefined, search), replace: true });
+                    // A timeline Shelf has no tree, so the node is dropped. A normal Shelf has no months, so the month is dropped.
+                    if (type === "timeline" ? node !== undefined : month !== undefined)
+                        void navigate({
+                            href: shelfHref(id, undefined, undefined, type === "timeline" ? undefined : node, search),
+                            replace: true,
+                        });
                 }}
                 onDisplayChange={(patch) => setDraft(withDisplay(current, patch, narrow))}
                 nodes={

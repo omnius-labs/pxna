@@ -130,8 +130,21 @@ it("lines up the conditions from the top and reports each change", async () => {
     expect(byId("shelf-panel-flat")?.getAttribute("aria-checked")).toBe("false");
     await click(byId("shelf-panel-flat"));
     expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: undefined });
+    // "Also look inside archives" is disabled while subfolders are not included.
+    expect(byId("shelf-panel-archives")?.hasAttribute("disabled")).toBe(true);
     await click(byId("shelf-panel-archives"));
-    expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: true, archives: true });
+    expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: undefined });
+    await renderPanel(base);
+    expect(byId("shelf-panel-archives")?.hasAttribute("disabled")).toBe(false);
+    await click(byId("shelf-panel-archives"));
+    expect(onChange).toHaveBeenLastCalledWith({ ...base, archives: true });
+    // Its chosen value is kept while subfolders are not included, and shown unchecked.
+    await renderPanel({ ...base, flat: true, archives: true });
+    expect(byId("shelf-panel-archives")?.getAttribute("aria-checked")).toBe("false");
+    expect(byId("shelf-panel-archives")?.hasAttribute("disabled")).toBe(true);
+    await renderPanel({ ...base, archives: true });
+    expect(byId("shelf-panel-archives")?.getAttribute("aria-checked")).toBe("true");
+    await renderPanel({ ...base, flat: true });
     await click(radio("Unrated"));
     expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: true, rating: "none" });
     await click(byId("shelf-panel-tag-sea"));

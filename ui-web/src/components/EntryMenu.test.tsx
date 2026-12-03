@@ -17,11 +17,6 @@ function need<T>(value: T | null | undefined): T {
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
-const requestSearchBar = vi.hoisted(() => vi.fn());
-vi.mock("../library/useSearchBar", async (original) => ({
-    ...(await original<typeof import("../library/useSearchBar")>()),
-    requestSearchBar,
-}));
 // The submenu itself is checked by its own tests; here it only shows which start it was given.
 vi.mock("./ShelfMenu", () => ({
     AddToShelfSubmenu: ({ start }: { start: { libraryId: string; path: string } }) => (
@@ -288,13 +283,14 @@ async function openMenu(actions: EntryActionState, entry?: Parameters<typeof Ent
 }
 it("フォルダ表示の空き領域のメニューは、そのフォルダをフォルダ表示で開き、検索バーを開くよう求める", async () => {
     navigate.mockReset();
-    requestSearchBar.mockReset();
     const menu = await openMenu({ ...state(), folderPath: "/a/b" });
     try {
         expect(menu.items()).toContain("Search in this folder");
         await menu.select("Search in this folder");
-        expect(requestSearchBar).toHaveBeenCalledWith("folder:ops:/a/b");
-        expect(navigate).toHaveBeenCalledWith({ href: "/browse/ops/a/b" });
+        expect(navigate).toHaveBeenCalledWith({
+            href: "/browse/ops/a/b",
+            state: { searchBar: expect.any(String) },
+        });
     } finally {
         await menu.dispose();
     }

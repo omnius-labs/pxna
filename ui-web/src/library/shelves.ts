@@ -199,9 +199,10 @@ export function isNarrowing(search: SearchConditions | undefined): boolean {
 }
 
 /// The number of conditions besides the name terms that narrow a listing, which the narrow screen's sheet button shows.
+/// `flat` counts only while the search narrows something, because alone it lists the folder as it is. `archives` is not counted.
 export function narrowingConditionCount(search: SearchConditions): number {
     return (
-        (search.flat ? 1 : 0) +
+        (search.flat && isNarrowing(search) ? 1 : 0) +
         (search.rating === undefined ? 0 : 1) +
         search.tags.length +
         (search.kinds === undefined ? 0 : 1)
@@ -266,7 +267,8 @@ export interface FolderSearch {
 /// The search of folder view as a listing, or `undefined` when it narrows nothing, so that the folder lists as it is.
 export function folderSearchOf(search: SearchConditions | undefined): FolderSearch | undefined {
     if (search === undefined || !isNarrowing(search)) return undefined;
-    return { recursive: !search.flat, insideArchives: !!search.archives, filter: searchFilter(search) };
+    // The insides of archives are looked into only along with the descendants, so `flat` sends none.
+    return { recursive: !search.flat, insideArchives: !search.flat && !!search.archives, filter: searchFilter(search) };
 }
 
 /// The display values a Shelf's listing uses, resolved value by value from the Shelf and then the display preferences, without folder settings.
