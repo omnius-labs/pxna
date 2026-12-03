@@ -74,7 +74,7 @@ pub struct SnapshotKey {
     include_hidden: bool,
     /// Whether the Scope reads the insides of archives, since a walk and an answer from the name index hold different Entries for the same location.
     inside_archives: bool,
-    /// The excluded places under the location, which the listing leaves out, so that a Scope without them shares the snapshot of folder view.
+    /// The exclusion patterns that apply to the location, which the listing leaves out, so that a Scope without them shares the snapshot of folder view.
     excludes: Vec<String>,
     /// Set for a listing answered from the name index, which holds only the matches of these conditions.
     conditions: Option<IndexKey>,
@@ -89,7 +89,7 @@ impl SnapshotKey {
             recursive: options.recursive(),
             include_hidden: options.include_hidden(),
             inside_archives: options.inside_archives(),
-            excludes: options.excludes().to_vec(),
+            excludes: options.excludes().raw().to_vec(),
             conditions: None,
         })
     }

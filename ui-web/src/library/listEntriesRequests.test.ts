@@ -2,7 +2,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { fetchEntryDetails, fetchFolderPage, fetchFolderSearchPage, fetchListingPage, fetchShelfPage } from "./entries";
-import { librariesTimeline, refreshTimeline, locationLibraries, TimelineStore, timelineMonthsQuery } from "./timeline";
+import { librariesTimeline, locationLibraries, refreshTimeline, TimelineStore, timelineMonthsQuery } from "./timeline";
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../api/client", async (original) => ({
@@ -41,7 +41,11 @@ it("lists one folder as one location, naming every kind when it reads descendant
 it("locates an Entry from the Library root and treats a missing location as a missing folder", async () => {
     post.mockResolvedValue(
         page([], {
-            warnings: { cutOffLocations: [], walkedLocations: [], missingLocations: [{ libraryId: "lib", path: "/x" }] },
+            warnings: {
+                cutOffLocations: [],
+                walkedLocations: [],
+                missingLocations: [{ libraryId: "lib", path: "/x" }],
+            },
         }),
     );
     await expect(fetchFolderPage("lib", "/x", { locate: "sub/a.png" }, { foldersOnly: true })).rejects.toMatchObject({
@@ -82,7 +86,11 @@ it("lists a search in folder view from the folder with the bar's Scope choices a
 it("locates an Entry of a search in folder view below the folder, and a missing folder is a missing location", async () => {
     post.mockResolvedValue(
         page([], {
-            warnings: { cutOffLocations: [], walkedLocations: [], missingLocations: [{ libraryId: "lib", path: "/x" }] },
+            warnings: {
+                cutOffLocations: [],
+                walkedLocations: [],
+                missingLocations: [{ libraryId: "lib", path: "/x" }],
+            },
         }),
     );
     await expect(

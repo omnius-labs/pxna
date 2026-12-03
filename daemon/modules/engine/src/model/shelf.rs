@@ -64,28 +64,56 @@ impl ShelfType {
     }
 }
 
-/// One location or excluded place of a Shelf: a Library and a Library-relative path in normal form.
+/// One location of a Shelf: a Library and a Library-relative path in normal form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfLocation {
     pub library_id: String,
     pub path: String,
 }
 
+/// The locations and exclusion patterns a Shelf saves. The Shelf type decides whether descendants and the insides of archives are read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfScope {
     pub locations: Vec<ShelfLocation>,
-    /// The places under which nothing is read, in the same form as the locations.
-    pub excludes: Vec<ShelfLocation>,
-    pub recursive: bool,
-    pub inside_archives: bool,
+    /// Glob patterns matched against Library-relative paths, in the order given.
+    pub exclude_patterns: Vec<String>,
+}
+
+impl ShelfScope {
+    pub const MAX_EXCLUDE_PATTERNS: usize = 64;
+    pub const MAX_EXCLUDE_PATTERN_LENGTH: usize = 4096;
+
+    /// The six patterns a new Shelf starts with when the request omits its patterns.
+    pub const DEFAULT_EXCLUDE_PATTERNS: [&'static str; 6] = ["**/@eaDir/**", "**/._*", "**/#recycle/**", "**/#snapshot/**", "**/.stversions/**", "**/.stfolder/**"];
+
+    /// Trims the patterns and checks their count and length. Whether each is a valid glob is checked by the daemon.
+    pub fn normalized(&self) -> Result<Self> {
+        if self.exclude_patterns.len() > Self::MAX_EXCLUDE_PATTERNS {
+            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!(
+                "a shelf has at most {} exclusion patterns: {}",
+                Self::MAX_EXCLUDE_PATTERNS,
+                self.exclude_patterns.len()
+            )));
+        }
+        let mut patterns = Vec::with_capacity(self.exclude_patterns.len());
+        for pattern in &self.exclude_patterns {
+            let trimmed = pattern.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > Self::MAX_EXCLUDE_PATTERN_LENGTH {
+                return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("an exclusion pattern must have 1 to {} characters", Self::MAX_EXCLUDE_PATTERN_LENGTH)));
+            }
+            patterns.push(trimmed.to_string());
+        }
+        Ok(Self {
+            locations: self.locations.clone(),
+            exclude_patterns: patterns,
+        })
+    }
 }
 
 /// The Filter of a Shelf, kept as it was given. Whether it can be listed is checked by whoever saves it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShelfFilter {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +188,7 @@ impl ShelfInput {
         self.display.validate_for_grid_or_list()?;
         Ok(Self {
             name: name.to_string(),
+            scope: self.scope.normalized()?,
             ..self.clone()
         })
     }
@@ -171,9 +200,7 @@ impl ShelfInput {
             shelf_type: ShelfType::Timeline,
             scope: ShelfScope {
                 locations: locations.to_vec(),
-                excludes: Vec::new(),
-                recursive: true,
-                inside_archives: true,
+                exclude_patterns: ShelfScope::DEFAULT_EXCLUDE_PATTERNS.iter().map(|pattern| pattern.to_string()).collect(),
             },
             filter: ShelfFilter {
                 kinds: Some(vec!["image".to_string(), "video".to_string()]),

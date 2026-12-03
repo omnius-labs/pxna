@@ -127,7 +127,7 @@ impl LibraryBrowser {
             let options = options
                 .clone()
                 .with_selection(selections.get(library_id).cloned().unwrap_or_default())
-                .with_excludes(location.excludes().to_vec());
+                .with_excludes(location.excludes().clone());
             let path = location.location().path().absolute();
             let snapshot = self.snapshot_of(library, &path, location.folder().clone(), location.entry(), &options).await?;
             Ok::<_, Error>(ListingSource::for_location(
@@ -296,7 +296,7 @@ impl LibraryBrowser {
         let recursive = options.recursive();
         let include_hidden = options.include_hidden();
         let max_entries = self.snapshots.recursive_max_entries();
-        let excludes = options.excludes().to_vec();
+        let excludes = options.excludes().clone();
         // The walk of an archive location reads the archives nested in it like folders when the Scope reads their insides. A walk under a local folder reads none,
         // since the insides of the archives there come from the name index.
         let archives = if options.recursive() && options.inside_archives() && folder.archive_identity().is_some() {
@@ -422,7 +422,7 @@ impl LibraryBrowser {
         };
         match self.locate_folder(library, &location.path().absolute()).await {
             Ok(Some((folder, entry))) => {
-                let excludes = scope.excludes_under(location.library_id(), location.path().segments());
+                let excludes = scope.excludes_for(location.library_id())?;
                 Ok(LocationResolution::Found(Box::new(ResolvedLocation::new(
                     location.clone(),
                     excludes,
@@ -711,9 +711,23 @@ mod tests {
         Ok(())
     }
 
-    /// A listing as `listEntries` builds it over `locations` and the excluded places `excludes`, each as `library/path`: recursive unless `flat`, with the insides of archives read when `inside_archives`.
+    /// A listing as `listEntries` builds it over `locations` and exclusions named as `library/path`: recursive unless `flat`, with the insides of archives read when `inside_archives`.
     async fn list_without(state: &DaemonState, locations: &[&str], excludes: &[&str], name: Option<&str>, flat: bool, inside_archives: bool) -> TestResult<ScopeListing> {
-        let scope = Scope::parse(&strings(locations), !flat, inside_archives)?.with_excludes(excludes.iter().map(|value| ScopeLocation::parse(value)).collect::<Result<_>>()?)?;
+        let patterns = excludes
+            .iter()
+            .map(|value| {
+                let (id, path) = value.split_once('/').unwrap_or((value, ""));
+                let name = state
+                    .conf
+                    .libraries
+                    .iter()
+                    .find(|candidate| candidate.id == id)
+                    .map(|candidate| candidate.name.as_str())
+                    .unwrap_or(id);
+                if path.is_empty() { format!("{name}/**") } else { format!("{name}/{path}/**") }
+            })
+            .collect::<Vec<_>>();
+        let scope = Scope::parse(&strings(locations), !flat, inside_archives)?.with_excludes(&patterns, &state.conf.libraries)?;
         let mut q = crate::service::listing::tests::query(Some(0), Some(100));
         q.recursive = Some(!flat);
         q.query = name.map(str::to_string);
@@ -737,7 +751,7 @@ mod tests {
     async fn a_location_at_or_under_an_excluded_place_adds_nothing_and_is_not_missing_test() -> TestResult {
         let (_dir, state) = library().await?;
         let scope = Scope::parse(&strings(&["test/a", "test/a/b", "test/a/gone", "test/c", "unknown/x", "test/a/b/c"]), true, false)?
-            .with_excludes(vec![ScopeLocation::parse("test/a/b")?, ScopeLocation::parse("unknown/x")?])?;
+            .with_excludes(&["a/b/**".to_string(), "x".to_string()], &[])?;
         let resolved = state.library.resolve_scope(&scope).await?;
         assert_eq!(
             values(&resolved.locations().iter().map(|location| location.location().clone()).collect::<Vec<_>>()),
@@ -748,8 +762,11 @@ mod tests {
             ["test/a/gone"],
             "a location under an excluded place is neither listed nor missing, even when it names nothing"
         );
-        assert_eq!(resolved.locations()[0].excludes(), ["/a/b"], "a location keeps the excluded places under it");
-        assert!(resolved.locations()[1].excludes().is_empty());
+        assert!(resolved.locations()[0].excludes().is_excluded("a/b"), "a location keeps the pattern of its Library");
+        assert!(
+            !resolved.locations()[1].excludes().is_excluded("c"),
+            "a pattern that names nothing under a location leaves it out of nothing"
+        );
         Ok(())
     }
 
@@ -860,11 +877,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_scope_takes_at_most_sixty_four_excluded_places_of_a_valid_form_test() -> TestResult {
-        let places = |count: usize| (0..count).map(|number| ScopeLocation::new("test", &format!("/{number}"))).collect::<Result<Vec<_>>>();
+    async fn a_scope_takes_at_most_sixty_four_exclusion_patterns_of_a_valid_form_test() -> TestResult {
+        let patterns = |count: usize| (0..count).map(|number| format!("**/{number}/**")).collect::<Vec<_>>();
         let scope = || Scope::parse(&strings(&["test"]), true, false);
-        assert!(scope()?.with_excludes(places(64)?).is_ok());
-        assert_eq!(*scope()?.with_excludes(places(65)?).unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert!(scope()?.with_excludes(&patterns(64), &[]).is_ok());
+        assert_eq!(*scope()?.with_excludes(&patterns(65), &[]).unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert_eq!(*scope()?.with_excludes(&["[".to_string()], &[]).unwrap_err().kind(), ErrorKind::InvalidInput);
         assert_eq!(*ScopeLocation::new("bad id", "/x").unwrap_err().kind(), ErrorKind::InvalidInput);
         Ok(())
     }

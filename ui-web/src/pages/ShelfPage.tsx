@@ -43,27 +43,28 @@ import type { ListingSource } from "../library/listing";
 import { type SortPreference, useNarrowScreen, usePreferences } from "../library/preferences";
 import { folderQuery, librariesQuery } from "../library/queries";
 import { emptySelection, type Selection, selectionBytes } from "../library/selection";
+import { shelfCrumbs } from "../library/shelfBreadcrumb";
 import { rememberShelf } from "../library/shelfReturn";
 import {
-    narrowedByShelfSearch,
     replaceShelf,
     resolveShelfDisplay,
     type SearchOffer,
+    type ShelfListing,
     type ShelfType,
     type ShelfValue,
     savedShelfValue,
     searchOffer,
     shelfConditionsOf,
     shelfInput,
+    shelfListing,
     shelvesQuery,
     withConditions,
-    withExclude,
     withShelfType,
 } from "../library/shelves";
 import { clipboardCommand, isTypingTarget } from "../library/shortcuts";
 import {
-    refreshTimeline,
     locationLibraries,
+    refreshTimeline,
     startTimelineScan,
     type TimelineAnchor,
     type TimelineSource,
@@ -133,7 +134,7 @@ export function SavedShelfPage() {
             view={search.view}
             month={search.month}
             node={search.node === undefined ? undefined : parseLocationParam(search.node)}
-            search={searchConditions(search, false)}
+            search={searchConditions(search, shelf.type === "timeline" ? "timelineShelf" : "normalShelf")}
         />
     );
 }
@@ -172,10 +173,8 @@ function SavedShelfScreen({
     const [unfold] = useState(() => takePanelUnfold(id));
     // A node lists from itself with the Shelf's other conditions, and only a normal Shelf has them.
     const listedNode = current.type === "normal" ? node : undefined;
-    const inNode: ShelfValue =
-        listedNode === undefined ? current : { ...current, scope: { ...current.scope, locations: [listedNode] } };
-    // A search keeps the Scope and joins the Filters, so both hold.
-    const listed = narrowedByShelfSearch(inNode, search);
+    // The node and the search build the Scope and the Filter sent to `listEntries`; the Shelf keeps its own value for the panel.
+    const listed = shelfListing(current, listedNode, search);
     const searchBar = useSearchBar({
         place: shelfPlace(id, listedNode === undefined ? undefined : `${listedNode.libraryId}:${listedNode.path}`),
         search,
@@ -223,10 +222,11 @@ function SavedShelfScreen({
             <ShelfScreen
                 id={id}
                 title={name}
-                value={listed}
+                value={current}
+                listing={listed}
                 conditions={shelfConditionsOf(current)}
                 unfold={unfold}
-                search={{ bar: searchBar, search, offer: searchOffer(inNode.filter) }}
+                search={{ bar: searchBar, search, offer: searchOffer(current.filter) }}
                 onConditionsChange={(next) => {
                     setDraft(withConditions(current, next, libraryIds));
                     if (view !== undefined)
@@ -247,18 +247,10 @@ function SavedShelfScreen({
                     current.type === "normal"
                         ? {
                               locations: current.scope.locations,
-                              excludes: current.scope.excludes ?? [],
+                              excludePatterns: current.scope.excludePatterns ?? [],
                               node: listedNode,
                               onSelect: (selected) =>
                                   void navigate({ href: shelfHref(id, undefined, undefined, selected) }),
-                              ignore: (place) => {
-                                  const next = withExclude(current, place);
-                                  if (next === undefined) toast.info(t("shelf.alreadyIgnored", { name }));
-                                  else {
-                                      setDraft(next);
-                                      toast.success(t("shelf.ignored", { name }));
-                                  }
-                              },
                           }
                         : undefined
                 }
@@ -373,8 +365,10 @@ interface ShelfScreenProps {
     /// The Shelf's id, highlighted in the left area.
     id: string;
     title: string;
-    /// What the Shelf lists: its value with the node and the search applied.
+    /// The Shelf's own value, which decides its type and display.
     value: ShelfValue;
+    /// The Scope and the Filter sent to `listEntries`, with the node and the search applied.
+    listing: ShelfListing;
     /// The conditions the panel shows.
     conditions: ShelfConditions;
     onConditionsChange: (next: ShelfConditions) => void;
@@ -403,6 +397,7 @@ function ShelfScreen({
     id,
     title,
     value,
+    listing,
     conditions,
     onConditionsChange,
     search,
@@ -436,8 +431,18 @@ function ShelfScreen({
     // The Shelf type decides the timeline Layout; the other Shelves list in the grid or the list.
     const layout = type === "timeline" ? "timeline" : display.layout;
     const sort = display.sort;
-    const source: ListingSource = { kind: "shelf", scope: value.scope, filter: value.filter };
-    const timelineSource = useMemo(() => ({ scope: value.scope, filter: value.filter }), [value.scope, value.filter]);
+    const crumbs = shelfCrumbs({
+        id,
+        name: title,
+        locations: value.scope.locations,
+        node: nodes?.node,
+        libraryNames: new Map(libraryList.map((library) => [library.id, library.name])),
+    });
+    const source: ListingSource = { kind: "shelf", scope: listing.scope, filter: listing.filter };
+    const timelineSource = useMemo(
+        () => ({ scope: listing.scope, filter: listing.filter }),
+        [listing.scope, listing.filter],
+    );
     const timeline = useShelfTimeline({
         enabled: layout === "timeline",
         source: timelineSource,
@@ -453,8 +458,8 @@ function ShelfScreen({
     const [progress, setProgress] = useState<SelectionProgress>();
     // A change of the conditions or the Layout drops the selection and what was read. Correct it while drawing, because correcting it in an effect redraws twice.
     const viewState = JSON.stringify([
-        value.scope,
-        value.filter,
+        listing.scope,
+        listing.filter,
         // The search's own conditions count, though joining can leave the Filter as it was, as a tag the Shelf already has does.
         search.search ?? null,
         layout,
@@ -619,10 +624,10 @@ function ShelfScreen({
     const changeView = (name: string | undefined) => void navigate({ href: viewHref(name), replace: true });
 
     // The parent folder shown while a Shelf reads descendants or has locations in several Libraries: relative to the location when there is one location, or else the Library name followed by the Library-relative path.
-    const locations = value.scope.locations;
+    const locations = listing.scope.locations;
     const place = (() => {
         const severalLibraries = new Set(locations.map((location) => location.libraryId)).size > 1;
-        if (!value.scope.recursive && !severalLibraries) return undefined;
+        if (!listing.scope.recursive && !severalLibraries) return undefined;
         const names = new Map(libraryList.map((library) => [library.id, library.name]));
         const only = locations.length === 1 ? locations[0] : undefined;
         return (entry: Entry) => {
@@ -657,13 +662,13 @@ function ShelfScreen({
                 readonlyLibrary: isReadonlyLibrary,
                 drag: nodes !== undefined,
                 reveal,
-                ...(nodes?.ignore === undefined ? {} : { ignore: nodes.ignore }),
             }}
         >
             <AppShell
                 shelf={{
                     id,
                     title,
+                    crumbs,
                     ...(layout === "timeline"
                         ? {
                               months: {
@@ -738,7 +743,7 @@ function ShelfScreen({
                             search={search.search}
                             onChange={search.bar.change}
                             onClose={search.bar.close}
-                            folder={false}
+                            place={layout === "timeline" ? "timelineShelf" : "normalShelf"}
                             offer={search.offer}
                             focusRequest={search.bar.focusRequest}
                             narrow={narrow}
@@ -763,7 +768,7 @@ function ShelfScreen({
                                 key={listingKey}
                                 source={source}
                                 place={place}
-                                expectIndex={value.scope.recursive === true}
+                                expectIndex={listing.scope.recursive === true}
                                 shape={display.thumbnailShape}
                                 narrow={narrow}
                                 sort={sort}
@@ -779,7 +784,7 @@ function ShelfScreen({
                                 key={listingKey}
                                 source={source}
                                 place={place}
-                                expectIndex={value.scope.recursive === true}
+                                expectIndex={listing.scope.recursive === true}
                                 tileSize={display.tileSize}
                                 shape={display.thumbnailShape}
                                 narrow={narrow}

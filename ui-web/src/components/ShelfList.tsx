@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
-import { Layers, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, Layers, Plus } from "lucide-react";
 import { type DragEvent, type MouseEvent, useState } from "react";
 import { toast } from "sonner";
-
+import { readExpandedShelves, writeExpandedShelves } from "../library/expandedShelves";
 import { useNarrowScreen } from "../library/preferences";
 import {
     deleteShelf,
@@ -13,6 +13,7 @@ import {
     type Shelf,
     savedShelfValue,
     shelfInput,
+    shelfListing,
     shelvesQuery,
 } from "../library/shelves";
 import { shelfHref } from "../location";
@@ -65,6 +66,30 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
     const [deleting, setDeleting] = useState<Shelf>();
     const [dragged, setDragged] = useState<string>();
     const [creating, setCreating] = useState(false);
+    const [expanded, setExpanded] = useState(() => {
+        const ids = readExpandedShelves();
+        if (currentId !== undefined) ids.add(currentId);
+        return ids;
+    });
+    const [seenCurrent, setSeenCurrent] = useState(currentId);
+    // Opening a Shelf expands it, but collapsing it afterwards stays collapsed until another Shelf is opened.
+    if (currentId !== seenCurrent) {
+        setSeenCurrent(currentId);
+        if (currentId !== undefined && !expanded.has(currentId)) {
+            const next = new Set(expanded);
+            next.add(currentId);
+            setExpanded(next);
+            writeExpandedShelves(next);
+        }
+    }
+    const toggleExpanded = (id: string) => {
+        setExpanded((previous) => {
+            const next = new Set(previous);
+            if (!next.delete(id)) next.add(id);
+            writeExpandedShelves(next);
+            return next;
+        });
+    };
 
     const follow = (event: MouseEvent<HTMLElement>, href: string, close = true) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -116,6 +141,7 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
                     {shelves.data.shelves.map((shelf) => {
                         const href = shelfHref(shelf.id);
                         const current = shelf.id === currentId;
+                        const open = expanded.has(shelf.id);
                         const link = (
                             <a
                                 href={href}
@@ -129,7 +155,7 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
                                 }}
                                 onDragEnd={() => setDragged(undefined)}
                                 onClick={(event) => follow(event, href)}
-                                className={`flex h-8 items-center gap-2 truncate px-3 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${current ? "bg-sidebar-accent text-sidebar-accent-foreground" : ""} ${dragged === shelf.id ? "opacity-50" : ""}`}
+                                className={`flex h-8 min-w-0 flex-1 items-center gap-2 truncate px-2 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${current ? "bg-sidebar-accent text-sidebar-accent-foreground" : ""} ${dragged === shelf.id ? "opacity-50" : ""}`}
                             >
                                 <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                                 <span className="truncate">{shelf.name}</span>
@@ -144,25 +170,75 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
                                 }}
                                 onDrop={(event) => void drop(event, shelf.id)}
                             >
-                                {narrow ? (
-                                    link
-                                ) : (
-                                    <ContextMenu>
-                                        <ContextMenuTrigger asChild>{link}</ContextMenuTrigger>
-                                        <ContextMenuContent aria-label={t("shelf.menu")}>
-                                            <ContextMenuItem
-                                                onSelect={() => requestAnimationFrame(() => setRenaming(shelf))}
-                                            >
-                                                {t("shelf.rename")}
-                                            </ContextMenuItem>
-                                            <ContextMenuItem onSelect={() => setDeleting(shelf)}>
-                                                {t("shelf.delete")}
-                                            </ContextMenuItem>
-                                        </ContextMenuContent>
-                                    </ContextMenu>
+                                <div className="flex items-center">
+                                    <button
+                                        type="button"
+                                        aria-expanded={open}
+                                        aria-label={
+                                            open
+                                                ? t("shelf.collapse", { name: shelf.name })
+                                                : t("shelf.expand", { name: shelf.name })
+                                        }
+                                        className="flex size-6 shrink-0 items-center justify-center outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                        onClick={() => toggleExpanded(shelf.id)}
+                                    >
+                                        {open ? (
+                                            <ChevronDown className="size-3.5" />
+                                        ) : (
+                                            <ChevronRight className="size-3.5" />
+                                        )}
+                                    </button>
+                                    {narrow ? (
+                                        link
+                                    ) : (
+                                        <ContextMenu>
+                                            <ContextMenuTrigger asChild>{link}</ContextMenuTrigger>
+                                            <ContextMenuContent aria-label={t("shelf.menu")}>
+                                                <ContextMenuItem
+                                                    onSelect={() => requestAnimationFrame(() => setRenaming(shelf))}
+                                                >
+                                                    {t("shelf.rename")}
+                                                </ContextMenuItem>
+                                                <ContextMenuItem onSelect={() => setDeleting(shelf)}>
+                                                    {t("shelf.delete")}
+                                                </ContextMenuItem>
+                                            </ContextMenuContent>
+                                        </ContextMenu>
+                                    )}
+                                </div>
+                                {open && current && months !== undefined && <ShelfMonths {...months} />}
+                                {open && current && nodes !== undefined && <ShelfTree {...nodes} />}
+                                {open &&
+                                    !current &&
+                                    shelf.type === "timeline" &&
+                                    (() => {
+                                        const listing = shelfListing(savedShelfValue(shelf), undefined, undefined);
+                                        return (
+                                            <ShelfMonths
+                                                source={{ scope: listing.scope, filter: listing.filter }}
+                                                activeMonth={undefined}
+                                                onSelectMonth={(month) => {
+                                                    void navigate({ href: shelfHref(shelf.id, undefined, month) });
+                                                    onOpen?.();
+                                                }}
+                                                monthHref={(month) => shelfHref(shelf.id, undefined, month)}
+                                            />
+                                        );
+                                    })()}
+                                {open && !current && shelf.type === "normal" && (
+                                    <ShelfTree
+                                        locations={shelf.scope.locations}
+                                        excludePatterns={shelf.scope.excludePatterns ?? []}
+                                        node={undefined}
+                                        interactive={false}
+                                        onSelect={(selected) => {
+                                            void navigate({
+                                                href: shelfHref(shelf.id, undefined, undefined, selected),
+                                            });
+                                            onOpen?.();
+                                        }}
+                                    />
                                 )}
-                                {current && months !== undefined && <ShelfMonths {...months} />}
-                                {current && nodes !== undefined && <ShelfTree {...nodes} />}
                             </li>
                         );
                     })}

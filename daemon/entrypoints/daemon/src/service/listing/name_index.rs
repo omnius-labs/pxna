@@ -197,35 +197,6 @@ impl FolderRange {
     }
 }
 
-/// An excluded place as the index's rows hold it: the Entry at the path is a row of its folder under its name, and everything under it is in the folder at or under the path.
-struct ExcludedPlace {
-    folder: String,
-    name: String,
-    range: FolderRange,
-}
-
-impl ExcludedPlace {
-    /// The condition on a row `e` of `name_entries` in its folder `f` that keeps it: the Entry at the path, and every Entry in the folder at or under the path, are not kept.
-    /// Bind with `bind`, in the same order.
-    const CONDITION: &'static str = "NOT ((f.path = ? AND e.name = ?) OR f.path = ? OR (f.path >= ? AND f.path < ?))";
-
-    /// The excluded place at `path`. The root of a Library leaves everything out, which a caller never asks for since a location under it is dropped, so it has none.
-    fn of(path: &str) -> Option<Self> {
-        let (folder, name) = EntryPath::split(path)?;
-        let range = FolderRange::of(path)?;
-        Some(Self { folder, name, range })
-    }
-
-    fn bind<'q>(&'q self, query: SqliteQuery<'q>) -> SqliteQuery<'q> {
-        query
-            .bind(self.folder.as_str())
-            .bind(self.name.as_str())
-            .bind(self.range.exact.as_str())
-            .bind(self.range.lower.as_str())
-            .bind(self.range.upper.as_str())
-    }
-}
-
 /// What to look for under a folder of a Library.
 pub struct NameQuery {
     pub library: String,
@@ -237,8 +208,6 @@ pub struct NameQuery {
     pub kinds: EntryKinds,
     /// Whether the Entries inside archives, nested archives included, are returned.
     pub inside_archives: bool,
-    /// Library-relative paths in normal form. The Entry at each and every Entry under it are left out, which no walk of the index's rows ever reads.
-    pub excludes: Vec<String>,
 }
 
 /// The matches of a search, handed over in batches while the query runs.
@@ -758,11 +727,6 @@ impl NameIndex {
         }
         sql.push_str(" AND ");
         sql.push_str(&Self::kind_condition(query.kinds));
-        let excludes = query.excludes.iter().filter_map(|path| ExcludedPlace::of(path)).collect::<Vec<_>>();
-        for _ in &excludes {
-            sql.push_str(" AND ");
-            sql.push_str(ExcludedPlace::CONDITION);
-        }
         let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
         if !long.is_empty() {
             statement = statement.bind(long.iter().map(|term| format!("\"{}\"", term.replace('"', "\"\""))).collect::<Vec<_>>().join(" AND "));
@@ -770,9 +734,6 @@ impl NameIndex {
         let mut statement = FolderRange::bind(&range, &query.library, statement);
         for term in &short {
             statement = statement.bind(term.as_str());
-        }
-        for place in &excludes {
-            statement = place.bind(statement);
         }
         let mut rows = statement.fetch(db);
         let mut batch = Vec::with_capacity(SEARCH_BATCH);
@@ -1959,7 +1920,6 @@ mod tests {
                 terms: terms.iter().map(|term| term.to_string()).collect(),
                 kinds,
                 inside_archives,
-                excludes: Vec::new(),
             })
             .expect("the index can search");
         let mut found = BTreeSet::new();
@@ -2480,7 +2440,6 @@ mod tests {
             terms: vec!["match".to_string()],
             kinds: EntryKinds::all(),
             inside_archives: false,
-            excludes: Vec::new(),
         };
         let mut cursor = index.search(query()).expect("the index can search");
         let first = cursor.next().await?.expect("there are matches");
@@ -2559,7 +2518,6 @@ mod tests {
             terms: vec!["a.t".to_string()],
             kinds: EntryKinds::all(),
             inside_archives: false,
-            excludes: Vec::new(),
         };
         assert!(!index.is_usable(LIB).await, "an unchecked file is not trusted");
         assert!(index.search(query()).is_none());

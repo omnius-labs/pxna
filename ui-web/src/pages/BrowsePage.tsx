@@ -299,7 +299,7 @@ function BrowseScreen({ location }: { location: BrowseLocation }) {
                                 search={location.search}
                                 onChange={searchBar.change}
                                 onClose={searchBar.close}
-                                folder={true}
+                                place="folder"
                                 focusRequest={searchBar.focusRequest}
                                 narrow={narrow}
                             />

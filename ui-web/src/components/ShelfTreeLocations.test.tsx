@@ -138,7 +138,7 @@ async function harness() {
         root.render(
             <QueryClientProvider client={client}>
                 <TransferContext.Provider value={transfer}>
-                    <ShelfTree locations={locations} excludes={[]} node={undefined} onSelect={vi.fn()} ignore={vi.fn()} />
+                    <ShelfTree locations={locations} excludePatterns={[]} node={undefined} onSelect={vi.fn()} />
                 </TransferContext.Provider>
             </QueryClientProvider>,
         ),

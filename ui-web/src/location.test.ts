@@ -63,11 +63,11 @@ describe("search in the URL", () => {
     /// Opens `location` as a folder's URL and reads its search back from what the router decoded.
     async function folderSearch(href: string): Promise<SearchConditions | undefined> {
         const router = await loadRouterAt(href);
-        return searchConditions(router.state.location.search as SearchQuery, true);
+        return searchConditions(router.state.location.search as SearchQuery, "folder");
     }
     async function shelfSearch(href: string): Promise<SearchConditions | undefined> {
         const router = await loadRouterAt(href);
-        return searchConditions(router.state.location.search as SearchQuery, false);
+        return searchConditions(router.state.location.search as SearchQuery, "normalShelf");
     }
 
     it.each<SearchConditions>([
@@ -122,18 +122,22 @@ describe("search in the URL", () => {
         ).toEqual({ tags: ["x", "y"], query: "b", rating: "bad", kinds: ["folder", "image"] });
     });
 
-    it("reads flat and archives in folder view only", async () => {
+    it("reads flat in folder view and archives in folder view and a normal Shelf", async () => {
         expect(await folderSearch("/browse/photos?q=a&flat=1&archives=1")).toEqual({
             tags: [],
             query: "a",
             flat: true,
             archives: true,
         });
-        expect(await shelfSearch("/shelves/s1?q=a&flat=1&archives=1")).toEqual({ tags: [], query: "a" });
-        expect(await shelfSearch("/shelves/s1?flat=1&archives=1")).toBeUndefined();
+        expect(await shelfSearch("/shelves/s1?q=a&flat=1&archives=1")).toEqual({
+            tags: [],
+            query: "a",
+            archives: true,
+        });
+        expect(await shelfSearch("/shelves/s1?flat=1&archives=1")).toEqual({ tags: [], archives: true });
         expect(
             shelfHref("s1", undefined, undefined, undefined, { tags: [], query: "a", flat: true, archives: true }),
-        ).toBe("/shelves/s1?q=a");
+        ).toBe("/shelves/s1?archives=1&q=a");
     });
 
     it("puts a Shelf's search after its node, viewer, and month", () => {

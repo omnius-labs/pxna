@@ -1236,21 +1236,76 @@ export interface components {
             /** @description 1 to 100 characters after surrounding whitespace is trimmed. */
             name: string;
             type: components["schemas"]["ShelfType"];
-            scope: components["schemas"]["EntryScope"];
-            filter?: components["schemas"]["EntryFilter"];
+            scope: components["schemas"]["ShelfScope"];
+            filter?: components["schemas"]["ShelfFilter"];
             display?: components["schemas"]["DisplayValues"];
         };
         /**
-         * @description A saved Shelf. Its Scope and Filter can be sent to `listEntries`
-         *     as they are. The path of each location and of each excluded place
-         *     is returned in normal form, with `.` and `..` resolved.
+         * @description The locations and exclusion patterns of a Shelf. A listing
+         *     builds an `EntryScope` from them and the Shelf type: a normal
+         *     Shelf lists direct children, and a timeline Shelf reads
+         *     descendants and the insides of archives.
+         */
+        ShelfScope: {
+            locations: components["schemas"]["LibraryPath"][];
+            /**
+             * @description Glob patterns matched without regard to case against
+             *     Library-relative paths without the leading `/`. `*`
+             *     matches within one path segment, `**` across segments,
+             *     `?` matches one character, and `[...]` and `{a,b}`
+             *     select alternatives. A pattern ending in `/**` excludes
+             *     the folder before it and everything under it, while a
+             *     pattern such as `**\/cache/*.tmp` leaves the `cache` folder
+             *     itself and excludes only the matching files. A folder whose own
+             *     path matches a pattern is excluded with its contents,
+             *     whether or not the pattern ends in `/**`. A pattern
+             *     without a Library-name prefix applies to every Library,
+             *     and one whose first segment is exactly a Library name
+             *     applies only to that Library; starting a pattern with
+             *     `**\/` forces the first form when a folder has the same
+             *     name as a Library. When a `ShelfInput` in a create or
+             *     replace request omits this field, the six default
+             *     patterns are stored; an explicit empty array stores
+             *     none. A `Shelf` returns the stored patterns, which may
+             *     be empty.
+             */
+            excludePatterns?: string[];
+        };
+        /**
+         * @description The rating, tag, and kind conditions a Shelf saves. A listing
+         *     joins them with the conditions of a search; a Shelf does not
+         *     save a name condition.
+         */
+        ShelfFilter: {
+            /**
+             * @description Return only images and videos with this rating of the
+             *     current user. `none` selects the images and videos that
+             *     have not been rated. Folders and other files never match.
+             * @enum {string}
+             */
+            rating?: "good" | "bad" | "none";
+            /**
+             * @description Return only images and videos that have all of these
+             *     tags of the current user. Each word is trimmed like a tag
+             *     being set; a word the user has never used selects
+             *     nothing.
+             */
+            tags?: components["schemas"]["TagName"][];
+            /** @description Return only Entries of these kinds. A symbolic link is `other`. */
+            kinds?: ("folder" | "archive" | "image" | "video" | "other")[];
+        };
+        /**
+         * @description A saved Shelf. A Scope built from its scope and type can be sent
+         *     to `listEntries`; its filter joins a search's conditions. The
+         *     path of each location is returned in normal form, with `.` and
+         *     `..` resolved, and an exclusion pattern is returned as stored.
          */
         Shelf: {
             id: string;
             name: string;
             type: components["schemas"]["ShelfType"];
-            scope: components["schemas"]["EntryScope"];
-            filter: components["schemas"]["EntryFilter"];
+            scope: components["schemas"]["ShelfScope"];
+            filter: components["schemas"]["ShelfFilter"];
             display: components["schemas"]["DisplayValues"];
         };
         ShelfList: {
@@ -1565,18 +1620,30 @@ export interface components {
             libraryId: components["schemas"]["LibraryId"];
             path: components["schemas"]["RelativePath"];
         };
-        /** @description The locations of a listing and how far it reads from them. */
+        /** @description The locations of a listing, its exclusion patterns, and how far it reads from them. */
         EntryScope: {
             locations: components["schemas"]["LibraryPath"][];
             /**
-             * @description Places under which nothing is read or listed: the Entry
-             *     at each path and everything under it is left out of the
-             *     listing of every location, and a location at or under one adds
-             *     nothing and is not missing. A place that names nothing, or
-             *     that lies under no location, leaves nothing out. None when
-             *     omitted.
+             * @description Glob patterns matched without regard to case against
+             *     Library-relative paths without the leading `/`. `*`
+             *     matches within one path segment, `**` across segments,
+             *     `?` matches one character, and `[...]` and `{a,b}`
+             *     select alternatives. A pattern ending in `/**` excludes
+             *     the folder before it and everything under it, while a
+             *     pattern such as `**\/cache/*.tmp` leaves the `cache` folder
+             *     itself and excludes only the matching files. A folder whose own
+             *     path matches a pattern is excluded with its contents,
+             *     whether or not the pattern ends in `/**`. A pattern
+             *     without a Library-name prefix applies to every Library,
+             *     and one whose first segment is exactly a Library name
+             *     applies only to that Library; starting a pattern with
+             *     `**\/` forces the first form when a folder has the same
+             *     name as a Library. An Entry the patterns match, and
+             *     everything under a folder they exclude, is left out of the listing
+             *     of every location, and a location they exclude adds
+             *     nothing and is not missing. None when omitted.
              */
-            excludes?: components["schemas"]["LibraryPath"][];
+            excludePatterns?: string[];
             /** @description Whether to include descendants below each location. Defaults to `false`. */
             recursive?: boolean;
             /**

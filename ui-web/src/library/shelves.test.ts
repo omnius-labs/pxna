@@ -9,7 +9,6 @@ import {
     folderSearchOf,
     hasFilterConditions,
     isNarrowing,
-    narrowedByShelfSearch,
     narrowingConditionCount,
     newShelfValue,
     reorderShelves,
@@ -22,12 +21,12 @@ import {
     searchOffer,
     shelfConditionsOf,
     shelfInput,
+    shelfListing,
     shelvesQuery,
     withConditions,
     withExclude,
-    withinOffer,
-    withShelfType,
     withLocation,
+    withShelfType,
 } from "./shelves";
 
 const api = vi.hoisted(() => ({ POST: vi.fn(), PUT: vi.fn(), DELETE: vi.fn() }));
@@ -36,10 +35,10 @@ vi.mock("../api/client", async (original) => ({
     api,
 }));
 
-const normal: ShelfValue = { type: "normal", scope: { locations: [], recursive: true }, filter: {}, display: {} };
+const normal: ShelfValue = { type: "normal", scope: { locations: [], excludePatterns: [] }, filter: {}, display: {} };
 
 describe("the conditions of a Shelf", () => {
-    it("start at the root of every Library without locations, and read descendants unless flat", () => {
+    it("start at the root of every Library without locations", () => {
         expect(withConditions(normal, { tags: [] }, ["a", "b"])).toEqual({
             type: "normal",
             scope: {
@@ -47,8 +46,7 @@ describe("the conditions of a Shelf", () => {
                     { libraryId: "a", path: "/" },
                     { libraryId: "b", path: "/" },
                 ],
-                recursive: true,
-                insideArchives: false,
+                excludePatterns: [],
             },
             filter: {},
             display: {},
@@ -62,10 +60,7 @@ describe("the conditions of a Shelf", () => {
                 timeline,
                 {
                     locations: [{ libraryId: "a", path: "/x" }],
-                    excludes: [{ libraryId: "a", path: "/x/old" }],
-                    flat: true,
-                    archives: true,
-                    query: " cat ",
+                    excludePatterns: ["**/old/**"],
                     rating: "none",
                     tags: ["t"],
                     kinds: ["image"],
@@ -76,23 +71,21 @@ describe("the conditions of a Shelf", () => {
             type: "timeline",
             scope: {
                 locations: [{ libraryId: "a", path: "/x" }],
-                excludes: [{ libraryId: "a", path: "/x/old" }],
-                recursive: false,
-                insideArchives: true,
+                excludePatterns: ["**/old/**"],
             },
-            filter: { query: "cat", rating: "none", tags: ["t"], kinds: ["image"] },
+            filter: { rating: "none", tags: ["t"], kinds: ["image"] },
             display: { sort: { key: "name", order: "asc" } },
         });
     });
 
-    it("are read back from a Shelf's value with its locations as they are", () => {
-        const value = withConditions(normal, { query: "x", tags: [] }, ["a", "b"]);
+    it("are read back from a Shelf's value with its locations and patterns as they are", () => {
+        const value = withConditions(normal, { excludePatterns: ["**/x/**"], tags: [] }, ["a", "b"]);
         expect(shelfConditionsOf(value)).toEqual({
             locations: [
                 { libraryId: "a", path: "/" },
                 { libraryId: "b", path: "/" },
             ],
-            query: "x",
+            excludePatterns: ["**/x/**"],
             tags: [],
         });
     });
@@ -178,42 +171,79 @@ describe("a search", () => {
 describe("a search in a Shelf", () => {
     const shelf = (filter: ShelfValue["filter"], scope: Partial<ShelfValue["scope"]> = {}): ShelfValue => ({
         type: "normal",
-        scope: { locations: [{ libraryId: "a", path: "/x" }], recursive: false, ...scope },
+        scope: { locations: [{ libraryId: "a", path: "/x" }], excludePatterns: ["**/old/**"], ...scope },
         filter,
         display: {},
     });
 
     it("lists the Shelf as it is without a condition", () => {
-        const value = shelf({ query: "cat" });
-        expect(narrowedByShelfSearch(value, undefined)).toBe(value);
-        expect(narrowedByShelfSearch(value, { tags: [], query: " " })).toBe(value);
-        expect(narrowedByShelfSearch(value, { tags: [], flat: true, archives: true })).toBe(value);
-    });
-
-    it("keeps the Scope and joins the terms and the tag words of both", () => {
-        const value = shelf({ query: "cat", tags: ["a", "b"] }, { insideArchives: true });
-        expect(narrowedByShelfSearch(value, { tags: ["b", "c"], query: "dog", flat: true, archives: false })).toEqual({
-            ...value,
-            filter: { query: "cat dog", tags: ["a", "b", "c"] },
+        const value = shelf({});
+        expect(shelfListing(value, undefined, undefined)).toEqual({
+            scope: {
+                locations: [{ libraryId: "a", path: "/x" }],
+                excludePatterns: ["**/old/**"],
+                recursive: false,
+                insideArchives: false,
+            },
+            filter: {},
+        });
+        expect(shelfListing(value, undefined, { tags: [], flat: true, archives: true })).toEqual({
+            scope: {
+                locations: [{ libraryId: "a", path: "/x" }],
+                excludePatterns: ["**/old/**"],
+                recursive: false,
+                insideArchives: false,
+            },
+            filter: {},
         });
     });
 
-    it("keeps the kinds that both allow, and does not offer a kind the Shelf does not name", () => {
+    it("does not read descendants for a condition the Shelf does not offer", () => {
+        const rated = shelf({ rating: "good" });
+        expect(shelfListing(rated, undefined, { tags: [], rating: "bad", archives: true }).scope).toMatchObject({
+            recursive: false,
+            insideArchives: false,
+        });
+        const imaged = shelf({ kinds: ["image"] });
+        expect(shelfListing(imaged, undefined, { tags: [], kinds: ["video"], archives: true }).scope).toMatchObject({
+            recursive: false,
+            insideArchives: false,
+        });
+    });
+
+    it("keeps the locations and patterns and joins the search terms, tags, and kinds", () => {
+        const value = shelf({ rating: "good", tags: ["a", "b"], kinds: ["image", "video"] });
+        expect(shelfListing(value, undefined, { tags: ["b", "c"], query: "dog", archives: true })).toEqual({
+            scope: {
+                locations: [{ libraryId: "a", path: "/x" }],
+                excludePatterns: ["**/old/**"],
+                recursive: true,
+                insideArchives: true,
+            },
+            filter: { query: "dog", rating: "good", tags: ["a", "b", "c"], kinds: ["image", "video"] },
+        });
+    });
+
+    it("narrows the kinds that both allow and does not offer a kind the Shelf does not name", () => {
         const value = shelf({ kinds: ["image", "video"] });
         expect(searchOffer(value.filter)).toEqual({ rating: true, kinds: ["image", "video"] });
-        expect(narrowedByShelfSearch(value, { tags: [], kinds: ["video"] }).filter.kinds).toEqual(["video"]);
-        // A kind from a hand-written URL that the Shelf does not name is dropped, so the Shelf is not widened.
-        expect(narrowedByShelfSearch(value, { tags: [], kinds: ["folder", "video"] }).filter.kinds).toEqual(["video"]);
-        expect(narrowedByShelfSearch(value, { tags: [], kinds: ["folder"] })).toBe(value);
+        expect(shelfListing(value, undefined, { tags: [], kinds: ["video"] }).filter.kinds).toEqual(["video"]);
+        expect(shelfListing(value, undefined, { tags: [], kinds: ["folder", "video"] }).filter.kinds).toEqual([
+            "video",
+        ]);
+        expect(shelfListing(value, undefined, { tags: [], kinds: ["folder"] }).filter.kinds).toEqual([
+            "image",
+            "video",
+        ]);
         expect(searchOffer({}).kinds).toEqual(["folder", "archive", "image", "video", "other"]);
     });
 
-    it("offers no rating choice when the Shelf has one, and a rating in the URL does not replace it", () => {
-        const value = shelf({ rating: "good" });
-        expect(searchOffer(value.filter).rating).toBe(false);
-        expect(withinOffer({ tags: [], rating: "bad" }, searchOffer(value.filter))).toEqual({ tags: [] });
-        expect(narrowedByShelfSearch(value, { tags: [], rating: "bad" })).toBe(value);
-        expect(narrowedByShelfSearch(shelf({}), { tags: [], rating: "bad" }).filter).toEqual({ rating: "bad" });
+    it("keeps a timeline Shelf recursive and reading archives without a search", () => {
+        const value = { ...shelf({ kinds: ["image"] }), type: "timeline" as const };
+        expect(shelfListing(value, undefined, undefined).scope).toMatchObject({
+            recursive: true,
+            insideArchives: true,
+        });
     });
 });
 
@@ -223,13 +253,33 @@ describe("the type of a Shelf", () => {
     it("gives a new normal Shelf its locations without their descendants, and a new timeline Shelf the default Shelf's reading", () => {
         expect(newShelfValue("normal", locations)).toEqual({
             type: "normal",
-            scope: { locations, recursive: false },
+            scope: {
+                locations,
+                excludePatterns: [
+                    "**/@eaDir/**",
+                    "**/._*",
+                    "**/#recycle/**",
+                    "**/#snapshot/**",
+                    "**/.stversions/**",
+                    "**/.stfolder/**",
+                ],
+            },
             filter: {},
             display: {},
         });
         expect(newShelfValue("timeline", locations)).toEqual({
             type: "timeline",
-            scope: { locations, recursive: true, insideArchives: true },
+            scope: {
+                locations,
+                excludePatterns: [
+                    "**/@eaDir/**",
+                    "**/._*",
+                    "**/#recycle/**",
+                    "**/#snapshot/**",
+                    "**/.stversions/**",
+                    "**/.stfolder/**",
+                ],
+            },
             filter: { kinds: ["image", "video"] },
             display: {},
         });
@@ -249,20 +299,20 @@ describe("the type of a Shelf", () => {
         expect(withShelfType(timeline, "timeline")).toBe(timeline);
     });
 
-    it("adds an excluded place once, as the last one", () => {
+    it("adds an exclusion pattern once, as the last one", () => {
         const value = newShelfValue("normal", locations);
-        const added = withExclude(value, { libraryId: "a", path: "/old" });
-        expect(added?.scope.excludes).toEqual([{ libraryId: "a", path: "/old" }]);
-        expect(withExclude(added as ShelfValue, { libraryId: "a", path: "/old" })).toBeUndefined();
-        expect(withExclude(added as ShelfValue, { libraryId: "a", path: "/older" })?.scope.excludes).toHaveLength(2);
+        const added = withExclude(value, "**/old/**");
+        expect(added?.scope.excludePatterns?.at(-1)).toBe("**/old/**");
+        expect(withExclude(added as ShelfValue, "**/old/**")).toBeUndefined();
+        expect(withExclude(added as ShelfValue, "**/older/**")?.scope.excludePatterns).toHaveLength(8);
     });
 
-    it("shows the excluded places as conditions", () => {
+    it("shows the exclusion patterns as conditions", () => {
         const value = {
             ...newShelfValue("normal", locations),
-            scope: { locations, excludes: [{ libraryId: "a", path: "/old" }] },
+            scope: { locations, excludePatterns: ["**/old/**"] },
         };
-        expect(shelfConditionsOf(value).excludes).toEqual([{ libraryId: "a", path: "/old" }]);
+        expect(shelfConditionsOf(value).excludePatterns).toEqual(["**/old/**"]);
     });
 });
 
@@ -316,7 +366,17 @@ describe("the Shelf commands", () => {
             body: {
                 name: "Cats",
                 type: "normal",
-                scope: { locations: [{ libraryId: "p", path: "/x" }], recursive: false },
+                scope: {
+                    locations: [{ libraryId: "p", path: "/x" }],
+                    excludePatterns: [
+                        "**/@eaDir/**",
+                        "**/._*",
+                        "**/#recycle/**",
+                        "**/#snapshot/**",
+                        "**/.stversions/**",
+                        "**/.stfolder/**",
+                    ],
+                },
                 filter: {},
                 display: {},
             },

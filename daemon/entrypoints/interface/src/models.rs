@@ -4416,7 +4416,7 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<EntryRespons
     }
 }
 
-/// The locations of a listing and how far it reads from them.
+/// The locations of a listing, its exclusion patterns, and how far it reads from them.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct EntryScope {
@@ -4424,11 +4424,11 @@ pub struct EntryScope {
     #[validate(length(min = 1, max = 64), nested)]
     pub locations: Vec<models::LibraryPath>,
 
-    /// Places under which nothing is read or listed: the Entry at each path and everything under it is left out of the listing of every location, and a location at or under one adds nothing and is not missing. A place that names nothing, or that lies under no location, leaves nothing out. None when omitted.
-    #[serde(rename = "excludes")]
-    #[validate(length(max = 64), nested)]
+    /// Glob patterns matched without regard to case against Library-relative paths without the leading `/`. `*` matches within one path segment, `**` across segments, `?` matches one character, and `[...]` and `{a,b}` select alternatives. A pattern ending in `/_**` excludes the folder before it and everything under it, while a pattern such as `**_/cache/_*.tmp` leaves the `cache` folder itself and excludes only the matching files. A folder whose own path matches a pattern is excluded with its contents, whether or not the pattern ends in `/_**`. A pattern without a Library-name prefix applies to every Library, and one whose first segment is exactly a Library name applies only to that Library; starting a pattern with `**_/` forces the first form when a folder has the same name as a Library. An Entry the patterns match, and everything under a folder they exclude, is left out of the listing of every location, and a location they exclude adds nothing and is not missing. None when omitted.
+    #[serde(rename = "excludePatterns")]
+    #[validate(length(max = 64), custom(function = "check_xss_vec_string"))]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub excludes: Option<Vec<models::LibraryPath>>,
+    pub exclude_patterns: Option<Vec<String>>,
 
     /// Whether to include descendants below each location. Defaults to `false`.
     #[serde(rename = "recursive")]
@@ -4446,7 +4446,7 @@ impl EntryScope {
     pub fn new(locations: Vec<models::LibraryPath>) -> EntryScope {
         EntryScope {
             locations,
-            excludes: None,
+            exclude_patterns: None,
             recursive: None,
             inside_archives: None,
         }
@@ -4460,8 +4460,9 @@ impl std::fmt::Display for EntryScope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
             // Skipping locations in query parameter serialization
-
-            // Skipping excludes in query parameter serialization
+            self.exclude_patterns
+                .as_ref()
+                .map(|exclude_patterns| ["excludePatterns".to_string(), exclude_patterns.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")].join(",")),
             self.recursive.as_ref().map(|recursive| ["recursive".to_string(), recursive.to_string()].join(",")),
             self.inside_archives
                 .as_ref()
@@ -4484,7 +4485,7 @@ impl std::str::FromStr for EntryScope {
         #[allow(dead_code)]
         struct IntermediateRep {
             pub locations: Vec<Vec<models::LibraryPath>>,
-            pub excludes: Vec<Vec<models::LibraryPath>>,
+            pub exclude_patterns: Vec<Vec<String>>,
             pub recursive: Vec<bool>,
             pub inside_archives: Vec<bool>,
         }
@@ -4505,7 +4506,7 @@ impl std::str::FromStr for EntryScope {
                 #[allow(clippy::match_single_binding)]
                 match key {
                     "locations" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryScope".to_string()),
-                    "excludes" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryScope".to_string()),
+                    "excludePatterns" => return std::result::Result::Err("Parsing a container in this style is not supported in EntryScope".to_string()),
                     #[allow(clippy::redundant_clone)]
                     "recursive" => intermediate_rep.recursive.push(<bool as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     #[allow(clippy::redundant_clone)]
@@ -4523,7 +4524,7 @@ impl std::str::FromStr for EntryScope {
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(EntryScope {
             locations: intermediate_rep.locations.into_iter().next().ok_or_else(|| "locations missing in EntryScope".to_string())?,
-            excludes: intermediate_rep.excludes.into_iter().next(),
+            exclude_patterns: intermediate_rep.exclude_patterns.into_iter().next(),
             recursive: intermediate_rep.recursive.into_iter().next(),
             inside_archives: intermediate_rep.inside_archives.into_iter().next(),
         })
@@ -10147,7 +10148,7 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<SetupStatus>
     }
 }
 
-/// A saved Shelf. Its Scope and Filter can be sent to `listEntries` as they are. The path of each location and of each excluded place is returned in normal form, with `.` and `..` resolved.
+/// A saved Shelf. A Scope built from its scope and type can be sent to `listEntries`; its filter joins a search's conditions. The path of each location is returned in normal form, with `.` and `..` resolved, and an exclusion pattern is returned as stored.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct Shelf {
@@ -10165,11 +10166,11 @@ pub struct Shelf {
 
     #[serde(rename = "scope")]
     #[validate(nested)]
-    pub scope: models::EntryScope,
+    pub scope: models::ShelfScope,
 
     #[serde(rename = "filter")]
     #[validate(nested)]
-    pub filter: models::EntryFilter,
+    pub filter: models::ShelfFilter,
 
     #[serde(rename = "display")]
     #[validate(nested)]
@@ -10178,7 +10179,7 @@ pub struct Shelf {
 
 impl Shelf {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
-    pub fn new(id: String, name: String, r_type: models::ShelfType, scope: models::EntryScope, filter: models::EntryFilter, display: models::DisplayValues) -> Shelf {
+    pub fn new(id: String, name: String, r_type: models::ShelfType, scope: models::ShelfScope, filter: models::ShelfFilter, display: models::DisplayValues) -> Shelf {
         Shelf {
             id,
             name,
@@ -10227,8 +10228,8 @@ impl std::str::FromStr for Shelf {
             pub id: Vec<String>,
             pub name: Vec<String>,
             pub r_type: Vec<models::ShelfType>,
-            pub scope: Vec<models::EntryScope>,
-            pub filter: Vec<models::EntryFilter>,
+            pub scope: Vec<models::ShelfScope>,
+            pub filter: Vec<models::ShelfFilter>,
             pub display: Vec<models::DisplayValues>,
         }
 
@@ -10258,11 +10259,11 @@ impl std::str::FromStr for Shelf {
                     #[allow(clippy::redundant_clone)]
                     "scope" => intermediate_rep
                         .scope
-                        .push(<models::EntryScope as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<models::ShelfScope as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     #[allow(clippy::redundant_clone)]
                     "filter" => intermediate_rep
                         .filter
-                        .push(<models::EntryFilter as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<models::ShelfFilter as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     #[allow(clippy::redundant_clone)]
                     "display" => intermediate_rep
                         .display
@@ -10317,6 +10318,143 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<Shelf> {
     }
 }
 
+/// The rating, tag, and kind conditions a Shelf saves. A listing joins them with the conditions of a search; a Shelf does not save a name condition.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
+#[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
+pub struct ShelfFilter {
+    /// Return only images and videos with this rating of the current user. `none` selects the images and videos that have not been rated. Folders and other files never match.
+    /// Note: inline enums are not fully supported by openapi-generator
+    #[serde(rename = "rating")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating: Option<String>,
+
+    /// Return only images and videos that have all of these tags of the current user. Each word is trimmed like a tag being set; a word the user has never used selects nothing.
+    #[serde(rename = "tags")]
+    #[validate(length(max = 32), nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<models::TagName>>,
+
+    /// Return only Entries of these kinds. A symbolic link is `other`.
+    /// Note: inline enums are not fully supported by openapi-generator
+    #[serde(rename = "kinds")]
+    #[validate(length(max = 5), custom(function = "check_xss_vec_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+}
+
+impl ShelfFilter {
+    #[allow(clippy::new_without_default, clippy::too_many_arguments)]
+    pub fn new() -> ShelfFilter {
+        ShelfFilter {
+            rating: None,
+            tags: None,
+            kinds: None,
+        }
+    }
+}
+
+/// Converts the ShelfFilter value to the Query Parameters representation (style=form, explode=false)
+/// specified in https://swagger.io/docs/specification/serialization/
+/// Should be implemented in a serde serializer
+impl std::fmt::Display for ShelfFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let params: Vec<Option<String>> = vec![
+            self.rating.as_ref().map(|rating| ["rating".to_string(), rating.to_string()].join(",")),
+            self.tags
+                .as_ref()
+                .map(|tags| ["tags".to_string(), tags.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")].join(",")),
+            self.kinds
+                .as_ref()
+                .map(|kinds| ["kinds".to_string(), kinds.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")].join(",")),
+        ];
+
+        write!(f, "{}", params.into_iter().flatten().collect::<Vec<_>>().join(","))
+    }
+}
+
+/// Converts Query Parameters representation (style=form, explode=false) to a ShelfFilter value
+/// as specified in https://swagger.io/docs/specification/serialization/
+/// Should be implemented in a serde deserializer
+impl std::str::FromStr for ShelfFilter {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        /// An intermediate representation of the struct to use for parsing.
+        #[derive(Default)]
+        #[allow(dead_code)]
+        struct IntermediateRep {
+            pub rating: Vec<String>,
+            pub tags: Vec<Vec<models::TagName>>,
+            pub kinds: Vec<Vec<String>>,
+        }
+
+        let mut intermediate_rep = IntermediateRep::default();
+
+        // Parse into intermediate representation
+        let mut string_iter = s.split(',');
+        let mut key_result = string_iter.next();
+
+        while key_result.is_some() {
+            let val = match string_iter.next() {
+                Some(x) => x,
+                None => return std::result::Result::Err("Missing value while parsing ShelfFilter".to_string()),
+            };
+
+            if let Some(key) = key_result {
+                #[allow(clippy::match_single_binding)]
+                match key {
+                    #[allow(clippy::redundant_clone)]
+                    "rating" => intermediate_rep.rating.push(<String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                    "tags" => return std::result::Result::Err("Parsing a container in this style is not supported in ShelfFilter".to_string()),
+                    "kinds" => return std::result::Result::Err("Parsing a container in this style is not supported in ShelfFilter".to_string()),
+                    _ => return std::result::Result::Err("Unexpected key while parsing ShelfFilter".to_string()),
+                }
+            }
+
+            // Get the next key
+            key_result = string_iter.next();
+        }
+
+        // Use the intermediate representation to return the struct
+        std::result::Result::Ok(ShelfFilter {
+            rating: intermediate_rep.rating.into_iter().next(),
+            tags: intermediate_rep.tags.into_iter().next(),
+            kinds: intermediate_rep.kinds.into_iter().next(),
+        })
+    }
+}
+
+// Methods for converting between header::IntoHeaderValue<ShelfFilter> and HeaderValue
+
+#[cfg(feature = "server")]
+impl std::convert::TryFrom<header::IntoHeaderValue<ShelfFilter>> for HeaderValue {
+    type Error = String;
+
+    fn try_from(hdr_value: header::IntoHeaderValue<ShelfFilter>) -> std::result::Result<Self, Self::Error> {
+        let hdr_value = hdr_value.to_string();
+        match HeaderValue::from_str(&hdr_value) {
+            std::result::Result::Ok(value) => std::result::Result::Ok(value),
+            std::result::Result::Err(e) => std::result::Result::Err(format!(r#"Invalid header value for ShelfFilter - value: {hdr_value} is invalid {e}"#)),
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<ShelfFilter> {
+    type Error = String;
+
+    fn try_from(hdr_value: HeaderValue) -> std::result::Result<Self, Self::Error> {
+        match hdr_value.to_str() {
+            std::result::Result::Ok(value) => match <ShelfFilter as std::str::FromStr>::from_str(value) {
+                std::result::Result::Ok(value) => std::result::Result::Ok(header::IntoHeaderValue(value)),
+                std::result::Result::Err(err) => std::result::Result::Err(format!(r#"Unable to convert header value '{value}' into ShelfFilter - {err}"#)),
+            },
+            std::result::Result::Err(e) => std::result::Result::Err(format!(r#"Unable to convert header: {hdr_value:?} to string: {e}"#)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct ShelfInput {
@@ -10331,12 +10469,12 @@ pub struct ShelfInput {
 
     #[serde(rename = "scope")]
     #[validate(nested)]
-    pub scope: models::EntryScope,
+    pub scope: models::ShelfScope,
 
     #[serde(rename = "filter")]
     #[validate(nested)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub filter: Option<models::EntryFilter>,
+    pub filter: Option<models::ShelfFilter>,
 
     #[serde(rename = "display")]
     #[validate(nested)]
@@ -10346,7 +10484,7 @@ pub struct ShelfInput {
 
 impl ShelfInput {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
-    pub fn new(name: String, r_type: models::ShelfType, scope: models::EntryScope) -> ShelfInput {
+    pub fn new(name: String, r_type: models::ShelfType, scope: models::ShelfScope) -> ShelfInput {
         ShelfInput {
             name,
             r_type,
@@ -10391,8 +10529,8 @@ impl std::str::FromStr for ShelfInput {
         struct IntermediateRep {
             pub name: Vec<String>,
             pub r_type: Vec<models::ShelfType>,
-            pub scope: Vec<models::EntryScope>,
-            pub filter: Vec<models::EntryFilter>,
+            pub scope: Vec<models::ShelfScope>,
+            pub filter: Vec<models::ShelfFilter>,
             pub display: Vec<models::DisplayValues>,
         }
 
@@ -10420,11 +10558,11 @@ impl std::str::FromStr for ShelfInput {
                     #[allow(clippy::redundant_clone)]
                     "scope" => intermediate_rep
                         .scope
-                        .push(<models::EntryScope as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<models::ShelfScope as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     #[allow(clippy::redundant_clone)]
                     "filter" => intermediate_rep
                         .filter
-                        .push(<models::EntryFilter as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<models::ShelfFilter as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     #[allow(clippy::redundant_clone)]
                     "display" => intermediate_rep
                         .display
@@ -10691,6 +10829,125 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<ShelfOrder> 
             std::result::Result::Ok(value) => match <ShelfOrder as std::str::FromStr>::from_str(value) {
                 std::result::Result::Ok(value) => std::result::Result::Ok(header::IntoHeaderValue(value)),
                 std::result::Result::Err(err) => std::result::Result::Err(format!(r#"Unable to convert header value '{value}' into ShelfOrder - {err}"#)),
+            },
+            std::result::Result::Err(e) => std::result::Result::Err(format!(r#"Unable to convert header: {hdr_value:?} to string: {e}"#)),
+        }
+    }
+}
+
+/// The locations and exclusion patterns of a Shelf. A listing builds an `EntryScope` from them and the Shelf type: a normal Shelf lists direct children, and a timeline Shelf reads descendants and the insides of archives.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
+#[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
+pub struct ShelfScope {
+    #[serde(rename = "locations")]
+    #[validate(length(min = 1, max = 64), nested)]
+    pub locations: Vec<models::LibraryPath>,
+
+    /// Glob patterns matched without regard to case against Library-relative paths without the leading `/`. `*` matches within one path segment, `**` across segments, `?` matches one character, and `[...]` and `{a,b}` select alternatives. A pattern ending in `/_**` excludes the folder before it and everything under it, while a pattern such as `**_/cache/_*.tmp` leaves the `cache` folder itself and excludes only the matching files. A folder whose own path matches a pattern is excluded with its contents, whether or not the pattern ends in `/_**`. A pattern without a Library-name prefix applies to every Library, and one whose first segment is exactly a Library name applies only to that Library; starting a pattern with `**_/` forces the first form when a folder has the same name as a Library. When a `ShelfInput` in a create or replace request omits this field, the six default patterns are stored; an explicit empty array stores none. A `Shelf` returns the stored patterns, which may be empty.
+    #[serde(rename = "excludePatterns")]
+    #[validate(length(max = 64), custom(function = "check_xss_vec_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude_patterns: Option<Vec<String>>,
+}
+
+impl ShelfScope {
+    #[allow(clippy::new_without_default, clippy::too_many_arguments)]
+    pub fn new(locations: Vec<models::LibraryPath>) -> ShelfScope {
+        ShelfScope {
+            locations,
+            exclude_patterns: None,
+        }
+    }
+}
+
+/// Converts the ShelfScope value to the Query Parameters representation (style=form, explode=false)
+/// specified in https://swagger.io/docs/specification/serialization/
+/// Should be implemented in a serde serializer
+impl std::fmt::Display for ShelfScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let params: Vec<Option<String>> = vec![
+            // Skipping locations in query parameter serialization
+            self.exclude_patterns
+                .as_ref()
+                .map(|exclude_patterns| ["excludePatterns".to_string(), exclude_patterns.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")].join(",")),
+        ];
+
+        write!(f, "{}", params.into_iter().flatten().collect::<Vec<_>>().join(","))
+    }
+}
+
+/// Converts Query Parameters representation (style=form, explode=false) to a ShelfScope value
+/// as specified in https://swagger.io/docs/specification/serialization/
+/// Should be implemented in a serde deserializer
+impl std::str::FromStr for ShelfScope {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        /// An intermediate representation of the struct to use for parsing.
+        #[derive(Default)]
+        #[allow(dead_code)]
+        struct IntermediateRep {
+            pub locations: Vec<Vec<models::LibraryPath>>,
+            pub exclude_patterns: Vec<Vec<String>>,
+        }
+
+        let mut intermediate_rep = IntermediateRep::default();
+
+        // Parse into intermediate representation
+        let mut string_iter = s.split(',');
+        let mut key_result = string_iter.next();
+
+        while key_result.is_some() {
+            let val = match string_iter.next() {
+                Some(x) => x,
+                None => return std::result::Result::Err("Missing value while parsing ShelfScope".to_string()),
+            };
+
+            if let Some(key) = key_result {
+                #[allow(clippy::match_single_binding)]
+                match key {
+                    "locations" => return std::result::Result::Err("Parsing a container in this style is not supported in ShelfScope".to_string()),
+                    "excludePatterns" => return std::result::Result::Err("Parsing a container in this style is not supported in ShelfScope".to_string()),
+                    _ => return std::result::Result::Err("Unexpected key while parsing ShelfScope".to_string()),
+                }
+            }
+
+            // Get the next key
+            key_result = string_iter.next();
+        }
+
+        // Use the intermediate representation to return the struct
+        std::result::Result::Ok(ShelfScope {
+            locations: intermediate_rep.locations.into_iter().next().ok_or_else(|| "locations missing in ShelfScope".to_string())?,
+            exclude_patterns: intermediate_rep.exclude_patterns.into_iter().next(),
+        })
+    }
+}
+
+// Methods for converting between header::IntoHeaderValue<ShelfScope> and HeaderValue
+
+#[cfg(feature = "server")]
+impl std::convert::TryFrom<header::IntoHeaderValue<ShelfScope>> for HeaderValue {
+    type Error = String;
+
+    fn try_from(hdr_value: header::IntoHeaderValue<ShelfScope>) -> std::result::Result<Self, Self::Error> {
+        let hdr_value = hdr_value.to_string();
+        match HeaderValue::from_str(&hdr_value) {
+            std::result::Result::Ok(value) => std::result::Result::Ok(value),
+            std::result::Result::Err(e) => std::result::Result::Err(format!(r#"Invalid header value for ShelfScope - value: {hdr_value} is invalid {e}"#)),
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<ShelfScope> {
+    type Error = String;
+
+    fn try_from(hdr_value: HeaderValue) -> std::result::Result<Self, Self::Error> {
+        match hdr_value.to_str() {
+            std::result::Result::Ok(value) => match <ShelfScope as std::str::FromStr>::from_str(value) {
+                std::result::Result::Ok(value) => std::result::Result::Ok(header::IntoHeaderValue(value)),
+                std::result::Result::Err(err) => std::result::Result::Err(format!(r#"Unable to convert header value '{value}' into ShelfScope - {err}"#)),
             },
             std::result::Result::Err(e) => std::result::Result::Err(format!(r#"Unable to convert header: {hdr_value:?} to string: {e}"#)),
         }

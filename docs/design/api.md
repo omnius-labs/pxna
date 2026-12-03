@@ -83,9 +83,12 @@ The Scope names what is read:
 | Field | Meaning |
 | --- | --- |
 | `locations` | One to 64 places, each a Library id and a Library-relative path, read as folders |
-| `excludes` | Zero to 64 places of the same form, under which nothing is read or listed ([Listing and Search Design §5.3](./listing.md#53-listing-several-locations)); none when omitted. The summary of direct children (§6.1) does not take them |
+| `excludePatterns` | Zero to 64 glob patterns matched against Library-relative paths ([Listing and Search Design §5.3](./listing.md#53-listing-several-locations)); none when omitted. The summary of direct children (§6.1) does not take them |
 | `recursive` | Whether the descendants of each location are read |
 | `insideArchives` | Whether archives under the locations are read like folders; nothing without `recursive` |
+
+An exclusion pattern is a glob matched without regard to case against Library-relative paths without their leading `/`, and `*`, `**`, `?`, `[...]`, and `{a,b}` have the meanings of [Listing and Search Design §5.3](./listing.md#53-listing-several-locations).
+A pattern without a Library-name prefix applies to every Library, and a pattern whose first segment is exactly a Library name applies only to that Library; an invalid glob is `400`.
 
 The Filter names what is kept: `query`, `rating`, `tags`, and `kinds`, with the meanings of [Listing and Search Design §3](./listing.md#3-sorting-and-filtering) and [Rating and Tag Design §7.1](./rating-tags.md#71-filtering-listings).
 
@@ -94,7 +97,8 @@ The listing options are `foldersFirst`, `includeHidden`, and `fields`.
 `fields` is `full` by default, or `summary` for the summary of direct children (§6.1).
 The sort is `name`, `kind`, `size`, `modified_at`, or `timeline_date`, and `order` is `asc` or `desc`; `timeline_date` is descending only.
 
-A saved Shelf holds a Scope and a Filter of these shapes, so a Shelf is read by sending them as it holds them.
+A saved Shelf holds a Shelf scope of locations and exclusion patterns and a Shelf filter of the rating, tags, and kinds, and a listing of it is read by building a Scope and a Filter from them, its type, and a search.
+A normal Shelf builds a Scope that reads direct children; a timeline Shelf builds one that reads descendants and the insides of archives; a search in a normal Shelf reads descendants and takes whether it reads the insides of archives from the search.
 `includeHidden` is an option rather than a part of the Scope (§14.1), so a Shelf keeps excluding hidden Entries; the tree is the listing that sets it.
 A snapshot is still built per value of it ([Listing and Search Design §4.1](./listing.md#41-the-unit-that-is-built)), and a recursive listing that reads hidden Entries is walked, because the name index holds no hidden Entries.
 With `sort=timeline_date`, `includeHidden=true` is `400`, because the timeline index holds no hidden Entries either and the listing could not return them.
@@ -217,9 +221,10 @@ A folder, a search, the timeline, a Shelf, and the summary of a folder's direct 
 | A folder | One location, `recursive=false` |
 | The tree | One location, `recursive=false`, `kinds` of `folder` and `archive`, `includeHidden` as the tree shows |
 | A search in a folder | The folder as the one location, `recursive` and `insideArchives` as the search chooses, the search's Filter |
-| A Shelf | The Shelf's Scope and Filter as saved, or with a Shelf node as the one location |
-| A timeline Shelf | The Shelf's Scope and Filter, whose `kinds` are within `image` and `video`, with `sort=timeline_date` |
-| A search in a Shelf | The Shelf's Scope, and its Filter joined with the search's |
+| A Shelf | The Shelf's locations and exclusion patterns, `recursive=false`, `insideArchives=false`, its Shelf filter, or with a Shelf node as the one location |
+| A timeline Shelf | The Shelf's locations and exclusion patterns, `recursive=true`, `insideArchives=true`, its Shelf filter, whose `kinds` are within `image` and `video`, with `sort=timeline_date` |
+| A search in a normal Shelf | The Shelf's locations and exclusion patterns, `recursive=true`, `insideArchives` as the search chooses, and its Shelf filter joined with the search's |
+| A search in a timeline Shelf | The Shelf's locations and exclusion patterns, `recursive=true`, `insideArchives=true`, and its Shelf filter joined with the search's |
 | The summary of direct children | One location, `recursive=false`, `fields=summary`, `sort` of `name` or `kind` |
 
 A request has this shape:
@@ -228,7 +233,7 @@ A request has this shape:
 {
   "scope": {
     "locations": [{ "libraryId": "photos", "path": "/" }],
-    "excludes": [{ "libraryId": "photos", "path": "/scans/old" }],
+    "excludePatterns": ["**/@eaDir/**", "**/._*"],
     "recursive": true,
     "insideArchives": true
   },
@@ -440,7 +445,7 @@ The value rules and the targets are those of [Rating and Tag Design](./rating-ta
 
 ### 10.3 Shelves and Folder Settings
 
-The Shelves keep their paths and their whole-replacement rules ([design.md §6.5](../design.md#65-shelves-and-folder-settings)); a Shelf's `scope` and `filter` are the Scope and the Filter of §3.3, its excluded places included, and its `type` is `normal` or `timeline`, which a request names every time. A Shelf's display values take `grid` or `list` as the Layout, and `timeline` there is `400`, since the timeline Layout is the type's.
+The Shelves keep their paths and their whole-replacement rules ([design.md §6.5](../design.md#65-shelves-and-folder-settings)); a Shelf's `scope` is a Shelf scope of its locations and exclusion patterns, its `filter` is a Shelf filter of the rating, tags, and kinds, and its `type` is `normal` or `timeline`, which a request names every time. A create or replace request (`POST /shelves` or `PUT /shelves/{shelfId}`) that omits `excludePatterns` stores the six default patterns, and an explicit empty array stores none. A Shelf's display values take `grid` or `list` as the Layout, and `timeline` there is `400`, since the timeline Layout is the type's.
 
 The folder settings are data of one folder, addressed like a rating:
 

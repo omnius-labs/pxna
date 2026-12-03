@@ -83,13 +83,6 @@ const click = (element: Element | null | undefined) => act(async () => (element 
 const byId = (id: string) => document.getElementById(id);
 const radio = (text: string) =>
     [...document.querySelectorAll("label")].find((label) => label.textContent === text)?.querySelector("input");
-const type = async (value: string) => {
-    const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
-    await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-};
 const heading = () => host.querySelector<HTMLButtonElement>("section[aria-label=Conditions] h2 button");
 const handle = () => host.querySelector<HTMLElement>("[role=separator]");
 const body = () => host.querySelector<HTMLElement>("section[aria-label=Conditions] > div:last-child");
@@ -103,56 +96,25 @@ const drag = async (from: number, to: number) => {
 const press = (key: string) =>
     act(async () => handle()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
 
-it("lines up the conditions from the top and reports each change", async () => {
-    const base: ShelfConditions = { query: "cat", tags: ["trip"] };
+it("groups the conditions and reports each change without subfolders, archives, or name terms", async () => {
+    const base: ShelfConditions = { tags: ["trip"] };
     await renderPanel(base);
     const text = host.querySelector("section")!.textContent!;
-    const order = [
-        "Type",
-        "Locations",
-        "Every Library",
-        "Include subfolders",
-        "Also look inside archives",
-        "Ignore list",
-        "Rating",
-        "Tags",
-        "Kinds",
-    ];
+    const order = ["Type", "Target", "Locations", "Exclusion patterns", "Narrowing", "Rating", "Tags", "Kinds"];
     expect(order.map((label) => text.indexOf(label))).toEqual(
         [...order.map((label) => text.indexOf(label))].sort((a, b) => a - b),
     );
-    expect(host.querySelector('input[type="search"]')).not.toBeNull();
-    // Subfolders are included until `flat` is set, so the checkbox starts checked and turning it off sets `flat`.
-    expect(byId("shelf-panel-flat")?.getAttribute("aria-checked")).toBe("true");
-    await click(byId("shelf-panel-flat"));
-    expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: true });
-    await renderPanel({ ...base, flat: true });
-    expect(byId("shelf-panel-flat")?.getAttribute("aria-checked")).toBe("false");
-    await click(byId("shelf-panel-flat"));
-    expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: undefined });
-    // "Also look inside archives" is disabled while subfolders are not included.
-    expect(byId("shelf-panel-archives")?.hasAttribute("disabled")).toBe(true);
-    await click(byId("shelf-panel-archives"));
-    expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: undefined });
-    await renderPanel(base);
-    expect(byId("shelf-panel-archives")?.hasAttribute("disabled")).toBe(false);
-    await click(byId("shelf-panel-archives"));
-    expect(onChange).toHaveBeenLastCalledWith({ ...base, archives: true });
-    // Its chosen value is kept while subfolders are not included, and shown unchecked.
-    await renderPanel({ ...base, flat: true, archives: true });
-    expect(byId("shelf-panel-archives")?.getAttribute("aria-checked")).toBe("false");
-    expect(byId("shelf-panel-archives")?.hasAttribute("disabled")).toBe(true);
-    await renderPanel({ ...base, archives: true });
-    expect(byId("shelf-panel-archives")?.getAttribute("aria-checked")).toBe("true");
-    await renderPanel({ ...base, flat: true });
+    expect(host.querySelector('input[type="search"]')).toBeNull();
+    expect(host.querySelector("#shelf-panel-flat")).toBeNull();
+    expect(host.querySelector("#shelf-panel-archives")).toBeNull();
     await click(radio("Unrated"));
-    expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: true, rating: "none" });
+    expect(onChange).toHaveBeenLastCalledWith({ ...base, rating: "none" });
     await click(byId("shelf-panel-tag-sea"));
-    expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: true, tags: ["trip", "sea"] });
+    expect(onChange).toHaveBeenLastCalledWith({ ...base, tags: ["trip", "sea"] });
     await click(byId("shelf-panel-tag-trip"));
-    expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: true, tags: [] });
+    expect(onChange).toHaveBeenLastCalledWith({ ...base, tags: [] });
     await click(byId("shelf-panel-kind-video"));
-    expect(onChange).toHaveBeenLastCalledWith({ ...base, flat: true, kinds: ["video"] });
+    expect(onChange).toHaveBeenLastCalledWith({ ...base, kinds: ["video"] });
 });
 
 const add = (label: string) => host.querySelector(`button[aria-label="${label}: Add…"]`);
@@ -189,28 +151,44 @@ it("lists the locations with × and chooses more from the tree of every Library,
     expect(onChange).toHaveBeenLastCalledWith({ tags: [], locations: undefined });
 });
 
-it("edits the ignore list as the locations are edited, and an empty list leaves no excluded places", async () => {
+it("adds, edits, and removes exclusion patterns", async () => {
     await renderPanel({ tags: [] });
-    expect(host.textContent).toContain("Ignore list");
-    await click(add("Ignore list"));
-    await click(document.querySelector('[data-place="videos:/"]'));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludes: [{ libraryId: "videos", path: "/" }] });
+    expect(host.textContent).toContain("Exclusion patterns");
+    const addPattern = host.querySelector<HTMLButtonElement>('button[aria-label="Exclusion patterns: Add…"]')!;
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Exclusion pattern"]')!;
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "**/cache/**");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(addPattern);
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludePatterns: ["**/cache/**"] });
 
     await act(async () => root.render(null));
-    const ignored: ShelfConditions = {
-        tags: [],
-        excludes: [
-            { libraryId: "photos", path: "/a" },
-            { libraryId: "videos", path: "/" },
-        ],
-    };
-    await renderPanel(ignored);
-    await click(remove("Photos/a"));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludes: [{ libraryId: "videos", path: "/" }] });
-    await act(async () => root.render(null));
-    await renderPanel({ tags: [], excludes: [{ libraryId: "videos", path: "/" }] });
-    await click(remove("Videos"));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludes: undefined });
+    await renderPanel({ tags: [], excludePatterns: ["**/cache/**", "**/._*"] });
+    const patterns = host.querySelectorAll<HTMLInputElement>('ul input[aria-label="Exclusion pattern"]');
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(patterns[0], "**/old/**");
+        patterns[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludePatterns: ["**/old/**", "**/._*"] });
+    await click(host.querySelector('button[aria-label="Remove **/cache/**"]'));
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludePatterns: ["**/._*"] });
+});
+
+it("keeps a pattern row while it is cleared to retype it", async () => {
+    await renderPanel({ tags: [], excludePatterns: ["**/old/**"] });
+    const set = async (input: HTMLInputElement, value: string) =>
+        act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+    let input = host.querySelector<HTMLInputElement>('ul input[aria-label="Exclusion pattern"]')!;
+    await set(input, "");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(host.querySelectorAll('ul input[aria-label="Exclusion pattern"]')).toHaveLength(1);
+    input = host.querySelector<HTMLInputElement>('ul input[aria-label="Exclusion pattern"]')!;
+    await set(input, "**/new/**");
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludePatterns: ["**/new/**"] });
 });
 
 it("shows the Shelf type first and reports its change", async () => {
@@ -232,23 +210,13 @@ it("shows the Shelf type first and reports its change", async () => {
     expect(onTypeChange).toHaveBeenLastCalledWith("normal");
 });
 
-it("puts the name terms into the conditions when input stops for 300 ms", async () => {
-    vi.useFakeTimers();
-    await renderPanel({ tags: [] });
-    await type("cat");
-    await act(async () => vi.advanceTimersByTime(299));
-    expect(onChange).not.toHaveBeenCalled();
-    await act(async () => vi.advanceTimersByTime(1));
-    expect(onChange).toHaveBeenLastCalledWith({ tags: [], query: "cat" });
-});
-
 it("folds into its heading, and keeps whether it is folded per device", async () => {
     await renderPanel({ tags: [] });
     expect(heading()?.getAttribute("aria-expanded")).toBe("true");
-    expect(host.querySelector('input[type="search"]')).not.toBeNull();
+    expect(host.querySelector('input[aria-label="Exclusion pattern"]')).not.toBeNull();
     await click(heading());
     expect(heading()?.getAttribute("aria-expanded")).toBe("false");
-    expect(host.querySelector('input[type="search"]')).toBeNull();
+    expect(host.querySelector('input[aria-label="Exclusion pattern"]')).toBeNull();
     expect(handle()).toBeNull();
     expect(window.localStorage.getItem("pxna.conditionsFolded")).toBe("true");
 
@@ -257,13 +225,13 @@ it("folds into its heading, and keeps whether it is folded per device", async ()
     await renderPanel({ tags: [] });
     expect(heading()?.getAttribute("aria-expanded")).toBe("false");
     await click(heading());
-    expect(host.querySelector('input[type="search"]')).not.toBeNull();
+    expect(host.querySelector('input[aria-label="Exclusion pattern"]')).not.toBeNull();
     expect(window.localStorage.getItem("pxna.conditionsFolded")).toBe("false");
 });
 
-it("leaves / to the search bar: it neither unfolds the panel nor focuses its name terms", async () => {
+it("leaves / to the search bar and keeps the panel folded", async () => {
     window.localStorage.setItem("pxna.conditionsFolded", "true");
-    await renderPanel({ query: "cat", tags: [] });
+    await renderPanel({ tags: [] });
     await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
     });
@@ -271,10 +239,10 @@ it("leaves / to the search bar: it neither unfolds the panel nor focuses its nam
     expect(heading()?.getAttribute("aria-expanded")).toBe("false");
 });
 
-it("starts unfolded with the terms focused when conditions are to be entered, even if it was folded", async () => {
+it("starts unfolded when conditions are to be entered, even if it was folded", async () => {
     window.localStorage.setItem("pxna.conditionsFolded", "true");
     await renderPanel({ tags: [] }, true);
-    expect(document.activeElement).toBe(host.querySelector('input[type="search"]'));
+    expect(heading()?.getAttribute("aria-expanded")).toBe("true");
     // The saved choice is not overwritten by this.
     expect(window.localStorage.getItem("pxna.conditionsFolded")).toBe("true");
 });
