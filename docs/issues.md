@@ -35,8 +35,11 @@ Line numbers change, so recheck the relevant location when filing and when fixin
 | ["Refresh now" rereads the timeline before the aggregation it starts has finished](./issues/refresh-rereads-before-its-aggregation.md) | Low | 2026-11-29 | - |
 | [An open Shelf keeps its old starts after the daemon moves them](./issues/open-shelf-keeps-old-starts.md) | Medium | 2026-11-29 | - |
 | [The sort controls overflow the settings menu in English](./issues/sort-controls-overflow-the-settings-menu.md) | Low | 2026-11-29 | - |
+| [Saving a Shelf lists its old conditions once](./issues/saving-a-shelf-lists-its-old-conditions-once.md) | Low | 2026-12-03 | - |
+| ["Search in this folder" from the tree does not focus the field in the open folder](./issues/tree-search-does-not-focus-the-field.md) | Low | 2026-12-03 | - |
+| [New folder stays enabled for a folder that is gone](./issues/new-folder-stays-enabled-for-a-gone-folder.md) | Low | 2026-12-03 | - |
 
-The six items at the top come from the security audit of 2026-10-24; the representative-thumbnail item, the engine-message item, the copy item, the video-session item, the refresh item, the open-Shelf item, and the sort-controls item are unrelated to them and to each other.
+The six items at the top come from the security audit of 2026-10-24; the representative-thumbnail item, the engine-message item, the copy item, the video-session item, the refresh item, the open-Shelf item, the sort-controls item, the Shelf-saving item, the tree-search item, and the new-folder item are unrelated to them and to each other.
 The stack overflow, the media caps and the pre-auth hashing all spend the daemon's memory or availability, so they are best fixed as one group.
 The TOCTOU and the framing header are boundary and defence issues with their own fixes, and the archive error classification stands alone.
 
