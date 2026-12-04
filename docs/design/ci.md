@@ -259,7 +259,6 @@ Decide when an unrelated pull request is the first to show a break caused by a t
 The `ci` workflow implements the jobs, the scope, and `gate`, and it replaced the earlier `test-daemon-all`, `test-daemon-slim`, and `test-web` workflows.
 `main` must require `gate` in its branch protection, which is a repository setting outside the workflow; until it does, a failing check does not stop a merge.
 The separate `dependency-audit` workflow runs weekly and on dependency changes.
-The `release` workflow does not build the container image yet ([design.md §12.1](../design.md#121-implementation-status)).
 The macOS and Windows runs may still show failures that Linux does not, and each such failure becomes an item in [issues.md](../issues.md).
 
 For confirmed defects, see [issues.md](../issues.md).
