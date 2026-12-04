@@ -61,6 +61,8 @@ GitHub documents that a public package cannot be made private again ([GitHub Doc
 The arm64 standard runner of a public repository is `ubuntu-24.04-arm` with 14 GB of SSD ([GitHub Docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).
 The image of `windows-latest` lists Bash 5.3, Git, and jq 1.8.2 but not curl ([Windows2025-Readme.md](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)), and the image of `ubuntu-24.04-arm` lists Docker 28.0.4, Buildx 0.39.1, jq, and curl ([Ubuntu2404-Arm64-Readme.md](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Arm64-Readme.md)).
 The organization settings that `gh api /orgs/omnius-labs` returns do not include the visibility of a new package.
+In the manual run [47306783969](https://github.com/omnius-labs/pxna/actions/runs/47306783969), the curl of Git Bash on `windows-latest` reached the daemon, and after the image build the root file system had 78 GB free on `ubuntu-latest` and 98 GB free on `ubuntu-24.04-arm`, both of 145 GB.
+The same run showed that Git Bash rewrites an argument starting with `/` into a Windows path when it calls a Windows program such as jq, so the smoke test builds such a value inside jq.
 
 So an operator outside Windows still builds the daemon with Rust to run Pxna, and nothing checks the image before an operator runs it.
 
@@ -95,12 +97,12 @@ No term is added.
 | --- | --- | --- | --- |
 | [1](#s-1) | Confirm the tools and space on the runners | - | In progress |
 | [2](#s-2) | Write the smoke test script | - | Done |
-| [3](#s-3) | Run the script in the Windows job | 1, 2 | Not started |
-| [4](#s-4) | Build and verify the image on both architectures | 1, 2 | Not started |
-| [5](#s-5) | Publish the verified outputs together | 3, 4 | Not started |
+| [3](#s-3) | Run the script in the Windows job | 1, 2 | In progress |
+| [4](#s-4) | Build and verify the image on both architectures | 1, 2 | In progress |
+| [5](#s-5) | Publish the verified outputs together | 3, 4 | In progress |
 | [6](#s-6) | Make the package public | 5 | Not started |
-| [7](#s-7) | Run the published image from compose | 6 | Not started |
-| [8](#s-8) | Update the documents and remove the verification releases | 7 | Not started |
+| [7](#s-7) | Run the published image from compose | 6 | In progress |
+| [8](#s-8) | Update the documents and remove the verification releases | 7 | In progress |
 
 <a id="s-1"></a>
 ### Step 1. Confirm the Tools and Space on the Runners

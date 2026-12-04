@@ -108,7 +108,8 @@ status="$(request GET "$api/libraries/$library/entries/media?path=/$video_name")
 jq -e '.mediaInfo.kind == "video" and .mediaInfo.video != null' "$work/body" >/dev/null || fail "media info is not a video"
 pass "media info"
 
-status="$(request POST "$api/libraries/$library/video/sessions" "$(jq -cn --arg p "/$video_name" '{path: $p}')")"
+# The leading slash is added inside jq: Git Bash on Windows rewrites an argument that starts with one into a Windows path.
+status="$(request POST "$api/libraries/$library/video/sessions" "$(jq -cn --arg name "$video_name" '{path: ("/" + $name)}')")"
 [ "$status" = 201 ] || fail "creating a video session returned $status"
 playlist="$(jq -r '.session.playlistUrl' "$work/body")"
 case "$playlist" in
