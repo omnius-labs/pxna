@@ -59,6 +59,8 @@ At startup the daemon checks the versions of ffmpeg and ffprobe and, outside Win
 `POST /auth/login` and `POST /setup` return a bearer token when `sessionTransport` is `bearer` ([openapi.yaml#L121](../../daemon/openapi.yaml#L121)), so a script can authenticate without the cookie.
 GitHub documents that a public package cannot be made private again ([GitHub Docs](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)); the visibility a new package of the organization `omnius-labs` gets is not confirmed and is confirmed in Step 1.
 The arm64 standard runner of a public repository is `ubuntu-24.04-arm` with 14 GB of SSD ([GitHub Docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).
+The image of `windows-latest` lists Bash 5.3, Git, and jq 1.8.2 but not curl ([Windows2025-Readme.md](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)), and the image of `ubuntu-24.04-arm` lists Docker 28.0.4, Buildx 0.39.1, jq, and curl ([Ubuntu2404-Arm64-Readme.md](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Arm64-Readme.md)).
+The organization settings that `gh api /orgs/omnius-labs` returns do not include the visibility of a new package.
 
 So an operator outside Windows still builds the daemon with Rust to run Pxna, and nothing checks the image before an operator runs it.
 
@@ -91,8 +93,8 @@ No term is added.
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Confirm the tools and space on the runners | - | Not started |
-| [2](#s-2) | Write the smoke test script | - | Not started |
+| [1](#s-1) | Confirm the tools and space on the runners | - | In progress |
+| [2](#s-2) | Write the smoke test script | - | Done |
 | [3](#s-3) | Run the script in the Windows job | 1, 2 | Not started |
 | [4](#s-4) | Build and verify the image on both architectures | 1, 2 | Not started |
 | [5](#s-5) | Publish the verified outputs together | 3, 4 | Not started |
@@ -125,9 +127,10 @@ New `packaging/image-tags.sh`: prints the image tags for a Git tag (condition 1)
 The smoke test takes the daemon's base URL, the Library id and the host directory behind it, the command that runs ffmpeg, the command that restarts the daemon, and an optional command that runs `heif-dec`.
 It makes a short video with ffmpeg in the Library, then runs the checks of [design.md §11.1](../design.md#publish-the-container-only-after-verifying-both-architectures) in order with a bearer token, prints one line starting with `smoke:` per passed check, and exits non-zero at the first failure with the response it got.
 The tag script follows [design.md §11.1](../design.md#tag-the-image-by-semantic-version) and rejects a tag that is not `v` and a semantic version.
+The local Docker daemon runs in another container, which neither shares the paths for bind mounts nor publishes ports to the shell that runs the script, so the mounts and user of `compose.yaml` and `docker restart` are checked by the run of Step 4.
 
 **Completion criterion**
-Against an image built locally from the `Dockerfile` and started with the mounts and user of `compose.yaml`, the smoke test exits 0 and prints every check; with `[video] encoder` set to a nonexistent encoder, it exits non-zero at the HLS check; the tag script prints the tags of condition 1 for `v1.2.3` and `v1.2.3-rc.1` and fails for `1.2.3`.
+Inside an image built locally from the `Dockerfile`, with the daemon started and restarted in the same container by the caller's commands, the smoke test exits 0 and prints every check; with `[video] encoder` set to a nonexistent encoder, it exits non-zero at the HLS check; the tag script prints the tags of condition 1 for `v1.2.3` and `v1.2.3-rc.1` and fails for `1.2.3`.
 
 <a id="s-3"></a>
 ### Step 3. Run the Script in the Windows Job
