@@ -1,5 +1,5 @@
 # Template configuration for the container. The image bakes it in as /config/pxna.toml.
-# start.sh and build.sh copy it to config/pxna.toml (not tracked by git) when that file is missing,
+# start.sh and start-from-source.sh copy it to config/pxna.toml (not tracked by git) when that file is missing,
 # and compose.yaml mounts config/pxna.toml over the baked-in copy. Paths are inside the container.
 
 [core]

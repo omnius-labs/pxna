@@ -166,13 +166,13 @@ cp compose.override.yaml.example compose.override.yaml
 
 ### Building from Source
 
-`build.sh` initializes the submodules, builds the image from the `Dockerfile` as `pxna:local`, and starts it with the same settings, ignoring `PXNA_VERSION`. `stop.sh` stops it as well:
+`start-from-source.sh` initializes the submodules, builds the image from the `Dockerfile` as `pxna:local`, and starts it with the same settings, ignoring `PXNA_VERSION`. `stop.sh` stops it as well:
 
 ```sh
-./build.sh
+./start-from-source.sh
 ```
 
-The image build fails with a message if the submodules are empty, for example when you build with `compose.build.yaml` directly without `build.sh`.
+The image build fails with a message if the submodules are empty, for example when you build with `compose.source.yaml` directly without `start-from-source.sh`.
 
 ## Running on Windows (Portable)
 

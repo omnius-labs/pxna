@@ -14,6 +14,6 @@ git submodule update --init --recursive
 
 # Passing -f turns off the automatic merge of compose.override.yaml, so name it here when it exists.
 if [ -e compose.override.yaml ]; then
-    exec docker compose -f compose.yaml -f compose.build.yaml -f compose.override.yaml up --build -d "$@"
+    exec docker compose -f compose.yaml -f compose.source.yaml -f compose.override.yaml up --build -d "$@"
 fi
-exec docker compose -f compose.yaml -f compose.build.yaml up --build -d "$@"
+exec docker compose -f compose.yaml -f compose.source.yaml up --build -d "$@"

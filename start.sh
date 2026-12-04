@@ -1,7 +1,7 @@
 #!/bin/sh
 # Create config/pxna.toml if missing, then pull the published image and start the containers.
 # PXNA_VERSION in .env chooses the version; the default is latest. Extra arguments are passed to `docker compose up`.
-# To build the image from source instead, run build.sh.
+# To build the image from source instead, run start-from-source.sh.
 set -eu
 
 cd "$(dirname "$0")"
