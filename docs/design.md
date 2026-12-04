@@ -816,9 +816,16 @@ This is so that engine tests can create the same tables without going through th
 
 ### 9.3 Distribution
 
-The daemon is distributed as a Docker image.
+The daemon is distributed as a Docker image and, for Windows, as a portable zip.
 The image is built for two architectures, amd64 and arm64, on Debian trixie, and contains the daemon's executable, the web build output, a pinned ffmpeg 9 and ffprobe, and libheif's heif-dec for images with alpha.
 The daemon checks at startup that ffmpeg and ffprobe are version 9 or newer.
+
+For Windows, the zip contains the daemon, the web build output, and the same pinned ffmpeg 9 and ffprobe as the image.
+Docker Desktop on Windows uses WSL 2 by default and reaches a bind-mounted library through a VM, which is slow for large local archives, and it asks a non-technical operator to install and maintain Docker.
+The zip removes both burdens: the operator installs neither Rust nor ffmpeg, and the daemon reads local drives directly.
+It is an addition to the image, not a replacement; Linux, NAS, and macOS use the image.
+The package directory is the configuration directory, and its `state_dir`, web directory, and library paths are relative to it.
+The `release` workflow builds the zip; `ci` does not.
 
 | What is passed in from outside the container | How it is passed |
 | --- | --- |
@@ -1238,6 +1245,22 @@ We also build for arm64 so that it can run on ARM NAS devices and small servers.
 **Rejected alternative**
 Distributing only native executables per OS.
 The operator would have to install ffmpeg separately, and differences in version can change the behavior of frame extraction and conversion, so we rejected it.
+
+#### Add a Portable Windows Package Without Replacing the Image
+
+**Decision**
+Windows is also distributed as a portable zip containing the daemon, the web build output, and the pinned ffmpeg 9 and ffprobe (§9.3).
+The `release` workflow builds it.
+
+**Reason**
+Docker Desktop on Windows uses WSL 2 by default and reaches a bind-mounted library through a VM, which is slow for large local archives and undermines the promise that browsing is fast.
+A non-technical operator cannot be asked to install and maintain Docker only to browse a local folder.
+The zip bundles ffmpeg, so the reason for rejecting native-only distribution, the operator installing a different ffmpeg, does not apply.
+The Docker image remains the basis for Linux, NAS, and macOS.
+
+**Rejected alternative**
+Making the Windows package the only distribution and dropping the image.
+Linux and NAS operators would lose the container's pinned environment and restart behavior, and macOS would need another native package, so we rejected it.
 
 #### Bundle a Pinned Static Build of ffmpeg
 

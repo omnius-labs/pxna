@@ -162,6 +162,20 @@ cp compose.override.yaml.example compose.override.yaml
 ./start.sh
 ```
 
+## Running on Windows (Portable)
+
+Each release also provides a portable Windows package, `pxna-<version>-windows-x86_64.zip`.
+It contains the daemon, the web client, and ffmpeg 9, so Rust, Node.js, and Docker are not required.
+The package is built by the `release` workflow; until a tagged release exists, run that workflow manually and download the `windows-portable` artifact.
+
+1. Download the zip and unzip it into a writable folder.
+2. Edit `pxna.toml` and point the `contents` library at the folder you want to browse.
+3. Double-click `start.bat`, then open <http://127.0.0.1:6050/>.
+
+The sample library is read-only. The executable is not signed, so Windows SmartScreen may ask for confirmation.
+The package is not a Windows service; Pxna runs while the console window is open.
+See [packaging/windows/README.txt](packaging/windows/README.txt) for the details.
+
 ## Contributing
 
 This project is not accepting external contributions for now.
