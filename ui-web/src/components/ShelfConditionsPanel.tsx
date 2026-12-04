@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { t } from "i18next";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useState } from "react";
 
 import { CONDITIONS_HEIGHT, CONDITIONS_HEIGHT_KEY, useConditionsFolded } from "../library/conditionsPanel";
 import { ENTRY_KIND_LABELS } from "../library/entries";
@@ -66,14 +66,17 @@ function useLibraryNames(): Map<string, string> {
 
 /// The field of name terms. Terms go into the conditions when input stops for 300 ms.
 export function TermsField({
-    conditions,
+    value,
     onChange,
     input,
     label = t("shelf.query"),
-}: ConditionsProps & { input?: RefObject<HTMLInputElement | null>; label?: string }) {
-    const [draft, setDraft] = useDebouncedParam(conditions.query, (value) =>
-        onChange({ ...conditions, query: value === "" ? undefined : value }),
-    );
+}: {
+    value?: string;
+    onChange: (value: string | undefined) => void;
+    input?: RefObject<HTMLInputElement | null>;
+    label?: string;
+}) {
+    const [draft, setDraft] = useDebouncedParam(value, (next) => onChange(next === "" ? undefined : next));
     return (
         <Input
             ref={input}
@@ -172,7 +175,6 @@ function TypeField({ type, onTypeChange, idPrefix }: TypeProps & { idPrefix: str
             onValueChange={(value) => onTypeChange(value === "timeline" ? "timeline" : "normal")}
             className="flex flex-wrap items-center gap-x-3 gap-y-1"
         >
-            <span className="text-xs text-muted-foreground">{t("shelf.type")}</span>
             {(["normal", "timeline"] as const).map((candidate) => (
                 <label
                     key={candidate}
@@ -298,8 +300,116 @@ export function KindsField({
     );
 }
 
-/// The locations, "Include subfolders", "Also look inside archives", and the ignore list. `flat` is the opposite of including subfolders.
-function OtherConditions({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
+/// A list of exclusion patterns, each editable and removable, and a field that adds one.
+function PatternList({ patterns, onChange }: { patterns: readonly string[]; onChange: (next: string[]) => void }) {
+    const [draft, setDraft] = useState("");
+    // A row being edited keeps its text even while it is empty, so clearing one to retype it does not remove the row.
+    const [editing, setEditing] = useState<{ index: number; value: string }>();
+    const commit = (index: number, value: string) => {
+        const trimmed = value.trim();
+        onChange(
+            trimmed === ""
+                ? patterns.filter((_, at) => at !== index)
+                : patterns.map((candidate, at) => (at === index ? trimmed : candidate)),
+        );
+    };
+    const add = () => {
+        const pattern = draft.trim();
+        if (pattern === "" || patterns.includes(pattern)) return;
+        onChange([...patterns, pattern]);
+        setDraft("");
+    };
+    return (
+        <fieldset aria-label={t("shelf.excludePatterns")} className="flex flex-col gap-1">
+            <legend className="sr-only">{t("shelf.excludePatterns")}</legend>
+            <span className="text-xs text-muted-foreground">{t("shelf.excludePatterns")}</span>
+            <div className="flex items-center gap-1">
+                <Input
+                    aria-label={t("shelf.excludePattern")}
+                    className="h-8 min-w-0"
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                            event.preventDefault();
+                            add();
+                        }
+                    }}
+                />
+                <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 shrink-0"
+                    aria-label={`${t("shelf.excludePatterns")}: ${t("shelf.add")}`}
+                    onClick={add}
+                >
+                    {t("shelf.add")}
+                </Button>
+            </div>
+            {patterns.length === 0 ? (
+                <p className="text-muted-foreground">{t("shelf.ignoreEmpty")}</p>
+            ) : (
+                <ul className="flex flex-col gap-1">
+                    {patterns.map((pattern, index) => (
+                        <li key={index} className="flex items-center gap-1">
+                            <Input
+                                aria-label={t("shelf.excludePattern")}
+                                className="h-8 min-w-0"
+                                value={editing?.index === index ? editing.value : pattern}
+                                onChange={(event) => {
+                                    const value = event.target.value;
+                                    setEditing({ index, value });
+                                    if (value.trim() !== "") commit(index, value);
+                                }}
+                                onBlur={() => {
+                                    if (editing?.index === index) {
+                                        commit(index, editing.value);
+                                        setEditing(undefined);
+                                    }
+                                }}
+                                onKeyDown={(event) => {
+                                    if (event.key === "Enter") {
+                                        event.preventDefault();
+                                        if (editing?.index === index) {
+                                            commit(index, editing.value);
+                                            setEditing(undefined);
+                                        }
+                                    } else if (event.key === "Escape" && editing?.index === index) {
+                                        setEditing(undefined);
+                                    }
+                                }}
+                            />
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-6 shrink-0"
+                                aria-label={t("shelf.remove", { place: pattern })}
+                                onClick={() => {
+                                    setEditing(undefined);
+                                    onChange(patterns.filter((_, at) => at !== index));
+                                }}
+                            >
+                                <X />
+                            </Button>
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </fieldset>
+    );
+}
+
+function Group({ label, children }: { label: string; children: ReactNode }) {
+    return (
+        <section className="flex flex-col gap-2">
+            <h3 className="border-b pb-1 text-xs font-semibold text-muted-foreground">{label}</h3>
+            {children}
+        </section>
+    );
+}
+
+/// The locations and the exclusion patterns of the target group.
+function TargetConditions({ conditions, onChange }: ConditionsProps) {
     const names = useLibraryNames();
     return (
         <>
@@ -310,26 +420,9 @@ function OtherConditions({ conditions, onChange, idPrefix }: ConditionsProps & {
                 names={names}
                 onChange={(next) => onChange({ ...conditions, locations: next.length === 0 ? undefined : next })}
             />
-            <CheckField
-                id={`${idPrefix}-flat`}
-                label={t("shelf.includeSubfolders")}
-                checked={!conditions.flat}
-                onCheckedChange={(checked) => onChange({ ...conditions, flat: checked ? undefined : true })}
-            />
-            <CheckField
-                id={`${idPrefix}-archives`}
-                label={t("shelf.insideArchives")}
-                // The insides of archives are read only along with the subfolders. The choice stays in the draft for when they are included again.
-                checked={!conditions.flat && !!conditions.archives}
-                disabled={!!conditions.flat}
-                onCheckedChange={(checked) => onChange({ ...conditions, archives: checked || undefined })}
-            />
-            <PlaceList
-                label={t("shelf.ignoreList")}
-                empty={t("shelf.ignoreEmpty")}
-                places={conditions.excludes ?? []}
-                names={names}
-                onChange={(next) => onChange({ ...conditions, excludes: next.length === 0 ? undefined : next })}
+            <PatternList
+                patterns={conditions.excludePatterns ?? []}
+                onChange={(next) => onChange({ ...conditions, excludePatterns: next.length === 0 ? undefined : next })}
             />
         </>
     );
@@ -362,24 +455,13 @@ export function ShelfConditionsPanel({
     const timeline = type === "timeline";
     const height = usePanelWidth(CONDITIONS_HEIGHT_KEY, CONDITIONS_HEIGHT);
     const { folded, set: setFolded, unfoldNow } = useConditionsFolded(unfold);
-    const input = useRef<HTMLInputElement>(null);
-    const [focusPending, setFocusPending] = useState(unfold);
     // `unfold` turns on when a Shelf just created is opened while the same panel stays, as the create button does.
     // Correct it while drawing, because correcting it in an effect redraws twice.
     const [seenUnfold, setSeenUnfold] = useState(unfold);
     if (unfold !== seenUnfold) {
         setSeenUnfold(unfold);
-        if (unfold) {
-            setFocusPending(true);
-            if (folded) unfoldNow();
-        }
+        if (unfold && folded) unfoldNow();
     }
-    useEffect(() => {
-        if (!folded && focusPending) {
-            input.current?.focus();
-            setFocusPending(false);
-        }
-    }, [folded, focusPending]);
     return (
         <section aria-label={t("shelf.conditions")} className="flex max-h-[60dvh] shrink-0 flex-col border-t">
             {!folded && (
@@ -406,15 +488,20 @@ export function ShelfConditionsPanel({
             </h2>
             {!folded && (
                 <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-3" style={{ height: height.width }}>
-                    <TypeField type={type} onTypeChange={onTypeChange} idPrefix="shelf-panel" />
-                    <OtherConditions conditions={conditions} onChange={onChange} idPrefix="shelf-panel" />
-                    <TermsField conditions={conditions} onChange={onChange} input={input} />
-                    <FilterConditions
-                        conditions={conditions}
-                        onChange={onChange}
-                        idPrefix="shelf-panel"
-                        timeline={timeline}
-                    />
+                    <Group label={t("shelf.groupType")}>
+                        <TypeField type={type} onTypeChange={onTypeChange} idPrefix="shelf-panel" />
+                    </Group>
+                    <Group label={t("shelf.groupTarget")}>
+                        <TargetConditions conditions={conditions} onChange={onChange} />
+                    </Group>
+                    <Group label={t("shelf.groupNarrowing")}>
+                        <FilterConditions
+                            conditions={conditions}
+                            onChange={onChange}
+                            idPrefix="shelf-panel"
+                            timeline={timeline}
+                        />
+                    </Group>
                     {actions !== undefined && <div className="flex items-center gap-2 border-t pt-3">{actions}</div>}
                 </div>
             )}

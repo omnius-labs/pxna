@@ -8,7 +8,7 @@ use crate::{
     service::{
         library::LibraryBrowser,
         listing::{ListOptions, MarkSelection, ResolvedScope, Scope, ScopeLocation, SnapshotTimeline, TimelineMatch},
-        timeline::{TimelineAnchor, TimelineCursor, TimelineExclude, TimelineIndex, TimelineKind, TimelineListedRow, TimelineLocation, TimelineReading, TimelineService},
+        timeline::{TimelineAnchor, TimelineCursor, TimelineIndex, TimelineKind, TimelineListedRow, TimelineLocation, TimelineReading, TimelineService},
     },
 };
 
@@ -260,10 +260,10 @@ impl<'a> ScopeTimeline<'a> {
             }
         } else if !resolved.locations().is_empty() {
             let locations = Self::reading_locations(&resolved, options.recursive());
-            let excludes = scope
-                .excludes()
+            let excludes = resolved
+                .locations()
                 .iter()
-                .map(|exclude| TimelineExclude::new(exclude.library_id(), &exclude.path().absolute()))
+                .map(|location| (location.location().library_id().to_string(), location.excludes().clone()))
                 .collect();
             let reading = TimelineReading::new(locations, options.recursive(), options.inside_archives(), kinds).with_excludes(excludes);
             prepared.sequences.push(TimelineSequence::Rows(self.timeline.rows(reading)?));
@@ -450,7 +450,7 @@ mod tests {
     fn options(recursive: bool, inside_archives: bool, query: Option<&str>, rating: Option<&str>, kinds: &[&str]) -> TestResult<ListOptions> {
         let scope = models::EntryScope {
             locations: vec![models::LibraryPath::new("photos".to_string(), "/".to_string())],
-            excludes: None,
+            exclude_patterns: None,
             recursive: Some(recursive),
             inside_archives: Some(inside_archives),
         };
@@ -878,8 +878,18 @@ mod tests {
     }
 
     fn excluded(locations: &[&str], excludes: &[&str], options: &ListOptions) -> TestResult<Scope> {
+        let patterns = excludes.iter().map(|value| format!("{value}/**")).collect::<Vec<_>>();
+        let libraries = ["photos", "videos"]
+            .into_iter()
+            .map(|id| LibraryConfig {
+                id: id.to_string(),
+                name: id.to_string(),
+                path: std::path::PathBuf::from("/tmp"),
+                readonly: false,
+            })
+            .collect::<Vec<_>>();
         let scope = scope(locations, options)?;
-        Ok(scope.with_excludes(excludes.iter().map(|value| ScopeLocation::parse(value)).collect::<Result<_>>()?)?)
+        Ok(scope.with_excludes(&patterns, &libraries)?)
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@ const tree = vi.hoisted(() => ({
               excluded: TreeExcluded;
               location: BrowseLocation | undefined;
               onSelect: (location: BrowseLocation) => void;
-              ignore?: (place: ShelfLocation) => void;
+              readOnly?: boolean;
           },
 }));
 vi.mock("./Tree", () => ({
@@ -52,7 +52,7 @@ async function render(props: Partial<Parameters<typeof ShelfTree>[0]>) {
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
-                <ShelfTree locations={[]} excludes={[]} node={undefined} onSelect={vi.fn()} {...props} />
+                <ShelfTree locations={[]} excludePatterns={[]} node={undefined} onSelect={vi.fn()} {...props} />
             </QueryClientProvider>,
         ),
     );
@@ -122,13 +122,13 @@ it("shows a location under another location of the same Library only under that 
             place("photos", "/old/y"),
             place("photos", "/cache"),
         ],
-        excludes: [place("photos", "/old"), place("photos", "/cache")],
+        excludePatterns: ["Photos/old/**", "Photos/cache/**"],
     });
     expect(tree.props?.roots.map((tree) => `${tree.id}${tree.path}`)).toEqual(["photos/a", "videos/a", "photos/x"]);
 });
 
 it("leaves out the excluded places and what is under them, and not a sibling that only starts with the name", async () => {
-    await render({ locations: [place("photos", "/")], excludes: [place("photos", "/a/cache"), place("videos", "/")] });
+    await render({ locations: [place("photos", "/")], excludePatterns: ["a/cache/**", "Videos/**"] });
     const excluded = tree.props?.excluded;
     expect(excluded?.("photos", "/a/cache")).toBe(true);
     expect(excluded?.("photos", "/a/cache/deep")).toBe(true);
@@ -145,12 +145,11 @@ it("highlights the open node and reports a pressed node as a Library and a path"
     expect(onSelect).toHaveBeenCalledWith({ libraryId: "photos", path: "/a/b" });
 });
 
-it("offers the context menu of a node only when the Shelf can take an excluded place", async () => {
+it("passes read-only to the tree under a Shelf that is not open", async () => {
     await render({ locations: [place("photos", "/")] });
-    expect(tree.props?.ignore).toBeUndefined();
-    const ignore = vi.fn();
-    await render({ locations: [place("photos", "/")], ignore });
-    expect(tree.props?.ignore).toBe(ignore);
+    expect(tree.props?.readOnly).toBe(false);
+    await render({ locations: [place("photos", "/")], interactive: false });
+    expect(tree.props?.readOnly).toBe(true);
 });
 
 it("does not show a location whose Library does not exist as a root of its own", async () => {

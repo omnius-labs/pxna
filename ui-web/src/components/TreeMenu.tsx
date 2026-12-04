@@ -7,7 +7,7 @@ import { folderQuery } from "../library/queries";
 import { useTransfer } from "../library/transfer";
 import type { TreeNode } from "../library/tree";
 import { searchInFolder } from "../library/useSearchBar";
-import { browseHref, parentPath, type ShelfLocation } from "../location";
+import { browseHref, parentPath } from "../location";
 import { AddToShelfSubmenu } from "./ShelfMenu";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
@@ -26,8 +26,8 @@ export function TreeMenu({
     onCreate(): void;
     onRename(): void;
     onDelete(): void;
-    /// Given for a node of the tree under a normal Shelf, whose menu adds "Show in folder" and "無視リストに追加" to the folder menu.
-    shelfNode?: { ignore?: (place: ShelfLocation) => void };
+    /// Given for a node of the tree under a normal Shelf, whose menu adds "Show in folder" to the folder menu.
+    shelfNode?: {};
 }) {
     const transfer = useTransfer();
     const navigate = useNavigate();
@@ -95,13 +95,6 @@ export function TreeMenu({
                         >
                             {t("common.showInFolder")}
                         </ContextMenuItem>
-                        {shelfNode.ignore !== undefined && (
-                            <ContextMenuItem
-                                onSelect={() => shelfNode.ignore?.({ libraryId: node.libraryId, path: node.path })}
-                            >
-                                {t("shelf.addToIgnore")}
-                            </ContextMenuItem>
-                        )}
                     </>
                 )}
                 <AddToShelfSubmenu location={{ libraryId: node.libraryId, path: node.path }} />

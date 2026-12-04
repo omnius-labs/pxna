@@ -199,9 +199,9 @@ it("Library タブはツリーだけを持ち、Shelf タブは Shelf の一覧�
         expect(panel).not.toBeNull();
         expect(list!.compareDocumentPosition(panel!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(host.querySelector("main section[aria-label=Conditions]")).toBeNull();
-        expect(panel?.querySelector('input[type="search"]')).not.toBeNull();
-        expect(panel?.textContent).toContain("Include subfolders");
-        expect(panel?.textContent).toContain("Also look inside archives");
+        expect(panel?.querySelector('input[aria-label="Exclusion pattern"]')).not.toBeNull();
+        expect(panel?.textContent).toContain("Target");
+        expect(panel?.textContent).toContain("Narrowing");
         expect(panel?.textContent).toContain("Unrated");
         expect(panel?.textContent).toContain("Kinds");
     } finally {
@@ -302,8 +302,8 @@ it("狭い画面のドロワーも、同じタブ、Shelf の一覧、条件パ�
         expect([...drawer.querySelectorAll("[role=tab]")].map((tab) => tab.textContent)).toEqual(["Library", "Shelf"]);
         expect(drawer.querySelector("section[aria-label=Shelves]")?.textContent).toContain("Trips");
         const panel = drawer.querySelector("section[aria-label=Conditions]");
-        expect(panel?.querySelector('input[type="search"]')).not.toBeNull();
-        expect(panel?.textContent).toContain("Include subfolders");
+        expect(panel?.querySelector('input[aria-label="Exclusion pattern"]')).not.toBeNull();
+        expect(panel?.textContent).toContain("Target");
 
         // Switching the tab changes the listing and keeps the drawer open on the other tab.
         await act(async () => drawer.querySelector<HTMLElement>('[role=tab][data-tab="library"]')!.click());
@@ -400,7 +400,7 @@ it("狭い画面で、保存していない変更の確認で編集を続けた�
     const router = await render(true, "/shelves/a");
     try {
         await act(async () => menuButton()!.click());
-        await act(async () => document.querySelector<HTMLElement>("#shelf-panel-flat")!.click());
+        await act(async () => document.querySelector<HTMLElement>("#shelf-panel-kind-video")!.click());
         await act(async () =>
             document.querySelector<HTMLElement>('[role=dialog] [role=tab][data-tab="library"]')!.click(),
         );
@@ -431,7 +431,7 @@ it("狭い画面で、保存していない変更の確認で破棄を選んだ�
     const router = await render(true, "/shelves/a");
     try {
         await act(async () => menuButton()!.click());
-        await act(async () => document.querySelector<HTMLElement>("#shelf-panel-flat")!.click());
+        await act(async () => document.querySelector<HTMLElement>("#shelf-panel-kind-video")!.click());
         await act(async () =>
             document.querySelector<HTMLElement>('[role=dialog] [role=tab][data-tab="library"]')!.click(),
         );
@@ -475,11 +475,14 @@ it("広い画面のツールバーは、表示の名前と Library の名前を�
     const crumbs = () =>
         [...host.querySelectorAll("header [data-slot=breadcrumb-item]")].map((item) => item.textContent);
     answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
-    for (const href of ["/shelves/a", "/browse/photos"]) {
+    for (const [href, expected] of [
+        ["/shelves/a", ["Trips"]],
+        ["/browse/photos", []],
+    ] as const) {
         const router = await render(false, href);
         try {
             expect(headerText()).not.toMatch(/Timeline|Search|Photos/);
-            expect(crumbs()).toEqual([]);
+            expect(crumbs()).toEqual(expected);
         } finally {
             router.history.destroy();
         }

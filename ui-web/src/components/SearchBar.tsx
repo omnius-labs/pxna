@@ -3,7 +3,7 @@ import { SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { narrowingConditionCount, type SearchOffer } from "../library/shelves";
-import type { SearchConditions } from "../location";
+import type { SearchConditions, SearchPlace } from "../location";
 import { CheckField, KindsField, RatingField, TagsField, TermsField } from "./ShelfConditionsPanel";
 import { Button } from "./ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet";
@@ -15,8 +15,8 @@ interface SearchBarProps {
     onChange: (next: SearchConditions) => void;
     /// Closes the bar and clears the search.
     onClose: () => void;
-    /// Folder view, which also offers "サブフォルダを含めない" and "アーカイブの中も探す". A Shelf's Scope stays the Shelf's.
-    folder: boolean;
+    /// Where the bar searches: folder view offers the two Scope choices, a normal Shelf only the archive choice, and a timeline Shelf neither.
+    place: SearchPlace;
     /// What a Shelf's Filter leaves to the bar. Folder view offers everything.
     offer?: SearchOffer | undefined;
     /// Changes whenever the field for name terms is to be focused, which the search button and `/` ask for, and the bar's first drawing does too.
@@ -28,7 +28,7 @@ const NO_SEARCH: SearchConditions = { tags: [] };
 
 /// The search bar above the listing of folder view or of a Shelf: the field for name terms, the rating, the tag words, the kinds, and, in folder view, the two choices of the Scope.
 /// On a narrow screen the row below the header holds the field, and the other conditions are in a sheet whose button shows their number.
-export function SearchBar({ search, onChange, onClose, folder, offer, focusRequest, narrow }: SearchBarProps) {
+export function SearchBar({ search, onChange, onClose, place, offer, focusRequest, narrow }: SearchBarProps) {
     const conditions = search ?? NO_SEARCH;
     const input = useRef<HTMLInputElement>(null);
     // The effect depends on the request, not on the field, so it focuses once for each request.
@@ -38,7 +38,14 @@ export function SearchBar({ search, onChange, onClose, folder, offer, focusReque
     }, [focusRequest]);
     const [sheet, setSheet] = useState(false);
     const count = narrowingConditionCount(conditions);
-    const field = <TermsField conditions={conditions} onChange={onChange} input={input} label={t("search.query")} />;
+    const field = (
+        <TermsField
+            value={conditions.query}
+            onChange={(query) => onChange({ ...conditions, query })}
+            input={input}
+            label={t("search.query")}
+        />
+    );
     const close = (
         <Button
             variant="ghost"
@@ -62,23 +69,23 @@ export function SearchBar({ search, onChange, onClose, folder, offer, focusReque
                 idPrefix="search"
                 {...(offer === undefined ? {} : { offered: offer.kinds })}
             />
-            {folder && (
-                <>
-                    <CheckField
-                        id="search-flat"
-                        label={t("search.flat")}
-                        checked={!!conditions.flat}
-                        onCheckedChange={(checked) => onChange({ ...conditions, flat: checked || undefined })}
-                    />
-                    <CheckField
-                        id="search-archives"
-                        label={t("shelf.insideArchives")}
-                        // The insides of archives are looked into only along with the subfolders. The choice stays in the URL for when they are included again.
-                        checked={!conditions.flat && !!conditions.archives}
-                        disabled={!!conditions.flat}
-                        onCheckedChange={(checked) => onChange({ ...conditions, archives: checked || undefined })}
-                    />
-                </>
+            {place === "folder" && (
+                <CheckField
+                    id="search-flat"
+                    label={t("search.flat")}
+                    checked={!!conditions.flat}
+                    onCheckedChange={(checked) => onChange({ ...conditions, flat: checked || undefined })}
+                />
+            )}
+            {place !== "timelineShelf" && (
+                <CheckField
+                    id="search-archives"
+                    label={t("shelf.insideArchives")}
+                    // The choice stays in the URL for when it applies again, and a timeline Shelf always reads the insides.
+                    checked={place === "folder" ? !conditions.flat && !!conditions.archives : !!conditions.archives}
+                    disabled={place === "folder" && !!conditions.flat}
+                    onCheckedChange={(checked) => onChange({ ...conditions, archives: checked || undefined })}
+                />
             )}
         </>
     );

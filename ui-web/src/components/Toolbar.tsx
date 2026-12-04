@@ -2,13 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
 import { ChevronLeft, LogOut, Menu, Search, User } from "lucide-react";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { toast } from "sonner";
 
 import { ApiError } from "../api/client";
 import { currentUserQuery, logout } from "../auth/session";
 import { breadcrumbs, parentLocation } from "../library/breadcrumb";
 import { librariesQuery } from "../library/queries";
+import type { ShelfCrumb } from "../library/shelfBreadcrumb";
 import { type BrowseLocation, browseHref, pathSegments } from "../location";
 import { BrowseLink } from "./BrowseLink";
 import type { ShelfMonthsProps } from "./ShelfMonths";
@@ -37,6 +38,8 @@ export interface ShelfChrome {
     id?: string;
     /// The name shown in place of the breadcrumb on a narrow screen.
     title: string;
+    /// The wide screen's breadcrumb: the Shelf, its start, and the path from that start.
+    crumbs?: readonly ShelfCrumb[];
     /// The conditions panel, below the list of Shelves in the Shelf tab and at the bottom of the narrow drawer.
     panel?: ReactNode;
     /// Whether the conditions are still to be entered: a narrow screen opens the drawer, which holds the panel.
@@ -65,13 +68,17 @@ interface ToolbarProps {
 export function Toolbar({ location, shelf, actions, onSearch }: ToolbarProps) {
     return (
         <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-            <div className="flex w-auto shrink-0 lg:w-[13.25rem] items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
                 <div className="flex size-7 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground">
                     P
                 </div>
                 <span className="font-heading text-sm font-semibold tracking-tight">Pxna</span>
             </div>
-            {location !== undefined && !shelf && <PathBreadcrumb location={location} />}
+            {shelf?.crumbs !== undefined ? (
+                <ShelfBreadcrumb crumbs={shelf.crumbs} />
+            ) : (
+                location !== undefined && !shelf && <PathBreadcrumb location={location} />
+            )}
             <div className="ml-auto flex items-center gap-1">
                 <SearchButton onSearch={onSearch} />
                 {actions}
@@ -151,7 +158,7 @@ function PathBreadcrumb({ location }: { location: BrowseLocation }) {
                     const last = index === crumbs.length - 1;
                     return (
                         <span key={crumb.location.path} className="contents">
-                            <BreadcrumbItem className={last ? "min-w-0" : "hidden lg:inline-flex"}>
+                            <BreadcrumbItem className={last ? "min-w-0" : undefined}>
                                 {last ? (
                                     <BreadcrumbPage className="truncate font-medium">{crumb.label}</BreadcrumbPage>
                                 ) : (
@@ -160,7 +167,42 @@ function PathBreadcrumb({ location }: { location: BrowseLocation }) {
                                     </BreadcrumbLink>
                                 )}
                             </BreadcrumbItem>
-                            {!last && <BreadcrumbSeparator className="hidden lg:inline-flex" />}
+                            {!last && <BreadcrumbSeparator />}
+                        </span>
+                    );
+                })}
+            </BreadcrumbList>
+        </Breadcrumb>
+    );
+}
+
+/// The wide screen's breadcrumb of a Shelf. Each item before the last moves to that place.
+function ShelfBreadcrumb({ crumbs }: { crumbs: readonly ShelfCrumb[] }) {
+    const navigate = useNavigate();
+    const follow = (event: MouseEvent<HTMLAnchorElement>, href: string) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        void navigate({ href });
+    };
+    return (
+        <Breadcrumb className="min-w-0">
+            <BreadcrumbList className="flex-nowrap">
+                {crumbs.map((crumb, index) => {
+                    const last = index === crumbs.length - 1;
+                    return (
+                        <span key={`${index}:${crumb.label}`} className="contents">
+                            <BreadcrumbItem className={last ? "min-w-0" : undefined}>
+                                {last || crumb.href === undefined ? (
+                                    <BreadcrumbPage className="truncate font-medium">{crumb.label}</BreadcrumbPage>
+                                ) : (
+                                    <BreadcrumbLink asChild>
+                                        <a href={crumb.href} onClick={(event) => follow(event, crumb.href ?? "")}>
+                                            {crumb.label}
+                                        </a>
+                                    </BreadcrumbLink>
+                                )}
+                            </BreadcrumbItem>
+                            {!last && <BreadcrumbSeparator />}
                         </span>
                     );
                 })}

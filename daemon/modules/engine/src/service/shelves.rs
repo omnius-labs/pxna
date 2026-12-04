@@ -26,8 +26,6 @@ struct ShelfRecord {
     id: String,
     name: String,
     shelf_type: String,
-    recursive: bool,
-    inside_archives: bool,
     filter: String,
     display: String,
 }
@@ -37,6 +35,12 @@ struct LocationRecord {
     shelf_id: String,
     library_id: String,
     path: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct PatternRecord {
+    shelf_id: String,
+    pattern: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -61,6 +65,7 @@ impl ShelfService {
     /// The third adds the Shelf type and the excluded places, and gives each existing Shelf its type by its Layouts: a Shelf whose Layout in either set is the
     /// timeline becomes a timeline Shelf and has that Layout unset, and every other Shelf is a normal one.
     /// The fourth renames the table of the locations of the Shelves, which were called starts, keeping its rows.
+    /// The fifth replaces the excluded places with exclusion patterns, removes the descendants and archive choices of a Shelf, and removes a saved name condition.
     fn migrations() -> Vec<MigrationRequest> {
         vec![
             MigrationRequest {
@@ -137,6 +142,22 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
 "#
                 .to_string(),
             },
+            MigrationRequest {
+                name: "2026-12-03_shelf_exclusion_patterns".to_string(),
+                queries: r#"
+DROP TABLE shelf_excludes;
+ALTER TABLE shelves DROP COLUMN recursive;
+ALTER TABLE shelves DROP COLUMN inside_archives;
+CREATE TABLE shelf_exclude_patterns (
+    shelf_id TEXT NOT NULL REFERENCES shelves (id),
+    position INTEGER NOT NULL,
+    pattern TEXT NOT NULL,
+    PRIMARY KEY (shelf_id, position)
+);
+UPDATE shelves SET filter = json_remove(filter, '$.query');
+"#
+                .to_string(),
+            },
         ]
     }
 
@@ -178,11 +199,9 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
     pub async fn replace(&self, user_id: &str, shelf_id: &str, input: &ShelfInput) -> Result<Shelf> {
         let input = input.normalized()?;
         let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let updated = sqlx::query("UPDATE shelves SET name = ?, shelf_type = ?, recursive = ?, inside_archives = ?, filter = ?, display = ? WHERE id = ? AND user_id = ?")
+        let updated = sqlx::query("UPDATE shelves SET name = ?, shelf_type = ?, filter = ?, display = ? WHERE id = ? AND user_id = ?")
             .bind(&input.name)
             .bind(input.shelf_type.as_str())
-            .bind(input.scope.recursive)
-            .bind(input.scope.inside_archives)
             .bind(Self::encode(&input.filter)?)
             .bind(Self::encode(&input.display)?)
             .bind(shelf_id)
@@ -197,12 +216,12 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
             .bind(shelf_id)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query("DELETE FROM shelf_excludes WHERE shelf_id = ?")
+        sqlx::query("DELETE FROM shelf_exclude_patterns WHERE shelf_id = ?")
             .bind(shelf_id)
             .execute(&mut *transaction)
             .await?;
         Self::insert_places(&mut transaction, "shelf_locations", shelf_id, &input.scope.locations).await?;
-        Self::insert_places(&mut transaction, "shelf_excludes", shelf_id, &input.scope.excludes).await?;
+        Self::insert_patterns(&mut transaction, shelf_id, &input.scope.exclude_patterns).await?;
         transaction.commit().await?;
         Ok(Shelf {
             id: shelf_id.to_string(),
@@ -216,7 +235,7 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
 
     pub async fn delete(&self, user_id: &str, shelf_id: &str) -> Result<()> {
         let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        for table in ["shelf_locations", "shelf_excludes"] {
+        for table in ["shelf_locations", "shelf_exclude_patterns"] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DELETE FROM {table} WHERE shelf_id IN (SELECT id FROM shelves WHERE id = ? AND user_id = ?)"
             )))
@@ -311,9 +330,10 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
         Ok(())
     }
 
-    /// Carries what is at or under `from` to `to` after it has been renamed or moved there: the folder settings, the Shelf locations, and the excluded places of every user.
+    /// Carries what is at or under `from` to `to` after it has been renamed or moved there: the folder settings and the Shelf locations of every user.
     ///
-    /// The folder settings at or under `to` belonged to what the move replaced, so they are removed first. A location or an excluded place that named it keeps naming `to`.
+    /// The folder settings at or under `to` belonged to what the move replaced, so they are removed first. A location that named it keeps naming `to`.
+    /// An exclusion pattern is not a path, so a move does not change it.
     pub async fn moved(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
         if from_library == to_library && from_path == to_path {
             return Ok(());
@@ -335,7 +355,7 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
         .bind(from_path)
         .execute(&mut *transaction)
         .await?;
-        for table in ["shelf_locations", "shelf_excludes"] {
+        for table in ["shelf_locations"] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE {table} SET library_id = ?1, path = ?2 || substr(path, length(?4) + 1) \
                  WHERE library_id = ?3 AND (path = ?4 OR substr(path, 1, length(?4) + 1) = ?4 || '/')"
@@ -351,7 +371,7 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
         Ok(())
     }
 
-    /// Carries the settings of the folder `from` itself, and the Shelf locations and excluded places naming it, to `to`, after its Entries have been moved there one by one.
+    /// Carries the settings of the folder `from` itself, and the Shelf locations naming it, to `to`, after its Entries have been moved there one by one.
     ///
     /// What is under it is carried as each Entry moves. Where `to` already has settings, they are kept and those of `from` are dropped.
     pub async fn moved_folder(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
@@ -371,7 +391,7 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
             .bind(from_path)
             .execute(&mut *transaction)
             .await?;
-        for table in ["shelf_locations", "shelf_excludes"] {
+        for table in ["shelf_locations"] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE {table} SET library_id = ?, path = ? WHERE library_id = ? AND path = ?"
             )))
@@ -386,7 +406,7 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
         Ok(())
     }
 
-    /// Removes the folder settings of every user at or under `path`. The Shelf locations and excluded places are kept: a location names nothing until something is there again, and an excluded place leaves nothing out.
+    /// Removes the folder settings of every user at or under `path`. The Shelf locations and exclusion patterns are kept: a location names nothing until something is there again, and a pattern matches nothing.
     pub async fn forget(&self, library_id: &str, path: &str) -> Result<()> {
         sqlx::query("DELETE FROM folder_settings WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
             .bind(library_id)
@@ -435,21 +455,19 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
     async fn insert(&self, transaction: &mut Transaction<'_, Sqlite>, user_id: &str, input: ShelfInput) -> Result<Shelf> {
         let id = format!("shf_{}", self.tsid_provider.lock().create());
         sqlx::query(
-            "INSERT INTO shelves (id, user_id, name, shelf_type, position, recursive, inside_archives, filter, display) \
-             SELECT ?1, ?2, ?3, ?8, COALESCE(MAX(position) + 1, 0), ?4, ?5, ?6, ?7 FROM shelves WHERE user_id = ?2",
+            "INSERT INTO shelves (id, user_id, name, shelf_type, position, filter, display) \
+             SELECT ?1, ?2, ?3, ?6, COALESCE(MAX(position) + 1, 0), ?4, ?5 FROM shelves WHERE user_id = ?2",
         )
         .bind(&id)
         .bind(user_id)
         .bind(&input.name)
-        .bind(input.scope.recursive)
-        .bind(input.scope.inside_archives)
         .bind(Self::encode(&input.filter)?)
         .bind(Self::encode(&input.display)?)
         .bind(input.shelf_type.as_str())
         .execute(&mut **transaction)
         .await?;
         Self::insert_places(transaction, "shelf_locations", &id, &input.scope.locations).await?;
-        Self::insert_places(transaction, "shelf_excludes", &id, &input.scope.excludes).await?;
+        Self::insert_patterns(transaction, &id, &input.scope.exclude_patterns).await?;
         Ok(Shelf {
             id,
             name: input.name,
@@ -460,7 +478,7 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
         })
     }
 
-    /// Writes the places of one Shelf into `table`, which is `shelf_locations` or `shelf_excludes`, in the order given.
+    /// Writes the locations of one Shelf into `shelf_locations` in the order given.
     async fn insert_places(transaction: &mut Transaction<'_, Sqlite>, table: &str, shelf_id: &str, places: &[ShelfLocation]) -> Result<()> {
         let sql = format!("INSERT INTO {table} (shelf_id, position, library_id, path) VALUES (?, ?, ?, ?)");
         for (position, place) in places.iter().enumerate() {
@@ -469,6 +487,19 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
                 .bind(position as i64)
                 .bind(&place.library_id)
                 .bind(&place.path)
+                .execute(&mut **transaction)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Writes the exclusion patterns of one Shelf into `shelf_exclude_patterns` in the order given.
+    async fn insert_patterns(transaction: &mut Transaction<'_, Sqlite>, shelf_id: &str, patterns: &[String]) -> Result<()> {
+        for (position, pattern) in patterns.iter().enumerate() {
+            sqlx::query("INSERT INTO shelf_exclude_patterns (shelf_id, position, pattern) VALUES (?, ?, ?)")
+                .bind(shelf_id)
+                .bind(position as i64)
+                .bind(pattern)
                 .execute(&mut **transaction)
                 .await?;
         }
@@ -484,12 +515,12 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
     }
 
     async fn read(transaction: &mut Transaction<'_, Sqlite>, user_id: &str) -> Result<Vec<Shelf>> {
-        let records: Vec<ShelfRecord> = sqlx::query_as("SELECT id, name, shelf_type, recursive, inside_archives, filter, display FROM shelves WHERE user_id = ? ORDER BY position")
+        let records: Vec<ShelfRecord> = sqlx::query_as("SELECT id, name, shelf_type, filter, display FROM shelves WHERE user_id = ? ORDER BY position")
             .bind(user_id)
             .fetch_all(&mut **transaction)
             .await?;
         let mut locations = Self::read_places(transaction, "shelf_locations", user_id).await?;
-        let mut excludes = Self::read_places(transaction, "shelf_excludes", user_id).await?;
+        let mut patterns = Self::read_patterns(transaction, user_id).await?;
         records
             .into_iter()
             .map(|record| {
@@ -497,9 +528,7 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
                     shelf_type: ShelfType::parse(&record.shelf_type)?,
                     scope: ShelfScope {
                         locations: locations.remove(&record.id).unwrap_or_default(),
-                        excludes: excludes.remove(&record.id).unwrap_or_default(),
-                        recursive: record.recursive,
-                        inside_archives: record.inside_archives,
+                        exclude_patterns: patterns.remove(&record.id).unwrap_or_default(),
                     },
                     filter: Self::decode(&record.filter)?,
                     display: Self::decode(&record.display)?,
@@ -508,6 +537,23 @@ CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
                 })
             })
             .collect()
+    }
+
+    /// The exclusion patterns of every Shelf of the user, by Shelf id, each in its order.
+    async fn read_patterns(transaction: &mut Transaction<'_, Sqlite>, user_id: &str) -> Result<HashMap<String, Vec<String>>> {
+        let records: Vec<PatternRecord> = sqlx::query_as(
+            "SELECT shelf_exclude_patterns.shelf_id, shelf_exclude_patterns.pattern FROM shelf_exclude_patterns \
+             JOIN shelves ON shelves.id = shelf_exclude_patterns.shelf_id WHERE shelves.user_id = ? \
+             ORDER BY shelf_exclude_patterns.shelf_id, shelf_exclude_patterns.position",
+        )
+        .bind(user_id)
+        .fetch_all(&mut **transaction)
+        .await?;
+        let mut by_shelf = HashMap::<String, Vec<String>>::new();
+        for record in records {
+            by_shelf.entry(record.shelf_id).or_default().push(record.pattern);
+        }
+        Ok(by_shelf)
     }
 
     /// The places of every Shelf of the user held in `table`, by Shelf id, each in its order.
@@ -585,9 +631,7 @@ mod tests {
             shelf_type: ShelfType::Normal,
             scope: ShelfScope {
                 locations: locations.to_vec(),
-                excludes: Vec::new(),
-                recursive: false,
-                inside_archives: false,
+                exclude_patterns: Vec::new(),
             },
             filter: ShelfFilter::default(),
             display: DisplayValues::default(),
@@ -612,9 +656,7 @@ mod tests {
             default.scope,
             ShelfScope {
                 locations: locations.to_vec(),
-                excludes: Vec::new(),
-                recursive: true,
-                inside_archives: true
+                exclude_patterns: ShelfScope::DEFAULT_EXCLUDE_PATTERNS.iter().map(|pattern| pattern.to_string()).collect(),
             }
         );
         assert_eq!(default.filter.kinds, Some(vec!["image".to_string(), "video".to_string()]));
@@ -736,11 +778,9 @@ mod tests {
     async fn shelves_are_created_last_replaced_whole_and_deleted_test() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         let mut first = input("  First  ", &[location("photos", "/a"), location("photos", "/a"), location("gone", "/missing")]);
-        first.scope.recursive = true;
         first.shelf_type = ShelfType::Timeline;
-        first.scope.excludes = vec![location("photos", "/a/old"), location("gone", "/x")];
+        first.scope.exclude_patterns = vec!["**/a/old/**".to_string(), "x".to_string()];
         first.filter = ShelfFilter {
-            query: Some("sea".to_string()),
             rating: Some("good".to_string()),
             tags: Some(vec!["trip".to_string()]),
             kinds: Some(vec!["folder".to_string()]),
@@ -770,9 +810,9 @@ mod tests {
         assert_eq!(replaced.id, created.id);
         assert_eq!(replaced.filter, ShelfFilter::default(), "a replacement keeps nothing of the old value");
         assert_eq!(
-            (replaced.shelf_type, replaced.scope.excludes.len()),
+            (replaced.shelf_type, replaced.scope.exclude_patterns.len()),
             (ShelfType::Normal, 0),
-            "the type and the excluded places are replaced too"
+            "the type and the exclusion patterns are replaced too"
         );
         assert_eq!(service.list("u1", &[]).await?, vec![replaced, second.clone()], "the position is kept");
 
@@ -780,8 +820,8 @@ mod tests {
         assert_eq!(service.list("u1", &[]).await?, vec![second]);
         let locations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_locations").fetch_one(&service.db).await?;
         assert_eq!(locations, 1, "a deleted Shelf's locations are gone");
-        let excludes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_excludes").fetch_one(&service.db).await?;
-        assert_eq!(excludes, 0, "a deleted Shelf's excluded places are gone");
+        let patterns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_exclude_patterns").fetch_one(&service.db).await?;
+        assert_eq!(patterns, 0, "a deleted Shelf's exclusion patterns are gone");
         let third = service.create("u1", &input("Third", &[location("photos", "/")])).await?;
         assert_eq!(service.list("u1", &[]).await?.last(), Some(&third));
         Ok(())
@@ -1054,13 +1094,9 @@ mod tests {
         Ok(())
     }
 
-    async fn excludes_of(service: &ShelfService, user_id: &str) -> TestResult<Vec<(String, String)>> {
+    async fn patterns_of(service: &ShelfService, user_id: &str) -> TestResult<Vec<String>> {
         let shelves = service.list(user_id, &[]).await?;
-        Ok(shelves
-            .into_iter()
-            .flat_map(|shelf| shelf.scope.excludes)
-            .map(|place| (place.library_id, place.path))
-            .collect())
+        Ok(shelves.into_iter().flat_map(|shelf| shelf.scope.exclude_patterns).collect())
     }
 
     #[tokio::test]
@@ -1068,19 +1104,22 @@ mod tests {
         let Fixture { _dir, service, .. } = fixture().await?;
         let mut value = input("t", &[location("photos", "/")]);
         value.shelf_type = ShelfType::Timeline;
-        value.scope.excludes = vec![location("photos", "/b"), location("videos", "/a"), location("photos", "/b")];
+        value.scope.exclude_patterns = vec!["**/b/**".to_string(), "**/a/**".to_string(), "**/b/**".to_string()];
         let created = service.create("u1", &value).await?;
         assert_eq!(created.shelf_type, ShelfType::Timeline);
         let listed = service.list("u1", &[]).await?;
         assert_eq!(listed[0].shelf_type, ShelfType::Timeline);
-        assert_eq!(listed[0].scope.excludes, value.scope.excludes, "an excluded place given twice is kept, in the order given");
+        assert_eq!(
+            listed[0].scope.exclude_patterns, value.scope.exclude_patterns,
+            "a pattern given twice is kept, in the order given"
+        );
         assert!(service.list("u2", &[]).await?.is_empty());
 
-        value.scope.excludes = Vec::new();
+        value.scope.exclude_patterns = Vec::new();
         value.shelf_type = ShelfType::Normal;
         service.replace("u1", &created.id, &value).await?;
         let listed = service.list("u1", &[]).await?;
-        assert_eq!((listed[0].shelf_type, listed[0].scope.excludes.len()), (ShelfType::Normal, 0));
+        assert_eq!((listed[0].shelf_type, listed[0].scope.exclude_patterns.len()), (ShelfType::Normal, 0));
         Ok(())
     }
 
@@ -1105,25 +1144,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_move_carries_the_excluded_places_and_a_delete_keeps_them_test() -> TestResult {
+    async fn a_move_carries_the_locations_and_leaves_the_patterns_test() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         let mut value = input("s", &[location("photos", "/")]);
-        value.scope.excludes = vec![location("photos", "/a"), location("photos", "/a/sub/deep"), location("photos", "/a-sibling")];
+        value.scope.exclude_patterns = vec!["**/cache/**".to_string(), "**/._*".to_string()];
         service.create("u1", &value).await?;
 
         service.moved("photos", "/a", "videos", "/moved").await?;
-        assert_eq!(
-            excludes_of(&service, "u1").await?,
-            places(&[("videos", "/moved"), ("videos", "/moved/sub/deep"), ("photos", "/a-sibling")])
-        );
-        service.moved_folder("videos", "/moved", "videos", "/other").await?;
-        assert_eq!(
-            excludes_of(&service, "u1").await?,
-            places(&[("videos", "/other"), ("videos", "/moved/sub/deep"), ("photos", "/a-sibling")]),
-            "an entry-by-entry move carries only the folder itself"
-        );
-        service.forget("videos", "/other").await?;
-        assert_eq!(excludes_of(&service, "u1").await?.len(), 3, "a delete keeps the excluded places");
+        assert_eq!(locations_of(&service, "u1").await?[0], ("photos".to_string(), "/".to_string()));
+        service.moved_folder("photos", "/", "photos", "/other").await?;
+        assert_eq!(locations_of(&service, "u1").await?[0], ("photos".to_string(), "/other".to_string()));
+        assert_eq!(patterns_of(&service, "u1").await?, value.scope.exclude_patterns, "a move does not change a pattern");
+        service.forget("photos", "/other").await?;
+        assert_eq!(patterns_of(&service, "u1").await?, value.scope.exclude_patterns, "a delete keeps the patterns");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_shelf_saved_before_exclusion_patterns_loses_its_places_and_name_condition_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("sqlite.db")).create_if_missing(true);
+        let db = SqlitePool::connect_with(options).await?;
+        let clock = Arc::new(ClockUtc);
+        let tsid_provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
+        let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
+        let owner = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
+        // The state before exclusion patterns existed: the first four migrations only.
+        SqliteMigrator::migrate(&db, ShelfService::migrations().into_iter().take(4).collect()).await?;
+        sqlx::query("INSERT INTO shelves (id, user_id, name, position, recursive, inside_archives, filter, display) VALUES ('shf_old', ?, 'Old', 0, 1, 1, ?, '{}')")
+            .bind(&owner)
+            .bind(r#"{"query":"sea","rating":"good","tags":["trip"],"kinds":["image"]}"#)
+            .execute(&db)
+            .await?;
+        sqlx::query("INSERT INTO shelf_excludes (shelf_id, position, library_id, path) VALUES ('shf_old', 0, 'photos', '/old')")
+            .execute(&db)
+            .await?;
+
+        let service = ShelfService::new(db, clock, tsid_provider).await?;
+        let shelves = service.list(&owner, &[]).await?;
+        assert_eq!(shelves.len(), 1);
+        assert!(shelves[0].scope.exclude_patterns.is_empty(), "the earlier excluded place is dropped");
+        assert_eq!(shelves[0].filter.rating.as_deref(), Some("good"), "the other conditions are kept");
+        assert_eq!(shelves[0].filter.tags.as_deref(), Some(&["trip".to_string()][..]));
+        let filter: String = sqlx::query_scalar("SELECT filter FROM shelves WHERE id = 'shf_old'").fetch_one(&service.db).await?;
+        assert!(!filter.contains("query"), "the name condition is removed from the stored filter: {filter}");
         Ok(())
     }
 
@@ -1181,7 +1245,7 @@ mod tests {
         );
         assert_eq!(shelves[0].display.wide.and_then(|set| set.tile_size), Some(4), "the other display values are kept");
         assert_eq!(shelves[2].display.narrow.and_then(|set| set.thumbnail_shape), Some(ThumbnailShape::Fit));
-        assert!(shelves.iter().all(|shelf| shelf.scope.excludes.is_empty()));
+        assert!(shelves.iter().all(|shelf| shelf.scope.exclude_patterns.is_empty()));
         Ok(())
     }
 }

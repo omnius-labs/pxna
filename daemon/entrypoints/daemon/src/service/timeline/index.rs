@@ -9,7 +9,7 @@ use sqlx::{
 };
 
 use super::{TimelineDate, TimelineZone};
-use crate::prelude::*;
+use crate::{prelude::*, service::listing::ExcludePatterns};
 
 const DATABASE_FILE_NAME: &str = "index.db";
 
@@ -281,25 +281,8 @@ pub struct TimelineReading {
     inside_archives: bool,
     /// The kinds to keep. None given keeps both images and videos.
     kinds: Vec<TimelineKind>,
-    /// The excluded places, each a Library and a Library-relative path in normal form: the row at the path and every row under it are left out.
-    excludes: Vec<TimelineExclude>,
-}
-
-/// An excluded place of a reading: a Library and a Library-relative path in normal form, which is not the root.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TimelineExclude {
-    library: String,
-    path: String,
-}
-
-impl TimelineExclude {
-    pub fn new(library: &str, path: &str) -> Self {
-        let trimmed = path.trim_matches('/');
-        Self {
-            library: library.to_string(),
-            path: if trimmed.is_empty() { "/".to_string() } else { format!("/{trimmed}") },
-        }
-    }
+    /// The exclusion patterns that apply to each Library, whose matches and the rows under an excluded folder are left out.
+    excludes: HashMap<String, ExcludePatterns>,
 }
 
 impl TimelineReading {
@@ -309,12 +292,13 @@ impl TimelineReading {
             recursive,
             inside_archives,
             kinds,
-            excludes: Vec::new(),
+            excludes: HashMap::new(),
         }
     }
 
-    /// The reading that leaves out the rows at and under `excludes`. Their per-month counts are counted from the rows, since no count per Library can leave them out.
-    pub fn with_excludes(mut self, excludes: Vec<TimelineExclude>) -> Self {
+    /// The reading that leaves out the rows matched by `excludes` and the rows under a folder they exclude. Their per-month counts are counted from the rows,
+    /// since no count per Library can leave them out.
+    pub fn with_excludes(mut self, excludes: HashMap<String, ExcludePatterns>) -> Self {
         self.excludes = excludes;
         self
     }
@@ -327,7 +311,7 @@ impl TimelineReading {
             recursive: true,
             inside_archives: true,
             kinds: Vec::new(),
-            excludes: Vec::new(),
+            excludes: HashMap::new(),
         }
     }
 
@@ -336,9 +320,9 @@ impl TimelineReading {
         self.locations.iter().map(|location| location.library.as_str())
     }
 
-    /// Whether every location is the root of a Library, the descendants are read, and no place is excluded, so that the counts held per Library can answer.
+    /// Whether every location is the root of a Library, the descendants are read, and no pattern is excluded, so that the counts held per Library can answer.
     fn is_whole_libraries(&self) -> bool {
-        self.recursive && self.excludes.is_empty() && self.locations.iter().all(TimelineLocation::is_root)
+        self.recursive && self.excludes.values().all(ExcludePatterns::is_empty) && self.locations.iter().all(TimelineLocation::is_root)
     }
 
     /// The queries that read this: the Library roots together, which the date order serves, and every other location by its path.
@@ -380,8 +364,8 @@ struct TimelineSource {
     /// Whether only rows whose path is their local file's are read, which leaves out the insides of archives.
     outside_only: bool,
     kinds: Vec<TimelineKind>,
-    /// The excluded places in the Libraries this source reads: the row at the path and every row under it are left out.
-    excludes: Vec<TimelineExclude>,
+    /// The exclusion patterns of the Libraries this source reads.
+    excludes: HashMap<String, ExcludePatterns>,
 }
 
 impl TimelineSource {
@@ -389,7 +373,12 @@ impl TimelineSource {
         let path = path.map(|path| path.trim_end_matches('/')).filter(|path| !path.is_empty());
         let mut kinds = reading.kinds.clone();
         kinds.dedup();
-        let excludes = reading.excludes.iter().filter(|exclude| libraries.contains(&exclude.library)).cloned().collect();
+        let excludes = reading
+            .excludes
+            .iter()
+            .filter(|(library, _)| libraries.contains(library))
+            .map(|(library, patterns)| (library.clone(), patterns.clone()))
+            .collect();
         Self {
             libraries,
             // `/` is followed by `0` in the order of bytes, so the paths under `path` are exactly those from `path/` up to `path0`.
@@ -417,14 +406,6 @@ impl TimelineSource {
         if let [kind] = self.kinds.as_slice() {
             parts.push(format!("kind = '{}'", kind.as_str()));
         }
-        for exclude in &self.excludes {
-            // The root of a Library is everything, and no row is the root itself.
-            parts.push(if exclude.path == "/" {
-                "library_id != ?".to_string()
-            } else {
-                "NOT (library_id = ? AND (path = ? OR (path >= ? AND path < ?)))".to_string()
-            });
-        }
         parts.join(" AND ")
     }
 
@@ -436,19 +417,38 @@ impl TimelineSource {
         if let Some(from) = self.direct_from {
             query = query.bind(from);
         }
-        for exclude in &self.excludes {
-            query = query.bind(exclude.library.as_str());
-            if exclude.path != "/" {
-                query = query.bind(exclude.path.as_str()).bind(format!("{}/", exclude.path)).bind(format!("{}0", exclude.path));
-            }
-        }
         query
+    }
+
+    /// Whether a row is left out by the patterns of its Library.
+    fn is_excluded(&self, row: &TimelineListedRow) -> bool {
+        self.is_excluded_path(&row.library, &row.row.path)
+    }
+
+    fn is_excluded_path(&self, library: &str, path: &str) -> bool {
+        self.excludes.get(library).is_some_and(|patterns| patterns.is_excluded(path))
     }
 }
 
 impl TimelineSource {
     /// The rows older than `cursor`, or the newest rows without one, newest first, at most `limit`.
     async fn older(&self, db: &SqlitePool, cursor: Option<&TimelineCursor>, limit: usize) -> Result<Vec<TimelineListedRow>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut raw_limit = limit;
+        loop {
+            let rows = self.older_raw(db, cursor, raw_limit).await?;
+            let exhausted = rows.len() < raw_limit;
+            let rows = rows.into_iter().filter(|row| !self.is_excluded(row)).take(limit).collect::<Vec<_>>();
+            if rows.len() >= limit || exhausted {
+                return Ok(rows);
+            }
+            raw_limit = raw_limit.saturating_mul(2);
+        }
+    }
+
+    async fn older_raw(&self, db: &SqlitePool, cursor: Option<&TimelineCursor>, limit: usize) -> Result<Vec<TimelineListedRow>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -466,6 +466,19 @@ impl TimelineSource {
 
     /// The rows before `date`, newest first, at most `limit`.
     async fn older_than_date(&self, db: &SqlitePool, date: &str, limit: usize) -> Result<Vec<TimelineListedRow>> {
+        let mut raw_limit = limit;
+        loop {
+            let rows = self.older_than_date_raw(db, date, raw_limit).await?;
+            let exhausted = rows.len() < raw_limit;
+            let rows = rows.into_iter().filter(|row| !self.is_excluded(row)).take(limit).collect::<Vec<_>>();
+            if rows.len() >= limit || exhausted {
+                return Ok(rows);
+            }
+            raw_limit = raw_limit.saturating_mul(2);
+        }
+    }
+
+    async fn older_than_date_raw(&self, db: &SqlitePool, date: &str, limit: usize) -> Result<Vec<TimelineListedRow>> {
         let sql = format!(
             "SELECT {} FROM timeline_entries WHERE {} AND date < ? {} LIMIT ?",
             TimelineIndex::COLUMNS,
@@ -483,6 +496,19 @@ impl TimelineSource {
 
     /// The rows newer than `cursor` that are nearest to it, at most `limit`, newest first.
     async fn newer(&self, db: &SqlitePool, cursor: &TimelineCursor, limit: usize) -> Result<Vec<TimelineListedRow>> {
+        let mut raw_limit = limit;
+        loop {
+            let rows = self.newer_raw(db, cursor, raw_limit).await?;
+            let exhausted = rows.len() < raw_limit;
+            let rows = rows.into_iter().filter(|row| !self.is_excluded(row)).take(limit).collect::<Vec<_>>();
+            if rows.len() >= limit || exhausted {
+                return Ok(rows);
+            }
+            raw_limit = raw_limit.saturating_mul(2);
+        }
+    }
+
+    async fn newer_raw(&self, db: &SqlitePool, cursor: &TimelineCursor, limit: usize) -> Result<Vec<TimelineListedRow>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -502,9 +528,30 @@ impl TimelineSource {
 
     /// Whether the source has a row on the side of `cursor` that `than_cursor` names.
     async fn exists(&self, db: &SqlitePool, than_cursor: &str, cursor: &TimelineCursor) -> Result<bool> {
-        let sql = format!("SELECT EXISTS (SELECT 1 FROM timeline_entries WHERE {} AND {than_cursor})", self.condition());
-        let row = TimelineIndex::bind_cursor(self.bind(sqlx::query(sqlx::AssertSqlSafe(sql))), cursor).fetch_one(db).await?;
-        Ok(row.try_get(0)?)
+        let mut raw_limit = 1;
+        loop {
+            let sql = format!(
+                "SELECT {} FROM timeline_entries WHERE {} AND {than_cursor} {} LIMIT ?",
+                TimelineIndex::COLUMNS,
+                self.condition(),
+                TimelineIndex::NEWEST_FIRST
+            );
+            let rows = TimelineIndex::bind_cursor(self.bind(sqlx::query(sqlx::AssertSqlSafe(sql))), cursor)
+                .bind(i64::try_from(raw_limit)?)
+                .fetch_all(db)
+                .await?;
+            let exhausted = rows.len() < raw_limit;
+            for row in &rows {
+                let row = TimelineListedRow::from_row(row)?;
+                if !self.is_excluded(&row) {
+                    return Ok(true);
+                }
+            }
+            if exhausted {
+                return Ok(false);
+            }
+            raw_limit = raw_limit.saturating_mul(2);
+        }
     }
 
     /// The row at `path` of `library` when this source reads it.
@@ -515,7 +562,10 @@ impl TimelineSource {
             self.condition()
         );
         let row = self.bind(sqlx::query(sqlx::AssertSqlSafe(sql))).bind(library).bind(path).fetch_optional(db).await?;
-        row.as_ref().map(TimelineListedRow::from_row).transpose()
+        row.as_ref()
+            .map(TimelineListedRow::from_row)
+            .transpose()
+            .map(|row| row.filter(|row| !self.is_excluded(row)))
     }
 }
 
@@ -1195,6 +1245,19 @@ ON CONFLICT (library_id, path) DO UPDATE SET
             let sql = format!("SELECT month, SUM(count) AS count FROM timeline_months WHERE {} GROUP BY month", conditions.join(" AND "));
             let query = source.libraries.iter().fold(sqlx::query(sqlx::AssertSqlSafe(sql)), |query, id| query.bind(id.as_str()));
             query.fetch_all(&self.db).await?
+        } else if reading.excludes.values().any(|patterns| !patterns.is_empty()) {
+            let mut months = std::collections::BTreeMap::<String, u64>::new();
+            for source in &sources {
+                let sql = format!("SELECT substr(date, 1, 7) AS month, library_id, path FROM timeline_entries WHERE {}", source.condition());
+                for row in source.bind(sqlx::query(sqlx::AssertSqlSafe(sql))).fetch_all(&self.db).await? {
+                    let library: String = row.try_get("library_id")?;
+                    let path: String = row.try_get("path")?;
+                    if !source.is_excluded_path(&library, &path) {
+                        *months.entry(row.try_get("month")?).or_default() += 1;
+                    }
+                }
+            }
+            return Ok(months.into_iter().rev().collect());
         } else {
             let mut rows = Vec::new();
             for source in &sources {

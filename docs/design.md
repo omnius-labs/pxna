@@ -434,43 +434,52 @@ They are held in four tables.
 
 | Table | One row per | Holds |
 | --- | --- | --- |
-| `shelves` | Shelf | The user, the name, the position among the Shelves, the Shelf type, the Scope's choices, the Filter, and the display values |
+| `shelves` | Shelf | The user, the name, the position among the Shelves, the Shelf type, the Shelf filter, and the display values |
 | `shelf_locations` | Location of a Shelf | The Shelf, the position among its locations, the Library id, and the Library-relative path |
-| `shelf_excludes` | Excluded place of a Shelf | The Shelf, the position among its excluded places, the Library id, and the Library-relative path |
+| `shelf_exclude_patterns` | Exclusion pattern of a Shelf | The Shelf, the position among its patterns, and the pattern string |
 | `folder_settings` | Folder that has settings | The user, the Library id, the Library-relative path, and the display values |
 
 The display values are the Layout, the sort, the tile size, the thumbnail shape, and how an archive opens, in the shape of the display preferences: the Layout, the tile size, and the thumbnail shape per set of the wide and narrow screens, and the sort and how an archive opens once ([Client Design §3.9](./design/client.md#39-display-preferences)).
 Any value can be left unset, which means it is taken from the layer below.
 The Layout of a Shelf and of folder settings is the grid or the list, and a request that saves the timeline Layout in either is `InvalidInput`: a timeline Shelf lists in the timeline Layout by its Shelf type and keeps its Layout for the time its type is changed back to normal.
 A Shelf saved before the Shelf type existed takes `timeline` when the Layout of either set is the timeline, which is then left unset, and `normal` otherwise.
+A Shelf saved before exclusion patterns existed keeps its name, locations, display values, and the rating, tag, and kind conditions of its Filter; its earlier excluded places and the name condition of its Filter are dropped, and it gets no default patterns.
 A folder inside an archive has settings by its joined path, as any other folder ([§11.1](#represent-paths-inside-archives-by-joining-paths)).
-A location, an excluded place, and a folder are stored by their Library-relative path in normal form, with `.` and `..` resolved, and are returned in that form (§11.1 "Store Locations and Folders by the Normal Form of Their Paths").
+A location and a folder are stored by their Library-relative path in normal form, with `.` and `..` resolved, and are returned in that form (§11.1 "Store Locations and Folders by the Normal Form of Their Paths").
+An exclusion pattern is stored as the string the owner entered after surrounding whitespace is trimmed, and is returned as it was stored.
+It is a glob matched without regard to case against Library-relative paths without their leading `/`: `*` matches within one path segment, `**` matches across segments, `?` matches one character, and `[...]` and `{a,b}` select alternatives.
+A pattern ending in `/**` excludes the folder named before it and everything under it, while a pattern that matches only some Entries under a folder leaves the folder itself; `**/cache/*.tmp`, for example, leaves the `cache` folder and excludes only the matching files. A folder whose own path matches a pattern is excluded with its contents, whether or not the pattern ends in `/**`.
+A pattern without a Library-name prefix applies to every Library, and a pattern whose first segment is exactly a Library name applies only to that Library; starting a pattern with `**/` forces the first form when a folder has the same name as a Library.
 
 The Shelves are read in full with `GET /shelves`, created with `POST /shelves`, replaced whole with `PUT /shelves/{shelfId}`, and deleted with `DELETE /shelves/{shelfId}`, and their order is replaced with `PUT /shelves/order`, which names every Shelf of the user exactly once; a new Shelf goes last (§11.1 "Replace the Order of the Shelves by Naming Every Shelf Once").
-A Shelf has an id that the daemon gives it as a TSID string, a name of 1 to 100 characters after surrounding whitespace is trimmed, a Shelf type of `normal` or `timeline` that a request names every time, a Scope, its excluded places included, and a Filter in the shapes `listEntries` takes, and the display values, and a user has at most 200 Shelves.
+A Shelf has an id that the daemon gives it as a TSID string, a name of 1 to 100 characters after surrounding whitespace is trimmed, a Shelf type of `normal` or `timeline` that a request names every time, a Shelf scope of its locations and exclusion patterns, a Shelf filter of the rating, tag, and kind conditions, and the display values, and a user has at most 200 Shelves.
+The daemon stores no descendants, archive choice, or name condition with a Shelf: a normal Shelf lists the direct children of its locations or node, a timeline Shelf reads descendants and the insides of archives by its type, and a name is a search that is never saved ([Client Design §3.6](./design/client.md#36-shelves-and-search)).
 `POST /shelves` answers 201 with the created Shelf, and replacing or deleting a Shelf the user does not have is `NotFound`, as is removing the settings of a folder that has none.
-A Shelf is listed by sending its Scope and Filter to `listEntries`, as a folder and a search are ([Listing and Search Design §8.1](./design/listing.md#carry-a-scope-and-a-filter-in-the-json-body-of-one-post-request)), and saving a Shelf applies the checks of that body to them, so a saved Shelf can always be sent as it is held.
-Its locations and excluded places are checked for form only, and a location that names nothing is a missing location when the Shelf is listed, while an excluded place that names nothing leaves nothing out; a location or an excluded place given twice is kept, because `listEntries` reads it once and a move can make two of them the same.
-Whether a timeline Shelf's Filter names only images and videos is the client's rule ([Client Design §3.6](./design/client.md#36-shelves-and-search)), and the daemon does not check it (§11.1 "Check a Shelf as the Body of listEntries, and Its Locations for Form Only").
+A Shelf is listed by building a Scope from its locations and exclusion patterns, the descendants and archive choice its type decides, and the search, and a Filter from its Shelf filter and the search, and sending them to `listEntries`, as a folder and a search are ([Listing and Search Design §8.1](./design/listing.md#carry-a-scope-and-a-filter-in-the-json-body-of-one-post-request)); saving a Shelf applies the checks of that body to its locations and patterns, so a Scope built from them is valid.
+Its locations are checked for form only; a location that names nothing is a missing location when the Shelf is listed. Its exclusion patterns are checked as globs, at most 64, and a pattern that matches nothing leaves nothing out. A location or a pattern given twice is kept; a move can make two locations the same, and a pattern given twice leaves nothing more out.
+Whether a timeline Shelf's filter names only images and videos is the client's rule ([Client Design §3.6](./design/client.md#36-shelves-and-search)), and the daemon does not check it (§11.1 "Check a Shelf's Scope and Filter, and Its Locations for Form Only").
+The default exclusion patterns are `**/@eaDir/**`, `**/._*`, `**/#recycle/**`, `**/#snapshot/**`, `**/.stversions/**`, and `**/.stfolder/**`.
+The default Shelf the daemon creates for a user starts with these patterns. A create or replace request (`POST /shelves` or `PUT /shelves/{shelfId}`) that omits `excludePatterns` stores these six defaults, an explicit empty array stores none, and a Shelf saved before this change keeps no patterns; the web client always sends the list, including an empty one.
 The folder settings are read in full with `GET /folder-settings` when a client starts, and written one folder at a time with `PUT` and removed with `DELETE` on `/libraries/{id}/entries/folder-settings?path=`, which name the folder as a rating names its Entry ([API Design §14.1](./design/api.md#address-one-entry-under-its-library-with-the-path-in-the-query)).
 A later write replaces an earlier one without a version, as for the display preferences (§11.2 "Optimistic Locking with ETag / If-Match").
 A client resolves a folder's values itself: each unset value is taken from the nearest folder at or above it that sets it, and then from the display preferences; an open Shelf's set values win over both, and inside a Shelf only how an archive opens is taken from folder settings ([§11.1](#resolve-display-settings-over-the-display-preferences-folder-settings-and-the-shelf)).
 These requests change no Library, so they respond synchronously and follow, of the conventions of §8, only the `Origin` check of §8.5.
 
 The daemon's own changes keep both in step with the tree.
-At the point where `LibraryMutation` reassigns the rows of the indexes, a rename or move reassigns the folder settings, the Shelf locations, and the excluded places at or under the old path to the new one, and a delete removes the folder settings at or under the path and keeps the Shelf locations and the excluded places.
-A move that replaces its destination first removes the folder settings at or under it, as it removes the ratings and tags there, while a Shelf location or an excluded place that named the destination keeps naming it.
+At the point where `LibraryMutation` reassigns the rows of the indexes, a rename or move reassigns the folder settings and the Shelf locations at or under the old path to the new one, and a delete removes the folder settings at or under the path and keeps the Shelf locations.
+A move that replaces its destination first removes the folder settings at or under it, as it removes the ratings and tags there, while a Shelf location that named the destination keeps naming it.
+An exclusion pattern is not a path, so a move or a delete does not change it; a pattern prefixed with a Library name keeps naming that Library.
 A move across Libraries, of several Entries, or of a folder onto an existing folder to merge them goes entry by entry instead of renaming a folder, and each file it moves is reassigned as it moves.
-A folder's own settings and the Shelf locations and excluded places naming it are reassigned once the folder has left its source, so a folder that stays, because an Entry in it was skipped or failed, keeps them there.
+A folder's own settings and the Shelf locations naming it are reassigned once the folder has left its source, so a folder that stays, because an Entry in it was skipped or failed, keeps them there.
 Moving into an existing folder merges into it and replaces nothing of it, so a destination folder that has settings keeps them and the moved folder's are dropped.
 Where such a move creates a folder, including one that takes the place of a file or an archive, it first removes the folder settings at or under it.
-It does not carry a setting, a location, or an excluded place under a moved folder that already names nothing (§11.1 "Carry a Folder Moved Entry by Entry When It Leaves Its Source").
-Changes made outside Pxna are not followed, so a folder renamed outside loses its settings, a Shelf location that no longer names a folder is a missing location, and an excluded place that no longer names one leaves nothing out.
+It does not carry a setting or a location under a moved folder that already names nothing (§11.1 "Carry a Folder Moved Entry by Entry When It Leaves Its Source").
+Changes made outside Pxna are not followed, so a folder renamed outside loses its settings, and a Shelf location that no longer names a folder is a missing location.
 `listEntries` lists a Shelf without its missing locations and names them ([Listing and Search Design §5.3](./design/listing.md#53-listing-several-locations)), and the client shows the Shelf with a notice that leads to editing it.
 
 The default Shelf is created once, by the first read of the Shelves of a user whose row in the `users` table does not yet record it; the same transaction creates the Shelf and sets that record, so two clients reading first at the same time create it once, and a deleted default Shelf is not created again.
 The record holds the default Shelf's id, and the list of Shelves names it as `defaultShelfId` while a Shelf with that id exists, so a client finds the default Shelf after it is renamed, moved, or edited; a record made before the id was recorded is cleared once, so the next read creates the default Shelf again (§11.1 "Name the Default Shelf in the List of Shelves").
-It is named Timeline, its Shelf type is timeline, it reads descendants and the insides of archives, and its Filter keeps images and videos ([Client Design §5.1](./design/client.md#enter-through-the-libraries-and-the-shelves)).
+It is named Timeline, its Shelf type is timeline, it reads descendants and the insides of archives, its Filter keeps images and videos, and its exclusion patterns are the six defaults (§6.5) ([Client Design §5.1](./design/client.md#enter-through-the-libraries-and-the-shelves)).
 Its locations are the roots of the Libraries in `timelineLibraries` of the display preferences that still exist, or of every Library at that moment when none is saved or none of the saved ones exists, and `timelineLibraries` is not read afterwards.
 Display preferences that cannot be read count as none saved, as they do for a client, which then runs with the defaults ([Client Design §3.9](./design/client.md#39-display-preferences)).
 Of more than 64 such Libraries, the first 64 in the order of the configuration are its locations, and a read while no Library is configured creates and records nothing, so the default Shelf is created by the first read after a Library is configured.
@@ -1419,10 +1428,11 @@ Either device would be enough on its own, but every Entry operation would be bui
 #### Store Shelves and Folder Settings per User in Tables of the Daemon's Database
 
 **Decision**
-Shelves, their locations, their excluded places, and folder settings are rows of four tables in `sqlite.db`, keyed by the user (§6.5).
+Shelves, their locations, their exclusion patterns, and folder settings are rows of four tables in `sqlite.db`, keyed by the user (§6.5).
 
 **Reason**
-The daemon's own moves have to find the locations, the excluded places, and the folder settings at or under a path, which a table keyed by Library and path finds by one range, and a location or an excluded place in its own row is rewritten without touching the rest of its Shelf.
+The daemon's own moves have to find the locations and the folder settings at or under a path, which a table keyed by Library and path finds by one range, and a location in its own row is rewritten without touching the rest of its Shelf.
+An exclusion pattern is not a path, so it is stored as the string it is and needs no range.
 Keying by the user follows ratings and tags, so the values do not mix with others' if users are ever added ([Rating and Tag Design §8.1](./design/rating-tags.md#save-ratings-and-tags-per-user-and-allow-them-in-readonly-libraries)).
 
 **Rejected alternative**
@@ -1454,11 +1464,13 @@ The rule would be simpler, but a folder that sets one value would hide every val
 #### Move Folder Settings and Shelf Locations with the Daemon's Own Changes
 
 **Decision**
-A rename or move by the daemon reassigns the folder settings, the Shelf locations, and the excluded places at or under the path, and a delete removes the folder settings and keeps the locations, which then are missing, and the excluded places, which then leave nothing out (§6.5).
+A rename or move by the daemon reassigns the folder settings and the Shelf locations at or under the path, and a delete removes the folder settings and keeps the locations, which then are missing (§6.5).
+An exclusion pattern is not a path, so neither changes it.
 
 **Reason**
 The daemon knows its own changes, as it does when it reassigns the rows of its indexes, so a Shelf or a folder setting does not break when the owner reorganizes through Pxna.
-A deleted folder's settings have nothing left to apply to, while a missing location tells the owner which part of a Shelf to fix, and an excluded place kept after a delete leaves out a folder that is made again at its path, as the owner set it to.
+A deleted folder's settings have nothing left to apply to, while a missing location tells the owner which part of a Shelf to fix.
+An exclusion pattern follows names wherever they are, so it needs no reassignment.
 
 **Rejected alternative**
 Leaving the Shelf locations as they are on a move.
@@ -1467,7 +1479,7 @@ Moves would touch one table fewer, but a Shelf would lose a folder the owner onl
 #### Carry a Folder Moved Entry by Entry When It Leaves Its Source
 
 **Decision**
-In a move that goes entry by entry, a folder's own settings and the Shelf locations and excluded places naming it are reassigned once the folder has left its source.
+In a move that goes entry by entry, a folder's own settings and the Shelf locations naming it are reassigned once the folder has left its source.
 A folder that stays keeps them, and a destination folder that has settings keeps its own (§6.5).
 
 **Reason**
@@ -1548,13 +1560,13 @@ A tile size means a width in CSS pixels on a wide screen and a number of columns
 One set without the tile size, which would stay in the display preferences only.
 The shape would be smaller, but a shelf of books could not ask for larger covers, or for covers shown whole rather than cropped, so we rejected it.
 
-#### Check a Shelf as the Body of listEntries, and Its Locations for Form Only
+#### Check a Shelf's Scope and Filter, and Its Locations for Form Only
 
 **Decision**
-Saving a Shelf applies to its Scope and Filter the checks that `listEntryMonths` applies to its body, and checks its locations and excluded places for form only, not for whether they name a folder; whether a timeline Shelf's Filter names only images and videos is not checked (§6.5).
+Saving a Shelf applies to its locations and exclusion patterns the checks that `listEntries` applies to a Scope, and checks its locations for form only, not for whether they name a folder; whether a timeline Shelf's filter names only images and videos is not checked (§6.5).
 
 **Reason**
-A Shelf is sent to `listEntries` as it is held, so applying the same checks means a saved Shelf never fails that request by its shape, and keeps the two rules from drifting apart.
+A Scope built from a Shelf is sent to `listEntries`, so applying the same checks means a saved Shelf never fails that request by its shape, and keeps the two rules from drifting apart.
 A location that names nothing is already a missing location, which the listing names and the client leads to editing, while a check at saving would refuse to save a Shelf whose folder was removed outside Pxna until each such location was removed.
 The conditions panel changes the kinds and the Shelf type one at a time, and a pair that does not suit is still answered by the rules of `listEntries`.
 
@@ -1573,10 +1585,12 @@ No such pair would be stored, but an edit that changes the kinds before the Shel
 #### Store Locations and Folders by the Normal Form of Their Paths
 
 **Decision**
-A Shelf location, an excluded place, and a folder of the folder settings are stored by their Library-relative path with `.` and `..` resolved, and returned in that form (§6.5).
+A Shelf location and a folder of the folder settings are stored by their Library-relative path with `.` and `..` resolved, and returned in that form (§6.5).
+An exclusion pattern is stored as the string it was given, without resolving it as a path.
 
 **Reason**
 A rename or move finds the rows at or under its path by the prefix of the path, as it finds the ratings and tags, which are stored in the same form, so a path stored as given, such as `/a/../b`, would not be found.
+An exclusion pattern is not a path, and resolving `.` or `..` inside it would change the glob the owner wrote.
 
 **Rejected alternative**
 Storing a location as it was given.
@@ -1773,8 +1787,8 @@ The container passes build and smoke tests in native CI for amd64 and arm64.
 The library-local trash and the content hash for ratings and tags are not implemented; they are M25 and M26 in §12.2.
 The documents describe browsing through the tree and the Shelves (§2, §6.5).
 The daemon stores and serves the Shelves and the folder settings, creates the default Shelf, and keeps both in step with its own renames, moves, and deletes. The web client lists, opens, saves, and arranges the Shelves, and reads, writes, and applies the folder settings.
-It stores a Shelf type and excluded places with each Shelf, leaves the excluded places out of the listings of a Scope, and reassigns them with its own renames and moves. The web client edits the Shelf type and the excluded places, lists a timeline Shelf by its type, and shows a normal Shelf's folders as a tree, searches folder view and a Shelf through a search bar that narrows what they list, and puts Entries into the node a normal Shelf has open with new folder, paste, upload, and drops on its tree and folder tiles.
-The code reads a Scope through `listEntries` in every order and counts its months, with the Scope and the Filter in a POST body in the shapes a Shelf holds, and the web client reads a folder, the tree, a Shelf, and the timeline through it.
+It stores a Shelf type, its locations, and its exclusion patterns with each Shelf, leaves what the patterns match out of the listings of a Scope, and keeps the patterns unchanged when a folder moves. A normal Shelf lists the direct children of its locations or node, and a timeline Shelf reads descendants and the insides of archives. The web client edits the Shelf type, the locations, and the exclusion patterns in three groups, lists a normal Shelf's folders as a tree under its row in the list of Shelves, shows the Shelf, its start, and the path in the breadcrumb, searches folder view and a Shelf through a search bar, with the archive choice of a normal Shelf, and puts Entries into the node a normal Shelf has open with new folder, paste, upload, and drops on its tree and folder tiles.
+The code reads a Scope through `listEntries` in every order and counts its months, with the Scope and the Filter in a POST body built from the Shelf's scope and filter, and the web client reads a folder, the tree, a Shelf, and the timeline through it.
 The code serves the contract in the structure of [API Design](./design/api.md#15-current-state-and-remaining-work), whose §15.1 records what it covers.
 The local AI assistance of §2 is a deferred item in §11.2.
 
@@ -1821,12 +1835,13 @@ M7 and M31 are retired numbers and are not used; M34 took over the removal of M3
 | M34 | Replace the API contract in place with the structure of [API Design](./design/api.md#152-roadmap): one Entry namespace, one listing into one Entry page, which removes the listing and month APIs that `listEntries` replaces, `202` with an Operation for every batch command, and Problem Details for every error, moving the web client in the same changes | M28, M29 | Done |
 | M35 | Store a Shelf type and excluded places with each Shelf, carry them in the API and in the Scope of `listEntries` and `listEntryMonths`, leave the excluded places out of listings ([Listing and Search Design §9.2](./design/listing.md#92-roadmap), L7), reassign them with the daemon's own changes, and give the existing Shelves their types by their Layouts (§6.5) | M29, M34 | Done |
 | M36 | Rebuild the web client's left area and search: the tabs, the conditions panel, the Shelf types and Shelf nodes, putting Entries in a node, and search as a narrowing of folder view and of a Shelf ([Client Design §3.1](./design/client.md#31-web), [§3.6](./design/client.md#36-shelves-and-search)) | M30, M35 | Done |
+| M37 | List a normal Shelf's direct children, expand any Shelf, group its conditions, replace excluded places with glob patterns, show the Shelf breadcrumb, and remove the saved name condition ([Client Design §3.6](./design/client.md#36-shelves-and-search), [Listing and Search Design §5.3](./design/listing.md#53-listing-several-locations)) | M35, M36 | Done |
 
 The first milestone is the state in which M1, M2, M4, and M6 are in place and you can browse a Library in a browser with the tree and the thumbnail grid.
 M3 is not included in this milestone, but may proceed in parallel.
 
-The item that still blocks the positioning in §2 is M32 (control of background work), then M25 (library-local trash), M26 (content hash for ratings and tags), and M33 (exporting ratings and tags), in that order of priority, which the dependencies of the table do not enforce; M15 (viewer touch operations), M19 (name index), M27 (the insides of archives in the name index), M28 (`listEntries` in every order and its months), M30 (the web client around the Shelves), M34 (the API structure), M35 (the Shelf types and the excluded places), and M36 (the web client's left area and search), which came first, are done.
-The iOS app follows the Shelf type and the excluded places of M35 in its own repository.
+The item that still blocks the positioning in §2 is M32 (control of background work), then M25 (library-local trash), M26 (content hash for ratings and tags), and M33 (exporting ratings and tags), in that order of priority, which the dependencies of the table do not enforce; M15 (viewer touch operations), M19 (name index), M27 (the insides of archives in the name index), M28 (`listEntries` in every order and its months), M30 (the web client around the Shelves), M34 (the API structure), M35 (the Shelf types and the excluded places), M36 (the web client's left area and search), and M37 (the direct children, the expansion, the grouped conditions, the exclusion patterns, the breadcrumb, and the search archive choice), which came first, are done.
+The iOS app follows the Shelf type and the Shelf scope in its own repository.
 M34 also needs the iOS app to follow the replaced contract, which it does in its own repository.
 
 The breakdown of M4 is in [Thumbnail Design §11.2](./design/thumbnail.md#112-roadmap), of M5 in [Storage Layer Design §10.2](./design/storage.md#102-roadmap), of M8 in [Video Playback Design §8.2](./design/video.md#82-roadmap), of M10 in [Listing and Search Design §9.2](./design/listing.md#92-roadmap), and of M11 only V4 of [Video Playback Design §8.2](./design/video.md#82-roadmap); the thumbnail output and the display preferences API are done and have no remaining work.

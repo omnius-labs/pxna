@@ -15,17 +15,35 @@ import type { Preferences, SortPreference } from "./preferences";
 export type Shelf = components["schemas"]["Shelf"];
 export type EntryScope = components["schemas"]["EntryScope"];
 export type EntryFilter = components["schemas"]["EntryFilter"];
+export type ShelfScope = components["schemas"]["ShelfScope"];
+export type ShelfFilter = components["schemas"]["ShelfFilter"];
 export type DisplayValues = components["schemas"]["DisplayValues"];
 type ThumbnailShape = components["schemas"]["ThumbnailShape"];
 
 export type ShelfType = components["schemas"]["ShelfType"];
 
-/// What a Shelf lists and how, saved or unsaved: its type, the Scope and the Filter sent to `listEntries` as they are, and the display values.
+/// The six exclusion patterns that a new Shelf starts with.
+export const DEFAULT_EXCLUDE_PATTERNS: readonly string[] = [
+    "**/@eaDir/**",
+    "**/._*",
+    "**/#recycle/**",
+    "**/#snapshot/**",
+    "**/.stversions/**",
+    "**/.stfolder/**",
+];
+
+/// What a Shelf saves: its type, its locations and exclusion patterns, its rating, tags, and kinds, and the display values.
 export interface ShelfValue {
     type: ShelfType;
+    scope: ShelfScope;
+    filter: ShelfFilter;
+    display: DisplayValues;
+}
+
+/// What a Shelf lists at one moment: the Scope and the Filter sent to `listEntries`.
+export interface ShelfListing {
     scope: EntryScope;
     filter: EntryFilter;
-    display: DisplayValues;
 }
 
 /// The current user's Shelves in their order, with the id of the default Shelf while it exists. The daemon creates the default Shelf on the first read.
@@ -99,18 +117,20 @@ export async function reorderShelves(client: QueryClient, ids: readonly string[]
 /// The value with `location` added as the last location, or `undefined` when the Shelf already has it.
 export function withLocation(value: ShelfValue, location: ShelfLocation): ShelfValue | undefined {
     if (
-        value.scope.locations.some((candidate) => candidate.libraryId === location.libraryId && candidate.path === location.path)
+        value.scope.locations.some(
+            (candidate) => candidate.libraryId === location.libraryId && candidate.path === location.path,
+        )
     )
         return undefined;
     return { ...value, scope: { ...value.scope, locations: [...value.scope.locations, { ...location }] } };
 }
 
-/// The value with `place` added as the last excluded place, or `undefined` when the Shelf already has it.
-export function withExclude(value: ShelfValue, place: ShelfLocation): ShelfValue | undefined {
-    const excludes = value.scope.excludes ?? [];
-    if (excludes.some((candidate) => candidate.libraryId === place.libraryId && candidate.path === place.path))
-        return undefined;
-    return { ...value, scope: { ...value.scope, excludes: [...excludes, { ...place }] } };
+/// The value with `pattern` added as the last exclusion pattern, or `undefined` when the Shelf already has it.
+export function withExclude(value: ShelfValue, pattern: string): ShelfValue | undefined {
+    const trimmed = pattern.trim();
+    const patterns = value.scope.excludePatterns ?? [];
+    if (trimmed === "" || patterns.includes(trimmed)) return undefined;
+    return { ...value, scope: { ...value.scope, excludePatterns: [...patterns, trimmed] } };
 }
 
 /// The kinds a timeline Shelf names: images and videos.
@@ -119,11 +139,14 @@ export const TIMELINE_KINDS: readonly EntryKindName[] = ["image", "video"];
 /// The value of a new Shelf of `type` over `locations`. A normal Shelf reads only the direct children of its locations, and a timeline Shelf is the default Shelf's:
 /// the descendants, the insides of archives, and images and videos.
 export function newShelfValue(type: ShelfType, locations: readonly ShelfLocation[]): ShelfValue {
-    const scope = { locations: locations.map((location) => ({ ...location })) };
-    if (type === "normal") return { type, scope: { ...scope, recursive: false }, filter: {}, display: {} };
+    const scope = {
+        locations: locations.map((location) => ({ ...location })),
+        excludePatterns: [...DEFAULT_EXCLUDE_PATTERNS],
+    };
+    if (type === "normal") return { type, scope, filter: {}, display: {} };
     return {
         type,
-        scope: { ...scope, recursive: true, insideArchives: true },
+        scope,
         filter: { kinds: [...TIMELINE_KINDS] },
         display: {},
     };
@@ -131,7 +154,12 @@ export function newShelfValue(type: ShelfType, locations: readonly ShelfLocation
 
 /// The value of a saved Shelf.
 export function savedShelfValue(shelf: Shelf): ShelfValue {
-    return { type: shelf.type, scope: shelf.scope, filter: shelf.filter, display: shelf.display };
+    return {
+        type: shelf.type,
+        scope: { locations: shelf.scope.locations, excludePatterns: shelf.scope.excludePatterns ?? [] },
+        filter: shelf.filter,
+        display: shelf.display,
+    };
 }
 
 /// The value with its type changed. A timeline Shelf names only images and videos, so the kinds are narrowed to those chosen among them, or name both when none of them was.
@@ -152,30 +180,25 @@ export function withConditions(
     const locations: ShelfLocation[] = conditions.locations
         ? conditions.locations.map((location) => ({ ...location }))
         : libraryIds.map((libraryId) => ({ libraryId, path: "/" }));
-    const query = conditions.query?.trim() ?? "";
-    const filter: EntryFilter = {
-        ...(query === "" ? {} : { query }),
+    const filter: ShelfFilter = {
         ...(conditions.rating === undefined ? {} : { rating: conditions.rating }),
         ...(conditions.tags.length === 0 ? {} : { tags: [...conditions.tags] }),
         ...(conditions.kinds === undefined ? {} : { kinds: [...conditions.kinds] }),
     };
-    const excludes = (conditions.excludes ?? []).map((place) => ({ ...place }));
+    const excludePatterns = (conditions.excludePatterns ?? [])
+        .map((pattern) => pattern.trim())
+        .filter((pattern) => pattern !== "");
     return {
         ...value,
-        scope: {
-            locations,
-            ...(excludes.length === 0 ? {} : { excludes }),
-            recursive: !conditions.flat,
-            insideArchives: !!conditions.archives,
-        },
+        scope: { locations, excludePatterns },
         filter,
     };
 }
 
 /// Whether the Filter has any condition.
-export function hasFilterConditions(filter: EntryFilter): boolean {
+export function hasFilterConditions(filter: EntryFilter | ShelfFilter): boolean {
     return (
-        (filter.query?.trim() ?? "") !== "" ||
+        ("query" in filter && (filter.query?.trim() ?? "") !== "") ||
         filter.rating !== undefined ||
         (filter.tags?.length ?? 0) > 0 ||
         (filter.kinds?.length ?? 0) > 0
@@ -215,7 +238,7 @@ export interface SearchOffer {
     kinds: readonly EntryKindName[];
 }
 
-export function searchOffer(filter: EntryFilter): SearchOffer {
+export function searchOffer(filter: EntryFilter | ShelfFilter): SearchOffer {
     const named = filter.kinds ?? [];
     return {
         rating: filter.rating === undefined,
@@ -234,26 +257,41 @@ export function withinOffer(search: SearchConditions, offer: SearchOffer): Searc
     };
 }
 
-/// The Shelf's value narrowed by a search: the Scope stays the Shelf's, and the Filter holds the conditions of both, with the name terms of both,
-/// the tag words of both, and the kinds that both allow. A search that narrows nothing leaves the value as it is.
-export function narrowedByShelfSearch(value: ShelfValue, search: SearchConditions | undefined): ShelfValue {
-    if (search === undefined) return value;
-    const narrowing = searchFilter(withinOffer(search, searchOffer(value.filter)));
-    if (!hasFilterConditions(narrowing)) return value;
-    const terms = [value.filter.query?.trim() ?? "", narrowing.query ?? ""].filter((term) => term !== "");
-    const tags = [...new Set([...(value.filter.tags ?? []), ...(narrowing.tags ?? [])])];
-    const kinds = narrowing.kinds ?? value.filter.kinds;
+/// The Shelf's value at a node, with the search joined: the exclusion patterns stay the Shelf's, a normal Shelf's search reads descendants,
+/// and a timeline Shelf always reads descendants and the insides of archives. A search that narrows nothing leaves the value as a normal listing.
+export function shelfListing(
+    value: ShelfValue,
+    node: ShelfLocation | undefined,
+    search: SearchConditions | undefined,
+): ShelfListing {
+    const locations = node === undefined ? value.scope.locations : [{ ...node }];
+    const searchConditions = search === undefined ? undefined : withinOffer(search, searchOffer(value.filter));
+    const narrowing = isNarrowing(searchConditions);
+    const insideArchives = value.type === "timeline" || (narrowing && !!searchConditions?.archives);
+    const recursive = value.type === "timeline" || narrowing;
+    const narrowingFilter = searchConditions === undefined ? {} : searchFilter(searchConditions);
+    const terms = narrowingFilter.query?.trim() ?? "";
+    const tags = [...new Set([...(value.filter.tags ?? []), ...(narrowingFilter.tags ?? [])])];
+    const kinds = narrowingFilter.kinds ?? value.filter.kinds;
     const filter: EntryFilter = {
-        ...(terms.length === 0 ? {} : { query: terms.join(" ") }),
+        ...(terms === "" ? {} : { query: terms }),
         ...(value.filter.rating === undefined
-            ? narrowing.rating === undefined
+            ? narrowingFilter.rating === undefined
                 ? {}
-                : { rating: narrowing.rating }
+                : { rating: narrowingFilter.rating }
             : { rating: value.filter.rating }),
         ...(tags.length === 0 ? {} : { tags }),
         ...(kinds === undefined || kinds.length === 0 ? {} : { kinds: [...kinds] }),
     };
-    return { ...value, filter };
+    return {
+        scope: {
+            locations: locations.map((location) => ({ ...location })),
+            excludePatterns: [...(value.scope.excludePatterns ?? [])],
+            recursive,
+            insideArchives,
+        },
+        filter,
+    };
 }
 
 /// What folder view lists while a search narrows it: the current folder as the only location, with the descendants unless `flat`, the insides of archives
@@ -298,14 +336,9 @@ export function resolveShelfDisplay(
 
 /// The conditions of a Shelf value, as the conditions panel shows and edits them. The locations are kept as they are, because they were fixed when the Shelf was saved.
 export function shelfConditionsOf(value: ShelfValue): ShelfConditions {
-    const excludes = value.scope.excludes ?? [];
-    const query = value.filter.query?.trim();
     return {
         locations: value.scope.locations.map((location) => ({ ...location })),
-        ...(excludes.length === 0 ? {} : { excludes: excludes.map((place) => ({ ...place })) }),
-        ...(value.scope.recursive === false ? { flat: true } : {}),
-        ...(value.scope.insideArchives ? { archives: true } : {}),
-        ...(query ? { query } : {}),
+        excludePatterns: [...(value.scope.excludePatterns ?? [])],
         ...(value.filter.rating === undefined ? {} : { rating: value.filter.rating }),
         tags: [...(value.filter.tags ?? [])],
         ...(value.filter.kinds === undefined || value.filter.kinds.length === 0

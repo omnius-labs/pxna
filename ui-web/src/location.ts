@@ -22,17 +22,12 @@ export const ENTRY_KIND_NAMES: readonly EntryKindName[] = ["folder", "archive", 
 /// How a listing arranges its Entries.
 export type ShelfLayout = "grid" | "list" | "timeline";
 
-/// The conditions of a Shelf as the conditions panel edits them: the Scope's locations, excluded places and two choices, and the Filter.
+/// The conditions of a Shelf as the conditions panel edits them: its locations, exclusion patterns, and Shelf filter.
 export interface ShelfConditions {
     /// The locations, in the order given. Absent means the root of every Library, Libraries added later included.
     locations?: readonly ShelfLocation[];
-    /// The excluded places, in the order given. Nothing under them is read.
-    excludes?: readonly ShelfLocation[];
-    /// Do not read the descendants of the locations.
-    flat?: boolean;
-    /// Also read the insides of archives found under the locations.
-    archives?: boolean;
-    query?: string;
+    /// The exclusion patterns, in the order given.
+    excludePatterns?: readonly string[];
     /// The rating filter. `none` chooses unrated images and videos.
     rating?: RatingFilter;
     /// Entries with all of these tags match.
@@ -41,8 +36,15 @@ export interface ShelfConditions {
     kinds?: readonly EntryKindName[];
 }
 
-/// The conditions of the search bar. `flat` and `archives` are used in folder view only, and a Shelf's Scope stays the Shelf's.
-export type SearchConditions = Pick<ShelfConditions, "query" | "rating" | "tags" | "kinds" | "flat" | "archives">;
+/// The conditions of the search bar. `flat` and `archives` are used in folder view, and `archives` also in a normal Shelf.
+export interface SearchConditions {
+    query?: string;
+    rating?: RatingFilter;
+    tags: readonly string[];
+    kinds?: readonly EntryKindName[];
+    flat?: boolean;
+    archives?: boolean;
+}
 
 /// 評価での絞り込みの値。
 export type RatingFilter = "good" | "bad" | "none";
@@ -112,7 +114,7 @@ export function browseHref(location: BrowseLocation): string {
     const params = new URLSearchParams();
     if (location.view !== undefined) params.set("view", location.view);
     if (location.reveal !== undefined) params.set("reveal", location.reveal);
-    appendSearch(params, location.search, true);
+    appendSearch(params, location.search, "folder");
     const search = params.size === 0 ? "" : `?${params.toString()}`;
     return `/browse/${segments.join("/")}${search}`;
 }
@@ -126,7 +128,7 @@ export function browseLocation(
     const location: BrowseLocation = { libraryId, path: joinPath(pathSegments(splat ?? "")) };
     if (search.view !== undefined) location.view = search.view;
     if (search.reveal !== undefined) location.reveal = search.reveal;
-    const conditions = searchConditions(search, true);
+    const conditions = searchConditions(search, "folder");
     if (conditions !== undefined) location.search = conditions;
     return location;
 }
@@ -150,18 +152,23 @@ export function paramList(value: SearchParam): string[] {
     return value === undefined ? [] : typeof value === "string" ? [value] : [...value];
 }
 
-/// The query keys of a search. `flat` and `archives` belong to folder view.
+/// The query keys of a search. `flat` belongs to folder view, and `archives` to folder view and a normal Shelf.
 export const SEARCH_KEYS = ["q", "rating", "tag", "kind", "flat", "archives"] as const;
 export type SearchQuery = Partial<Record<(typeof SEARCH_KEYS)[number], SearchParam>>;
 
-/// The keys that a search in a Shelf's URL carries, which are those of folder view without the two choices of the Scope.
-const SHELF_SEARCH_KEYS = ["q", "rating", "tag", "kind"] as const;
+/// The keys that a search in a normal Shelf's URL carries.
+const NORMAL_SHELF_SEARCH_KEYS = ["q", "rating", "tag", "kind", "archives"] as const;
+/// The keys that a search in a timeline Shelf's URL carries.
+const TIMELINE_SHELF_SEARCH_KEYS = ["q", "rating", "tag", "kind"] as const;
 
-/// Appends the queries of a search to `params`, leaving out what is empty. `flat` and `archives` are written in folder view only.
-function appendSearch(params: URLSearchParams, search: SearchConditions | undefined, folder: boolean) {
+/// How the search bar is used: in folder view, in a normal Shelf, or in a timeline Shelf.
+export type SearchPlace = "folder" | "normalShelf" | "timelineShelf";
+
+/// Appends the queries of a search to `params`, leaving out what is empty. `flat` is written in folder view only, and `archives` in folder view and a normal Shelf.
+function appendSearch(params: URLSearchParams, search: SearchConditions | undefined, place: SearchPlace) {
     if (search === undefined) return;
-    if (folder && search.flat) params.set("flat", "1");
-    if (folder && search.archives) params.set("archives", "1");
+    if (place === "folder" && search.flat) params.set("flat", "1");
+    if (place !== "timelineShelf" && search.archives) params.set("archives", "1");
     const query = search.query?.trim();
     if (query) params.set("q", query);
     if (search.rating !== undefined) params.set("rating", search.rating);
@@ -171,8 +178,13 @@ function appendSearch(params: URLSearchParams, search: SearchConditions | undefi
 
 /// Reads the search from the query the router decoded. Empty and repeated values are dropped, and unknown values are ignored.
 /// `undefined` means the URL has none of the search's queries, so the bar is not open for it; a search whose values are all dropped is an open bar with no condition.
-export function searchConditions(query: SearchQuery, folder: boolean): SearchConditions | undefined {
-    const keys: readonly (keyof SearchQuery)[] = folder ? SEARCH_KEYS : SHELF_SEARCH_KEYS;
+export function searchConditions(query: SearchQuery, place: SearchPlace): SearchConditions | undefined {
+    const keys: readonly (keyof SearchQuery)[] =
+        place === "folder"
+            ? SEARCH_KEYS
+            : place === "normalShelf"
+              ? NORMAL_SHELF_SEARCH_KEYS
+              : TIMELINE_SHELF_SEARCH_KEYS;
     if (keys.every((key) => query[key] === undefined)) return undefined;
     const single = (value: SearchParam) => paramList(value).at(-1);
     const search: SearchConditions = {
@@ -190,8 +202,8 @@ export function searchConditions(query: SearchQuery, folder: boolean): SearchCon
     if (rating !== undefined) search.rating = rating;
     const kinds = ENTRY_KIND_NAMES.filter((kind) => paramList(query.kind).includes(kind));
     if (kinds.length > 0) search.kinds = kinds;
-    if (folder && single(query.flat) === "1") search.flat = true;
-    if (folder && single(query.archives) === "1") search.archives = true;
+    if (place === "folder" && single(query.flat) === "1") search.flat = true;
+    if (place !== "timelineShelf" && single(query.archives) === "1") search.archives = true;
     return search;
 }
 
@@ -208,7 +220,7 @@ export function shelfHref(
     if (node !== undefined) params.set("node", locationParam(node));
     if (view !== undefined) params.set("view", view);
     if (month !== undefined && isMonth(month)) params.set("month", month);
-    appendSearch(params, search, false);
+    appendSearch(params, search, "normalShelf");
     const query = params.size === 0 ? "" : `?${params.toString()}`;
     return `/shelves/${encodeURIComponent(id)}${query}`;
 }

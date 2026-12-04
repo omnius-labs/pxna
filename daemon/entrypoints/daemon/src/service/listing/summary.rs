@@ -18,14 +18,16 @@ use omnius_pxna_engine::{
 };
 use omnius_pxna_interface::models;
 use serde::{Deserialize, Serialize};
+
+use super::ExcludePatterns;
 use tracing::{Instrument as _, Span, field::Empty};
 
 use super::{
-    EntryKinds, EntryPosition, ListOptions, ListSort, ListSortKey, ListingInvalidation, MarkFilter, MarkSelection, NameFilter, SnapshotVersion, SortValue, SummaryPage,
+    EntryKinds, EntryPosition, ListOptions, ListSort, ListSortKey, ListingInvalidation, MarkFilter, MarkSelection, NameFilter, Scope, SnapshotVersion, SortValue, SummaryPage,
     SummaryQuery,
 };
 use crate::{
-    config::ListingConfig,
+    config::{LibraryConfig, ListingConfig},
     prelude::*,
     service::library::{EntryConverter, LibraryRelativePath},
 };
@@ -36,12 +38,12 @@ use persistence::SummaryPersistence;
 type SummaryFuture = BoxFuture<'static, std::result::Result<Arc<SummarySnapshot>, Arc<Error>>>;
 
 /// 軽量一覧の条件。metadata が必要な並びを受け入れない。
-pub struct SummaryOptions(ListOptions);
+pub struct SummaryOptions(ListOptions, bool);
 
 impl SummaryOptions {
     /// The summary that `listEntries` returns with `fields` of `summary`: the direct children of its one location, in name or kind order, through a name
     /// condition and, for the tree, the kinds of folders and archives. Anything else is `InvalidInput`.
-    pub fn from_entries(request: &models::EntryListRequest) -> Result<Self> {
+    pub fn from_entries(request: &models::EntryListRequest, libraries: &[LibraryConfig]) -> Result<Self> {
         let invalid = |message: &str| Error::new(ErrorKind::InvalidInput).with_message(message.to_string());
         let [_] = request.scope.locations.as_slice() else {
             return Err(invalid("a summary lists one location"));
@@ -64,7 +66,7 @@ impl SummaryOptions {
             return Err(invalid("a summary is an offset page"));
         }
         let options = request.options.as_ref();
-        Self::from_query(&SummaryQuery {
+        let mut summary = Self::from_query(&SummaryQuery {
             offset: page.and_then(|page| page.offset),
             query: filter.and_then(|filter| filter.query.clone()),
             limit: page.and_then(|page| page.limit),
@@ -73,7 +75,16 @@ impl SummaryOptions {
             include_hidden: options.and_then(|options| options.include_hidden),
             folders_first: options.and_then(|options| options.folders_first),
             folders_only: Some(folders_only),
-        })
+        })?;
+        // The summary is a listing of the one location, so its exclusion patterns are checked and applied like any other.
+        let scope = Scope::from_request(&request.scope, libraries)?;
+        let location = scope
+            .locations()
+            .first()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("a summary lists one location"))?;
+        summary.0.excludes = scope.excludes_for(location.library_id())?;
+        summary.1 = scope.is_excluded(location.library_id(), location.path().segments());
+        Ok(summary)
     }
 
     pub fn from_query(query: &SummaryQuery) -> Result<Self> {
@@ -81,26 +92,33 @@ impl SummaryOptions {
         if !matches!(sort.key, ListSortKey::Name | ListSortKey::Kind) {
             return Err(Error::new(ErrorKind::InvalidInput).with_message("summary sort must be name or kind"));
         }
-        Ok(Self(ListOptions {
-            recursive: false,
-            include_hidden: query.include_hidden.unwrap_or(false),
-            folders_only: query.folders_only.unwrap_or(false),
-            sort,
-            filter: NameFilter::new(query.query.as_deref().unwrap_or_default()),
-            marks: MarkFilter::default(),
-            selection: MarkSelection::default(),
-            kinds: EntryKinds::default(),
-            inside_archives: false,
-            scoped: false,
-            timeline: false,
-            excludes: Vec::new(),
-            offset: query.offset.unwrap_or(0),
-            limit: ListOptions::parse_limit(query.limit)?,
-        }))
+        Ok(Self(
+            ListOptions {
+                recursive: false,
+                include_hidden: query.include_hidden.unwrap_or(false),
+                folders_only: query.folders_only.unwrap_or(false),
+                sort,
+                filter: NameFilter::new(query.query.as_deref().unwrap_or_default()),
+                marks: MarkFilter::default(),
+                selection: MarkSelection::default(),
+                kinds: EntryKinds::default(),
+                inside_archives: false,
+                scoped: false,
+                timeline: false,
+                excludes: ExcludePatterns::default(),
+                offset: query.offset.unwrap_or(0),
+                limit: ListOptions::parse_limit(query.limit)?,
+            },
+            false,
+        ))
     }
 
     pub fn include_hidden(&self) -> bool {
         self.0.include_hidden
+    }
+
+    pub fn location_excluded(&self) -> bool {
+        self.1
     }
 }
 
@@ -276,7 +294,11 @@ impl SummaryData {
             for &index in indices {
                 let listed = &self.entries[index];
                 let folder = Self::folder_like(&listed.entry);
-                if group.is_some_and(|expected| folder != expected) || (options.folders_only && !folder) || !options.filter.matches(&listed.normalized) {
+                if options.excludes.is_excluded(&listed.entry.path)
+                    || group.is_some_and(|expected| folder != expected)
+                    || (options.folders_only && !folder)
+                    || !options.filter.matches(&listed.normalized)
+                {
                     continue;
                 }
                 matching.push(index);
@@ -605,6 +627,44 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn summary_options_take_the_scope_patterns_and_refuse_invalid_globs_test() -> TestResult {
+        use crate::config::LibraryConfig;
+        let libraries = [LibraryConfig {
+            id: "test".to_string(),
+            name: "Test".to_string(),
+            path: PathBuf::from("/tmp"),
+            readonly: false,
+        }];
+        let request = |pattern: &str| -> TestResult<models::EntryListRequest> {
+            Ok(serde_json::from_value(serde_json::json!({
+                "scope": {
+                    "locations": [{"libraryId": "test", "path": "/"}],
+                    "excludePatterns": [pattern],
+                },
+                "options": {"fields": "summary"},
+            }))?)
+        };
+        let options = SummaryOptions::from_entries(&request("**/cache/**")?, &libraries)?;
+        assert!(options.0.excludes.is_excluded("cache/a"));
+        assert!(options.0.excludes.is_excluded("cache"));
+        assert!(SummaryOptions::from_entries(&request("[")?, &libraries).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn summary_pages_leave_out_excluded_entries_test() -> TestResult {
+        use models::FileSystemEntryKind::{File, Folder};
+        let data = summary_data(&[("cache", Folder, false), ("a.txt", File, false), ("b.txt", File, false)]);
+        let mut options = options(serde_json::json!({"path": "/", "limit": 2}));
+        options.0.excludes = ExcludePatterns::parse(&["**/cache/**".to_string()])?;
+        let page = data.page(&options, "snapshot");
+        assert_eq!(page.total_count, 2);
+        assert_eq!(page.entries.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["/a.txt", "/b.txt"]);
+        assert!(data.locate(&options, "snapshot", "/cache").is_none());
+        Ok(())
     }
 
     #[test]

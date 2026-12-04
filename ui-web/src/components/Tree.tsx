@@ -20,7 +20,7 @@ import {
 } from "../library/tree";
 import { useChildProbes } from "../library/useChildProbes";
 import { useTreeListing } from "../library/useTreeListing";
-import { type BrowseLocation, browseHref, type ShelfLocation } from "../location";
+import { type BrowseLocation, browseHref } from "../location";
 import { DeleteDialog, type DeleteTarget } from "./DeleteDialog";
 import { EntryIcon } from "./EntryIcon";
 import { NameDialog, type NameTarget } from "./NameDialog";
@@ -34,14 +34,14 @@ interface TreeProps {
     libraryIds?: readonly string[];
     /// The roots to list in place of the Libraries: the locations of a Shelf, each a folder or an archive. A root whose Library does not exist is not shown.
     roots?: readonly TreeLibrary[];
-    /// The folders and archives left out with everything under them, which are the excluded places of the open Shelf.
+    /// The folders and archives left out with everything under them, which are the exclusion patterns of the open Shelf.
     excluded?: TreeExcluded;
-    /// Adds "無視リストに追加" to the context menu of a node of the tree under a normal Shelf's row. Without `onSelect`, it has no effect.
-    ignore?: (place: ShelfLocation) => void;
     /// The folder pressed. When given, it is called in place of moving to folder view, and the tree is the one under a normal Shelf's row: its nodes take drops and have the folder menu with "Show in folder".
     onSelect?: (location: BrowseLocation) => void;
     /// Checkboxes on every folder and archive, for choosing a Shelf's locations. Pressing a row toggles its checkbox instead of opening it, and no menu or drop is offered.
     checks?: TreeChecks;
+    /// A tree that only looks and moves: no context menu, drag, or drop.
+    readOnly?: boolean;
 }
 
 export interface TreeChecks {
@@ -50,7 +50,7 @@ export interface TreeChecks {
 }
 
 /// Library の階層を表すツリー。フォルダ扱いの Entry だけを並べ、展開したときに子を取得する。
-export function Tree({ location, libraryIds, roots, excluded, ignore, onSelect, checks }: TreeProps) {
+export function Tree({ location, libraryIds, roots, excluded, onSelect, checks, readOnly = false }: TreeProps) {
     const allLibraries = useQuery(librariesQuery);
     const libraryKey = libraryIds?.join("\n");
     const rootsKey = roots === undefined ? undefined : JSON.stringify(roots);
@@ -299,27 +299,30 @@ export function Tree({ location, libraryIds, roots, excluded, ignore, onSelect, 
         }
     };
 
-    // The context menu of a row: the folder menu, which a node of the tree under a Shelf has with "Show in folder" and "無視リストに追加" too.
-    const withMenu = (node: TreeNode, row: ReactNode) => (
-        <TreeMenu
-            node={node}
-            narrow={narrow || (picking && !shelfTree)}
-            {...(shelfTree ? { shelfNode: ignore === undefined ? {} : { ignore } } : {})}
-            onCreate={() => {
-                toggle(node.key, true);
-                setEditing({ type: "create", node });
-            }}
-            onRename={() => setEditing({ type: "rename", node })}
-            onDelete={() =>
-                setDeletion({
-                    libraryId: node.libraryId,
-                    items: new Map([[node.path, { folder: node.kind === "folder" }]]),
-                })
-            }
-        >
-            {row}
-        </TreeMenu>
-    );
+    // The context menu of a row: the folder menu, which a node of the tree under a Shelf has with "Show in folder" too.
+    const withMenu = (node: TreeNode, row: ReactNode) =>
+        readOnly ? (
+            row
+        ) : (
+            <TreeMenu
+                node={node}
+                narrow={narrow || readOnly || (picking && !shelfTree)}
+                {...(shelfTree ? { shelfNode: {} } : {})}
+                onCreate={() => {
+                    toggle(node.key, true);
+                    setEditing({ type: "create", node });
+                }}
+                onRename={() => setEditing({ type: "rename", node })}
+                onDelete={() =>
+                    setDeletion({
+                        libraryId: node.libraryId,
+                        items: new Map([[node.path, { folder: node.kind === "folder" }]]),
+                    })
+                }
+            >
+                {row}
+            </TreeMenu>
+        );
 
     const loadingKeys = new Set(
         [...listings].filter(([, store]) => store.pageStatus(0) === "loading").map(([key]) => key),
@@ -375,7 +378,7 @@ export function Tree({ location, libraryIds, roots, excluded, ignore, onSelect, 
                                 ) : (
                                     <TreeDropTarget
                                         node={node}
-                                        narrow={narrow || (picking && !shelfTree)}
+                                        narrow={narrow || readOnly || (picking && !shelfTree)}
                                         onExpand={() => toggle(node.key, true)}
                                     >
                                         {withMenu(

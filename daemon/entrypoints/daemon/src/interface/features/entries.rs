@@ -183,7 +183,7 @@ impl apis::entries::Entries for ApiServer {
                 return self.list_summary(body).await;
             }
             let options = ListOptions::from_entries(body)?;
-            let scope = Scope::from_request(&body.scope)?;
+            let scope = Scope::from_request(&body.scope, &self.state.conf.libraries)?;
             let anchor = Self::timeline_anchor(body, &options)?;
             let selections = self.select(&options, &scope, &claims.user.id).await?;
             if let Some(anchor) = anchor {
@@ -238,7 +238,7 @@ impl apis::entries::Entries for ApiServer {
     ) -> std::result::Result<apis::entries::ListEntryMonthsResponse, ()> {
         let months = async {
             let options = ListOptions::from_entry_months(body)?;
-            let scope = Scope::from_request(&body.scope)?;
+            let scope = Scope::from_request(&body.scope, &self.state.conf.libraries)?;
             let selections = self.select(&options, &scope, &claims.user.id).await?;
             ScopeTimeline::new(&self.state.library, &self.state.timeline).months(&scope, &selections, &options).await
         }
@@ -307,7 +307,23 @@ impl ApiServer {
 
     /// The summary of the direct children of the one location, as an Entry page of `summaries` cut by `offset` or at `locate`.
     async fn list_summary(&self, request: &models::EntryListRequest) -> crate::result::Result<models::EntryPage> {
-        let options = SummaryOptions::from_entries(request)?;
+        let options = SummaryOptions::from_entries(request, &self.state.conf.libraries)?;
+        if request.page.as_ref().is_some_and(|page| page.locate.is_some() && page.offset.is_some()) {
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("locate and offset cannot be given together"));
+        }
+        if options.location_excluded() {
+            // An excluded location adds nothing and is not missing, so the summary is empty without resolving it.
+            if request.page.as_ref().and_then(|page| page.locate.as_ref()).is_some() {
+                return Err(Error::new(ErrorKind::NotFound).with_message("entry not found in the listing"));
+            }
+            let mut info = models::EntryPageInfo::new(models::EntryPageKind::Offset);
+            info.offset = Some(request.page.as_ref().and_then(|page| page.offset).unwrap_or(0));
+            info.total_count = Some(0);
+            info.snapshot = Some("excluded".to_string());
+            let mut response = models::EntryPage::new(info, models::EntryWarnings::new(vec![], vec![], vec![]));
+            response.summaries = Some(Vec::new());
+            return Ok(response);
+        }
         let location = ScopeLocation::from_request(&request.scope.locations[0])?;
         let library_id = location.library_id();
         let path = location.path().absolute();
@@ -701,6 +717,9 @@ mod tests {
                 }
                 "foldersFirst" | "includeHidden" => {
                     options.insert(key.to_string(), json!(value == "true"));
+                }
+                "excludePattern" => {
+                    scope.entry("excludePatterns").or_insert_with(|| json!([])).as_array_mut().unwrap().push(json!(value));
                 }
                 "fields" => {
                     options.insert(key.to_string(), json!(value));
@@ -1308,6 +1327,28 @@ mod tests {
         let same = get(&router, &token, "location=photos/shelf&fields=summary&limit=1&offset=1").await?;
         assert_eq!(located.body["summaries"], same.body["summaries"]);
         assert_eq!(located.body["page"]["snapshot"], same.body["page"]["snapshot"]);
+
+        for spec in [
+            "location=photos/shelf&fields=summary&excludePattern=**/shelf/**",
+            "location=photos/missing&fields=summary&excludePattern=**/missing/**",
+            "location=photos/shelf&fields=summary&excludePattern=**/shelf/**&offset=5",
+        ] {
+            let excluded = get(&router, &token, spec).await?;
+            assert_eq!(excluded.status, StatusCode::OK, "{spec}: {}", excluded.body);
+            assert_eq!(excluded.body["page"]["totalCount"], 0, "{spec}");
+            assert_eq!(excluded.body["summaries"], json!([]), "{spec}");
+            assert_eq!(excluded.body["warnings"]["missingLocations"], json!([]), "{spec}");
+            if spec.contains("offset=5") {
+                assert_eq!(excluded.body["page"]["offset"], 5, "{spec}");
+            }
+        }
+        let invalid_excluded = get(
+            &router,
+            &token,
+            "location=photos/shelf&fields=summary&excludePattern=**/shelf/**&locate=photos/shelf/a.png&offset=0",
+        )
+        .await?;
+        assert_eq!(invalid_excluded.status, StatusCode::BAD_REQUEST);
 
         for (spec, status) in [
             ("location=photos/shelf&fields=summary&locate=photos/shelf/a.png&offset=0", StatusCode::BAD_REQUEST),

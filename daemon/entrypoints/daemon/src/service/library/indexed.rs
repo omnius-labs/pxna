@@ -10,7 +10,7 @@ use crate::{
     prelude::*,
     service::{
         library::{EntryConverter, LibraryPathResolver, LibraryRelativePath},
-        listing::{EntryKinds, IndexCandidates, IndexConditions, ListingEntries, NameCursor, NameHit, NameIndex, NameQuery},
+        listing::{EntryKinds, ExcludePatterns, IndexCandidates, IndexConditions, ListingEntries, NameCursor, NameHit, NameIndex, NameQuery},
     },
 };
 
@@ -50,7 +50,14 @@ impl IndexedListing {
     /// The Entries under `location` that match `conditions`, at most `max_entries` of them. `None` means the index could not answer, so the caller walks.
     ///
     /// The limit counts matches that still exist: the index is read in batches, and an Entry that has gone does not take a place.
-    pub async fn entries(&self, library: &LibraryConfig, location: &str, conditions: &IndexConditions, max_entries: usize, excludes: &[String]) -> Result<Option<ListingEntries>> {
+    pub async fn entries(
+        &self,
+        library: &LibraryConfig,
+        location: &str,
+        conditions: &IndexConditions,
+        max_entries: usize,
+        excludes: &ExcludePatterns,
+    ) -> Result<Option<ListingEntries>> {
         let terms = conditions.terms().to_vec();
         let inside_archives = conditions.inside_archives();
         let query = |kinds| NameQuery {
@@ -59,19 +66,21 @@ impl IndexedListing {
             terms: terms.clone(),
             kinds,
             inside_archives,
-            excludes: excludes.to_vec(),
         };
         // Ratings and tags belong to images and videos only, so a rating or tag condition narrows the kinds to them.
         let rated_kinds = conditions.kinds().intersect(EntryKinds::media());
         let mut found = Found::default();
         let answered = match conditions.candidates() {
             IndexCandidates::Names => match self.names.search(query(conditions.kinds())) {
-                Some(cursor) => self.drain(library, cursor, |_| true, &mut found, max_entries).await,
+                Some(cursor) => {
+                    let keep = |hit: &NameHit| !excludes.is_excluded(&hit.path);
+                    self.drain(library, cursor, keep, &mut found, max_entries).await
+                }
                 None => false,
             },
             IndexCandidates::Unrated { rated, tagged } => match self.names.search(query(rated_kinds)) {
                 Some(cursor) => {
-                    let keep = |hit: &NameHit| !rated.contains(&hit.path) && tagged.is_none_or(|tagged| tagged.contains(&hit.path));
+                    let keep = |hit: &NameHit| !excludes.is_excluded(&hit.path) && !rated.contains(&hit.path) && tagged.is_none_or(|tagged| tagged.contains(&hit.path));
                     self.drain(library, cursor, keep, &mut found, max_entries).await
                 }
                 None => false,
@@ -79,7 +88,7 @@ impl IndexedListing {
             IndexCandidates::Paths(paths) => {
                 let under = paths
                     .into_iter()
-                    .filter(|path| Self::is_under(location, path) && !ListingEntries::is_excluded(excludes, path))
+                    .filter(|path| Self::is_under(location, path) && !excludes.is_excluded(path))
                     .collect::<Vec<_>>();
                 match self.names.lookup(&library.id, &under, &terms, rated_kinds, inside_archives).await {
                     Some(hits) => {
@@ -463,7 +472,7 @@ mod tests {
         let library = state.conf.libraries[0].clone();
         // Hold every permit of the detail batch, so the reads of the attributes wait.
         let permits = state.library.details.clone().acquire_many_owned(4).await?;
-        let reading = tokio::spawn(async move { indexed.entries(&library, "/", &conditions, 100, &[]).await });
+        let reading = tokio::spawn(async move { indexed.entries(&library, "/", &conditions, 100, &ExcludePatterns::default()).await });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!reading.is_finished());
         state.names.fail_for_test();

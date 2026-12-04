@@ -34,7 +34,6 @@ export interface EntryActionState {
     /// 選んだ Entry の親フォルダを、フォルダ表示で開く。
     reveal?: () => void;
     /// Adds a folder or an archive to the open normal Shelf's excluded places, which is offered in its listing's context menu.
-    ignore?: (place: { libraryId: string; path: string }) => void;
     /// How archives open on this screen. An archive that opens in the viewer offers opening it as a folder.
     archives?: Pick<ArchiveOpening, "opensInViewer" | "openAsFolder">;
 }

@@ -26,7 +26,7 @@ const books: Shelf = {
     id: "b",
     name: "Books",
     type: "normal",
-    scope: { locations: [{ libraryId: "photos", path: "/books" }], recursive: true },
+    scope: { locations: [{ libraryId: "photos", path: "/books" }], excludePatterns: [] },
     filter: { kinds: ["archive"] },
     display: {},
 };
@@ -148,7 +148,17 @@ it("asks for a name and a type, and creates a Shelf whose only location is the f
         body: {
             name: "Comics",
             type: "normal",
-            scope: { locations: [{ libraryId: "photos", path: "/comics" }], recursive: false },
+            scope: {
+                locations: [{ libraryId: "photos", path: "/comics" }],
+                excludePatterns: [
+                    "**/@eaDir/**",
+                    "**/._*",
+                    "**/#recycle/**",
+                    "**/#snapshot/**",
+                    "**/.stversions/**",
+                    "**/.stfolder/**",
+                ],
+            },
             filter: {},
             display: {},
         },
