@@ -838,8 +838,14 @@ The container starts as a user with UID and GID 10001.
 The configuration directory is passed in writable by this user for creating the lock, and state and writable Libraries for saving.
 The web build output is placed at `/opt/pxna/web` inside the image.
 
-CI builds and smoke-tests on native runners for both architectures.
-On a push to main, after both are verified, it publishes the `latest` and commit-SHA manifests of `ghcr.io/omnius-labs/pxna`.
+The `release` workflow builds, verifies, and publishes the image together with the Windows zip.
+A version tag `vX.Y.Z` builds the image on a native runner for each architecture, pushes it to `ghcr.io/omnius-labs/pxna` by digest without a tag, and runs the smoke test against the pulled digest; the zip runs the same smoke test (§11.1 "Publish the Container Only After Verifying Both Architectures").
+After every verification passes, one job tags the verified digests `X.Y.Z`, `X.Y`, and `latest`, creates the GitHub Release with the zip, and attests the image digest and the zip.
+A prerelease tag, one with a hyphen, gets only its full version and leaves `X.Y` and `latest` where they are.
+A push to main publishes nothing, and a manual run, even on a tag, builds and verifies the image without pushing it.
+
+The package is public, and `compose.yaml` runs the published image, `latest` unless `PXNA_VERSION` names a version, so an operator neither builds Rust nor logs in to run Pxna.
+Building from source is a separate compose override.
 
 The image includes ffmpeg, so operators do not need to install ffmpeg separately.
 When using a hardware encoder, the operator passes the device to the container and changes the encoder setting in `[video]` ([Video Playback Design §5.3](./design/video.md#53-output)).
@@ -1284,18 +1290,122 @@ It would add the management of a repository and its signing key, and installs un
 #### Publish the Container Only After Verifying Both Architectures
 
 **Decision**
-For amd64 and arm64, we build the image on a native runner each and pass smoke tests of the daemon, the SPA, and authentication and media processing.
-Only when both verifications on main pass do we publish the GHCR manifest.
+For amd64 and arm64, we build the image on a native runner each, push it by digest without a tag, and pass the smoke test against the pulled digest.
+The Windows zip passes the same smoke test, except `heif-dec`, which it does not bundle.
+The smoke test checks the health endpoint and the SPA, creates the owner and logs in, reads the media info of a short video made with the bundled ffmpeg, fetches one HLS segment of it, runs `heif-dec --version` in the image, and logs in again after a restart.
+Tags are added only to the digests that passed.
 The container starts with UID/GID 10001, and the operator gives the permissions for the configuration, state, and writable Libraries.
 
 **Reason**
 A successful build alone cannot confirm that the executable and ffmpeg work on each architecture.
 We make verification including execution and restart a condition for publication.
+The test covers what can differ between architectures and packages, which are ffprobe, the libx264 of the GPL build, `heif-dec`, and the state that survives a restart, through the REST contract alone, so it does not have to follow the messages of the image socket.
+Pushing by digest before the test lets the publication tag the tested manifests instead of building again, so the published bytes are the verified ones.
 By starting as non-root, permissions on the Library can be specified on the host side.
 
-**Rejected alternative**
+**Rejected alternative 1**
 A method that verifies execution on only one architecture and only passes the build for the other.
 Runtime problems of the other could not be confirmed before publication, so we rejected it.
+
+**Rejected alternative 2**
+Building both architectures on one runner with QEMU.
+The arm64 Rust build would be emulated and slow, and the test would not run on the real architecture, so we rejected it.
+
+**Rejected alternative 3**
+Passing each image as an OCI archive between jobs and pushing it only after the verification.
+Nothing would reach the registry before verification, but the push would have to keep the digest of the tested archive, which is easy to break, so we rejected it.
+The cost of the adopted method is that a failed verification leaves an untagged version in the registry.
+
+**Rejected alternative 4**
+Checking only the health endpoint and the SPA.
+The daemon answers the health endpoint only after its startup check of the media tools passes, but that check reads only their versions and options, and the tools at work and the state across a restart would stay unchecked, so we rejected it.
+
+#### Release the Image and the Windows Package from One Version Tag
+
+**Decision**
+A push of a version tag `v*` publishes the image and the Windows zip from the `release` workflow.
+One job publishes both, and only after every verification of the image and the zip has passed.
+A push to main publishes nothing, and a manual run, even with a tag as its ref, builds and verifies without pushing to the registry.
+
+**Reason**
+`latest` then means the last release, and the image and the zip of one tag are always the same version.
+Publishing only after every verification keeps a tag from having one without the other.
+A manual run is for trying the workflow, so it leaves the public registry alone; a prerelease tag such as `v0.0.0-verify.1` tries the publication itself.
+
+**Rejected alternative 1**
+Publishing `latest` and the commit SHA on every push to main.
+The newest image would arrive sooner, but `latest` would not be a release, and it would differ from the Windows zip of the last tag, so we rejected it.
+
+**Rejected alternative 2**
+Publishing `edge` on every push to main and `latest` on a tag.
+Main could be tried without building from source, but it adds a trigger and a second set of tagging rules, and building from source already serves that purpose, so we rejected it.
+
+**Rejected alternative 3**
+Publishing the image and the zip independently, each after its own verification.
+A failure of one would leave a tag with only the other, so we rejected it.
+
+#### Tag the Image by Semantic Version
+
+**Decision**
+The tag `vX.Y.Z` publishes the image as `X.Y.Z`, `X.Y`, and `latest`.
+A prerelease tag `vX.Y.Z-<suffix>` publishes only `X.Y.Z-<suffix>`.
+
+**Reason**
+Container tags conventionally drop the `v`, and update tools such as Renovate read them as semantic versions.
+`X.Y` lets an operator follow patch releases alone.
+A prerelease must not move a tag that operators follow.
+
+**Rejected alternative 1**
+Publishing `vX.Y.Z` and `latest`, the same strings as the Git tag.
+The names would match the Release and the zip, but there would be no way to follow patch releases alone, so we rejected it.
+
+**Rejected alternative 2**
+Publishing the major version `X` as well.
+While the version is 0.x, `0` would mean the same as `latest`, so we rejected it.
+
+#### Attest the Published Image and the Windows Package
+
+**Decision**
+The publication attests the image digest and the Windows zip with GitHub artifact attestations.
+It attaches no SBOM.
+
+**Reason**
+An operator can check where both came from with `gh attestation verify`, without a key that the project manages.
+The zip is not signed, so an attestation is what lets an operator check its origin.
+An SBOM would list the Debian packages but not the contents of the static ffmpeg build, which is the dependency that matters most, so it is not worth its cost now.
+
+**Rejected alternative 1**
+Relying on the provenance that buildx attaches by default.
+It costs nothing, but an operator has no simple way to check it, and the zip gets nothing, so we rejected it.
+
+**Rejected alternative 2**
+Attaching an SBOM as well.
+It would miss the contents of the static ffmpeg build, as the reason above says, so we rejected it.
+
+#### Run the Published Image from compose.yaml
+
+**Decision**
+`compose.yaml` runs `ghcr.io/omnius-labs/pxna`, at `latest` unless `PXNA_VERSION` names a version.
+The package is public, so the image is pulled without logging in.
+`start.sh` pulls and starts it without the submodules, and building from source is a separate compose override and script.
+
+**Reason**
+An operator on a NAS should not have to build Rust to run Pxna.
+One compose file for both keeps the `init` service, the mounts, and the published address in one place.
+The image holds only what the public repository builds, so making it public discloses nothing new, and an operator needs no GitHub account or token to pull it.
+GitHub does not let a public package become private again, so this cannot be undone short of deleting the package.
+
+**Rejected alternative 1**
+Attaching a compose file and the configuration template to each Release, so that no clone is needed.
+There would then be two compose files to keep in step, so we rejected it.
+
+**Rejected alternative 2**
+Leaving `compose.yaml` building from source and documenting how to run the image.
+The operator would have to write the compose setup, including the `init` service that gives the state directory its owner, so we rejected it.
+
+**Rejected alternative 3**
+Keeping the package private and having operators log in to `ghcr.io`.
+Every operator would need a GitHub account and a token with read access to the package, for an image built from a public repository, so we rejected it.
 
 #### Leave Encryption to the Network and Serve Plain HTTP
 
@@ -1773,6 +1883,18 @@ Owners of generated images do look for images by prompt, but showing the embedde
 **Conditions for deciding**
 When Shelves are in use and finding generated images by name, rating, and tags is not enough.
 
+#### A Native macOS Package
+
+**Current state**
+macOS runs the image through Docker Desktop (§9.3).
+
+**Why not decide now**
+Docker Desktop on macOS also reaches a bind-mounted library through a VM, the reason the Windows zip exists (§11.1 "Add a Portable Windows Package Without Replacing the Image"), but no macOS operator has reported browsing as slow.
+A native package would also need its own signing and notarization to start without warnings.
+
+**Conditions for deciding**
+When a macOS operator finds browsing a local library through Docker Desktop too slow.
+
 ## 12. Current State and Remaining Work
 
 ### 12.1 Implementation Status
@@ -1805,7 +1927,8 @@ The mutating side has `LibraryMutation` as its entry point and is connected to s
 Uploads check the chunk offset and the final size, and Operations hold individual failures, skips, cancellation, and the destinations processed.
 The implementation status of the storage layer, listing and search, thumbnails, video playback, the client, the timeline, and ratings and tags is authoritative in [Storage Layer Design §10](./design/storage.md#10-current-state-and-remaining-work), [Listing and Search Design §9](./design/listing.md#9-current-state-and-remaining-work), [Thumbnail Design §11](./design/thumbnail.md#11-current-state-and-remaining-work), [Video Playback Design §8](./design/video.md#8-current-state-and-remaining-work), [Client Design §6](./design/client.md#6-current-state-and-remaining-work), [Timeline Design §10](./design/timeline.md#10-current-state-and-remaining-work), and [Rating and Tag Design §9](./design/rating-tags.md#9-current-state-and-remaining-work) respectively, and is not restated in this section.
 
-The container passes build and smoke tests in native CI for amd64 and arm64.
+The `Dockerfile` pins ffmpeg for amd64 and arm64, but no workflow builds, verifies, or publishes the image, and `compose.yaml` builds it from source; that is M38 in §12.2.
+The `release` workflow builds the Windows zip, checks only the health endpoint and the SPA, and publishes the zip on a version tag.
 
 The library-local trash and the content hash for ratings and tags are not implemented; they are M25 and M26 in §12.2.
 The documents describe browsing through the tree and the Shelves (§2, §6.5).
@@ -1859,6 +1982,7 @@ M7 and M31 are retired numbers and are not used; M34 took over the removal of M3
 | M35 | Store a Shelf type and excluded places with each Shelf, carry them in the API and in the Scope of `listEntries` and `listEntryMonths`, leave the excluded places out of listings ([Listing and Search Design §9.2](./design/listing.md#92-roadmap), L7), reassign them with the daemon's own changes, and give the existing Shelves their types by their Layouts (§6.5) | M29, M34 | Done |
 | M36 | Rebuild the web client's left area and search: the tabs, the conditions panel, the Shelf types and Shelf nodes, putting Entries in a node, and search as a narrowing of folder view and of a Shelf ([Client Design §3.1](./design/client.md#31-web), [§3.6](./design/client.md#36-shelves-and-search)) | M30, M35 | Done |
 | M37 | List a normal Shelf's direct children, expand any Shelf, group its conditions, replace excluded places with glob patterns, show the Shelf breadcrumb, and remove the saved name condition ([Client Design §3.6](./design/client.md#36-shelves-and-search), [Listing and Search Design §5.3](./design/listing.md#53-listing-several-locations)) | M35, M36 | Done |
+| M38 | Build, verify, and publish the image from a version tag together with the Windows zip, check both with one smoke test, attest them, and switch `compose.yaml` to the published image (§9.3) | M9, M21 | Not started |
 
 The first milestone is the state in which M1, M2, M4, and M6 are in place and you can browse a Library in a browser with the tree and the thumbnail grid.
 M3 is not included in this milestone, but may proceed in parallel.
