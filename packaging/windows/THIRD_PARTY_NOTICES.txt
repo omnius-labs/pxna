@@ -1,0 +1,17 @@
+Third-Party Notices
+===================
+
+FFmpeg 9.0.2 (GPL build)
+------------------------
+This package includes ffmpeg.exe and ffprobe.exe from the BtbN/FFmpeg-Builds
+project:
+  https://github.com/BtbN/FFmpeg-Builds
+  Release: autobuild-2026-09-30-13-08
+  File: ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0.zip
+  SHA-256: a0e45723c72141975f51d8666302e614711745f3102b704ca3f82c897a58d278
+
+FFmpeg is distributed under the GNU General Public License.
+The license text is in ffmpeg\LICENSE.txt. The corresponding source code is
+available from the FFmpeg project and the BtbN/FFmpeg-Builds build scripts:
+  https://ffmpeg.org/
+  https://github.com/BtbN/FFmpeg-Builds
