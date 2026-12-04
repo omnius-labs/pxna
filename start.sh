@@ -1,6 +1,7 @@
 #!/bin/sh
-# Initialize the submodules, create config/pxna.toml if missing, then build and start the containers.
-# Extra arguments are passed to `docker compose up`.
+# Create config/pxna.toml if missing, then pull the published image and start the containers.
+# PXNA_VERSION in .env chooses the version; the default is latest. Extra arguments are passed to `docker compose up`.
+# To build the image from source instead, run build.sh.
 set -eu
 
 cd "$(dirname "$0")"
@@ -10,5 +11,5 @@ if [ ! -e config/pxna.toml ]; then
     echo "Created config/pxna.toml from config/pxna.toml.example."
 fi
 
-git submodule update --init --recursive
-exec docker compose up --build -d "$@"
+docker compose pull
+exec docker compose up -d "$@"

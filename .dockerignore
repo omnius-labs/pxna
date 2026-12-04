@@ -17,5 +17,6 @@ pxna.code-workspace
 .env
 .env.example
 compose.yaml
+compose.build.yaml
 compose.override.yaml*
 config/pxna.toml
