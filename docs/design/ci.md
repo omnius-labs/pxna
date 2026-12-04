@@ -34,7 +34,7 @@ If you want to know what works now, read §9 first.
 The continuous integration answers one question for a change: may it merge?
 It runs commands the repository already defines and holds no build logic of its own, so a failure in the workflow can be reproduced by running the same command on a developer's machine, apart from the operating system and the tool versions.
 It does not release, deploy, or publish, and it holds no secret.
-The container image and the Windows portable package ([design.md §9.3](../design.md#93-distribution)) are separate release concerns and are not part of these workflows; the Windows package is built by the `release` workflow.
+The container image and the Windows portable package ([design.md §9.3](../design.md#93-distribution)) are release concerns outside these workflows; the `release` workflow builds, verifies, and publishes both from a version tag.
 
 **A required check stops a change only before the merge.**
 A check that runs after the merge can report a failure but cannot keep the change out of `main`, so the checks that must hold for every merge run on the pull request.
@@ -259,6 +259,7 @@ Decide when an unrelated pull request is the first to show a break caused by a t
 The `ci` workflow implements the jobs, the scope, and `gate`, and it replaced the earlier `test-daemon-all`, `test-daemon-slim`, and `test-web` workflows.
 `main` must require `gate` in its branch protection, which is a repository setting outside the workflow; until it does, a failing check does not stop a merge.
 The separate `dependency-audit` workflow runs weekly and on dependency changes.
+The `release` workflow does not build the container image yet ([design.md §12.1](../design.md#121-implementation-status)).
 The macOS and Windows runs may still show failures that Linux does not, and each such failure becomes an item in [issues.md](../issues.md).
 
 For confirmed defects, see [issues.md](../issues.md).
