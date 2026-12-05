@@ -246,6 +246,7 @@ When `rotation` is 90 or 270 degrees, the client swaps the width and height for 
 ffprobe of ffmpeg 8.1.1 returns AVIF's `irot` as the `rotation` of the Display Matrix in `side_data_list`, separately from the width and height, and the width and height stay as encoded.
 ffmpeg 8.1.1's decoding applies the rotation, and ffmpeg 5.1 to 7.1 neither report nor apply it ([Measurements of ffprobe](../knowledge/ffprobe-heif-rotation.md)).
 For a HEIC tile grid, ffprobe of ffmpeg 9.0.2 returns `irot` on the Tile Grid, and ffprobe of 8.1.3 does not ([ffmpeg and HEIF tile grids](../knowledge/ffmpeg-heif-tile-grid.md)).
+ffprobe 9.0.2 puts it on the Tile Grid's component and ffprobe 9.1 on the group itself, so both places are read ([ffprobe 9.1 and HEIF stream groups](../knowledge/ffprobe-heif-stream-groups-9-1.md)).
 The Docker image bundles ffmpeg 9.0 ([design.md](../design.md#bundle-a-pinned-static-build-of-ffmpeg)), where the rotation ffprobe returns and the rotation that decoding by ffmpeg applies to thumbnails and display images agree for both AVIF and HEIC (heif-dec applies the same rotation for images with alpha).
 Dimensions and rotation are separate facts, so if they are returned as is, the server does not need a rule for interpreting an image's orientation, and the client can handle it to suit the display.
 
