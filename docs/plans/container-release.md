@@ -104,7 +104,7 @@ No term is added.
 | [5](#s-5) | Publish the verified outputs together | 3, 4 | Done |
 | [6](#s-6) | Make the package public | 5 | Done |
 | [7](#s-7) | Run the published image from compose | 6 | Done |
-| [8](#s-8) | Update the documents and remove the verification releases | 7 | In progress |
+| [8](#s-8) | Update the documents and remove the verification releases | 7 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Confirm the Tools and Space on the Runners
@@ -220,7 +220,7 @@ In a fresh clone whose `git submodule status` lines all start with `-`, `PXNA_VE
 Describe running the published image, choosing a version with `PXNA_VERSION`, building from source with `start-from-source.sh`, and checking the image and the zip with `gh attestation verify`.
 Replace the sentences of §12.1 and CI Design §9 that say the image is not built, and mark M38 Done.
 Delete the Releases and tags `v0.0.0-verify.*`, and the package versions they published, including untagged ones (§7).
-The owner deletes the package versions, because that needs the `delete:packages` scope; the Releases and tags are deleted, and the step waits only for the owner.
+The owner deletes the package versions, because that needs the `delete:packages` scope.
 
 **Completion criterion**
 README has the four topics above, M38 is Done, no Release of the repository has a tag `v0.0.0-verify.*`, `git ls-remote --tags origin 'v0.0.0-verify.*'` prints nothing, and the package has no version tagged `0.0.0-verify.*`.

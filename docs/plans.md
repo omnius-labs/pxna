@@ -21,4 +21,4 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
-| [container-release](./plans/container-release.md) | An operator outside Windows runs a verified release by pulling an image, and each release ships the same version as an image and a Windows zip | In progress | - |
+| [container-release](./plans/container-release.md) | An operator outside Windows runs a verified release by pulling an image, and each release ships the same version as an image and a Windows zip | Done | - |
