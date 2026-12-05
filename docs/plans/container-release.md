@@ -49,16 +49,22 @@ A Linux, NAS, or macOS operator runs a verified release of Pxna by pulling an im
 
 ## 3. Current State
 
-The `release` workflow runs on a `v*` tag and on a manual dispatch ([release.yml#L3](../../.github/workflows/release.yml#L3)).
-It builds only the Windows zip, and its smoke test is inline PowerShell that checks the health endpoint and the SPA root ([release.yml#L131](../../.github/workflows/release.yml#L131)).
-The `publish` job needs only the Windows job, runs when `github.ref_type` is `tag`, which a manual run with a tag as its ref also satisfies, holds `contents: write`, and creates the Release with `gh` ([release.yml#L181](../../.github/workflows/release.yml#L181)).
-No workflow builds or pushes the image, and no workflow, script, or compose file in the history names `ghcr.io` ([design.md §12.1](../design.md#121-implementation-status)).
-`compose.yaml` builds the image as `pxna:local` ([compose.yaml#L9](../../compose.yaml#L9)), and `start.sh` initializes the submodules and runs `docker compose up --build` ([start.sh#L13](../../start.sh#L13)).
-The final image runs as `10001:10001` and has a health check on `/api/v1/health` ([Dockerfile#L51](../../Dockerfile#L51)).
-At startup the daemon checks the versions of ffmpeg and ffprobe and, outside Windows, the options of `heif-dec`, and refuses to start otherwise ([media_check.rs#L17](../../daemon/entrypoints/daemon/src/media_check.rs#L17)).
-`POST /auth/login` and `POST /setup` return a bearer token when `sessionTransport` is `bearer` ([openapi.yaml#L121](../../daemon/openapi.yaml#L121)), so a script can authenticate without the cookie.
+The `release` workflow runs on a `v*` tag and on a manual dispatch ([release.yml#L3](https://github.com/omnius-labs/pxna/blob/470bf8d5197f7ba65eb28a27cce9f608f90bfcb6/.github/workflows/release.yml#L3)).
+It builds only the Windows zip, and its smoke test is inline PowerShell that checks the health endpoint and the SPA root ([release.yml#L131](https://github.com/omnius-labs/pxna/blob/470bf8d5197f7ba65eb28a27cce9f608f90bfcb6/.github/workflows/release.yml#L131)).
+The `publish` job needs only the Windows job, runs when `github.ref_type` is `tag`, which a manual run with a tag as its ref also satisfies, holds `contents: write`, and creates the Release with `gh` ([release.yml#L181](https://github.com/omnius-labs/pxna/blob/470bf8d5197f7ba65eb28a27cce9f608f90bfcb6/.github/workflows/release.yml#L181)).
+No workflow builds or pushes the image, and no workflow, script, or compose file in the history names `ghcr.io` ([design.md §12.1](https://github.com/omnius-labs/pxna/blob/470bf8d5197f7ba65eb28a27cce9f608f90bfcb6/docs/design.md#121-implementation-status)).
+`compose.yaml` builds the image as `pxna:local` ([compose.yaml#L9](https://github.com/omnius-labs/pxna/blob/470bf8d5197f7ba65eb28a27cce9f608f90bfcb6/compose.yaml#L9)), and `start.sh` initializes the submodules and runs `docker compose up --build` ([start.sh#L13](https://github.com/omnius-labs/pxna/blob/470bf8d5197f7ba65eb28a27cce9f608f90bfcb6/start.sh#L13)).
+The final image runs as `10001:10001` and has a health check on `/api/v1/health` ([Dockerfile#L51](https://github.com/omnius-labs/pxna/blob/470bf8d5197f7ba65eb28a27cce9f608f90bfcb6/Dockerfile#L51)).
+At startup the daemon checks the versions of ffmpeg and ffprobe and, outside Windows, the options of `heif-dec`, and refuses to start otherwise ([media_check.rs#L17](https://github.com/omnius-labs/pxna/blob/470bf8d5197f7ba65eb28a27cce9f608f90bfcb6/daemon/entrypoints/daemon/src/media_check.rs#L17)).
+`POST /auth/login` and `POST /setup` return a bearer token when `sessionTransport` is `bearer` ([openapi.yaml#L121](https://github.com/omnius-labs/pxna/blob/470bf8d5197f7ba65eb28a27cce9f608f90bfcb6/daemon/openapi.yaml#L121)), so a script can authenticate without the cookie.
 GitHub documents that a public package cannot be made private again ([GitHub Docs](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)); the visibility a new package of the organization `omnius-labs` gets is not confirmed and is confirmed in Step 1.
 The arm64 standard runner of a public repository is `ubuntu-24.04-arm` with 14 GB of SSD ([GitHub Docs](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).
+The image of `windows-latest` lists Bash 5.3, Git, and jq 1.8.2 but not curl ([Windows2025-Readme.md](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)), and the image of `ubuntu-24.04-arm` lists Docker 28.0.4, Buildx 0.39.1, jq, and curl ([Ubuntu2404-Arm64-Readme.md](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Arm64-Readme.md)).
+The organization settings that `gh api /orgs/omnius-labs` returns do not include the visibility of a new package.
+In the manual run [47306783969](https://github.com/omnius-labs/pxna/actions/runs/47306783969), the curl of Git Bash on `windows-latest` reached the daemon, and after the image build the root file system had 78 GB free on `ubuntu-latest` and 98 GB free on `ubuntu-24.04-arm`, both of 145 GB.
+The same run showed that Git Bash rewrites an argument starting with `/` into a Windows path when it calls a Windows program such as jq, so the smoke test builds such a value inside jq.
+The organization allows public and private packages and has "Inherit access from source repository" on for new packages; which visibility that gives a new package could not be read in advance, and the owner approved the first push with these settings.
+The first attempt of the tag run [47320999956](https://github.com/omnius-labs/pxna/actions/runs/47320999956) failed to push with `denied: permission_denied: read_package`, because an older `pxna` package of the organization did not grant this repository access; after the owner deleted that package, the second attempt created a new one, which was public from its first push, as an anonymous `docker buildx imagetools inspect` showed.
 
 So an operator outside Windows still builds the daemon with Rust to run Pxna, and nothing checks the image before an operator runs it.
 
@@ -91,14 +97,14 @@ No term is added.
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Confirm the tools and space on the runners | - | Not started |
-| [2](#s-2) | Write the smoke test script | - | Not started |
-| [3](#s-3) | Run the script in the Windows job | 1, 2 | Not started |
-| [4](#s-4) | Build and verify the image on both architectures | 1, 2 | Not started |
-| [5](#s-5) | Publish the verified outputs together | 3, 4 | Not started |
-| [6](#s-6) | Make the package public | 5 | Not started |
-| [7](#s-7) | Run the published image from compose | 6 | Not started |
-| [8](#s-8) | Update the documents and remove the verification releases | 7 | Not started |
+| [1](#s-1) | Confirm the tools and space on the runners | - | Done |
+| [2](#s-2) | Write the smoke test script | - | Done |
+| [3](#s-3) | Run the script in the Windows job | 1, 2 | Done |
+| [4](#s-4) | Build and verify the image on both architectures | 1, 2 | Done |
+| [5](#s-5) | Publish the verified outputs together | 3, 4 | Done |
+| [6](#s-6) | Make the package public | 5 | Done |
+| [7](#s-7) | Run the published image from compose | 6 | Done |
+| [8](#s-8) | Update the documents and remove the verification releases | 7 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Confirm the Tools and Space on the Runners
@@ -125,19 +131,21 @@ New `packaging/image-tags.sh`: prints the image tags for a Git tag (condition 1)
 The smoke test takes the daemon's base URL, the Library id and the host directory behind it, the command that runs ffmpeg, the command that restarts the daemon, and an optional command that runs `heif-dec`.
 It makes a short video with ffmpeg in the Library, then runs the checks of [design.md §11.1](../design.md#publish-the-container-only-after-verifying-both-architectures) in order with a bearer token, prints one line starting with `smoke:` per passed check, and exits non-zero at the first failure with the response it got.
 The tag script follows [design.md §11.1](../design.md#tag-the-image-by-semantic-version) and rejects a tag that is not `v` and a semantic version.
+The local Docker daemon runs in another container, which neither shares the paths for bind mounts nor publishes ports to the shell that runs the script, so the mounts and user of `compose.yaml` and `docker restart` are checked by the run of Step 4.
 
 **Completion criterion**
-Against an image built locally from the `Dockerfile` and started with the mounts and user of `compose.yaml`, the smoke test exits 0 and prints every check; with `[video] encoder` set to a nonexistent encoder, it exits non-zero at the HLS check; the tag script prints the tags of condition 1 for `v1.2.3` and `v1.2.3-rc.1` and fails for `1.2.3`.
+Inside an image built locally from the `Dockerfile`, with the daemon started and restarted in the same container by the caller's commands, the smoke test exits 0 and prints every check; with `[video] encoder` set to a nonexistent encoder, it exits non-zero at the HLS check; the tag script prints the tags of condition 1 for `v1.2.3` and `v1.2.3-rc.1` and fails for `1.2.3`.
 
 <a id="s-3"></a>
 ### Step 3. Run the Script in the Windows Job
 
 **Locations to change**
-[release.yml#L131](../../.github/workflows/release.yml#L131): the smoke test of the Windows job.
+[release.yml#L241](../../.github/workflows/release.yml#L241): the smoke test of the Windows job.
 
 **What to do**
 Replace the inline PowerShell check with the script, run in Bash.
 Start the daemon from the unpacked package as now, place the video in the package's `library`, pass the package's `ffmpeg/ffmpeg.exe`, and restart by stopping the process and starting it again; pass no `heif-dec` command.
+Build the web client in the Windows job, its only user, instead of a separate `web` job, so that the jobs form `[image, windows] → publish` and the graph of a run shows no edge that only seems to run from the image job to the Windows job.
 
 **Completion criterion**
 A manual run of the `release` workflow on the work branch passes the Windows job, and its log has the line of every check except `heif-dec`.
@@ -146,7 +154,7 @@ A manual run of the `release` workflow on the work branch passes the Windows job
 ### Step 4. Build and Verify the Image on Both Architectures
 
 **Locations to change**
-[release.yml#L42](../../.github/workflows/release.yml#L42): a new image job before the Windows job.
+[release.yml#L20](../../.github/workflows/release.yml#L20): a new image job before the Windows job.
 
 **What to do**
 Run the job as a matrix on `ubuntu-latest` and `ubuntu-24.04-arm` with buildx, passing the version to `PXNA_BUILD_VERSION`.
@@ -155,13 +163,13 @@ On a manual run, whatever its ref, load the image into the runner without pushin
 Start the container with the mounts and user of `compose.yaml`, restart it with `docker restart`, and run `ffmpeg` and `heif-dec` inside it.
 
 **Completion criterion**
-A manual run on the work branch passes the image job on both runners, each log has the line of every check, and the log shows no push; the first push in Step 5 creates a private package.
+A manual run on the work branch passes the image job on both runners, each log has the line of every check, and the log shows no push.
 
 <a id="s-5"></a>
 ### Step 5. Publish the Verified Outputs Together
 
 **Locations to change**
-[release.yml#L181](../../.github/workflows/release.yml#L181): the `publish` job.
+[release.yml#L271](../../.github/workflows/release.yml#L271): the `publish` job.
 
 **What to do**
 Make the job need the image job and the Windows job, run it only when `github.event_name` is `push` and `github.ref_type` is `tag`, and give it `contents: write`, `packages: write`, `id-token: write`, and `attestations: write`, keeping `contents: read` at the top.
@@ -187,18 +195,18 @@ After `docker logout ghcr.io`, `docker pull ghcr.io/omnius-labs/pxna:0.0.0-verif
 ### Step 7. Run the Published Image from Compose
 
 **Locations to change**
-[compose.yaml#L9](../../compose.yaml#L9): the image of both services.
-[start.sh#L13](../../start.sh#L13): the submodules and the build.
+[compose.yaml#L6](../../compose.yaml#L6): the image of both services.
+[start.sh#L14](../../start.sh#L14): the submodules and the build.
 [.env.example](../../.env.example#L1): a new `PXNA_VERSION` setting.
-New `compose.build.yaml`: the override that builds from the `Dockerfile`.
-New `build.sh`: initializes the submodules and starts with the override.
+New `compose.source.yaml`: the override that builds from the `Dockerfile`.
+New `start-from-source.sh`: initializes the submodules and starts with the override.
 
 **What to do**
 Set both services to `ghcr.io/omnius-labs/pxna:${PXNA_VERSION:-latest}` without `build`, make `start.sh` pull and start without touching the submodules, and move the build and `pxna:local` into the override.
 Document `PXNA_VERSION` in `.env.example`.
 
 **Completion criterion**
-In a fresh clone whose `git submodule status` lines all start with `-`, `PXNA_VERSION=0.0.0-verify.2 ./start.sh` starts the daemon and `curl -fsS http://127.0.0.1:6050/api/v1/health` succeeds; after `./stop.sh`, `./build.sh` builds and starts the image, and the same request succeeds.
+In a fresh clone whose `git submodule status` lines all start with `-`, `PXNA_VERSION=0.0.0-verify.2 ./start.sh` starts the daemon and `curl -fsS http://127.0.0.1:6050/api/v1/health` succeeds; after `./stop.sh`, `./start-from-source.sh` builds and starts the image, and the same request succeeds.
 
 <a id="s-8"></a>
 ### Step 8. Update the Documents and Remove the Verification Releases
@@ -209,9 +217,10 @@ In a fresh clone whose `git submodule status` lines all start with `-`, `PXNA_VE
 [design.md](../design.md#121-implementation-status) §12.1 and §12.2, and [CI Design §9](../design/ci.md#9-current-state-and-remaining-work).
 
 **What to do**
-Describe running the published image, choosing a version with `PXNA_VERSION`, building from source with `build.sh`, and checking the image and the zip with `gh attestation verify`.
+Describe running the published image, choosing a version with `PXNA_VERSION`, building from source with `start-from-source.sh`, and checking the image and the zip with `gh attestation verify`.
 Replace the sentences of §12.1 and CI Design §9 that say the image is not built, and mark M38 Done.
 Delete the Releases and tags `v0.0.0-verify.*`, and the package versions they published, including untagged ones (§7).
+The owner deletes the package versions, because that needs the `delete:packages` scope.
 
 **Completion criterion**
 README has the four topics above, M38 is Done, no Release of the repository has a tag `v0.0.0-verify.*`, `git ls-remote --tags origin 'v0.0.0-verify.*'` prints nothing, and the package has no version tagged `0.0.0-verify.*`.
@@ -230,7 +239,7 @@ README has the four topics above, M38 is Done, no Release of the repository has 
 | 6 | `gh api /orgs/omnius-labs/packages/container/pxna/versions --jq length` (needs `read:packages`) and `gh release view v0.0.0-verify.2 --json assets --jq '.assets \| length'`; then `gh workflow run release.yml --ref <branch>` and `gh workflow run release.yml --ref v0.0.0-verify.2`, and for each run `gh run watch <run id> --exit-status` and `gh run view <run id> --json jobs --jq '.jobs[] \| select(.name == "publish") \| .conclusion'`; then the two counts again | Both watches exit 0, both runs print `skipped` for `publish`, and neither count changes |
 | 7 | `docker logout ghcr.io && docker pull ghcr.io/omnius-labs/pxna:0.0.0-verify.2` | The pull succeeds |
 | 8 | The commands of the completion criterion of Step 7 | Both health requests succeed |
-| 9 | `rg -n 'PXNA_VERSION\|build.sh\|attestation verify' README.md`, `rg -n '^\| M38 ' docs/design.md`, `gh api --paginate repos/omnius-labs/pxna/releases --jq '.[].tag_name' \| grep -c '^v0.0.0-verify'`, `git ls-remote --tags origin 'v0.0.0-verify.*'`, and the version list of condition 6 | README has each topic, M38 is Done, the count of Releases is `0`, `git ls-remote` prints nothing, and no `0.0.0-verify.*` version remains |
+| 9 | `rg -n 'PXNA_VERSION\|start-from-source.sh\|attestation verify' README.md`, `rg -n '^\| M38 ' docs/design.md`, `gh api --paginate repos/omnius-labs/pxna/releases --jq '.[].tag_name' \| grep -c '^v0.0.0-verify'`, `git ls-remote --tags origin 'v0.0.0-verify.*'`, and the version list of condition 6 | README has each topic, M38 is Done, the count of Releases is `0`, `git ls-remote` prints nothing, and no `0.0.0-verify.*` version remains |
 
 The run of condition 2 is the one that checks the outputs, so conditions 2, 4, 5, 6, and 7 are checked before Step 8 deletes it.
 

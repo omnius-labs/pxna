@@ -14,33 +14,129 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  web:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  # Builds the image on a native runner for each architecture and runs the smoke test against it.
+  # A push of a tag pushes the image by digest and tests the pulled digest, so `publish` tags the tested bytes.
+  # A manual run, whatever its ref, loads the image into the runner and pushes nothing.
+  image:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/omnius-labs/pxna
+      PUBLISH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+      PXNA_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-run-{0}', github.run_number) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
-      - name: Setup tools
-        uses: jdx/mise-action@v5
+      - name: Show free space before the build
+        run: df -h / /var/lib/docker
 
-      - name: Install
-        working-directory: ui-web
-        run: npm ci
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
 
-      - name: Build
-        working-directory: ui-web
-        run: npm run build
+      - name: Log in to the registry
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
-      - name: Upload the web build
+      - name: Build and push by digest
+        id: push
+        if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          build-args: PXNA_BUILD_VERSION=${{ env.PXNA_VERSION }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Build and load
+        if: env.PUBLISH != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          build-args: PXNA_BUILD_VERSION=${{ env.PXNA_VERSION }}
+          load: true
+          tags: pxna:smoke
+
+      - name: Show free space after the build
+        run: df -h / /var/lib/docker
+
+      - name: Select the image to test
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          if [ "$PUBLISH" = true ]; then
+            ref="$IMAGE@$DIGEST"
+            docker pull "$ref"
+          else
+            ref=pxna:smoke
+          fi
+          echo "SMOKE_IMAGE=$ref" >> "$GITHUB_ENV"
+
+      # Started with the mounts and user of compose.yaml.
+      - name: Smoke test
+        run: |
+          state="$RUNNER_TEMP/state"
+          library="$RUNNER_TEMP/library"
+          mkdir -p "$state" "$library"
+          uid="$(id -u)"
+          gid="$(id -g)"
+          docker run -d --name pxna-smoke --user "$uid:$gid" -p 127.0.0.1:6050:6050 \
+            --tmpfs "/config:uid=$uid,gid=$gid,mode=0755" \
+            -v "$PWD/config/pxna.toml.example:/config/pxna.toml:ro" \
+            -v "$state:/state" \
+            -v "$library:/libraries/contents" \
+            "$SMOKE_IMAGE"
+          status=0
+          bash packaging/smoke-test.sh \
+            --url http://127.0.0.1:6050 \
+            --library contents \
+            --ffmpeg "docker exec pxna-smoke ffmpeg" \
+            --video-path /libraries/contents/smoke-test.mp4 \
+            --restart "docker restart pxna-smoke" \
+            --heif-dec "docker exec pxna-smoke heif-dec" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "--- container log ---"
+            docker logs pxna-smoke
+          fi
+          docker rm -f pxna-smoke >/dev/null
+          exit "$status"
+
+      - name: Record the digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        if: env.PUBLISH == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: web-dist
-          path: ui-web/dist
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
+          retention-days: 1
 
   windows:
-    needs: web
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -67,11 +163,16 @@ jobs:
           workspaces: |
             daemon -> target
 
-      - name: Download the web build
-        uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: ui-web/dist
+      - name: Setup tools
+        uses: jdx/mise-action@v5
+
+      - name: Install the web client's packages
+        working-directory: ui-web
+        run: npm ci
+
+      - name: Build the web client
+        working-directory: ui-web
+        run: npm run build
 
       - name: Download ffmpeg
         shell: pwsh
@@ -128,48 +229,35 @@ jobs:
           Copy-Item $zip "dist/"
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, "PXNA_ZIP=$zip`n", [System.Text.UTF8Encoding]::new($false))
 
-      - name: Smoke test
+      - name: Unpack the package for the smoke test
         shell: pwsh
         run: |
           $smoke = Join-Path $env:RUNNER_TEMP "smoke"
           Expand-Archive -Path $env:PXNA_ZIP -DestinationPath $smoke -Force
           $app = Get-ChildItem -Path $smoke -Directory | Select-Object -First 1
-          $stdout = Join-Path $app.FullName "smoke.stdout.log"
-          $stderr = Join-Path $app.FullName "smoke.stderr.log"
-          $process = Start-Process -FilePath (Join-Path $app.FullName "pxna-daemon.exe") -ArgumentList "start --config-dir `"$($app.FullName)`"" -WorkingDirectory $app.FullName -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-          try {
-            $healthy = $false
-            for ($i = 0; $i -lt 30; $i++) {
-              Start-Sleep -Seconds 1
-              if ($process.HasExited) {
-                break
-              }
-              try {
-                $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:6050/api/v1/health" -TimeoutSec 2
-                if ($response.StatusCode -eq 200) {
-                  $healthy = $true
-                  break
-                }
-              } catch {
-              }
-            }
-            if (-not $healthy) {
-              Write-Host "--- stdout ---"
-              Get-Content $stdout -ErrorAction SilentlyContinue
-              Write-Host "--- stderr ---"
-              Get-Content $stderr -ErrorAction SilentlyContinue
-              throw "Pxna did not become healthy"
-            }
-            $root = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:6050/" -TimeoutSec 2
-            if ($root.StatusCode -ne 200 -or $root.Content -notmatch '<div id="root"') {
-              throw "Pxna did not serve the web client"
-            }
-            Write-Host "Health and web client checks passed"
-          } finally {
-            if (-not $process.HasExited) {
-              Stop-Process -Id $process.Id -Force
-            }
-          }
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "PXNA_APP=$($app.FullName)`n", [System.Text.UTF8Encoding]::new($false))
+
+      # The package bundles no heif-dec, so that check is left out. A restart stops the process and starts it again.
+      - name: Smoke test
+        shell: bash
+        run: |
+          cd "$(cygpath -u "$PXNA_APP")"
+          ./pxna-daemon.exe start --config-dir . >smoke.stdout.log 2>smoke.stderr.log &
+          status=0
+          bash "$GITHUB_WORKSPACE/packaging/smoke-test.sh" \
+            --url http://127.0.0.1:6050 \
+            --library contents \
+            --ffmpeg ./ffmpeg/ffmpeg.exe \
+            --video-path library/smoke-test.mp4 \
+            --restart "taskkill //F //IM pxna-daemon.exe >/dev/null && sleep 1 && { ./pxna-daemon.exe start --config-dir . >>smoke.stdout.log 2>>smoke.stderr.log & }" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "--- stdout ---"
+            cat smoke.stdout.log || true
+            echo "--- stderr ---"
+            cat smoke.stderr.log || true
+          fi
+          taskkill //F //IM pxna-daemon.exe >/dev/null 2>&1 || true
+          exit "$status"
 
       - name: Upload the Windows package
         uses: actions/upload-artifact@v4
@@ -178,19 +266,82 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+  # Tags the verified digests, creates the Release with the zip, and attests both.
+  # It runs only for a push of a tag and only after every verification has passed.
   publish:
-    if: github.ref_type == 'tag'
-    needs: windows
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [image, windows]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/omnius-labs/pxna
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Download the Windows package
         uses: actions/download-artifact@v4
         with:
           name: windows-portable
           path: dist
+
+      - name: Download the digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to the registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Tag the image
+        id: manifest
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          tags="$(sh packaging/image-tags.sh "$RELEASE_TAG")"
+          args=()
+          for tag in $tags; do
+            args+=(-t "$IMAGE:$tag")
+          done
+          sources=()
+          for file in "$RUNNER_TEMP"/digests/*; do
+            sources+=("$IMAGE@sha256:${file##*/}")
+          done
+          if [ "${#sources[@]}" -ne 2 ]; then
+            echo "expected two digests, found ${#sources[@]}" >&2
+            exit 1
+          fi
+          docker buildx imagetools create "${args[@]}" "${sources[@]}"
+          first="$(printf '%s\n' "$tags" | head -n 1)"
+          docker buildx imagetools inspect "$IMAGE:$first"
+          digest="$(docker buildx imagetools inspect "$IMAGE:$first" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the image
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest the Windows package
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*.zip
 
       - name: Publish the release
         env:

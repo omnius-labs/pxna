@@ -1,15 +1,14 @@
-# For running locally. Copy .env.example to .env and adjust the settings.
-# start.sh creates config/pxna.toml from config/pxna.toml.example when it is missing.
+# Runs the published image. Copy .env.example to .env and adjust the settings.
+# start.sh and start-from-source.sh create config/pxna.toml from config/pxna.toml.example when it is missing.
 # To add libraries, copy compose.override.yaml.example to compose.override.yaml; docker compose merges it automatically.
+# start-from-source.sh builds the image from source instead, with compose.source.yaml.
 x-uid: &uid "${PXNA_UID:-1000}:${PXNA_GID:-1000}"
+x-image: &image "ghcr.io/omnius-labs/pxna:${PXNA_VERSION:-latest}"
 
 services:
   # Docker creates ./.pxna owned by root, so change its owner to the user that runs pxna.
   init:
-    build: &build
-      context: .
-      dockerfile: Dockerfile
-    image: pxna:local
+    image: *image
     user: "0:0"
     entrypoint:
       - sh
@@ -20,8 +19,7 @@ services:
     restart: "no"
 
   pxna:
-    build: *build
-    image: pxna:local
+    image: *image
     user: *uid
     depends_on:
       init:
