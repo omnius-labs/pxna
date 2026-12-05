@@ -1760,7 +1760,11 @@ describe("Touch gestures", () => {
         if (!element) throw new Error("There is no image stage");
         return element;
     };
-    const transform = (h: { host: HTMLElement }) => stage(h).firstElementChild?.getAttribute("style") ?? "";
+    /// jsdom 31 drops a zero second argument of translate(), so it is put back to compare both coordinates.
+    const transform = (h: { host: HTMLElement }) => {
+        const style = stage(h).firstElementChild?.getAttribute("style") ?? "";
+        return style.replace(/translate\(([^,()]+)\)/, "translate($1, 0px)");
+    };
     const scale = (h: { host: HTMLElement }) => Number(/scale\(([\d.]+)\)/.exec(transform(h))?.[1]);
     /// Dispatches a pointer event, as jsdom has no touch input. Time is in milliseconds.
     const touch = (
