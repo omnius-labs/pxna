@@ -133,11 +133,13 @@ impl OperationService {
             return Ok(self.start_transfer(transfer));
         }
         let record = self.transfer_record(&transfer);
-        record.lock().model.status = models::OperationStatus::Running;
-        let pair = &transfer.pairs[0];
-        match self.rename(&transfer, pair, &record).await {
-            Ok(entries) => record.lock().model.result_entries.get_or_insert_with(Vec::new).extend(entries),
-            Err(error) => Self::failure(&record, &pair.src, error),
+        // The Operation is listed from here, so a cancel can come in before it starts.
+        if Self::begin(&record) {
+            let pair = &transfer.pairs[0];
+            match self.rename(&transfer, pair, &record).await {
+                Ok(entries) => record.lock().model.result_entries.get_or_insert_with(Vec::new).extend(entries),
+                Err(error) => Self::failure(&record, &pair.src, error),
+            }
         }
         self.finish(&record).await;
         Ok(record.lock().model.clone())
@@ -203,11 +205,12 @@ impl OperationService {
         let files = targets.iter().filter(|(_, folder)| !folder).count();
         let trees = recursive && targets.iter().any(|(_, folder)| *folder);
         if files <= 1 && !trees {
-            record.lock().model.status = models::OperationStatus::Running;
-            for (path, folder) in &targets {
-                match self.mutation.delete(&library, path, *folder).await {
-                    Ok(()) => Self::processed(Some(&record)),
-                    Err(error) => Self::failure(&record, path, error),
+            if Self::begin(&record) {
+                for (path, folder) in &targets {
+                    match self.mutation.delete(&library, path, *folder).await {
+                        Ok(()) => Self::processed(Some(&record)),
+                        Err(error) => Self::failure(&record, path, error),
+                    }
                 }
             }
             self.finish(&record).await;
@@ -218,11 +221,10 @@ impl OperationService {
         tokio::spawn(async move {
             let cancel = record.lock().cancel.clone();
             let permit = tokio::select! { permit = service.permits.clone().acquire_owned() => permit.ok(), _ = cancel.cancelled() => None };
-            if permit.is_none() {
+            if permit.is_none() || !Self::begin(&record) {
                 service.finish(&record).await;
                 return;
             }
-            record.lock().model.status = models::OperationStatus::Running;
             for (path, folder) in targets {
                 if cancel.is_cancelled() {
                     break;
@@ -388,11 +390,10 @@ impl OperationService {
         tokio::spawn(async move {
             let cancel = record.lock().cancel.clone();
             let permit = tokio::select! { permit = service.permits.clone().acquire_owned() => permit.ok(), _ = cancel.cancelled() => None };
-            if permit.is_none() {
+            if permit.is_none() || !Self::begin(&record) {
                 service.finish(&record).await;
                 return;
             }
-            record.lock().model.status = models::OperationStatus::Running;
             for pair in &transfer.pairs {
                 if cancel.is_cancelled() {
                     break;
@@ -717,6 +718,17 @@ impl OperationService {
         record.lock().model.failed_entries.push(failure);
     }
 
+    /// Moves a pending operation to running, unless it was cancelled while it waited.
+    /// `cancel` runs under the same lock, so a cancelled operation never goes back to running.
+    fn begin(record: &Mutex<OperationRecord>) -> bool {
+        let mut record = record.lock();
+        if record.cancel.is_cancelled() {
+            return false;
+        }
+        record.model.status = models::OperationStatus::Running;
+        true
+    }
+
     /// 一覧とタイムラインへ変更を反映してから、終わった状態にする。
     async fn finish(&self, record: &Arc<Mutex<OperationRecord>>) {
         let changes = record.lock().changes.lock().clone();
@@ -895,6 +907,86 @@ mod tests {
         Ok(())
     }
 
+    /// Waits until the task of the operation has ended, which drops its share of the record.
+    /// What is left is the share in the operation list and the one the caller holds.
+    async fn wait_for_task(record: &Arc<Mutex<OperationRecord>>) -> TestResult {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while Arc::strong_count(record) > 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Cancels a pending operation in the same step that frees its permit, and checks that no later state but `Cancelled` is seen.
+    async fn cancel_as_the_permit_is_freed(state: &crate::state::DaemonState, start: impl AsyncFn() -> Result<models::Operation>) -> TestResult {
+        let permits = state.operations.permits.clone().acquire_many_owned(4).await?;
+        let operation = start().await?;
+        assert_eq!(operation.status, models::OperationStatus::Pending);
+        let record = state.operations.record(&operation.id)?;
+        // Let the task reach its wait for a permit.
+        tokio::task::yield_now().await;
+        assert_eq!(state.operations.cancel(&operation.id)?.status, models::OperationStatus::Cancelled);
+        drop(permits);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while Arc::strong_count(&record) > 2 {
+                assert_eq!(state.operations.get(&operation.id)?.status, models::OperationStatus::Cancelled);
+                tokio::task::yield_now().await;
+            }
+            Ok::<_, Error>(())
+        })
+        .await??;
+        assert_eq!(state.operations.get(&operation.id)?.status, models::OperationStatus::Cancelled);
+        Ok(())
+    }
+
+    // Moving one Entry within its Library and deleting one file run in the request, and a cancel can come in on another thread
+    // between listing the Operation and starting it. That cannot be timed from a test, so `begin` is checked on its own.
+    #[tokio::test]
+    async fn a_cancelled_operation_does_not_begin_test() -> TestResult {
+        let (_dir, state) = crate::service::mutation::tests::state().await?;
+        let record = state.operations.create("test", models::OperationKind::Delete);
+        let id = record.lock().model.id.clone();
+        assert_eq!(state.operations.cancel(&id)?.status, models::OperationStatus::Cancelled);
+        assert!(!OperationService::begin(&record));
+        assert_eq!(state.operations.get(&id)?.status, models::OperationStatus::Cancelled);
+
+        let record = state.operations.create("test", models::OperationKind::Move);
+        assert!(OperationService::begin(&record));
+        assert_eq!(record.lock().model.status, models::OperationStatus::Running);
+        Ok(())
+    }
+
+    // Whether the task sees the permit or the cancellation first is random, so each operation is tried several times.
+    #[tokio::test]
+    async fn a_cancelled_copy_does_not_run_when_its_permit_is_freed_test() -> TestResult {
+        let (_dir, state) = crate::service::mutation::tests::state().await?;
+        let root = &state.conf.libraries[0].path;
+        std::fs::write(root.join("source.txt"), b"source")?;
+        let request = request("/source.txt", false, serde_json::json!({"path":"/destination.txt"}), "fail")?;
+        for _ in 0..16 {
+            cancel_as_the_permit_is_freed(&state, async || state.operations.copy(&request).await).await?;
+        }
+        assert!(!root.join("destination.txt").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_delete_does_not_run_when_its_permit_is_freed_test() -> TestResult {
+        let (_dir, state) = crate::service::mutation::tests::state().await?;
+        let root = &state.conf.libraries[0].path;
+        std::fs::create_dir(root.join("source"))?;
+        std::fs::write(root.join("source/file.txt"), b"source")?;
+        let request: models::EntryDeleteRequest =
+            serde_json::from_value(serde_json::json!({"targets": [{"libraryId": "test", "path": "/source", "view": "folder"}], "recursive": true}))?;
+        for _ in 0..16 {
+            cancel_as_the_permit_is_freed(&state, async || state.operations.delete_entries(&request).await).await?;
+        }
+        assert!(root.join("source/file.txt").exists());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn pending_cancel_preserves_source_and_completed_retention_test() -> TestResult {
         let (_dir, state) = crate::service::mutation::tests::state().await?;
@@ -907,8 +999,8 @@ mod tests {
         let cancelled = state.operations.cancel(&operation.id)?;
         assert_eq!(cancelled.status, models::OperationStatus::Cancelled);
         drop(permits);
-        // 取り消された操作の終了処理（一覧とタイムラインへの反映を含む）が終わるまで待つ。
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // The task writes the final state as it ends, so wait for it before the state is changed below.
+        wait_for_task(&state.operations.record(&operation.id)?).await?;
         assert!(source.exists());
         assert!(!state.conf.libraries[0].path.join("destination.txt").exists());
         assert_eq!(state.operations.cancel(&operation.id)?.status, models::OperationStatus::Cancelled);
