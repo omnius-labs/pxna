@@ -17,8 +17,8 @@ pub struct ImageInfo {
     /// 保存された画像を、表示のために反時計回りに回す角度（0、90、180、270 度）。`width` と `height` には反映していない。
     /// ffmpeg で読む形式だけが、0 以外になりうる。
     pub rotation: u16,
-    /// Whether the image has an auxiliary alpha image: true when ffprobe returns an Alpha stream group that has the primary image as a member,
-    /// or a gray video stream that stands on its own and has the size of the primary image or of one of its tiles.
+    /// Whether the image has an auxiliary alpha image: true when ffprobe returns an Alpha stream group that has the primary image,
+    /// or a tile of the primary Tile Grid, as a member, or a gray video stream that stands on its own and has the size of the primary image or of one of its tiles.
     pub has_alpha: bool,
     pub exif: ImageExif,
 }
@@ -237,6 +237,7 @@ impl ProbeImageOutput {
     }
 
     /// ffprobe 9.1 names the alpha: it pairs the primary image, a stream or a Tile Grid, with its alpha in an Alpha group.
+    /// When the alpha tiles make no grid of their own, it pairs each color tile of the primary grid with its alpha tile instead.
     /// ffprobe 9.0 has no such group, and there an alpha image is a gray video stream that stands on its own and has the size
     /// of the primary image or of one of its tiles.
     ///
@@ -265,7 +266,14 @@ impl ProbeImageOutput {
         };
         let pairs_the_primary = |group: &ProbeStreamGroup| match (primary, primary_grid) {
             (Some(primary), _) => primary.index.is_some_and(|index| group.streams.iter().any(|member| member.index == Some(index))),
-            (None, Some(grid)) => grid.index.is_some_and(|index| group.stream_groups.iter().any(|member| member.index == Some(index))),
+            (None, Some(grid)) => {
+                grid.index.is_some_and(|index| group.stream_groups.iter().any(|member| member.index == Some(index)))
+                    || group
+                        .streams
+                        .iter()
+                        .filter_map(|member| member.index)
+                        .any(|index| grid.streams.iter().any(|tile| tile.index == Some(index)))
+            }
             (None, None) => false,
         };
         if self.stream_groups.iter().any(|group| group.is_alpha() && pairs_the_primary(group)) {
@@ -608,6 +616,36 @@ mod tests {
             {"index":2,"type":"Alpha (Split color and alpha channels)","disposition":{"default":0,"dependent":0},"components":[],
             "stream_groups":[{"index":0,"type":"Tile Grid"},{"index":1,"type":"Tile Grid"}],"streams":[]}]}"#;
         assert_eq!(ImageInfo::parse_probe_size(tiled)?, (1024, 1024, 0, true));
+
+        // The shape ffprobe 9.1 returns for tests/fixtures/alpha-grid.heic and alpha-grid.avif, cut to two of their four tiles:
+        // each color tile has an Alpha group of its own with its alpha tile, and the alpha tiles make no grid.
+        let per_tile = br#"{"streams":[
+            {"index":0,"codec_type":"video","width":512,"height":512,"pix_fmt":"yuvj420p","disposition":{"default":0,"dependent":1}},
+            {"index":1,"codec_type":"video","width":512,"height":512,"pix_fmt":"gray","disposition":{"default":0,"dependent":0}},
+            {"index":2,"codec_type":"video","width":512,"height":512,"pix_fmt":"yuvj420p","disposition":{"default":0,"dependent":1}},
+            {"index":3,"codec_type":"video","width":512,"height":512,"pix_fmt":"gray","disposition":{"default":0,"dependent":0}}],
+            "stream_groups":[
+            {"index":0,"type":"Tile Grid","disposition":{"default":1,"dependent":0},"components":[{"width":1024,"height":1024}],"stream_groups":[],
+            "streams":[{"index":0,"width":512,"height":512},{"index":2,"width":512,"height":512}]},
+            {"index":1,"type":"Alpha (Split color and alpha channels)","disposition":{"default":0,"dependent":0},"components":[],
+            "stream_groups":[],"streams":[{"index":0,"width":512,"height":512},{"index":1,"width":512,"height":512}]},
+            {"index":2,"type":"Alpha (Split color and alpha channels)","disposition":{"default":0,"dependent":0},"components":[],
+            "stream_groups":[],"streams":[{"index":2,"width":512,"height":512},{"index":3,"width":512,"height":512}]}]}"#;
+        assert_eq!(ImageInfo::parse_probe_size(per_tile)?, (1024, 1024, 0, true));
+
+        // An Alpha group of a tile of another grid, such as the HDR gain map, says nothing of the primary image.
+        let other_grid_tile = br#"{"streams":[
+            {"index":0,"codec_type":"video","width":512,"height":512,"pix_fmt":"yuvj420p","disposition":{"default":0,"dependent":1}},
+            {"index":1,"codec_type":"video","width":512,"height":512,"pix_fmt":"yuvj420p","disposition":{"default":0,"dependent":1}},
+            {"index":2,"codec_type":"video","width":512,"height":512,"pix_fmt":"gray","disposition":{"default":0,"dependent":0}}],
+            "stream_groups":[
+            {"index":0,"type":"Tile Grid","disposition":{"default":1,"dependent":0},"components":[{"width":512,"height":512}],"stream_groups":[],
+            "streams":[{"index":0,"width":512,"height":512}]},
+            {"index":1,"type":"Tile Grid","disposition":{"default":0,"dependent":0},"components":[{"width":512,"height":512}],"stream_groups":[],
+            "streams":[{"index":1,"width":512,"height":512}]},
+            {"index":2,"type":"Alpha (Split color and alpha channels)","disposition":{"default":0,"dependent":0},"components":[],
+            "stream_groups":[],"streams":[{"index":1,"width":512,"height":512},{"index":2,"width":512,"height":512}]}]}"#;
+        assert_eq!(ImageInfo::parse_probe_size(other_grid_tile)?, (512, 512, 0, false));
 
         // An Alpha group of an image other than the primary one, such as the thumbnail, says nothing of the primary image,
         // also when that image has the size of the primary image.
