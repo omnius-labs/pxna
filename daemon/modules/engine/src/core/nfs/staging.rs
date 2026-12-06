@@ -169,7 +169,10 @@ pub struct StagingPublisher;
 
 impl StagingPublisher {
     pub async fn apply(src: PathBuf, dst: PathBuf, conflict: ConflictPolicy) -> Result<Publish> {
-        tokio::task::spawn_blocking(move || Self::apply_blocking(&src, &dst, conflict)).await?
+        let published = tokio::task::spawn_blocking(move || Self::apply_blocking(&src, &dst, conflict)).await?;
+        #[cfg(feature = "test-hooks")]
+        crate::test_hooks::HeldPoint::pass(crate::test_hooks::TestPoint::Published).await;
+        published
     }
 
     fn apply_blocking(src: &Path, dst: &Path, conflict: ConflictPolicy) -> Result<Publish> {
