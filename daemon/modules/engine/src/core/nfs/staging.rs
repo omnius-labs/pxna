@@ -59,20 +59,27 @@ pub struct StagingFile {
 }
 
 impl StagingFile {
+    /// The blocking task that creates the file also makes its owner and returns it.
+    /// If the caller is dropped while the file is being created, the task still finishes, and the runtime drops the owner it returns,
+    /// which removes the file. Opening the file and making the owner in two steps would leave a file without an owner in that case.
     pub async fn create(dir: &Path, tsid: &str, live: LiveStagingSet) -> Result<Self> {
         let path = dir.join(format!("{STAGING_PREFIX}{tsid}"));
+        let dir = dir.to_path_buf();
 
-        let file = TokioFile::options().write(true).create_new(true).open(&path).await?;
-        live.lock().insert(path.clone());
+        tokio::task::spawn_blocking(move || -> Result<Self> {
+            let file = std::fs::File::options().write(true).create_new(true).open(&path)?;
+            live.lock().insert(path.clone());
 
-        Ok(Self {
-            path,
-            dir: dir.to_path_buf(),
-            file: Some(BufWriter::new(file)),
-            len: 0,
-            live,
-            published: false,
+            Ok(Self {
+                path,
+                dir,
+                file: Some(BufWriter::new(TokioFile::from_std(file))),
+                len: 0,
+                live,
+                published: false,
+            })
         })
+        .await?
     }
 
     pub fn path(&self) -> &Path {
@@ -432,6 +439,26 @@ mod tests {
 
         drop(staging);
         assert!(!staging_path.exists());
+
+        Ok(())
+    }
+
+    #[test]
+    fn staging_is_removed_when_its_creation_is_dropped_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let live = live();
+
+        // Polls the creation once, which starts the blocking open, and drops it, nearly always before the open returns.
+        // Dropping the runtime waits for the blocking task, so the file must be gone by then.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        runtime.block_on(async {
+            let mut creation = std::pin::pin!(StagingFile::create(dir.path(), "dropped", live.clone()));
+            let _ = futures::poll!(creation.as_mut());
+        });
+        drop(runtime);
+
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
+        assert!(live.lock().is_empty());
 
         Ok(())
     }
