@@ -273,3 +273,7 @@ Transcribe to Client Design §5.2 as a deferred item on whether a narrow screen 
 - Focus seemed to land on a nameless element after the "Thumbnail height" handle. `document.activeElement` there was `body`: Tab had passed the last focusable element and wrapped, so no unnamed control takes focus.
 
 ## 6. Afterwards
+
+- 2026-12-06: Transcribed R-1 to R-5 to issues.md under the slugs named in their Handling. Web UI Design (design/web-ui.md) now states the rules they are measured against, taking its numbers from WCAG 2.2 instead of the checklist
+- 2026-12-06: R-6 was decided instead of deferred: a Shelf's context menu gets "上へ移動" (Move up) and "下へ移動" (Move down) (Client Design §3.6, C23 of its §6.2; Web UI Design §8.1 "Give Every Drag a Single-Pointer Alternative, Including the Shelf Reorder")
+- 2026-12-06: R-7 was decided instead of deferred: a narrow screen does not explain the operations it leaves out, because Pxna has one owner who knows the split; the decision is reconsidered if Pxna gains other users (Web UI Design §8.1 "Do Not Explain the Operations a Narrow Screen Leaves Out")
