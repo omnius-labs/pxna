@@ -303,6 +303,10 @@ This is because startup would become slow on large trees.
 
 Orphans left after a crash are reclaimed when the next Operation writes into that directory.
 
+A `StagingFile` owns its file from the moment the file is created.
+`create_staging` creates the file and its owner in one blocking task, so when the caller is dropped during the creation, the owner the task returns is dropped and removes the file.
+If the file were created first and given an owner after the wait, a caller dropped in between would leave a file that no live set holds, and it would stay until the 24-hour reclaim.
+
 ### 5.4 Error Model
 
 The classifications that the storage design adds to the engine's `ErrorKind` are as follows.
