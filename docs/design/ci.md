@@ -109,8 +109,8 @@ A finding is fixed in the dependency or filed in [issues.md](../issues.md); it d
 
 ### 5.1 Pull Requests
 
-A pull request runs the daemon jobs on Linux only.
-The wait stays short, and the platform-specific code is checked after the merge.
+A pull request runs `daemon-test` on Linux and macOS, and every other job on Linux (§4).
+A failure on macOS holds the change back, while the code specific to Windows is checked after the merge.
 
 ### 5.2 Main and Release Branches
 
@@ -181,17 +181,21 @@ The cost is a small script that the repository owns.
 **Rejected alternatives**
 Separate workflows with a native `paths:` filter are simpler, but a skipped workflow never reports, so no check of it could be required.
 
-#### Test the other operating systems after the merge
+#### Test Linux and macOS before the merge, and Windows after it
 
 **Decision**
-A pull request runs Linux only, and a push to `main` or `release/*` runs Linux, macOS, and Windows.
+A pull request runs `daemon-test` on Linux and macOS, and a push to `main` or `release/*` runs it on Linux, macOS, and Windows.
 
 **Reason**
-The pull request wait stays short, and a platform-specific regression is found within one merge by the run on `main`.
-The cost is that such a regression reaches `main` before it is seen.
+The macOS runner takes the ffmpeg that Homebrew ships, so a new version of ffmpeg, like a macOS regression, shows before the merge.
+Windows takes the same pinned ffmpeg as Linux, so before the merge it would add only the check of the code specific to Windows.
+The macOS run goes beside the Linux run, so it lengthens the wait only by how much longer it takes than the Linux run.
+The cost is that a Homebrew update can fail the pull request of an unrelated change, and that a Windows regression reaches `main` before it is seen.
 
 **Rejected alternatives**
-Running all three on every pull request catches the regression before the merge, but it multiplies the wait for every change.
+Running Linux only on a pull request keeps the macOS run from stopping a change, but a failure that only macOS shows then reaches `main`, where nothing holds the next change back.
+Running all three on every pull request also catches a Windows regression before the merge, but every change then also waits for the Windows run.
+Adding a Linux run with ffmpeg 9.1 pins the version under test, but it finds no other difference of macOS and adds a download to maintain.
 
 #### Check the generated interface by regenerating it
 
@@ -231,17 +235,6 @@ One lockfile pins both tools for local development and CI.
 Keeping the generator in `devDependencies` forces TypeScript to the generator's peer range.
 
 ### 8.2 Deferred
-
-#### Run all three operating systems on every pull request
-
-**Current state**
-Only Linux runs before the merge (§5.1).
-
-**Why not decide now**
-The `main` run shows the platform failures within one merge, and the wait of a pull request is the cost of deciding earlier.
-
-**Condition for deciding**
-Decide when a failure that only the macOS or Windows run on `main` shows occurs a second time.
 
 #### Run the merge checks on a schedule
 

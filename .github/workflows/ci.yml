@@ -136,7 +136,7 @@ jobs:
       - name: Lint
         run: cargo make lint
 
-  # A pull request runs Linux only. A main branch and a manual dispatch run every target of design.md.
+  # A pull request runs Linux and macOS. A main branch and a manual dispatch run every target of design.md.
   daemon-test:
     needs: changes
     if: needs.changes.outputs.daemon == 'true'
@@ -145,7 +145,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     defaults:
       run:
         working-directory: ./daemon
