@@ -7,6 +7,8 @@ license = { workspace = true }
 
 [features]
 stable-test = []
+# Points where a test can hold the work. Only tests turn it on.
+test-hooks = []
 
 [dependencies]
 omnius-core-base = { workspace = true }

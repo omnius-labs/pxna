@@ -12,7 +12,7 @@ use futures::StreamExt as _;
 use omnius_core_base::tsid::TsidProvider;
 use omnius_pxna_engine::{
     model::FsEntryDetail,
-    service::{ConflictPolicy, Publish, ResolvedStoragePath},
+    service::{ConflictPolicy, MoveStart, Publish, ResolvedStoragePath},
 };
 use omnius_pxna_interface::{models, types::Nullable};
 use tokio_util::sync::CancellationToken;
@@ -133,16 +133,21 @@ impl OperationService {
             return Ok(self.start_transfer(transfer));
         }
         let record = self.transfer_record(&transfer);
-        // The Operation is listed from here, so a cancel can come in before it starts.
-        if Self::begin(&record) {
-            let pair = &transfer.pairs[0];
-            match self.rename(&transfer, pair, &record).await {
-                Ok(entries) => record.lock().model.result_entries.get_or_insert_with(Vec::new).extend(entries),
-                Err(error) => Self::failure(&record, &pair.src, error),
+        let service = self.clone();
+        // A rename that has started finishes even when the client disconnects, so the rest of the change runs to its end with it.
+        LibraryMutation::run_to_completion(async move {
+            // The Operation is listed from here, so a cancel can come in before it starts.
+            if Self::begin(&record) {
+                let pair = &transfer.pairs[0];
+                match service.rename(&transfer, pair, &record).await {
+                    Ok(entries) => record.lock().model.result_entries.get_or_insert_with(Vec::new).extend(entries),
+                    Err(error) => Self::failure(&record, &pair.src, error),
+                }
             }
-        }
-        self.finish(&record).await;
-        Ok(record.lock().model.clone())
+            service.finish(&record).await;
+            Ok(record.lock().model.clone())
+        })
+        .await
     }
 
     /// A metadata-only rename of one source within its Library. An `overwrite` onto a folder of the same name merges into it by renaming each child.
@@ -205,16 +210,25 @@ impl OperationService {
         let files = targets.iter().filter(|(_, folder)| !folder).count();
         let trees = recursive && targets.iter().any(|(_, folder)| *folder);
         if files <= 1 && !trees {
-            if Self::begin(&record) {
-                for (path, folder) in &targets {
-                    match self.mutation.delete(&library, path, *folder).await {
-                        Ok(()) => Self::processed(Some(&record)),
-                        Err(error) => Self::failure(&record, path, error),
+            let service = self.clone();
+            // A deletion that has started finishes even when the client disconnects, so the rest of the change runs to its end with it.
+            return LibraryMutation::run_to_completion(async move {
+                if Self::begin(&record) {
+                    for (path, folder) in &targets {
+                        // Several empty folders can be deleted here, and a cancel stops before the next one.
+                        if Self::check_cancel(Some(&record)).is_err() {
+                            break;
+                        }
+                        match service.mutation.delete(&library, path, *folder).await {
+                            Ok(()) => Self::processed(Some(&record)),
+                            Err(error) => Self::failure(&record, path, error),
+                        }
                     }
                 }
-            }
-            self.finish(&record).await;
-            return Ok(record.lock().model.clone());
+                service.finish(&record).await;
+                Ok(record.lock().model.clone())
+            })
+            .await;
         }
         let model = record.lock().model.clone();
         let service = self.clone();
@@ -486,20 +500,23 @@ impl OperationService {
                 if sweep {
                     self.mutation.storage.sweep_staging(&LibraryMutation::nested(parent)?).await?;
                 }
-                let operation = async {
-                    if transfer.moving && transfer.src_library == transfer.dst_library {
-                        self.mutation.storage.rename(source.path(), &dst, transfer.conflict).await
-                    } else if transfer.moving {
-                        self.mutation.storage.move_file(source.path(), &dst, transfer.conflict).await
-                    } else {
-                        self.mutation.storage.copy_file(source.path(), &dst, transfer.conflict).await
+                // A cancel stops only the copy of the content. Making the staging file and publishing run to their end,
+                // so a cancel leaves no staging file behind and no published file whose changes are not applied.
+                let storage = &self.mutation.storage;
+                let published = if transfer.moving && transfer.src_library == transfer.dst_library {
+                    storage.rename(source.path(), &dst, transfer.conflict).await?
+                } else if transfer.moving {
+                    match storage.begin_move(source.path(), &dst, transfer.conflict).await? {
+                        MoveStart::Moved(published) => published,
+                        MoveStart::Copy(mut staging) => {
+                            Self::unless_cancelled(progress.as_ref(), storage.copy_into(source.path(), &mut staging)).await?;
+                            storage.finish_move(staging, source.path(), &dst, transfer.conflict).await?
+                        }
                     }
-                };
-                let published = if let Some(record) = &progress {
-                    let cancel = record.lock().cancel.clone();
-                    tokio::select! { biased; result = operation => result?, _ = cancel.cancelled() => return Err(Error::new(ErrorKind::Cancelled)) }
                 } else {
-                    operation.await?
+                    let mut staging = storage.staging_for(&dst).await?;
+                    Self::unless_cancelled(progress.as_ref(), storage.copy_into(source.path(), &mut staging)).await?;
+                    storage.publish(staging, &dst, transfer.conflict).await?
                 };
                 match published {
                     Publish::Published { dst } => {
@@ -697,6 +714,15 @@ impl OperationService {
         Ok(())
     }
 
+    /// Runs `work` until the Operation is cancelled. Only work that leaves nothing behind when it is dropped runs here.
+    async fn unless_cancelled<T, E: Into<Error>>(record: Option<&Arc<Mutex<OperationRecord>>>, work: impl Future<Output = std::result::Result<T, E>>) -> Result<T> {
+        let Some(record) = record else {
+            return work.await.map_err(Into::into);
+        };
+        let cancel = record.lock().cancel.clone();
+        tokio::select! { biased; result = work => result.map_err(Into::into), _ = cancel.cancelled() => Err(Error::new(ErrorKind::Cancelled)) }
+    }
+
     fn processed(record: Option<&Arc<Mutex<OperationRecord>>>) {
         if let Some(record) = record {
             record.lock().model.processed_count += 1;
@@ -756,6 +782,10 @@ impl OperationService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omnius_pxna_engine::{
+        model::Rating,
+        test_hooks::{HeldPoint, TestPoint},
+    };
     use testresult::TestResult;
 
     /// A copy or move of one source of the Library `test` to `destination`, which names `folderPath` or `path`.
@@ -884,27 +914,107 @@ mod tests {
         assert_eq!(std::fs::read(root.join("destination/000-done.txt"))?, b"done");
         assert!(!root.join("destination/999-large.bin").exists());
         assert!(root.join("source/999-large.bin").exists());
-        // Cancellation drops the staging file of the partial copy, and that removal is best effort, so it
-        // may trail the Cancelled status on a loaded machine. Wait for the destination to settle.
-        let mut names: Vec<String> = Vec::new();
-        let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        // The staging file of the partial copy is removed before the Operation ends.
+        assert_eq!(names(&root.join("destination"))?, ["000-done.txt"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_cancel_while_a_file_is_published_waits_for_the_publication_test() -> TestResult {
+        let (_dir, state) = crate::service::mutation::tests::state().await?;
+        let root = &state.conf.libraries[0].path;
+        std::fs::create_dir(root.join("source"))?;
+        std::fs::write(root.join("source/a.txt"), b"a")?;
+        std::fs::write(root.join("source/b.txt"), b"b")?;
+        let held = HeldPoint::hold(TestPoint::Published);
+        let request = request("/source", true, serde_json::json!({"path":"/destination"}), "fail")?;
+        let operation = state.operations.copy(&request).await?;
+        held.reached().await;
+        state.operations.cancel(&operation.id)?;
+        // Let the Operation see the cancel while the publication is still held.
+        tokio::task::yield_now().await;
+        held.release();
+        let completed = completed(&state, &operation.id).await?;
+        assert_eq!(completed.status, models::OperationStatus::Cancelled);
+        // The folder and the file that was being published are processed, and the next file is not started.
+        assert_eq!(completed.processed_count, 2);
+        assert_eq!(names(&root.join("destination"))?, ["a.txt"]);
+        assert_eq!(std::fs::read(root.join("destination/a.txt"))?, b"a");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_move_whose_request_is_dropped_while_publishing_carries_the_rating_test() -> TestResult {
+        let (_dir, state) = crate::service::mutation::tests::state().await?;
+        let root = &state.conf.libraries[0].path;
+        std::fs::write(root.join("source.txt"), b"source")?;
+        state.rating_tags.set_rating("owner", "test", "/source.txt", Some(Rating::Good)).await?;
+        let held = HeldPoint::hold(TestPoint::Published);
+        let request = request("/source.txt", false, serde_json::json!({"path":"/moved.txt"}), "fail")?;
+        let operations = state.operations.clone();
+        let response = tokio::spawn(async move { operations.move_entries(&request).await });
+        held.reached().await;
+        // The client disconnects while the file is being renamed, which drops the request.
+        response.abort();
+        held.release();
+        let operation = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                names = std::fs::read_dir(root.join("destination"))?
-                    .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
-                    .collect::<std::io::Result<Vec<_>>>()?;
-                names.sort();
-                if names == ["000-done.txt"] {
-                    return Ok::<_, Error>(());
+                let finished = state.operations.list().into_iter().find(|operation| operation.finished_at.is_some());
+                if let Some(operation) = finished {
+                    return operation;
                 }
                 tokio::task::yield_now().await;
             }
         })
-        .await;
-        match settled {
-            Ok(result) => result?,
-            Err(_) => panic!("destination kept more than the published entry: {names:?}"),
-        }
+        .await?;
+        assert_eq!(operation.status, models::OperationStatus::Succeeded);
+        assert_eq!(operation.processed_count, 1);
+        assert_eq!(std::fs::read(root.join("moved.txt"))?, b"source");
+        assert_eq!(state.rating_tags.rating("owner", "test", "/moved.txt").await?, Some(Rating::Good));
+        assert_eq!(state.rating_tags.rating("owner", "test", "/source.txt").await?, None);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_delete_whose_request_is_dropped_after_the_removal_forgets_the_rating_test() -> TestResult {
+        let (_dir, state) = crate::service::mutation::tests::state().await?;
+        let root = &state.conf.libraries[0].path;
+        std::fs::write(root.join("source.txt"), b"source")?;
+        state.rating_tags.set_rating("owner", "test", "/source.txt", Some(Rating::Good)).await?;
+        let held = HeldPoint::hold(TestPoint::Removed);
+        let request: models::EntryDeleteRequest = serde_json::from_value(serde_json::json!({"targets": [{"libraryId": "test", "path": "/source.txt", "view": "file"}]}))?;
+        let operations = state.operations.clone();
+        let response = tokio::spawn(async move { operations.delete_entries(&request).await });
+        held.reached().await;
+        // The client disconnects right after the file is removed, which drops the request.
+        response.abort();
+        held.release();
+        let operation = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let finished = state.operations.list().into_iter().find(|operation| operation.finished_at.is_some());
+                if let Some(operation) = finished {
+                    return operation;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert_eq!(operation.status, models::OperationStatus::Succeeded);
+        assert_eq!(operation.processed_count, 1);
+        assert!(!root.join("source.txt").exists());
+        assert_eq!(state.rating_tags.rating("owner", "test", "/source.txt").await?, None);
+        Ok(())
+    }
+
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Result<Vec<String>> {
+        let mut names = std::fs::read_dir(dir)
+            .map_err(LibraryMutation::io_error)?
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(LibraryMutation::io_error)?;
+        names.sort();
+        Ok(names)
     }
 
     /// Waits until the task of the operation has ended, which drops its share of the record.

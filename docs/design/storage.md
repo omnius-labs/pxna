@@ -555,7 +555,7 @@ The archive driver's own mutations and a move that includes an archive are `Read
 | Layer | What it has |
 | --- | --- |
 | driver | Primitives for one entry: `create_staging`, `make_dir`, `remove_file`, `remove_dir`, `rename` |
-| `StorageService` | Resolving `NestedPath`, selecting a driver, a cross-driver transfer of one file, delegating the walk stream |
+| `StorageService` | Resolving `NestedPath`, selecting a driver, a cross-driver transfer of one file and its steps, delegating the walk stream |
 | The daemon's Operation layer | Walking trees, applying conflict per entry, updating progress, cancellation, collecting failed entries |
 
 Tree processing is not placed in the driver because the API's `Operation` reports per-entry progress and failures and accepts cooperative cancellation.
@@ -592,6 +592,8 @@ A destination symlink is not treated as its link target.
 `Overwrite` does not follow the link target and atomically replaces the link entry itself.
 
 On failure, timeout, and cancellation, the staging is deleted.
+A caller that can stop a copy runs its three steps itself: `staging_for` makes the staging, `copy_into` writes the contents and `modified`, and `publish` renames it onto the destination.
+Only `copy_into` is stopped; dropping it leaves the partial contents in the staging, which the caller then drops and so deletes (§9.1 "Run a Publication to Its End").
 Even with `Overwrite`, the existing destination is not deleted first, so no gap is created in which half-finished contents are visible.
 If the OS cannot complete the atomic replacement of an existing destination, the existing destination is kept and it becomes an error.
 
@@ -606,6 +608,7 @@ The file published first exists, so the four policies behave correctly as they a
 A move between locals first tries the OS rename.
 Only when the rename fails with something equivalent to `EXDEV` does it fall back to the method of deleting the source after the copy completes.
 `StorageService` makes this decision.
+A caller that can stop a move runs its steps itself: `begin_move` renames, or returns a staging when the rename is `EXDEV`; `copy_into` fills that staging; and `finish_move` publishes it and deletes the source. Only `copy_into` is stopped.
 
 If the file copy fails, the source is kept.
 If deleting the source after a successful copy fails, both the source and the destination are left and an error is returned, and no rollback of the destination is done.
@@ -802,6 +805,44 @@ We do not put staging in an area common to the Library because if a mount of a d
 **Rejected alternative**
 A method that builds the whole directory in a sibling staging tree and swaps in one go.
 It is hard to reconcile an `Overwrite` merge with preserving the existing tree, and failure recovery also becomes complex, so we rejected it.
+
+<a id="run-a-publication-to-its-end"></a>
+#### Run a Publication to Its End
+
+**Decision**
+Cancellation, and a dropped request, stop a file transfer only while its contents are copied into the staging.
+Creating the staging, the rename that publishes the file, deleting the source of a move across filesystems, and the work that follows a published file run to their end.
+The work that follows is applying the changes to listings and the timeline, carrying ratings, tags, folder settings, and Shelf locations to the destination of a move, and counting the Entry as processed, or as skipped when `skip` left the destination as it was.
+Carrying the marks and settings logs a failure and goes on, as it does without a cancel, because the file has already moved.
+The daemon's Operation layer awaits these steps without racing them against its cancellation, and a cancel takes effect before the next Entry.
+A request that publishes, such as an upload commit, a one-shot write, or a move or delete that is terminal in the response, runs that part in a task of its own and awaits it, so a client that disconnects does not stop it.
+
+**Reason**
+A rename runs on a blocking task, and a started blocking task is not stopped when its caller is dropped.
+A caller that stopped waiting could therefore leave a published file whose changes were never applied: a moved file lost its ratings, tags, and folder settings when the source path was later found missing, the name chosen by `Rename` was not reported, a move across filesystems could leave both files, and a cancelled copy could still appear.
+Unlike the copy of the contents, the time of the rename does not grow with the size of the file, so waiting for it keeps the cancellation of a large copy responsive.
+This follows the rule of §9.1 "Batch Local Attribute Fetching and Limit the Processing of the Shared Driver" that a started system call is not stopped and the work is held until it actually ends.
+
+**Rejected alternatives**
+Never stopping a file once its transfer starts closes the gap too, but a copy of a large file could no longer be cancelled.
+Abandoning the wait and collecting the result of the rename later gives the same outcome with a caller that seems to return early while the work goes on, which is harder to follow.
+Deleting a file that was published after the cancel contradicts the rule that processed Entries are not rolled back ([design.md §8.8](../design.md#88-operations)), and an `Overwrite` cannot bring back the file it replaced.
+
+<a id="hold-a-publication-from-tests"></a>
+#### Hold a Publication From Tests Through the `test-hooks` Feature
+
+**Decision**
+The engine has a `test-hooks` feature that builds `test_hooks`, whose `HeldPoint` lets a test hold the work right after the rename of a publication returns, or right after the removal of a file or a folder returns, before its caller sees the result.
+Only the daemon's `dev-dependencies` turn it on, so a release build does not have the points.
+A held point is process-wide, which relies on `cargo nextest` running each test in a process of its own ([CI design §4.1](./ci.md#41-daemon)).
+
+**Reason**
+The tests of §9.1 "Run a Publication to Its End" have to put a cancel or a disconnect inside a publication or a deletion, and the Operation and upload tests are in the daemon crate.
+`cfg(test)` applies only to the crate under test, so it cannot open a point in the engine to the daemon's tests.
+
+**Rejected alternatives**
+Calling the publication through a trait that a test replaces adds an indirection and a type parameter to production code for the sake of the tests.
+Dropping a future after polling it once makes the timing of a single crate's test, but cannot stop the daemon's work at the rename.
 
 <a id="local-listing-batches"></a>
 #### Batch Local Attribute Fetching and Limit the Processing of the Shared Driver

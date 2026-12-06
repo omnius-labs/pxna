@@ -704,6 +704,7 @@ The staging area is taken in the same directory as the target path.
 The upload session appends to the same staging across chunks.
 A chunk is 32 MiB or less, and a request over the limit gives 400 `LimitExceeded`.
 A session that failed to append or publish becomes `aborted`, and further appends to the uncertain staging are refused.
+Once a commit begins to publish, it runs to its end even when the client disconnects ([Storage Layer Design §9.1](./design/storage.md#run-a-publication-to-its-end)).
 How staging is placed, and the reason the engine's primitives were split into three stages, are covered by [Storage Layer Design §5.3](./design/storage.md#53-write-operations-and-stagingfile).
 
 An upload session expires 24 hours after creation.
@@ -726,6 +727,7 @@ stateDiagram-v2
 
 `cancel` is a cooperative cancellation request.
 Entries already processed are not rolled back.
+A file whose publication has started is not abandoned: the daemon waits for the rename and handles its result as it would without the cancel, so a published file has its changes applied and is counted as processed. The cancellation takes effect before the next Entry ([Storage Layer Design §9.1](./design/storage.md#run-a-publication-to-its-end)).
 A `cancel` on an already finished operation only returns the current state and does nothing.
 
 Operations are held only in memory.

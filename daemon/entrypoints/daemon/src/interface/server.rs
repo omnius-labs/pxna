@@ -1117,4 +1117,57 @@ pub(crate) mod tests {
             apis::entries::ReadFileContentResponse::Status504_ExtractionOrThumbnailGenerationTimedOut(_)
         ));
     }
+
+    #[tokio::test]
+    async fn a_write_whose_request_is_dropped_while_publishing_reaches_the_timeline_test() -> TestResult {
+        use omnius_pxna_engine::{
+            service::ConflictPolicy,
+            test_hooks::{HeldPoint, TestPoint},
+        };
+
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let router = router(&fixture);
+        let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "bearer")).await?;
+        let bearer = bearer(&setup)?;
+        let auth = [("authorization", bearer.as_str())];
+        let scans = send(&router, Method::POST, "/api/v1/timeline/scans", &auth, Some(json!({"libraryIds": ["photos"]}))).await?;
+        assert_eq!(scans.status, StatusCode::ACCEPTED);
+        // The scan has to end first, so that only the applied change can bring the new image in.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let status = send(&router, Method::GET, "/api/v1/timeline/status?libraryIds=photos", &auth, None).await?;
+                let status = &status.body["libraries"][0];
+                if status["running"] == false && status.get("completedAt").is_some() {
+                    return Ok::<_, testresult::TestError>(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+        let scope = json!({"locations": [{"libraryId": "photos", "path": "/"}], "recursive": true, "insideArchives": true});
+        let timeline = json!({"scope": scope, "filter": {"kinds": ["image", "video"]}, "sort": "timeline_date", "page": {"kind": "cursor"}});
+        let listed = async || -> TestResult<Vec<String>> {
+            let response = send(&router, Method::POST, "/api/v1/entries", &auth, Some(timeline.clone())).await?;
+            assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+            let items = response.body["items"].as_array().ok_or("items is missing")?;
+            Ok(items.iter().filter_map(|item| item["entry"]["path"].as_str().map(str::to_string)).collect())
+        };
+        assert!(!listed().await?.contains(&"/photos/new.png".to_string()));
+        let held = HeldPoint::hold(TestPoint::Published);
+        let mutation = fixture.server.state.mutation.clone();
+        let response = tokio::spawn(async move { mutation.write("photos", "/photos/new.png", b"pixel", ConflictPolicy::Fail).await });
+        held.reached().await;
+        // The client disconnects while the file is being published, which drops the request.
+        response.abort();
+        held.release();
+        // The timeline reads the file only when the change is applied, as the next full scan is a day away.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !listed().await?.contains(&"/photos/new.png".to_string()) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Ok::<_, testresult::TestError>(())
+        })
+        .await??;
+        Ok(())
+    }
 }

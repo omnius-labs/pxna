@@ -249,10 +249,20 @@ impl LibraryMutation {
         }
     }
 
-    pub async fn write(&self, id: &str, path: &str, bytes: &[u8], conflict: ConflictPolicy) -> Result<models::FileSystemEntry> {
+    pub async fn write(self: &Arc<Self>, id: &str, path: &str, bytes: &[u8], conflict: ConflictPolicy) -> Result<models::FileSystemEntry> {
         let (_, mut staging) = self.staging(id, path, conflict).await?;
         staging.write_all(bytes).await?;
-        self.publish(id, path, staging, conflict).await
+        let mutation = self.clone();
+        let (id, path) = (id.to_string(), path.to_string());
+        Self::run_to_completion(async move { mutation.publish(&id, &path, staging, conflict).await }).await
+    }
+
+    /// Runs `work` in a task of its own and waits for its result.
+    ///
+    /// A request is dropped when its client disconnects, and that stops what it awaits at any point.
+    /// A file that is published must also have its changes applied, so the work from the publication to the end of a change runs here.
+    pub async fn run_to_completion<T: Send + 'static>(work: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
+        tokio::spawn(work).await.map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError))?
     }
 
     pub async fn delete(&self, id: &str, path: &str, folder: bool) -> Result<()> {

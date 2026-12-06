@@ -62,6 +62,7 @@ axum = { workspace = true }
 axum-extra = { workspace = true }
 
 [dev-dependencies]
+omnius-pxna-engine = { workspace = true, features = ["test-hooks"] }
 jsonschema = { workspace = true }
 tokio-tungstenite = { workspace = true }
 testcontainers = { workspace = true }

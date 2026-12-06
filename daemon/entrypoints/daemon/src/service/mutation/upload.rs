@@ -95,22 +95,28 @@ impl UploadService {
         Ok(())
     }
 
+    /// Publishes the upload. Once the session hands over its staging file, the commit runs to its end even when the client disconnects.
     pub async fn commit(&self, library_id: &str, id: &str) -> Result<models::FileSystemEntry> {
         let session = self.session(id)?;
-        let mut session = session.lock().await;
-        Self::validate(&mut session, library_id)?;
-        Self::active(&session)?;
-        if session.model.committed_size != session.model.size {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("committedSize does not match size"));
-        }
-        let staging = session.staging.take().ok_or_else(|| Error::new(ErrorKind::AlreadyExists))?;
-        let result = self.mutation.publish(library_id, &session.model.path, staging, session.conflict).await;
-        session.model.status = if result.is_ok() {
-            models::UploadStatus::Committed
-        } else {
-            models::UploadStatus::Aborted
-        };
-        result
+        let mutation = self.mutation.clone();
+        let library_id = library_id.to_string();
+        LibraryMutation::run_to_completion(async move {
+            let mut session = session.lock().await;
+            Self::validate(&mut session, &library_id)?;
+            Self::active(&session)?;
+            if session.model.committed_size != session.model.size {
+                return Err(Error::new(ErrorKind::InvalidInput).with_message("committedSize does not match size"));
+            }
+            let staging = session.staging.take().ok_or_else(|| Error::new(ErrorKind::AlreadyExists))?;
+            let result = mutation.publish(&library_id, &session.model.path, staging, session.conflict).await;
+            session.model.status = if result.is_ok() {
+                models::UploadStatus::Committed
+            } else {
+                models::UploadStatus::Aborted
+            };
+            result
+        })
+        .await
     }
 
     pub async fn abort(&self, library_id: &str, id: &str) -> Result<()> {
@@ -167,6 +173,7 @@ impl UploadService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omnius_pxna_engine::test_hooks::{HeldPoint, TestPoint};
     use testresult::TestResult;
 
     #[tokio::test]
@@ -188,6 +195,35 @@ mod tests {
         assert!(!staging_path.exists());
         state.uploads.reap().await;
         assert!(state.uploads.session(&model.id).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_commit_whose_request_is_dropped_while_publishing_still_commits_test() -> TestResult {
+        let (_dir, state) = crate::service::mutation::tests::state().await?;
+        let request = models::UploadCreateRequest::new("/file.bin".to_string(), 2);
+        let model = state.uploads.create("test", &request).await?;
+        state.uploads.write("test", &model.id, 0, b"ab").await?;
+        let held = HeldPoint::hold(TestPoint::Published);
+        let uploads = state.uploads.clone();
+        let id = model.id.clone();
+        let response = tokio::spawn(async move { uploads.commit("test", &id).await });
+        held.reached().await;
+        // The client disconnects while the file is being published, which drops the request.
+        response.abort();
+        held.release();
+        let upload = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let upload = state.uploads.get("test", &model.id).await?;
+                if upload.status != models::UploadStatus::Active {
+                    return Ok::<_, Error>(upload);
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await??;
+        assert_eq!(upload.status, models::UploadStatus::Committed);
+        assert_eq!(std::fs::read(state.conf.libraries[0].path.join("file.bin"))?, b"ab");
         Ok(())
     }
 }

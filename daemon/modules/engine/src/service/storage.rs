@@ -21,6 +21,14 @@ pub use crate::core::work::{WorkBudget, WorkClass, WorkKind, WorkOccupancy, Work
 
 const COPY_CHUNK_BYTES: usize = 64 * 1024;
 
+/// What `StorageService::begin_move` did.
+pub enum MoveStart {
+    /// The source was renamed onto the destination, which published it or skipped it.
+    Moved(Publish),
+    /// The destination is on another filesystem, so the source is copied into this staging file and removed after it is published.
+    Copy(StagingFile),
+}
+
 /// 一度解決した namespace と entry の位置。archive の driver と lease を要求の間保持する。
 #[derive(Clone)]
 pub struct ResolvedStoragePath {
@@ -233,12 +241,18 @@ impl StorageService {
 
     pub async fn remove_file(&self, path: &NestedPath) -> Result<()> {
         let (driver, inner) = self.resolve_writable(path)?;
-        driver.remove_file(inner).await
+        let result = driver.remove_file(inner).await;
+        #[cfg(feature = "test-hooks")]
+        crate::test_hooks::HeldPoint::pass(crate::test_hooks::TestPoint::Removed).await;
+        result
     }
 
     pub async fn remove_dir(&self, path: &NestedPath) -> Result<()> {
         let (driver, inner) = self.resolve_writable(path)?;
-        driver.remove_dir(inner).await
+        let result = driver.remove_dir(inner).await;
+        #[cfg(feature = "test-hooks")]
+        crate::test_hooks::HeldPoint::pass(crate::test_hooks::TestPoint::Removed).await;
+        result
     }
 
     pub async fn rename(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
@@ -261,21 +275,37 @@ impl StorageService {
     ///
     /// source が local か archive かに関係なく、destination と同じ directory の staging へ
     /// chunk copy し、内容と `modified` を設定してから publish する。
+    ///
+    /// A caller that may stop the copy on the way runs `staging_for`, `copy_into`, and `publish` itself,
+    /// lets `staging_for` and `publish` run to their end, and stops only `copy_into`.
     pub async fn copy_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
+        let mut staging = self.staging_for(dst).await?;
+        self.copy_into(src, &mut staging).await?;
+        self.publish(staging, dst, conflict).await
+    }
+
+    /// The staging file in the directory of `dst`.
+    pub async fn staging_for(&self, dst: &NestedPath) -> Result<StagingFile> {
+        let (dst_driver, _) = self.resolve_writable(dst)?;
+        let dst_dir = dst
+            .parent()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("destination has no parent directory: {dst}")))?;
+        dst_driver.create_staging(&dst_dir).await
+    }
+
+    /// Writes the content and the `modified` of `src` into `staging`.
+    ///
+    /// When this fails or is dropped on the way, the partial content stays only in `staging`, and dropping `staging` removes it.
+    pub async fn copy_into(&self, src: &NestedPath, staging: &mut StagingFile) -> Result<()> {
         let ResolvedStoragePath {
             driver: src_driver,
             inner: src_inner,
             ..
         } = self.resolve_entry(src, WorkClass::Foreground).await?;
-        let (dst_driver, dst_inner) = self.resolve_writable(dst)?;
-        let dst_dir = dst
-            .parent()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("destination has no parent directory: {dst}")))?;
 
         let modified = src_driver.get_entry(&src_inner, WorkClass::Foreground).await?.meta.modified;
         let mut opened = src_driver.open_file(&src_inner, WorkClass::Foreground).await?;
 
-        let mut staging = dst_driver.create_staging(&dst_dir).await?;
         let mut buf = vec![0u8; COPY_CHUNK_BYTES];
         loop {
             let read = opened.read(&mut buf).await?;
@@ -288,8 +318,15 @@ impl StorageService {
         if let Some(modified) = modified {
             staging.set_modified(modified).await?;
         }
+        Ok(())
+    }
 
-        // 失敗、timeout、cancellation では staging が drop で削除される。
+    /// Renames `staging` onto `dst`.
+    ///
+    /// Dropping this does not stop a rename that has started, so the file can be published without the caller knowing.
+    /// A caller with more to do once the file is published awaits this to its end.
+    pub async fn publish(&self, staging: StagingFile, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
+        let (_, dst_inner) = self.resolve_writable(dst)?;
         staging.publish(dst_inner, conflict).await
     }
 
@@ -297,25 +334,43 @@ impl StorageService {
     ///
     /// 同一 driver 内ではまず OS rename を試し、別 filesystem をまたぐ場合だけ copy 完了後に
     /// source を削除する方式へ退避する。OS rename が成功した場合だけ atomic move を保証する。
+    ///
+    /// A caller that may stop the move on the way runs `begin_move`, `copy_into`, and `finish_move` itself,
+    /// and stops only `copy_into`.
     pub async fn move_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
+        match self.begin_move(src, dst, conflict).await? {
+            MoveStart::Moved(published) => Ok(published),
+            MoveStart::Copy(mut staging) => {
+                self.copy_into(src, &mut staging).await?;
+                self.finish_move(staging, src, dst, conflict).await
+            }
+        }
+    }
+
+    /// Renames `src` onto `dst`, or makes the staging file of a copy when `dst` is on another filesystem.
+    pub async fn begin_move(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<MoveStart> {
         let (src_driver, src_inner) = self.resolve_writable(src)?;
         let (_, dst_inner) = self.resolve_writable(dst)?;
 
         match src_driver.rename(src_inner, dst_inner, conflict).await {
-            Ok(published) => Ok(published),
-            Err(e) if is_cross_device(&e) => {
-                let published = self.copy_file(src, dst, conflict).await?;
-
-                // copy 成功後の source 削除に失敗した場合は両方を残して error にし、
-                // destination の rollback は行わない。
-                if matches!(published, Publish::Published { .. }) {
-                    src_driver.remove_file(src_inner).await?;
-                }
-
-                Ok(published)
-            }
+            Ok(published) => Ok(MoveStart::Moved(published)),
+            Err(e) if is_cross_device(&e) => Ok(MoveStart::Copy(self.staging_for(dst).await?)),
             Err(e) => Err(e),
         }
+    }
+
+    /// Publishes the copy of a move and removes its source.
+    pub async fn finish_move(&self, staging: StagingFile, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
+        let (src_driver, src_inner) = self.resolve_writable(src)?;
+        let published = self.publish(staging, dst, conflict).await?;
+
+        // copy 成功後の source 削除に失敗した場合は両方を残して error にし、
+        // destination の rollback は行わない。
+        if matches!(published, Publish::Published { .. }) {
+            src_driver.remove_file(src_inner).await?;
+        }
+
+        Ok(published)
     }
 
     // ---- 解決 ----
