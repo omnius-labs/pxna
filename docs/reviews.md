@@ -21,6 +21,7 @@ Advance the state once transcription is done, but do not delete a review's row.
 
 | Review | Type | Findings | Transcription |
 | --- | --- | --- | --- |
+| [2026-12-06-web-ui-ux-audit](./reviews/2026-12-06-web-ui-ux-audit.md) | Audit | 7 | R-1 to R-7 open |
 | [2026-11-26-rest-api-structure](./reviews/2026-11-26-rest-api-structure.md) | Audit | 10 | Done |
 | [2026-10-24-security-audit](./reviews/2026-10-24-security-audit.md) | Audit | 11 | Done |
 | [2026-10-23-plans](./reviews/2026-10-23-plans.md) | Diff | 26 | R-1 to R-26 open |
