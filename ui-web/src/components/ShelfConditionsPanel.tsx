@@ -189,6 +189,12 @@ function TypeField({ type, onTypeChange, idPrefix }: TypeProps & { idPrefix: str
     );
 }
 
+/// A field of choices puts its label on a line of its own and wraps its choices below it, as the locations and the exclusion patterns do,
+/// so that a narrow panel never breaks a line between the label and the first choice or leaves a choice beside the next field's label.
+const FIELD = "flex flex-col gap-1";
+const FIELD_LABEL = "text-xs text-muted-foreground";
+const FIELD_OPTIONS = "flex flex-wrap items-center gap-x-3 gap-y-1";
+
 export function CheckField({
     id,
     label,
@@ -224,19 +230,21 @@ export function CheckField({
 
 export function RatingField({ conditions, onChange, name }: ConditionsProps & { name: string }) {
     return (
-        <div role="radiogroup" aria-label={t("common.rating")} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-xs text-muted-foreground">{t("common.rating")}</span>
-            {ratingOptions().map((rating) => (
-                <label key={rating.value} className="flex cursor-pointer items-center gap-1 whitespace-nowrap">
-                    <input
-                        type="radio"
-                        name={name}
-                        checked={(conditions.rating ?? "") === rating.value}
-                        onChange={() => onChange({ ...conditions, rating: parseRatingFilter(rating.value) })}
-                    />
-                    {rating.label}
-                </label>
-            ))}
+        <div role="radiogroup" aria-label={t("common.rating")} className={FIELD}>
+            <span className={FIELD_LABEL}>{t("common.rating")}</span>
+            <div className={FIELD_OPTIONS}>
+                {ratingOptions().map((rating) => (
+                    <label key={rating.value} className="flex cursor-pointer items-center gap-1 whitespace-nowrap">
+                        <input
+                            type="radio"
+                            name={name}
+                            checked={(conditions.rating ?? "") === rating.value}
+                            onChange={() => onChange({ ...conditions, rating: parseRatingFilter(rating.value) })}
+                        />
+                        {rating.label}
+                    </label>
+                ))}
+            </div>
         </div>
     );
 }
@@ -250,21 +258,23 @@ export function TagsField({ conditions, onChange, idPrefix }: ConditionsProps & 
             tags: checked ? [...conditions.tags, word] : conditions.tags.filter((tag) => tag !== word),
         });
     return (
-        <fieldset aria-label={t("common.tags")} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <fieldset aria-label={t("common.tags")} className={FIELD}>
             <legend className="sr-only">{t("common.tags")}</legend>
-            <span className="text-xs text-muted-foreground">{t("common.tags")}</span>
+            <span className={FIELD_LABEL}>{t("common.tags")}</span>
             {words.length === 0 ? (
                 <span className="text-muted-foreground">{t("shelf.noTags")}</span>
             ) : (
-                words.map((word) => (
-                    <CheckField
-                        key={word}
-                        id={`${idPrefix}-tag-${word}`}
-                        label={word}
-                        checked={conditions.tags.includes(word)}
-                        onCheckedChange={(checked) => toggle(word, checked)}
-                    />
-                ))
+                <div className={FIELD_OPTIONS}>
+                    {words.map((word) => (
+                        <CheckField
+                            key={word}
+                            id={`${idPrefix}-tag-${word}`}
+                            label={word}
+                            checked={conditions.tags.includes(word)}
+                            onCheckedChange={(checked) => toggle(word, checked)}
+                        />
+                    ))}
+                </div>
             )}
         </fieldset>
     );
@@ -283,19 +293,21 @@ export function KindsField({
         onChange({ ...conditions, kinds: next.length === 0 ? undefined : next });
     };
     return (
-        <fieldset aria-label={t("shelf.kinds")} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <fieldset aria-label={t("shelf.kinds")} className={FIELD}>
             <legend className="sr-only">{t("shelf.kinds")}</legend>
-            <span className="text-xs text-muted-foreground">{t("shelf.kinds")}</span>
-            {offered.map((kind) => (
-                <CheckField
-                    key={kind}
-                    id={`${idPrefix}-kind-${kind}`}
-                    label={ENTRY_KIND_LABELS[kind]}
-                    checked={kinds.includes(kind)}
-                    disabled={timeline && kind !== "image" && kind !== "video"}
-                    onCheckedChange={(checked) => toggle(kind, checked)}
-                />
-            ))}
+            <span className={FIELD_LABEL}>{t("shelf.kinds")}</span>
+            <div className={FIELD_OPTIONS}>
+                {offered.map((kind) => (
+                    <CheckField
+                        key={kind}
+                        id={`${idPrefix}-kind-${kind}`}
+                        label={ENTRY_KIND_LABELS[kind]}
+                        checked={kinds.includes(kind)}
+                        disabled={timeline && kind !== "image" && kind !== "video"}
+                        onCheckedChange={(checked) => toggle(kind, checked)}
+                    />
+                ))}
+            </div>
         </fieldset>
     );
 }
@@ -488,7 +500,10 @@ export function ShelfConditionsPanel({
             </h2>
             {!folded && (
                 // `relative` keeps the `sr-only` legends of the fields inside this scrolled body instead of placing them below it.
-                <div className="relative flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-3" style={{ height: height.width }}>
+                <div
+                    className="relative flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-3"
+                    style={{ height: height.width }}
+                >
                     <Group label={t("shelf.groupType")}>
                         <TypeField type={type} onTypeChange={onTypeChange} idPrefix="shelf-panel" />
                     </Group>

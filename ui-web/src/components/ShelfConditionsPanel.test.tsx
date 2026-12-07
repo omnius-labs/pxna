@@ -282,3 +282,20 @@ it("offers only images and videos among the kinds in a timeline Shelf", async ()
     const disabled = (kind: string) => byId(`shelf-panel-kind-${kind}`)?.hasAttribute("disabled");
     expect(["folder", "archive", "image", "video", "other"].map(disabled)).toEqual([true, true, false, false, true]);
 });
+
+it("puts the label of the rating, the tags, and the kinds on a line of its own, above the choices that wrap together", async () => {
+    await renderPanel({ tags: [] });
+    for (const selector of [
+        "[role=radiogroup][aria-label=Rating]",
+        "fieldset[aria-label=Tags]",
+        "fieldset[aria-label=Kinds]",
+    ]) {
+        const field = host.querySelector<HTMLElement>(selector);
+        expect(field?.classList, selector).toContain("flex-col");
+        const label = [...(field?.children ?? [])].find((child) => child.tagName === "SPAN");
+        const choices = label?.nextElementSibling;
+        expect(choices?.classList, selector).toContain("flex-wrap");
+        expect(choices?.querySelector("input, button[role=checkbox]"), selector).not.toBeNull();
+        expect(label?.querySelector("input, button"), selector).toBeNull();
+    }
+});
