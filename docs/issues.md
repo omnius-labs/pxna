@@ -39,12 +39,10 @@ Line numbers change, so recheck the relevant location when filing and when fixin
 | ["Search in this folder" from the tree does not focus the field in the open folder](./issues/tree-search-does-not-focus-the-field.md) | Low | 2026-12-03 | - |
 | [New folder stays enabled for a folder that is gone](./issues/new-folder-stays-enabled-for-a-gone-folder.md) | Low | 2026-12-03 | - |
 | [The dependency audit ignores that chrono is unmaintained](./issues/audit-ignores-unmaintained-chrono.md) | Low | 2026-12-05 | - |
-| [Exclusion pattern fields act on the Enter that confirms text composition](./issues/exclusion-patterns-ignore-ime-composition.md) | Medium | 2026-12-06 | - |
 
 The six items at the top come from the security audit of 2026-10-24; the representative-thumbnail item, the engine-message item, the copy item, the video-session item, the refresh item, the open-Shelf item, the sort-controls item, the Shelf-saving item, the tree-search item, the new-folder item, and the chrono item are unrelated to them and to each other.
 The stack overflow, the media caps and the pre-auth hashing all spend the daemon's memory or availability, so they are best fixed as one group.
 The TOCTOU and the framing header are boundary and defence issues with their own fixes, and the archive error classification stands alone.
-The last item comes from the UI/UX audit of 2026-12-06 and is measured against [Web UI Design](./design/web-ui.md).
 
 ## 3. What Is Not Included Here
 

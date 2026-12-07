@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { t } from "i18next";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { type ReactNode, type RefObject, useState } from "react";
-
+import { isComposing } from "../library/composition";
 import { CONDITIONS_HEIGHT, CONDITIONS_HEIGHT_KEY, useConditionsFolded } from "../library/conditionsPanel";
 import { ENTRY_KIND_LABELS } from "../library/entries";
 import { usePanelWidth } from "../library/panelWidth";
@@ -466,7 +466,8 @@ function PatternList({ patterns, onChange }: { patterns: readonly string[]; onCh
                     onKeyDown={(event) => {
                         if (event.key === "Enter") {
                             event.preventDefault();
-                            add();
+                            // The Enter that confirms a conversion only confirms the text.
+                            if (!isComposing(event)) add();
                         }
                     }}
                 />
@@ -504,7 +505,7 @@ function PatternList({ patterns, onChange }: { patterns: readonly string[]; onCh
                                 onKeyDown={(event) => {
                                     if (event.key === "Enter") {
                                         event.preventDefault();
-                                        if (editing?.index === index) {
+                                        if (editing?.index === index && !isComposing(event)) {
                                             commit(index, editing.value);
                                             setEditing(undefined);
                                         }

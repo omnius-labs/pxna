@@ -136,13 +136,20 @@ it("付いている語、空の語、使えない語は送らない", async () =
     expect(mocks.put).not.toHaveBeenCalled();
 });
 
-it("変換の確定の Enter は語の追加にしない", async () => {
+it("変換の確定の Enter は語の追加にせず、既定の動作は止める", async () => {
     daemon({});
     await render();
     await type("かな");
-    await act(async () =>
-        input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true })),
-    );
+    // ブラウザは確定の Enter に `isComposing` を付けるか、`keyCode` の 229 だけを付ける。
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+        let notCanceled = true;
+        await act(async () => {
+            notCanceled = input().dispatchEvent(
+                new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }),
+            );
+        });
+        expect(notCanceled).toBe(false);
+    }
     expect(mocks.put).not.toHaveBeenCalled();
 });
 
