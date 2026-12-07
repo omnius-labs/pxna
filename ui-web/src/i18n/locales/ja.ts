@@ -403,6 +403,11 @@ export const ja = {
         columns: "列の見出し",
         thumbnail: "サムネイル",
         place: "場所",
+        columnWidth: "{{column}}の幅",
+        columnMenu: "{{column}}の列",
+        widen: "幅を広げる",
+        narrow: "幅を狭める",
+        resetWidth: "初期幅に戻す",
     },
     timelineGrid: {
         loadFailed: "タイムラインを読めませんでした。",

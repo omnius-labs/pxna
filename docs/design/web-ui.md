@@ -75,7 +75,7 @@ A disabled control uses the disabled attribute, so that it is both dimmed and no
 ### 4.1 Keyboard and Dragging
 
 On a wide screen, every operation can be done with the keyboard, and every operation done by dragging can also be done with a single pointer without dragging (2.5.7, https://www.w3.org/TR/WCAG22/#dragging-movements).
-Moving Entries has cut and paste, the resize handles take arrow keys, and Shelves are reordered by "上へ移動" (Move up) and "下へ移動" (Move down) in their context menu as well as by dragging ([Client Design §3.6](./client.md#36-shelves-and-search)).
+Moving Entries has cut and paste, the resize handles take arrow keys, the list's column widths also have the context menu of their headings, and Shelves are reordered by "上へ移動" (Move up) and "下へ移動" (Move down) in their context menu as well as by dragging ([Client Design §3.6](./client.md#36-shelves-and-search)).
 A new operation built on dragging comes with its alternative in the same change.
 
 ### 4.2 Enter and Text Composition

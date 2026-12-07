@@ -2,7 +2,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ImageWants } from "../images/wants";
 import { type Entry, entryPlace, type FolderListing } from "../library/entries";
 import type { ListingSource } from "../library/listing";
@@ -10,6 +10,7 @@ import type { SortPreference } from "../library/preferences";
 import { emptySelection } from "../library/selection";
 import { CROSS_LIBRARY_SCOPE, entryAddress } from "../location";
 import { entryPage } from "../testing/entryPages";
+import { stubResizeObserver } from "../testing/preferences";
 import { List } from "./List";
 
 // `post` answers `POST /entries`; a folder asks for the capabilities first.
@@ -37,6 +38,16 @@ vi.mock("@tanstack/react-virtual", () => ({
             })),
     }),
 }));
+
+// The wide list watches the widths of its headings.
+let restoreObserver: () => void = () => {};
+beforeEach(() => {
+    restoreObserver = stubResizeObserver();
+});
+afterEach(() => {
+    restoreObserver();
+    vi.restoreAllMocks();
+});
 
 const listPage = (): FolderListing => ({
     entries: [0, 1].map((i) => ({
@@ -154,6 +165,147 @@ it("renders five wide columns and sorts through their headings", async () => {
         expect(h.onSort).toHaveBeenLastCalledWith({ key: "modified_at", order: "desc" });
     } finally {
         await h.dispose();
+    }
+});
+it("広いリストの見出しは列ごとに幅のつまみを持ち、ドラッグと矢印キーで幅を変えて端末に保存し、ダブルクリックで初期値に戻す", async () => {
+    window.localStorage.clear();
+    const h = await harness(false, searchSource(true), searchPage(listPage()), placeUnder);
+    try {
+        const handle = (label: string) => {
+            const found = h.host.querySelector<HTMLElement>(`[role=separator][aria-label="${label} column width"]`);
+            if (found === null) throw new Error(`No handle for ${label}`);
+            return found;
+        };
+        const template = () => ({
+            header: h.host.querySelector<HTMLElement>("[role=row]")?.style.gridTemplateColumns,
+            row: h.host.querySelector<HTMLElement>("[role=option]")?.style.gridTemplateColumns,
+        });
+        expect([...h.host.querySelectorAll("[role=columnheader] [role=separator]")].map((el) => el.ariaLabel)).toEqual([
+            "Name column width",
+            "Place column width",
+            "Modified column width",
+            "Size column width",
+            "Type column width",
+        ]);
+        expect(template()).toEqual({
+            header: "48px minmax(0px, 360px) minmax(0px, 240px) 150px 84px 80px",
+            row: "48px minmax(0px, 360px) minmax(0px, 240px) 150px 84px 80px",
+        });
+        // jsdom does not lay out, so the drag starts from the saved width.
+        const name = handle("Name");
+        await act(async () => {
+            name.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 500 }));
+            name.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 400 }));
+            name.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 400 }));
+        });
+        expect(template().row).toBe("48px minmax(0px, 260px) minmax(0px, 240px) 150px 84px 80px");
+        expect(JSON.parse(window.localStorage.getItem("pxna.listColumns") ?? "{}")).toMatchObject({ name: 260 });
+        await act(async () => {
+            handle("Size").dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" }));
+        });
+        expect(template().header).toBe("48px minmax(0px, 260px) minmax(0px, 240px) 150px 100px 80px");
+        await act(async () => {
+            name.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+        });
+        expect(template().header).toBe("48px minmax(0px, 360px) minmax(0px, 240px) 150px 100px 80px");
+        expect(JSON.parse(window.localStorage.getItem("pxna.listColumns") ?? "{}")).toMatchObject({
+            name: 360,
+            size: 100,
+        });
+    } finally {
+        await h.dispose();
+        window.localStorage.clear();
+    }
+});
+// Lays the headings out at the given widths, as jsdom does not lay out.
+const layOut = (widths: Partial<Record<string, number>>) =>
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        const width = widths[this.dataset.column ?? ""] ?? 0;
+        return { width, height: 0, x: 0, y: 0, top: 0, left: 0, right: width, bottom: 0, toJSON: () => ({}) };
+    });
+const savedColumns = () => JSON.parse(window.localStorage.getItem("pxna.listColumns") ?? "{}");
+const openColumnMenu = async (host: HTMLElement, label: string) => {
+    const heading = [...host.querySelectorAll<HTMLElement>("[role=columnheader]")].find((cell) =>
+        cell.querySelector(`[aria-label="${label} column width"]`),
+    );
+    await act(async () => heading?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
+    return [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')];
+};
+const chooseColumnMenu = async (host: HTMLElement, label: string, item: string) => {
+    const items = await openColumnMenu(host, label);
+    await act(async () => items.find((candidate) => candidate.textContent === item)?.click());
+};
+it("最小幅より縮んだ列のつまみは表示中の幅を値と最小に持ち、広げても保存した幅を減らさず、狭めない", async () => {
+    window.localStorage.clear();
+    // The name and the location are laid out at 77 px, below the name's minimum of 120 px, as in a narrow listing.
+    layOut({ name: 77, place: 77, modified_at: 150, size: 84, kind: 80 });
+    const h = await harness(false, searchSource(true), searchPage(listPage()), placeUnder);
+    try {
+        const name = h.host.querySelector<HTMLElement>('[role=separator][aria-label="Name column width"]');
+        expect([name?.ariaValueNow, name?.ariaValueMin, name?.ariaValueMax]).toEqual(["77", "77", "1200"]);
+        // The listing has no room for more, so the saved 360 px stays.
+        await act(async () => {
+            name?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 500 }));
+            name?.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 600 }));
+            name?.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 600 }));
+        });
+        expect(savedColumns()).toMatchObject({ name: 360 });
+        for (const key of ["ArrowRight", "ArrowLeft"]) {
+            await act(async () => {
+                name?.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
+            });
+            expect(savedColumns()).toMatchObject({ name: 360 });
+        }
+        expect(name?.ariaValueNow).toBe("77");
+        const items = await openColumnMenu(h.host, "Name");
+        expect(items.map((item) => [item.textContent, item.ariaDisabled === "true"])).toEqual([
+            ["Widen", true],
+            ["Narrow", true],
+            ["Reset width", false],
+        ]);
+    } finally {
+        await h.dispose();
+        window.localStorage.clear();
+    }
+});
+it("保存した幅より縮んだ列は、表示中の幅から狭める", async () => {
+    window.localStorage.clear();
+    layOut({ name: 300, place: 200, modified_at: 150, size: 84, kind: 80 });
+    const h = await harness(false, searchSource(true), searchPage(listPage()), placeUnder);
+    try {
+        const name = h.host.querySelector<HTMLElement>('[role=separator][aria-label="Name column width"]');
+        expect([name?.ariaValueNow, name?.ariaValueMin]).toEqual(["300", "120"]);
+        await act(async () => {
+            name?.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowLeft" }));
+        });
+        expect(savedColumns()).toMatchObject({ name: 284 });
+    } finally {
+        await h.dispose();
+        window.localStorage.clear();
+    }
+});
+it("列の見出しのコンテキストメニューは、ドラッグせずに幅を広げ、狭め、初期値に戻す", async () => {
+    window.localStorage.clear();
+    const h = await harness(false, searchSource(true), searchPage(listPage()), placeUnder);
+    try {
+        const template = () => h.host.querySelector<HTMLElement>("[role=row]")?.style.gridTemplateColumns;
+        expect((await openColumnMenu(h.host, "Name")).map((item) => item.textContent)).toEqual([
+            "Widen",
+            "Narrow",
+            "Reset width",
+        ]);
+        await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })));
+        await chooseColumnMenu(h.host, "Name", "Narrow");
+        expect(template()).toBe("48px minmax(0px, 320px) minmax(0px, 240px) 150px 84px 80px");
+        expect(savedColumns()).toMatchObject({ name: 320 });
+        await chooseColumnMenu(h.host, "Place", "Widen");
+        expect(savedColumns()).toMatchObject({ name: 320, place: 280 });
+        await chooseColumnMenu(h.host, "Name", "Reset width");
+        expect(template()).toBe("48px minmax(0px, 360px) minmax(0px, 280px) 150px 84px 80px");
+        expect(savedColumns()).toMatchObject({ name: 360, place: 280 });
+    } finally {
+        await h.dispose();
+        window.localStorage.clear();
     }
 });
 it("renders two lines without headings on a narrow screen", async () => {

@@ -404,6 +404,11 @@ export const en = {
         columns: "Column headings",
         thumbnail: "Thumbnail",
         place: "Place",
+        columnWidth: "{{column}} column width",
+        columnMenu: "{{column}} column",
+        widen: "Widen",
+        narrow: "Narrow",
+        resetWidth: "Reset width",
     },
     timelineGrid: {
         loadFailed: "Could not load the timeline.",
