@@ -194,6 +194,13 @@ function TypeField({ type, onTypeChange, idPrefix }: TypeProps & { idPrefix: str
 const FIELD = "flex flex-col gap-1";
 const FIELD_LABEL = "text-xs text-muted-foreground";
 const FIELD_OPTIONS = "flex flex-wrap items-center gap-x-3 gap-y-1";
+/// A bare field is the content of a popover whose button names it, so it shows no label and puts one choice on each line.
+const BARE_OPTIONS = "flex flex-col gap-1.5";
+
+/// How a field of choices is laid out. `bare` leaves the label to the button that opens it; the field keeps its accessible name.
+interface FieldLayout {
+    bare?: boolean;
+}
 
 export function CheckField({
     id,
@@ -228,11 +235,11 @@ export function CheckField({
     );
 }
 
-export function RatingField({ conditions, onChange, name }: ConditionsProps & { name: string }) {
+export function RatingField({ conditions, onChange, name, bare }: ConditionsProps & FieldLayout & { name: string }) {
     return (
         <div role="radiogroup" aria-label={t("common.rating")} className={FIELD}>
-            <span className={FIELD_LABEL}>{t("common.rating")}</span>
-            <div className={FIELD_OPTIONS}>
+            {!bare && <span className={FIELD_LABEL}>{t("common.rating")}</span>}
+            <div className={bare ? BARE_OPTIONS : FIELD_OPTIONS}>
                 {ratingOptions().map((rating) => (
                     <label key={rating.value} className="flex cursor-pointer items-center gap-1 whitespace-nowrap">
                         <input
@@ -249,9 +256,22 @@ export function RatingField({ conditions, onChange, name }: ConditionsProps & { 
     );
 }
 
-export function TagsField({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
+export function TagsField({
+    conditions,
+    onChange,
+    idPrefix,
+    bare,
+    match = "",
+}: ConditionsProps &
+    FieldLayout & {
+        idPrefix: string;
+        /// Shows only the words that contain this text, ignoring case. The chosen words stay in the conditions either way.
+        match?: string;
+    }) {
     const vocabulary = useQuery(tagVocabularyQuery);
     const words = [...new Set([...(vocabulary.data ?? []), ...conditions.tags])];
+    const needle = match.trim().toLowerCase();
+    const shown = needle === "" ? words : words.filter((word) => word.toLowerCase().includes(needle));
     const toggle = (word: string, checked: boolean) =>
         onChange({
             ...conditions,
@@ -260,12 +280,14 @@ export function TagsField({ conditions, onChange, idPrefix }: ConditionsProps & 
     return (
         <fieldset aria-label={t("common.tags")} className={FIELD}>
             <legend className="sr-only">{t("common.tags")}</legend>
-            <span className={FIELD_LABEL}>{t("common.tags")}</span>
-            {words.length === 0 ? (
-                <span className="text-muted-foreground">{t("shelf.noTags")}</span>
+            {!bare && <span className={FIELD_LABEL}>{t("common.tags")}</span>}
+            {shown.length === 0 ? (
+                <span className="text-muted-foreground">
+                    {words.length === 0 ? t("shelf.noTags") : t("search.noMatchingTags")}
+                </span>
             ) : (
-                <div className={FIELD_OPTIONS}>
-                    {words.map((word) => (
+                <div className={bare ? BARE_OPTIONS : FIELD_OPTIONS}>
+                    {shown.map((word) => (
                         <CheckField
                             key={word}
                             id={`${idPrefix}-tag-${word}`}
@@ -285,8 +307,9 @@ export function KindsField({
     onChange,
     idPrefix,
     timeline,
+    bare,
     offered = ENTRY_KIND_NAMES,
-}: ConditionsProps & { idPrefix: string; offered?: readonly EntryKindName[] }) {
+}: ConditionsProps & FieldLayout & { idPrefix: string; offered?: readonly EntryKindName[] }) {
     const kinds = conditions.kinds ?? [];
     const toggle = (kind: EntryKindName, checked: boolean) => {
         const next = ENTRY_KIND_NAMES.filter((candidate) => (candidate === kind ? checked : kinds.includes(candidate)));
@@ -295,8 +318,8 @@ export function KindsField({
     return (
         <fieldset aria-label={t("shelf.kinds")} className={FIELD}>
             <legend className="sr-only">{t("shelf.kinds")}</legend>
-            <span className={FIELD_LABEL}>{t("shelf.kinds")}</span>
-            <div className={FIELD_OPTIONS}>
+            {!bare && <span className={FIELD_LABEL}>{t("shelf.kinds")}</span>}
+            <div className={bare ? BARE_OPTIONS : FIELD_OPTIONS}>
                 {offered.map((kind) => (
                     <CheckField
                         key={kind}

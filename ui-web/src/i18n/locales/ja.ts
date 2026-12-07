@@ -322,6 +322,12 @@ export const ja = {
         conditionsCount: "条件（{{n}}）",
         conditionsTitle: "検索の条件",
         conditionsDescription: "一覧を絞り込む条件を選びます。",
+        any: "指定なし",
+        scope: "範囲",
+        scopeDefault: "標準",
+        filterTags: "タグを絞り込む",
+        noMatchingTags: "一致するタグがありません。",
+        clear: "選択を解除",
     },
     preferences: {
         loadFailed: "表示設定を読めなかったため、既定値で表示します。",

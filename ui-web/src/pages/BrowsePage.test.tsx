@@ -229,6 +229,18 @@ const typeTerms = async (host: HTMLElement, value: string) => {
         input.dispatchEvent(new Event("input", { bubbles: true }));
     });
 };
+/// Opens the popover of the wide bar's condition button whose text starts with `label`, unless it is open already.
+const openCondition = async (host: HTMLElement, label: string) => {
+    const button = [...host.querySelectorAll<HTMLButtonElement>("section[aria-label=Search] button")].find(
+        (candidate) => candidate.textContent?.startsWith(label),
+    );
+    if (button === undefined) throw new Error(`No condition button starts with ${label}`);
+    if (button.getAttribute("aria-expanded") !== "true") await act(async () => button.click());
+};
+const conditionButtons = (host: HTMLElement) =>
+    [...host.querySelectorAll<HTMLButtonElement>("section[aria-label=Search] button[aria-haspopup=dialog]")].map(
+        (button) => button.textContent,
+    );
 const slash = () =>
     act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
@@ -282,12 +294,13 @@ it("opens the bar with the search that the URL carries, as after a reload, and l
     try {
         expect(searchBar(h.host)).not.toBeNull();
         expect(nameField(h.host)?.value).toBe("cat");
-        const checked = [
-            ...h.host.querySelectorAll<HTMLInputElement>(
-                "section[aria-label=Search] input:checked, section[aria-label=Search] [role=checkbox][aria-checked=true]",
-            ),
-        ];
-        expect(checked.length).toBeGreaterThan(0);
+        // Each button shows its condition's value; "Do not include subfolders" names the Scope, since the archive choice has no effect with it.
+        expect(conditionButtons(h.host)).toEqual([
+            "Rating Unrated",
+            "Tags sea",
+            "Kinds Image",
+            "Scope Do not include subfolders",
+        ]);
         expect(seen.grid?.source).toEqual({
             kind: "folder",
             libraryId: "photos",
@@ -328,9 +341,11 @@ it("puts the terms in the URL after 300 ms and every other condition at once, re
         });
         await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?q=cat"));
         // A tag and the choice of subfolders are put in the URL as soon as they are chosen.
-        await act(async () => el<HTMLElement>(h.host, "#search-tag-sea").click());
+        await openCondition(h.host, "Tags");
+        await act(async () => el<HTMLElement>(document, "#search-tag-sea").click());
         await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?q=cat&tag=sea"));
-        await act(async () => el<HTMLElement>(h.host, "#search-flat").click());
+        await openCondition(h.host, "Scope");
+        await act(async () => el<HTMLElement>(document, "#search-flat").click());
         await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?flat=1&q=cat&tag=sea"));
         expect(h.router.history.length).toBe(before);
         expect(seen.grid?.source).toMatchObject({
@@ -385,7 +400,8 @@ it("keeps the bar open when the last condition is cleared, and closes it with ×
     try {
         await act(async () => h.router.navigate({ href: "/browse/photos/videos?rating=good" }));
         await wait(() => expect(h.host.querySelector("[data-viewer]")).toBeNull());
-        const all = [...h.host.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(
+        await openCondition(h.host, "Rating");
+        const all = [...document.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(
             (input) => input.parentElement?.textContent === "All",
         )!;
         await act(async () => all.click());
@@ -425,7 +441,8 @@ it("clears the selection when a condition changes", async () => {
     try {
         await act(async () => el<HTMLButtonElement>(h.host, "[data-grid]").click());
         expect(h.host.querySelector("footer")?.textContent).toBe("1");
-        await act(async () => el<HTMLElement>(h.host, "#search-tag-sea").click());
+        await openCondition(h.host, "Tags");
+        await act(async () => el<HTMLElement>(document, "#search-tag-sea").click());
         await wait(() => expect(h.router.state.location.href).toBe("/browse/photos/videos?q=cat&tag=sea"));
         expect(h.host.querySelector("footer")?.textContent).toBe("0");
     } finally {
@@ -613,6 +630,7 @@ const flatBox = () => el<HTMLElement>(document, "#search-flat");
 it('disables "Also look inside archives" while "Do not include subfolders" is on, keeping its value in the URL for when it is off', async () => {
     const h = await harness("/browse/photos/videos?q=cat&flat=1&archives=1");
     try {
+        await openCondition(h.host, "Scope");
         expect(archivesBox().getAttribute("aria-checked")).toBe("false");
         expect(archivesBox().hasAttribute("disabled")).toBe(true);
         expect(seen.grid?.source).toMatchObject({ search: { recursive: false, insideArchives: false } });

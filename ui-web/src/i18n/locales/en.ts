@@ -323,6 +323,12 @@ export const en = {
         conditionsCount: "Conditions ({{n}})",
         conditionsTitle: "Search conditions",
         conditionsDescription: "Choose what narrows the listing.",
+        any: "Any",
+        scope: "Scope",
+        scopeDefault: "Default",
+        filterTags: "Filter tags",
+        noMatchingTags: "No tags match.",
+        clear: "Clear",
     },
     preferences: {
         loadFailed: "Could not load the display settings, so the defaults are used.",
