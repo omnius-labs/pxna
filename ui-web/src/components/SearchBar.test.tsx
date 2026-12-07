@@ -27,7 +27,12 @@ afterEach(async () => {
     host.remove();
 });
 
-async function renderBar(search: SearchConditions | undefined, place: SearchPlace = "folder", offer?: SearchOffer) {
+async function renderBar(
+    search: SearchConditions | undefined,
+    place: SearchPlace = "folder",
+    offer?: SearchOffer,
+    narrow = false,
+) {
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
@@ -38,7 +43,7 @@ async function renderBar(search: SearchConditions | undefined, place: SearchPlac
                     place={place}
                     {...(offer === undefined ? {} : { offer })}
                     focusRequest={0}
-                    narrow={false}
+                    narrow={narrow}
                 />
             </QueryClientProvider>,
         ),
@@ -69,10 +74,10 @@ const clear = () =>
 it("shows each condition as a button with its value, filled while it is in effect", async () => {
     await renderBar({ rating: "good", tags: ["Sea", "trip", "town"], kinds: ["video", "image"] });
     expect(buttons().map((candidate) => candidate.textContent)).toEqual([
-        "Rating Good",
-        "Tags Sea, trip +1",
         // The kinds are named in their usual order, whatever order the URL has.
         "Kinds Image, Video",
+        "Rating Good",
+        "Tags Sea, trip +1",
         "Scope Default",
     ]);
     expect(button("Rating").className).toContain("bg-primary");
@@ -86,9 +91,9 @@ it("shows each condition as a button with its value, filled while it is in effec
 it("shows nothing in effect when the bar is open with no condition", async () => {
     await renderBar(undefined);
     expect(buttons().map((candidate) => candidate.textContent)).toEqual([
+        "Kinds All",
         "Rating All",
         "Tags Any",
-        "Kinds All",
         "Scope Default",
     ]);
     expect(buttons().some((candidate) => candidate.className.includes("bg-primary"))).toBe(false);
@@ -137,7 +142,7 @@ it("names a Scope that differs from the default, and a timeline Shelf has no Sco
     expect(popover()?.querySelector("#search-flat")).toBeNull();
     expect(popover()?.querySelector("#search-archives")).not.toBeNull();
     await renderBar({ tags: [] }, "timelineShelf");
-    expect(buttons().map((candidate) => candidate.textContent?.split(" ")[0])).toEqual(["Rating", "Tags", "Kinds"]);
+    expect(buttons().map((candidate) => candidate.textContent?.split(" ")[0])).toEqual(["Kinds", "Rating", "Tags"]);
 });
 
 it("follows what a Shelf's Filter leaves to the bar", async () => {
@@ -146,9 +151,9 @@ it("follows what a Shelf's Filter leaves to the bar", async () => {
         kinds: ["image", "video"],
     });
     expect(buttons().map((candidate) => candidate.textContent)).toEqual([
-        "Tags Any",
         // A kind that the Shelf does not offer is not shown, as the listing ignores it.
         "Kinds Image",
+        "Tags Any",
         "Scope Default",
     ]);
     await open("Kinds");
@@ -156,4 +161,18 @@ it("follows what a Shelf's Filter leaves to the bar", async () => {
         "Image",
         "Video",
     ]);
+});
+
+it("puts the kinds, the rating, the tags, and then the Scope in the sheet of a narrow screen", async () => {
+    await renderBar({ tags: ["trip"] }, "folder", undefined, true);
+    const opener = host.querySelector<HTMLButtonElement>('button[aria-label="Conditions (1)"]');
+    await act(async () => opener?.click());
+    const sheet = document.querySelector<HTMLElement>("[role=dialog]");
+    const fields = [
+        ...(sheet?.querySelectorAll<HTMLElement>("fieldset, [role=radiogroup], button[aria-haspopup], label") ?? []),
+    ];
+    const names = fields
+        .map((field) => field.getAttribute("aria-label") ?? field.textContent)
+        .filter((name) => ["Kinds", "Rating", "Tags: trip", "Do not include subfolders"].includes(name ?? ""));
+    expect(names).toEqual(["Kinds", "Rating", "Tags: trip", "Do not include subfolders"]);
 });

@@ -296,9 +296,9 @@ it("opens the bar with the search that the URL carries, as after a reload, and l
         expect(nameField(h.host)?.value).toBe("cat");
         // Each button shows its condition's value; "Do not include subfolders" names the Scope, since the archive choice has no effect with it.
         expect(conditionButtons(h.host)).toEqual([
+            "Kinds Image",
             "Rating Unrated",
             "Tags sea",
-            "Kinds Image",
             "Scope Do not include subfolders",
         ]);
         expect(seen.grid?.source).toEqual({
@@ -492,7 +492,9 @@ it("on a narrow screen puts the name field in a row below the header and the oth
         await act(async () => button.click());
         expect(document.querySelector("[role=dialog] input[type=radio]")).not.toBeNull();
         expect(document.querySelector("[role=dialog]")?.textContent).toContain("Do not include subfolders");
-        await act(async () => el<HTMLElement>(document, "[role=dialog] #search-tag-trip").click());
+        // The tags are a button in the sheet that opens the words in a popover.
+        await act(async () => el<HTMLElement>(document, '[role=dialog] button[aria-label="Tags: sea"]').click());
+        await act(async () => el<HTMLElement>(document, "#search-tag-trip").click());
         await wait(() => expect(h.router.state.location.search).toMatchObject({ tag: ["sea", "trip"] }));
     } finally {
         await h.dispose();

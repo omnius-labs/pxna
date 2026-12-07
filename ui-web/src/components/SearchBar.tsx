@@ -1,14 +1,22 @@
 import { t } from "i18next";
-import { ChevronDown, SlidersHorizontal, X } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { SlidersHorizontal, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { ENTRY_KIND_LABELS } from "../library/entries";
 import { narrowingConditionCount, type SearchOffer } from "../library/shelves";
 import { ENTRY_KIND_NAMES, type SearchConditions, type SearchPlace } from "../location";
-import { CheckField, KindsField, RatingField, TagsField, TermsField } from "./ShelfConditionsPanel";
+import {
+    CheckField,
+    ClearButton,
+    ConditionButton,
+    KindsField,
+    RatingField,
+    summary,
+    TagsChoices,
+    TagsField,
+    TermsField,
+} from "./ShelfConditionsPanel";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet";
 
 interface SearchBarProps {
@@ -29,90 +37,7 @@ interface SearchBarProps {
 
 const NO_SEARCH: SearchConditions = { tags: [] };
 
-/// The first two values and how many more there are, so that a button stays short however many values are chosen.
-function summary(values: readonly string[]): string {
-    return values.length > 2 ? `${values.slice(0, 2).join(", ")} +${values.length - 2}` : values.join(", ");
-}
-
-/// A button of the wide bar that names a condition and shows its value, and opens the condition's choices in a popover.
-/// A condition that narrows or widens the listing fills the button, so what is in effect shows without opening it.
-function ConditionButton({
-    label,
-    value,
-    active,
-    children,
-}: {
-    label: string;
-    value: string;
-    active: boolean;
-    children: ReactNode;
-}) {
-    return (
-        <Popover>
-            <PopoverTrigger asChild>
-                <Button
-                    variant={active ? "default" : "outline"}
-                    size="sm"
-                    className="h-8 max-w-64 shrink-0 gap-1.5"
-                    title={`${label}: ${value}`}
-                >
-                    <span className={active ? "opacity-70" : "text-muted-foreground"}>{label}</span>{" "}
-                    <span className="truncate">{value}</span>
-                    <ChevronDown />
-                </Button>
-            </PopoverTrigger>
-            <PopoverContent align="start" className="w-auto max-w-72 min-w-48 gap-2">
-                {children}
-            </PopoverContent>
-        </Popover>
-    );
-}
-
-/// The button at the end of a popover that removes its condition, shown while the condition is in effect.
-function ClearButton({ onClick }: { onClick: () => void }) {
-    return (
-        <div className="border-t pt-1">
-            <Button
-                variant="ghost"
-                size="sm"
-                className="h-7 w-full justify-start px-2 text-xs text-muted-foreground"
-                onClick={onClick}
-            >
-                {t("search.clear")}
-            </Button>
-        </div>
-    );
-}
-
-/// The tag words in a popover, with a field that shows only the words containing what is typed.
-function TagsMenu({
-    conditions,
-    onChange,
-}: {
-    conditions: SearchConditions;
-    onChange: (next: SearchConditions) => void;
-}) {
-    const [match, setMatch] = useState("");
-    return (
-        <>
-            <Input
-                type="search"
-                aria-label={t("search.filterTags")}
-                placeholder={t("search.filterTags")}
-                className="h-7"
-                value={match}
-                onChange={(event) => setMatch(event.target.value)}
-            />
-            {/* `relative` keeps the field's `sr-only` legend inside this scrolled list. */}
-            <div className="relative max-h-64 overflow-y-auto">
-                <TagsField conditions={conditions} onChange={onChange} idPrefix="search" bare match={match} />
-            </div>
-            {conditions.tags.length > 0 && <ClearButton onClick={() => onChange({ ...conditions, tags: [] })} />}
-        </>
-    );
-}
-
-/// The search bar above the listing of folder view or of a Shelf: the field for name terms, the rating, the tag words, the kinds, and, in folder view, the two choices of the Scope.
+/// The search bar above the listing of folder view or of a Shelf: the field for name terms, the kinds, the rating, the tag words, and, in folder view, the two choices of the Scope.
 /// On a wide screen the conditions other than the name terms are buttons that show their values and open their choices in popovers,
 /// so the bar keeps one line until the listing is too narrow, and then wraps a whole button at a time.
 /// On a narrow screen the row below the header holds the field, and the other conditions are in a sheet whose button shows their number.
@@ -192,16 +117,16 @@ export function SearchBar({ search, onChange, onClose, place, offer, focusReques
                             <SheetDescription className="sr-only">{t("search.conditionsDescription")}</SheetDescription>
                         </SheetHeader>
                         <div className="flex flex-col gap-3 px-4 pb-4">
-                            {offer?.rating !== false && (
-                                <RatingField conditions={conditions} onChange={onChange} name="search-rating" />
-                            )}
-                            <TagsField conditions={conditions} onChange={onChange} idPrefix="search" />
                             <KindsField
                                 conditions={conditions}
                                 onChange={onChange}
                                 idPrefix="search"
                                 {...(offer === undefined ? {} : { offered: offer.kinds })}
                             />
+                            {offer?.rating !== false && (
+                                <RatingField conditions={conditions} onChange={onChange} name="search-rating" />
+                            )}
+                            <TagsField conditions={conditions} onChange={onChange} idPrefix="search" />
                             {scopeChoices}
                         </div>
                     </SheetContent>
@@ -217,22 +142,7 @@ export function SearchBar({ search, onChange, onClose, place, offer, focusReques
             {/* The field and the buttons wrap a whole button at a time, and the close button stays at the top right. */}
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                 <div className="max-w-80 min-w-40 flex-[1_1_14rem]">{field}</div>
-                {offer?.rating !== false && (
-                    <ConditionButton
-                        label={t("common.rating")}
-                        value={conditions.rating === undefined ? t("shelf.all") : t(`rating.${conditions.rating}`)}
-                        active={conditions.rating !== undefined}
-                    >
-                        <RatingField conditions={conditions} onChange={onChange} name="search-rating" bare />
-                    </ConditionButton>
-                )}
-                <ConditionButton
-                    label={t("common.tags")}
-                    value={conditions.tags.length === 0 ? t("search.any") : summary(conditions.tags)}
-                    active={conditions.tags.length > 0}
-                >
-                    <TagsMenu conditions={conditions} onChange={onChange} />
-                </ConditionButton>
+                {/* The kinds come first, as the condition used most. */}
                 <ConditionButton
                     label={t("shelf.kinds")}
                     value={
@@ -256,6 +166,22 @@ export function SearchBar({ search, onChange, onClose, place, offer, focusReques
                     {conditions.kinds !== undefined && (
                         <ClearButton onClick={() => onChange({ ...conditions, kinds: undefined })} />
                     )}
+                </ConditionButton>
+                {offer?.rating !== false && (
+                    <ConditionButton
+                        label={t("common.rating")}
+                        value={conditions.rating === undefined ? t("shelf.all") : t(`rating.${conditions.rating}`)}
+                        active={conditions.rating !== undefined}
+                    >
+                        <RatingField conditions={conditions} onChange={onChange} name="search-rating" bare />
+                    </ConditionButton>
+                )}
+                <ConditionButton
+                    label={t("common.tags")}
+                    value={conditions.tags.length === 0 ? t("search.any") : summary(conditions.tags)}
+                    active={conditions.tags.length > 0}
+                >
+                    <TagsChoices conditions={conditions} onChange={onChange} idPrefix="search" />
                 </ConditionButton>
                 {place !== "timelineShelf" && (
                     <ConditionButton
