@@ -65,3 +65,19 @@ it("does not submit an unchanged name when renaming", async () => {
     await type("Dogs");
     expect(submit().disabled).toBe(false);
 });
+
+it("connects the reason a name cannot be saved to the field, and shows none for an empty field", async () => {
+    await act(async () =>
+        root.render(
+            <ShelfNameDialog title="Name the Shelf" submitLabel="Save" onClose={() => {}} onSubmit={vi.fn()} />,
+        ),
+    );
+    expect(input().getAttribute("aria-describedby")).toBeNull();
+    await type("x".repeat(101));
+    const id = input().getAttribute("aria-describedby");
+    expect(id).not.toBeNull();
+    expect(document.getElementById(id ?? "")?.textContent).toBe("Use at most 100 characters.");
+    expect(input().getAttribute("aria-invalid")).toBe("true");
+    await type("Cats");
+    expect(input().getAttribute("aria-describedby")).toBeNull();
+});

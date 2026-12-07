@@ -1,5 +1,5 @@
 import { t } from "i18next";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { MAX_SHELF_NAME, type ShelfType } from "../library/shelves";
 import { Button } from "./ui/button";
@@ -41,6 +41,7 @@ export function ShelfNameDialog({
     const [type, setType] = useState<ShelfType>("normal");
     const [busy, setBusy] = useState(false);
     const error = shelfNameError(name);
+    const errorId = useId();
     const unchanged = initial !== "" && name.trim() === initial;
 
     const submit = async () => {
@@ -86,11 +87,16 @@ export function ShelfNameDialog({
                         ref={input}
                         aria-label={t("common.name")}
                         aria-invalid={name !== "" && error !== undefined}
+                        aria-describedby={name !== "" && error !== undefined ? errorId : undefined}
                         value={name}
                         readOnly={busy}
                         onChange={(event) => setName(event.target.value)}
                     />
-                    {name !== "" && error !== undefined && <p className="text-sm text-destructive">{error}</p>}
+                    {name !== "" && error !== undefined && (
+                        <p id={errorId} className="text-sm text-destructive">
+                            {error}
+                        </p>
+                    )}
                     {chooseType && (
                         <RadioGroup
                             aria-label={t("shelf.type")}

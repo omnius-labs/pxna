@@ -96,6 +96,13 @@ function nameInput(): HTMLInputElement | null {
     return document.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Name"]');
 }
 
+/// 入力欄に `aria-describedby` で結ばれた文。結ばれていなければ `undefined`。
+function fieldError(input: HTMLInputElement | null): string | undefined {
+    expect(input).not.toBeNull();
+    const id = input?.getAttribute("aria-describedby");
+    return id == null ? undefined : (document.getElementById(id)?.textContent ?? undefined);
+}
+
 /// キー操作が入力欄では効かないことを確かめるための、一覧の外の入力欄。
 function typingInput(host: HTMLElement): HTMLInputElement {
     const input = document.createElement("input");
@@ -262,6 +269,11 @@ it("取り消すと作成せず、409 ではダイアログと入力を残す", 
         expect(document.querySelector('[role="dialog"]')).not.toBeNull();
         expect(document.activeElement).toBe(collision);
         expect(collision.value).toBe("dup");
+        await wait(() => expect(fieldError(collision)).toBe("An item with this name already exists."));
+        expect(collision.getAttribute("aria-invalid")).toBe("true");
+        await h.type("dup2");
+        expect(fieldError(collision)).toBeUndefined();
+        expect(collision.getAttribute("aria-invalid")).toBe("false");
     } finally {
         await h.dispose();
     }
@@ -272,10 +284,16 @@ it("使えない名前では作成のボタンを押せない", async () => {
         await h.create();
         const submit = () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!;
         expect(submit().disabled).toBe(true);
-        await h.type("a/b");
+        expect(fieldError(nameInput())).toBeUndefined();
+        const input = await h.type("a/b");
         expect(submit().disabled).toBe(true);
+        expect(fieldError(input)).toBe("A name cannot contain “/”.");
+        await h.type("..");
+        expect(submit().disabled).toBe(true);
+        expect(fieldError(input)).toBe("A name cannot be “.” or “..”.");
         await h.type("ok");
         expect(submit().disabled).toBe(false);
+        expect(fieldError(input)).toBeUndefined();
     } finally {
         await h.dispose();
     }
@@ -354,6 +372,28 @@ it.each(["grid", "list"] as const)(
         }
     },
 );
+it("400 の拒否は入力欄の下に出し、403 の拒否は入力欄の下に出さない", async () => {
+    const h = await harness();
+    try {
+        await h.create();
+        const input = await h.type("bad");
+        post.mockResolvedValueOnce({
+            error: { code: "InvalidRequest" },
+            response: new Response(null, { status: 400 }),
+        });
+        await h.submit();
+        await wait(() => expect(fieldError(input)).toBe("This name cannot be used."));
+        await h.type("locked");
+        post.mockResolvedValueOnce({ error: { code: "Forbidden" }, response: new Response(null, { status: 403 }) });
+        await h.submit();
+        await wait(() => expect(post).toHaveBeenCalledTimes(2));
+        await wait(() => expect(document.activeElement).toBe(input));
+        expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+        expect(fieldError(input)).toBeUndefined();
+    } finally {
+        await h.dispose();
+    }
+});
 it("名前の変更は、409 の後も入力を保ち、直して送り直せる", async () => {
     const h = await harness("grid", [fileEntry]);
     try {
@@ -374,6 +414,7 @@ it("名前の変更は、409 の後も入力を保ち、直して送り直せる
         await wait(() => expect(post).toHaveBeenCalledOnce());
         expect(document.activeElement).toBe(input);
         expect(input.value).toBe("conflict.txt");
+        await wait(() => expect(fieldError(input)).toBe("An item with this name already exists."));
         await h.type("fixed.txt");
         await h.submit();
         await wait(() => expect(document.querySelector('[role="dialog"]')).toBeNull());

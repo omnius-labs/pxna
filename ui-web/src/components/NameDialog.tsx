@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { t } from "i18next";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../api/client";
 import { useEntryActions } from "../library/actionContext";
@@ -41,7 +41,13 @@ function NameForm({ target, onClose, onDone }: NameDialogProps & { target: NameT
     const folder = target.type === "create" || target.folder;
     const [name, setName] = useState(initialName);
     const [busy, setBusy] = useState(false);
-    const invalid = validateName(name) !== undefined || (target.type === "rename" && name === initialName);
+    // The daemon's rejection of the name last sent. Changing the name clears it.
+    const [rejection, setRejection] = useState<string>();
+    const errorId = useId();
+    const reason = validateName(name);
+    const invalid = reason !== undefined || (target.type === "rename" && name === initialName);
+    // An empty name needs no text: why the button cannot be pressed is in plain sight.
+    const message = reason === "slash" ? t("nameDialog.slash") : reason === "dot" ? t("nameDialog.dot") : rejection;
 
     const submit = async () => {
         if (busy || invalid) return;
@@ -57,13 +63,13 @@ function NameForm({ target, onClose, onDone }: NameDialogProps & { target: NameT
             onDone();
             onClose();
         } catch (error) {
-            toastError(
-                error instanceof ApiError && error.status === 409
-                    ? t("nameDialog.exists")
-                    : error instanceof ApiError && error.status === 403
-                      ? t("nameDialog.locked")
-                      : t("nameDialog.failed"),
-            );
+            // A rejection of the name goes below the field; one of the place or of the request goes to a toast.
+            if (error instanceof ApiError && error.status === 409) setRejection(t("nameDialog.exists"));
+            else if (error instanceof ApiError && error.status === 400) setRejection(t("nameDialog.invalid"));
+            else
+                toastError(
+                    error instanceof ApiError && error.status === 403 ? t("nameDialog.locked") : t("nameDialog.failed"),
+                );
             input.current?.focus();
         } finally {
             setBusy(false);
@@ -106,10 +112,20 @@ function NameForm({ target, onClose, onDone }: NameDialogProps & { target: NameT
                     <Input
                         ref={input}
                         aria-label={t("common.name")}
+                        aria-invalid={message !== undefined}
+                        aria-describedby={message !== undefined ? errorId : undefined}
                         value={name}
                         readOnly={busy}
-                        onChange={(event) => setName(event.target.value)}
+                        onChange={(event) => {
+                            setName(event.target.value);
+                            setRejection(undefined);
+                        }}
                     />
+                    {message !== undefined && (
+                        <p id={errorId} className="text-sm text-destructive">
+                            {message}
+                        </p>
+                    )}
                     <DialogFooter>
                         <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
                             {t("common.cancel")}
