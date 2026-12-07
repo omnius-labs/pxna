@@ -1,5 +1,13 @@
 import { t } from "i18next";
-import { Fragment, type KeyboardEvent, type MouseEvent, useEffect, useState, useSyncExternalStore } from "react";
+import {
+    Fragment,
+    type KeyboardEvent,
+    type MouseEvent,
+    type ReactNode,
+    useEffect,
+    useState,
+    useSyncExternalStore,
+} from "react";
 import type { ImageWants } from "../images/wants";
 import { useImageWants } from "../images/wants";
 import { useEntryActions } from "../library/actionContext";
@@ -7,6 +15,14 @@ import { isCut, useClipboard } from "../library/clipboard";
 import { useDragScroll } from "../library/dnd";
 import { ENTRY_KIND_LABELS, type Entry, entryKind, isFolderLike, isThumbnailable } from "../library/entries";
 import { formatBytes, formatModifiedAt } from "../library/format";
+import {
+    LIST_COLUMN_MENU_STEP,
+    LIST_COLUMN_WIDTHS,
+    type ListColumn,
+    listGridColumns,
+    nextColumnWidth,
+    useColumnWidths,
+} from "../library/listColumns";
 import { type ListingSource, sourceScope, useListing } from "../library/listing";
 import type { DisplaySet, SortPreference } from "../library/preferences";
 import { type Selection, selectionItem, selectionValue } from "../library/selection";
@@ -19,11 +35,11 @@ import { EntryIcon } from "./EntryIcon";
 import { EntryMenu } from "./EntryMenu";
 import { ListingNotices } from "./ListingNotices";
 import { LoadFailure } from "./LoadFailure";
+import { ResizeHandle } from "./ResizeHandle";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
 const ROW_HEIGHT = 56;
 const THUMBNAIL_SIDE = 40;
-const WIDE_COLUMNS = "48px minmax(0, 1fr) 150px 84px 80px";
-const SEARCH_COLUMNS = "48px minmax(0, 1fr) minmax(0, 1fr) 150px 84px 80px";
 interface ListProps {
     /// 一覧の出どころ。フォルダの直下か、検索である。
     source: ListingSource;
@@ -92,6 +108,82 @@ export function List({
         onDone: () => onRevealed?.(),
     });
     const { wants } = useImageWants(libraryId, 1, false, shape, THUMBNAIL_SIDE);
+    const columnWidths = useColumnWidths();
+    const columns = listGridColumns(columnWidths.widths, recursive);
+    const [headerRow, setHeaderRow] = useState<HTMLDivElement | null>(null);
+    // The widths the headings have now, which are less than the saved ones while the name and the location shrink to fit the listing.
+    const [shown, setShown] = useState<Partial<Record<ListColumn, number>>>({});
+    useEffect(() => {
+        if (headerRow === null) return;
+        const cells = [...headerRow.querySelectorAll<HTMLElement>("[data-column]")];
+        const measure = () => {
+            const next: Partial<Record<ListColumn, number>> = {};
+            for (const cell of cells) {
+                const width = Math.round(cell.getBoundingClientRect().width);
+                // A heading that is not laid out is left to its saved width.
+                if (width > 0) next[cell.dataset.column as ListColumn] = width;
+            }
+            setShown((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
+        };
+        const observer = new ResizeObserver(measure);
+        for (const cell of cells) observer.observe(cell);
+        measure();
+        return () => observer.disconnect();
+    }, [headerRow, recursive]);
+    /// A column's heading. The handle on its right edge changes the column's width by dragging, by the left and right keys, and back to the initial width by a double click,
+    /// and the heading's context menu does the same with a single pointer, without dragging.
+    /// Both start from the width the column shows and tell it to assistive technology, even while the column has shrunk below its saved width or its usual minimum.
+    const columnHeading = (
+        column: ListColumn,
+        label: string,
+        content: ReactNode,
+        sorted?: "ascending" | "descending" | "none",
+    ) => {
+        const saved = columnWidths.widths[column];
+        const width = shown[column] ?? saved;
+        const range = LIST_COLUMN_WIDTHS[column];
+        const next = (asked: number) => nextColumnWidth(column, asked, width, saved);
+        return (
+            <ContextMenu>
+                <ContextMenuTrigger asChild>
+                    {/* biome-ignore lint/a11y/useFocusableInteractive: CSS グリッドによる疑似テーブルのヘッダセル。ネイティブ table への置換は別課題 */}
+                    {/* biome-ignore lint/a11y/useSemanticElements: CSS グリッドによる疑似テーブルのヘッダセル。ネイティブ table への置換は別課題 */}
+                    <div data-column={column} role="columnheader" className="relative flex min-w-0" aria-sort={sorted}>
+                        {content}
+                        <ResizeHandle
+                            label={t("list.columnWidth", { column: label })}
+                            range={{ ...range, min: Math.min(range.min, width) }}
+                            width={width}
+                            grows="right"
+                            onResize={(asked) => columnWidths.resize(column, next(asked))}
+                            onCommit={(asked) => columnWidths.commit(column, next(asked))}
+                            onReset={() => columnWidths.reset(column)}
+                            // The handle sits in the middle of the gap after the column, a little wider than it looks so that it is easy to grab.
+                            className="absolute top-1 bottom-1 -right-[6px] z-10 w-1 bg-border after:absolute after:-inset-x-1 after:inset-y-0 hover:bg-ring"
+                        />
+                    </div>
+                </ContextMenuTrigger>
+                <ContextMenuContent aria-label={t("list.columnMenu", { column: label })}>
+                    {/* A column that shows less than its saved width has no room to grow. */}
+                    <ContextMenuItem
+                        disabled={width < saved || width >= range.max}
+                        onSelect={() => columnWidths.commit(column, next(width + LIST_COLUMN_MENU_STEP))}
+                    >
+                        {t("list.widen")}
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                        disabled={width <= range.min}
+                        onSelect={() => columnWidths.commit(column, next(width - LIST_COLUMN_MENU_STEP))}
+                    >
+                        {t("list.narrow")}
+                    </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => columnWidths.reset(column)}>
+                        {t("list.resetWidth")}
+                    </ContextMenuItem>
+                </ContextMenuContent>
+            </ContextMenu>
+        );
+    };
     const [direction, setDirection] = useState<ScrollDirection>("forward");
     if (virtualizer.scrollDirection !== null && virtualizer.scrollDirection !== direction)
         setDirection(virtualizer.scrollDirection);
@@ -169,7 +261,8 @@ export function List({
                     // biome-ignore lint/a11y/useSemanticElements: CSS グリッドによる疑似テーブルのヘッダ行。ネイティブ table への置換は別課題
                     <div
                         className="grid shrink-0 items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground"
-                        style={{ gridTemplateColumns: recursive ? SEARCH_COLUMNS : WIDE_COLUMNS }}
+                        ref={setHeaderRow}
+                        style={{ gridTemplateColumns: columns }}
                         role="row"
                         aria-label={t("list.columns")}
                     >
@@ -178,17 +271,12 @@ export function List({
                         <span role="columnheader" aria-label={t("list.thumbnail")} />
                         {SORT_KEYS.map((key) => (
                             <Fragment key={key}>
-                                {/* biome-ignore lint/a11y/useFocusableInteractive: CSS グリッドによる疑似テーブルのヘッダセル。ネイティブ table への置換は別課題 */}
-                                {/* biome-ignore lint/a11y/useSemanticElements: CSS グリッドによる疑似テーブルのヘッダセル。ネイティブ table への置換は別課題 */}
-                                <div
-                                    role="columnheader"
-                                    aria-sort={
-                                        sort.key === key ? (sort.order === "asc" ? "ascending" : "descending") : "none"
-                                    }
-                                >
+                                {columnHeading(
+                                    key,
+                                    SORT_LABELS[key],
                                     <button
                                         type="button"
-                                        className="text-left enabled:hover:text-foreground"
+                                        className="min-w-0 truncate text-left enabled:hover:text-foreground"
                                         disabled={sortSetBy !== undefined}
                                         title={
                                             sortSetBy !== undefined
@@ -199,13 +287,16 @@ export function List({
                                     >
                                         {SORT_LABELS[key]}
                                         {sort.key === key ? (sort.order === "asc" ? " ↑" : " ↓") : ""}
-                                    </button>
-                                </div>
-                                {recursive && key === "name" && (
-                                    // biome-ignore lint/a11y/useFocusableInteractive: CSS グリッドによる疑似テーブルのヘッダセル。ネイティブ table への置換は別課題
-                                    // biome-ignore lint/a11y/useSemanticElements: CSS グリッドによる疑似テーブルのヘッダセル。ネイティブ table への置換は別課題
-                                    <span role="columnheader">{t("list.place")}</span>
+                                    </button>,
+                                    sort.key === key ? (sort.order === "asc" ? "ascending" : "descending") : "none",
                                 )}
+                                {recursive &&
+                                    key === "name" &&
+                                    columnHeading(
+                                        "place",
+                                        t("list.place"),
+                                        <span className="truncate">{t("list.place")}</span>,
+                                    )}
                             </Fragment>
                         ))}
                     </div>
@@ -236,6 +327,7 @@ export function List({
                                                 <ListRow
                                                     entry={entry}
                                                     place={place?.(entry)}
+                                                    columns={columns}
                                                     index={row.index}
                                                     narrow={narrow}
                                                     shape={shape}
@@ -275,6 +367,8 @@ export function List({
 interface RowProps {
     entry: Entry;
     place?: string;
+    /// The grid template shared with the header, so that the cells line up under their headings.
+    columns: string;
     index: number;
     narrow: boolean;
     shape: DisplaySet["thumbnailShape"];
@@ -288,6 +382,7 @@ interface RowProps {
 function ListRow({
     entry,
     place,
+    columns,
     index,
     narrow,
     shape,
@@ -316,7 +411,7 @@ function ListRow({
             className={`h-full items-center gap-2 border-b px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${narrow ? "flex" : "grid"} ${selected ? "bg-accent text-accent-foreground" : "hover:bg-muted/50"}`}
             style={{
                 opacity: cut ? 0.4 : undefined,
-                gridTemplateColumns: narrow ? undefined : place === undefined ? WIDE_COLUMNS : SEARCH_COLUMNS,
+                gridTemplateColumns: narrow ? undefined : columns,
             }}
             onClick={(event) => onClick(event, index)}
             onKeyDown={(event) => onKeyDown(event, index)}

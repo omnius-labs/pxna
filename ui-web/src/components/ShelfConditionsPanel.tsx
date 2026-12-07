@@ -189,6 +189,19 @@ function TypeField({ type, onTypeChange, idPrefix }: TypeProps & { idPrefix: str
     );
 }
 
+/// A field of choices puts its label on a line of its own and wraps its choices below it, as the locations and the exclusion patterns do,
+/// so that a narrow panel never breaks a line between the label and the first choice or leaves a choice beside the next field's label.
+const FIELD = "flex flex-col gap-1";
+const FIELD_LABEL = "text-xs text-muted-foreground";
+const FIELD_OPTIONS = "flex flex-wrap items-center gap-x-3 gap-y-1";
+/// A bare field is the content of a popover whose button names it, so it shows no label and puts one choice on each line.
+const BARE_OPTIONS = "flex flex-col gap-1.5";
+
+/// How a field of choices is laid out. `bare` leaves the label to the button that opens it; the field keeps its accessible name.
+interface FieldLayout {
+    bare?: boolean;
+}
+
 export function CheckField({
     id,
     label,
@@ -222,51 +235,169 @@ export function CheckField({
     );
 }
 
-export function RatingField({ conditions, onChange, name }: ConditionsProps & { name: string }) {
+export function RatingField({ conditions, onChange, name, bare }: ConditionsProps & FieldLayout & { name: string }) {
     return (
-        <div role="radiogroup" aria-label={t("common.rating")} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-xs text-muted-foreground">{t("common.rating")}</span>
-            {ratingOptions().map((rating) => (
-                <label key={rating.value} className="flex cursor-pointer items-center gap-1 whitespace-nowrap">
-                    <input
-                        type="radio"
-                        name={name}
-                        checked={(conditions.rating ?? "") === rating.value}
-                        onChange={() => onChange({ ...conditions, rating: parseRatingFilter(rating.value) })}
-                    />
-                    {rating.label}
-                </label>
-            ))}
+        <div role="radiogroup" aria-label={t("common.rating")} className={FIELD}>
+            {!bare && <span className={FIELD_LABEL}>{t("common.rating")}</span>}
+            <div className={bare ? BARE_OPTIONS : FIELD_OPTIONS}>
+                {ratingOptions().map((rating) => (
+                    <label key={rating.value} className="flex cursor-pointer items-center gap-1 whitespace-nowrap">
+                        <input
+                            type="radio"
+                            name={name}
+                            checked={(conditions.rating ?? "") === rating.value}
+                            onChange={() => onChange({ ...conditions, rating: parseRatingFilter(rating.value) })}
+                        />
+                        {rating.label}
+                    </label>
+                ))}
+            </div>
         </div>
     );
 }
 
-export function TagsField({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
+/// The first two values and how many more there are, so that a button stays short however many values are chosen.
+export function summary(values: readonly string[]): string {
+    return values.length > 2 ? `${values.slice(0, 2).join(", ")} +${values.length - 2}` : values.join(", ");
+}
+
+/// A button that shows a condition's value and opens the condition's choices in a popover.
+/// A condition that narrows or widens the listing fills the button, so what is in effect shows without opening it.
+/// The search bar's buttons name the condition too; a button under the condition's label in a panel shows only the value and spans the panel.
+export function ConditionButton({
+    label,
+    value,
+    active,
+    labelled = true,
+    children,
+}: {
+    label: string;
+    value: string;
+    active: boolean;
+    /// Whether the button shows `label`. Without it the label stays in the button's accessible name.
+    labelled?: boolean;
+    children: ReactNode;
+}) {
+    return (
+        <Popover>
+            <PopoverTrigger asChild>
+                <Button
+                    variant={active ? "default" : "outline"}
+                    size="sm"
+                    className={
+                        labelled ? "h-8 max-w-64 shrink-0 gap-1.5" : "h-8 w-full min-w-0 justify-between gap-1.5"
+                    }
+                    title={`${label}: ${value}`}
+                    {...(labelled ? {} : { "aria-label": `${label}: ${value}` })}
+                >
+                    {labelled && (
+                        <>
+                            <span className={active ? "opacity-70" : "text-muted-foreground"}>{label}</span>{" "}
+                        </>
+                    )}
+                    <span className="truncate">{value}</span>
+                    <ChevronDown />
+                </Button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-auto max-w-72 min-w-48 gap-2">
+                {children}
+            </PopoverContent>
+        </Popover>
+    );
+}
+
+/// The button at the end of a popover that removes its condition, shown while the condition is in effect.
+export function ClearButton({ onClick }: { onClick: () => void }) {
+    return (
+        <div className="border-t pt-1">
+            <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 w-full justify-start px-2 text-xs text-muted-foreground"
+                onClick={onClick}
+            >
+                {t("search.clear")}
+            </Button>
+        </div>
+    );
+}
+
+/// The words the user has created, with the chosen ones even if they are no longer used.
+function useTagWords(chosen: readonly string[]): string[] {
     const vocabulary = useQuery(tagVocabularyQuery);
-    const words = [...new Set([...(vocabulary.data ?? []), ...conditions.tags])];
+    return [...new Set([...(vocabulary.data ?? []), ...chosen])];
+}
+
+/// The tag words in the tags' popover: a field that shows only the words containing what is typed, ignoring case,
+/// a checkbox per word, one per line, and "選択を解除" while any is chosen. The chosen words stay in the conditions whatever is typed.
+export function TagsChoices({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
+    const [match, setMatch] = useState("");
+    const words = useTagWords(conditions.tags);
+    const needle = match.trim().toLowerCase();
+    const shown = needle === "" ? words : words.filter((word) => word.toLowerCase().includes(needle));
     const toggle = (word: string, checked: boolean) =>
         onChange({
             ...conditions,
             tags: checked ? [...conditions.tags, word] : conditions.tags.filter((tag) => tag !== word),
         });
     return (
-        <fieldset aria-label={t("common.tags")} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <legend className="sr-only">{t("common.tags")}</legend>
-            <span className="text-xs text-muted-foreground">{t("common.tags")}</span>
+        <>
+            {words.length > 0 && (
+                <Input
+                    type="search"
+                    aria-label={t("search.filterTags")}
+                    placeholder={t("search.filterTags")}
+                    className="h-7"
+                    value={match}
+                    onChange={(event) => setMatch(event.target.value)}
+                />
+            )}
+            {/* `relative` keeps the `sr-only` legend inside this scrolled list. */}
+            <fieldset aria-label={t("common.tags")} className="relative max-h-64 overflow-y-auto">
+                <legend className="sr-only">{t("common.tags")}</legend>
+                {shown.length === 0 ? (
+                    <span className="text-muted-foreground">
+                        {words.length === 0 ? t("shelf.noTags") : t("search.noMatchingTags")}
+                    </span>
+                ) : (
+                    <div className={BARE_OPTIONS}>
+                        {shown.map((word) => (
+                            <CheckField
+                                key={word}
+                                id={`${idPrefix}-tag-${word}`}
+                                label={word}
+                                checked={conditions.tags.includes(word)}
+                                onCheckedChange={(checked) => toggle(word, checked)}
+                            />
+                        ))}
+                    </div>
+                )}
+            </fieldset>
+            {conditions.tags.length > 0 && <ClearButton onClick={() => onChange({ ...conditions, tags: [] })} />}
+        </>
+    );
+}
+
+/// The tags in the conditions panel and the narrow search sheet: the label above one button that shows the chosen words and opens them in a popover,
+/// so the field stays one line however many words the user creates.
+export function TagsField({ conditions, onChange, idPrefix }: ConditionsProps & { idPrefix: string }) {
+    const words = useTagWords(conditions.tags);
+    return (
+        <div className={FIELD}>
+            <span className={FIELD_LABEL}>{t("common.tags")}</span>
             {words.length === 0 ? (
                 <span className="text-muted-foreground">{t("shelf.noTags")}</span>
             ) : (
-                words.map((word) => (
-                    <CheckField
-                        key={word}
-                        id={`${idPrefix}-tag-${word}`}
-                        label={word}
-                        checked={conditions.tags.includes(word)}
-                        onCheckedChange={(checked) => toggle(word, checked)}
-                    />
-                ))
+                <ConditionButton
+                    label={t("common.tags")}
+                    value={conditions.tags.length === 0 ? t("search.any") : summary(conditions.tags)}
+                    active={conditions.tags.length > 0}
+                    labelled={false}
+                >
+                    <TagsChoices conditions={conditions} onChange={onChange} idPrefix={idPrefix} />
+                </ConditionButton>
             )}
-        </fieldset>
+        </div>
     );
 }
 
@@ -275,27 +406,30 @@ export function KindsField({
     onChange,
     idPrefix,
     timeline,
+    bare,
     offered = ENTRY_KIND_NAMES,
-}: ConditionsProps & { idPrefix: string; offered?: readonly EntryKindName[] }) {
+}: ConditionsProps & FieldLayout & { idPrefix: string; offered?: readonly EntryKindName[] }) {
     const kinds = conditions.kinds ?? [];
     const toggle = (kind: EntryKindName, checked: boolean) => {
         const next = ENTRY_KIND_NAMES.filter((candidate) => (candidate === kind ? checked : kinds.includes(candidate)));
         onChange({ ...conditions, kinds: next.length === 0 ? undefined : next });
     };
     return (
-        <fieldset aria-label={t("shelf.kinds")} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <fieldset aria-label={t("shelf.kinds")} className={FIELD}>
             <legend className="sr-only">{t("shelf.kinds")}</legend>
-            <span className="text-xs text-muted-foreground">{t("shelf.kinds")}</span>
-            {offered.map((kind) => (
-                <CheckField
-                    key={kind}
-                    id={`${idPrefix}-kind-${kind}`}
-                    label={ENTRY_KIND_LABELS[kind]}
-                    checked={kinds.includes(kind)}
-                    disabled={timeline && kind !== "image" && kind !== "video"}
-                    onCheckedChange={(checked) => toggle(kind, checked)}
-                />
-            ))}
+            {!bare && <span className={FIELD_LABEL}>{t("shelf.kinds")}</span>}
+            <div className={bare ? BARE_OPTIONS : FIELD_OPTIONS}>
+                {offered.map((kind) => (
+                    <CheckField
+                        key={kind}
+                        id={`${idPrefix}-kind-${kind}`}
+                        label={ENTRY_KIND_LABELS[kind]}
+                        checked={kinds.includes(kind)}
+                        disabled={timeline && kind !== "image" && kind !== "video"}
+                        onCheckedChange={(checked) => toggle(kind, checked)}
+                    />
+                ))}
+            </div>
         </fieldset>
     );
 }
@@ -431,9 +565,10 @@ function TargetConditions({ conditions, onChange }: ConditionsProps) {
 function FilterConditions({ conditions, onChange, idPrefix, timeline }: ConditionsProps & { idPrefix: string }) {
     return (
         <>
+            {/* The kinds come first, as the condition used most. */}
+            <KindsField conditions={conditions} onChange={onChange} idPrefix={idPrefix} timeline={timeline} />
             <RatingField conditions={conditions} onChange={onChange} name={`${idPrefix}-rating`} />
             <TagsField conditions={conditions} onChange={onChange} idPrefix={idPrefix} />
-            <KindsField conditions={conditions} onChange={onChange} idPrefix={idPrefix} timeline={timeline} />
         </>
     );
 }
@@ -487,7 +622,11 @@ export function ShelfConditionsPanel({
                 </button>
             </h2>
             {!folded && (
-                <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-3" style={{ height: height.width }}>
+                // `relative` keeps the `sr-only` legends of the fields inside this scrolled body instead of placing them below it.
+                <div
+                    className="relative flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-3"
+                    style={{ height: height.width }}
+                >
                     <Group label={t("shelf.groupType")}>
                         <TypeField type={type} onTypeChange={onTypeChange} idPrefix="shelf-panel" />
                     </Group>

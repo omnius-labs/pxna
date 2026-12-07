@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type PointerEvent, useRef } from "react";
-
+import { cn } from "../lib/utils";
 import { WIDTH_KEY_STEP, type WidthRange } from "../library/panelWidth";
 
 interface ResizeHandleProps {
@@ -14,6 +14,9 @@ interface ResizeHandleProps {
     onResize(width: number): void;
     /// ドラッグかキー操作が終わったときに、最終の幅で呼ぶ。
     onCommit(width: number): void;
+    /// Called on a double click, to return to the initial width.
+    onReset?: () => void;
+    className?: string;
 }
 
 /// パネルの端に置く、幅を変えるつまみ。ポインタのドラッグと、左右の矢印キーで動かす。
@@ -25,6 +28,8 @@ export function ResizeHandle({
     orientation = "vertical",
     onResize,
     onCommit,
+    onReset,
+    className,
 }: ResizeHandleProps) {
     const drag = useRef<{ start: number; startWidth: number; last: number }>(undefined);
     const sign = grows === "left" || grows === "up" ? -1 : 1;
@@ -63,7 +68,11 @@ export function ResizeHandle({
             aria-valuemax={range.max}
             aria-valuenow={width}
             tabIndex={0}
-            className={`shrink-0 touch-none bg-border/0 hover:bg-border focus-visible:bg-ring ${horizontal ? "h-1 cursor-row-resize" : "w-1 cursor-col-resize"}`}
+            className={cn(
+                "shrink-0 touch-none bg-border/0 hover:bg-border focus-visible:bg-ring",
+                horizontal ? "h-1 cursor-row-resize" : "w-1 cursor-col-resize",
+                className,
+            )}
             onPointerDown={(event) => {
                 event.currentTarget.setPointerCapture?.(event.pointerId);
                 drag.current = { start: axis(event), startWidth: width, last: width };
@@ -72,6 +81,7 @@ export function ResizeHandle({
             onPointerUp={end}
             onPointerCancel={end}
             onKeyDown={keyDown}
+            onDoubleClick={onReset}
         />
     );
 }

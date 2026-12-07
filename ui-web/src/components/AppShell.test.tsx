@@ -572,3 +572,24 @@ it("Shelf の左の領域も、ツリーと同じ幅のつまみを持ち、条�
         "Info panel width",
     ]);
 });
+
+// jsdom does not lay out, so these check the classes that keep the page still; the scrolling itself was checked in a browser.
+it("外枠は、近くに包含ブロックのない絶対配置の子孫を包んで切り取り、ページ自体をスクロールさせない", async () => {
+    answerShelves({ shelves: [{ id: "a", name: "Trips" }] });
+    await render(false, "/shelves/a");
+    const frame = host.querySelector("header")?.parentElement;
+    expect(frame?.classList).toContain("relative");
+    expect(frame?.classList).toContain("overflow-clip");
+    // The fields' `sr-only` legends stay inside the scrolled body of the conditions panel, and the list of Shelves likewise.
+    expect(host.querySelector("section[aria-label=Conditions] > div:last-child")?.classList).toContain("relative");
+    expect(leftNav()?.querySelector("section[aria-label=Shelves]")?.closest(".overflow-y-auto")?.classList).toContain(
+        "relative",
+    );
+});
+
+it("狭い画面の外枠も、絶対配置の子孫を包んで切り取る", async () => {
+    await render(true);
+    const frame = host.querySelector("header")?.parentElement;
+    expect(frame?.classList).toContain("relative");
+    expect(frame?.classList).toContain("overflow-clip");
+});

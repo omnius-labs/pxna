@@ -100,7 +100,7 @@ it("groups the conditions and reports each change without subfolders, archives, 
     const base: ShelfConditions = { tags: ["trip"] };
     await renderPanel(base);
     const text = host.querySelector("section")!.textContent!;
-    const order = ["Type", "Target", "Locations", "Exclusion patterns", "Narrowing", "Rating", "Tags", "Kinds"];
+    const order = ["Type", "Target", "Locations", "Exclusion patterns", "Narrowing", "Kinds", "Rating", "Tags"];
     expect(order.map((label) => text.indexOf(label))).toEqual(
         [...order.map((label) => text.indexOf(label))].sort((a, b) => a - b),
     );
@@ -109,6 +109,8 @@ it("groups the conditions and reports each change without subfolders, archives, 
     expect(host.querySelector("#shelf-panel-archives")).toBeNull();
     await click(radio("Unrated"));
     expect(onChange).toHaveBeenLastCalledWith({ ...base, rating: "none" });
+    // The tags are a button that opens the words in a popover.
+    await click(host.querySelector('button[aria-label="Tags: trip"]'));
     await click(byId("shelf-panel-tag-sea"));
     expect(onChange).toHaveBeenLastCalledWith({ ...base, tags: ["trip", "sea"] });
     await click(byId("shelf-panel-tag-trip"));
@@ -281,4 +283,32 @@ it("offers only images and videos among the kinds in a timeline Shelf", async ()
     await renderPanel({ tags: [], kinds: ["image"] }, false, { type: "timeline" });
     const disabled = (kind: string) => byId(`shelf-panel-kind-${kind}`)?.hasAttribute("disabled");
     expect(["folder", "archive", "image", "video", "other"].map(disabled)).toEqual([true, true, false, false, true]);
+});
+
+it("puts the label of the kinds, the rating, and the tags on a line of its own, above their choices", async () => {
+    await renderPanel({ tags: [] });
+    for (const selector of ["fieldset[aria-label=Kinds]", "[role=radiogroup][aria-label=Rating]"]) {
+        const field = host.querySelector<HTMLElement>(selector);
+        expect(field?.classList, selector).toContain("flex-col");
+        const label = [...(field?.children ?? [])].find((child) => child.tagName === "SPAN");
+        const choices = label?.nextElementSibling;
+        expect(choices?.classList, selector).toContain("flex-wrap");
+        expect(choices?.querySelector("input, button[role=checkbox]"), selector).not.toBeNull();
+        expect(label?.querySelector("input, button"), selector).toBeNull();
+    }
+    // The tags are one button under their label, whatever the number of words; the words are in its popover.
+    const tags = host.querySelector<HTMLButtonElement>('button[aria-label="Tags: Any"]');
+    expect(tags?.previousElementSibling?.textContent).toBe("Tags");
+    expect(tags?.parentElement?.classList).toContain("flex-col");
+    expect(host.querySelector("#shelf-panel-tag-sea")).toBeNull();
+    await click(tags);
+    expect(byId("shelf-panel-tag-sea")).not.toBeNull();
+    expect(byId("shelf-panel-tag-trip")).not.toBeNull();
+});
+
+it("shows that there are no tags instead of a button while the user has created none", async () => {
+    client.setQueryData(tagVocabularyQuery.queryKey, []);
+    await renderPanel({ tags: [] });
+    expect(host.querySelector('button[aria-label^="Tags:"]')).toBeNull();
+    expect(host.textContent).toContain("There are no tags.");
 });
