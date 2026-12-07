@@ -457,6 +457,8 @@ function ListRow({
                     <span className="text-xs text-muted-foreground">{ENTRY_KIND_LABELS[kind]}</span>
                 </>
             )}
+            {/* Positioned out of the grid's flow, so it takes no column. */}
+            {cut && <span className="sr-only">{t("common.cutState")}</span>}
         </div>
     );
 }

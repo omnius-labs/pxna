@@ -94,6 +94,7 @@ export function Tile({
                 )}
             </div>
             <span className="truncate px-1 pt-1 text-center text-xs">{entry.name}</span>
+            {cut && <span className="sr-only">{t("common.cutState")}</span>}
             {place !== undefined && (
                 <span
                     title={place}

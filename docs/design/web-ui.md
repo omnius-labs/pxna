@@ -253,7 +253,7 @@ There are no deferred items.
 
 ### 9.1 Current Code
 
-A selected tile or list row shows the check mark of [SelectionCheck.tsx](../../ui-web/src/components/SelectionCheck.tsx), and a selected tile its frame in `primary`; the focus ring of tiles is an outline 4 CSS px outside the tile, beyond that frame, the light `--ring` and the browser's own focus outline in [index.css](../../ui-web/src/index.css) reach 3:1.
+A selected tile or list row shows the check mark of [SelectionCheck.tsx](../../ui-web/src/components/SelectionCheck.tsx), and a selected tile its frame in `primary`; the focus ring of tiles is an outline 4 CSS px outside the tile, beyond that frame, the light `--ring` and the browser's own focus outline in [index.css](../../ui-web/src/index.css) reach 3:1, and a cut tile or row says that it is cut in its text for assistive technology.
 Controls that show only an icon have names, the viewer's modal `dialog` and the dialogs of shadcn/ui manage focus as §4.4 says, `<html lang>` follows the interface language in [i18n/index.ts](../../ui-web/src/i18n/index.ts), the tag field of the info panel waits for composition, and the gallery strip's scrolling respects reduced motion.
 The exclusion pattern fields (§4.2), and the name dialog's errors and error toasts (§5) do not yet follow the rules; these are defects in [issues.md](../issues.md).
 
@@ -268,8 +268,7 @@ Only the dependencies must be respected.
 | U2 | Give truncated names in the tree and the list of Shelves their full text through `title` (§7.1) | None |
 | U3 | Replace the text characters used as icons (`‹`, `›`, `×`, `▶`, `▾`, `▸`) with Lucide icons (§4.3) | None |
 | U4 | Stop the opening and closing animations of dialogs, menus, and sheets under reduced motion (§7.3) | None |
-| U5 | Say that a cut Entry is cut in its accessible name or description (§3.4) | None |
 
-U1 to U5, together with C23 of [Client Design §6.2](./client.md#62-roadmap), are M39 of [design.md §12.2](../design.md#122-roadmap).
+U1 to U4, together with C23 of [Client Design §6.2](./client.md#62-roadmap), are M39 of [design.md §12.2](../design.md#122-roadmap).
 
 For confirmed defects, see [issues.md](../issues.md).

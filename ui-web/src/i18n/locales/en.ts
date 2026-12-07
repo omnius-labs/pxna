@@ -9,6 +9,7 @@ export const en = {
         download: "Download",
         paste: "Paste",
         cut: "Cut",
+        cutState: "Cut, not yet pasted",
         copy: "Copy",
         rename: "Rename",
         newFolder: "New folder",
