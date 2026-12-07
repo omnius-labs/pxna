@@ -36,6 +36,7 @@ import { EntryMenu } from "./EntryMenu";
 import { ListingNotices } from "./ListingNotices";
 import { LoadFailure } from "./LoadFailure";
 import { ResizeHandle } from "./ResizeHandle";
+import { SelectionCheck } from "./SelectionCheck";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 
 const ROW_HEIGHT = 56;
@@ -417,20 +418,23 @@ function ListRow({
             onKeyDown={(event) => onKeyDown(event, index)}
             onDoubleClick={onOpen}
         >
-            <div
-                className="flex shrink-0 items-center justify-center overflow-hidden rounded bg-muted text-muted-foreground"
-                style={{ width: THUMBNAIL_SIDE, height: THUMBNAIL_SIDE }}
-            >
-                {thumbnail.status === "ready" ? (
-                    <img
-                        src={thumbnail.url}
-                        alt=""
-                        draggable={false}
-                        className={`h-full w-full ${shape === "fit" ? "object-contain" : "object-cover"}`}
-                    />
-                ) : (
-                    <EntryIcon kind={kind} className="size-6" />
-                )}
+            <div className="relative shrink-0">
+                <div
+                    className="flex items-center justify-center overflow-hidden rounded bg-muted text-muted-foreground"
+                    style={{ width: THUMBNAIL_SIDE, height: THUMBNAIL_SIDE }}
+                >
+                    {thumbnail.status === "ready" ? (
+                        <img
+                            src={thumbnail.url}
+                            alt=""
+                            draggable={false}
+                            className={`h-full w-full ${shape === "fit" ? "object-contain" : "object-cover"}`}
+                        />
+                    ) : (
+                        <EntryIcon kind={kind} className="size-6" />
+                    )}
+                </div>
+                {selected && <SelectionCheck className="-top-1 -left-1" />}
             </div>
             {narrow ? (
                 <div className="min-w-0" data-two-lines="">

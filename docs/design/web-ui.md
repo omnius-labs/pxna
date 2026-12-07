@@ -253,8 +253,9 @@ There are no deferred items.
 
 ### 9.1 Current Code
 
+A selected tile or list row shows the check mark of [SelectionCheck.tsx](../../ui-web/src/components/SelectionCheck.tsx), and a selected tile its frame in `primary`; the focus ring of tiles is an outline 4 CSS px outside the tile, beyond that frame, the light `--ring` and the browser's own focus outline in [index.css](../../ui-web/src/index.css) reach 3:1.
 Controls that show only an icon have names, the viewer's modal `dialog` and the dialogs of shadcn/ui manage focus as §4.4 says, `<html lang>` follows the interface language in [i18n/index.ts](../../ui-web/src/i18n/index.ts), the tag field of the info panel waits for composition, and the gallery strip's scrolling respects reduced motion.
-Selection (§3.2), focus (§3.3), the exclusion pattern fields (§4.2), and the name dialog's errors and error toasts (§5) do not yet follow the rules; these are defects in [issues.md](../issues.md).
+The exclusion pattern fields (§4.2), and the name dialog's errors and error toasts (§5) do not yet follow the rules; these are defects in [issues.md](../issues.md).
 
 ### 9.2 Roadmap
 

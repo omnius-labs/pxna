@@ -504,12 +504,15 @@ it.each(["grid", "list"] as const)("%s の編集と削除確認を狭い画面�
     }
 });
 it.each(["grid", "list"] as const)(
-    "%s の切り取りは薄表示になり、入力とダイアログではコピーせず、コピーで薄表示を戻す",
+    "%s の選択はチェックマークを出し、切り取りは薄表示になり、入力とダイアログではコピーせず、コピーで薄表示を戻す",
     async (view) => {
         const h = await harness(view, [fileEntry]);
         try {
             const option = h.host.querySelector<HTMLElement>('[role="option"]')!;
+            expect(option.querySelector("[data-selection-check]")).toBeNull();
             await act(async () => option.click());
+            // The check mark tells the selection apart without color (Web UI Design §3.2).
+            expect(option.querySelector("[data-selection-check]")).not.toBeNull();
             await h.key("x", document.body, { metaKey: true });
             expect(option.style.opacity).toBe("0.4");
             expect(option.getAttribute("aria-selected")).toBe("true");
