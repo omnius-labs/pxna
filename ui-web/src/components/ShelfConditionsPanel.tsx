@@ -487,7 +487,8 @@ export function ShelfConditionsPanel({
                 </button>
             </h2>
             {!folded && (
-                <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-3" style={{ height: height.width }}>
+                // `relative` keeps the `sr-only` legends of the fields inside this scrolled body instead of placing them below it.
+                <div className="relative flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-3" style={{ height: height.width }}>
                     <Group label={t("shelf.groupType")}>
                         <TypeField type={type} onTypeChange={onTypeChange} idPrefix="shelf-panel" />
                     </Group>

@@ -98,6 +98,8 @@ interface AppShellProps {
 
 /// ツールバー、左の領域、右の内容、下のステータスバーを持つ画面の外枠。左の領域は、タブ「Library」（ツリー）と「Shelf」（Shelf の一覧と条件パネル）で切り替える。
 /// 狭い画面では、左の領域を同じタブを持つドロワーに畳み、ステータスバーを出さない。
+/// The frame is the containing block of absolutely positioned descendants that have no nearer one, such as `sr-only` legends, and clips them,
+/// so that one placed below a scrolled area does not make the page itself scroll. `overflow-clip` is not a scroll container, so focus cannot scroll it either.
 export function AppShell({ location, shelf, actions, children, panel, footer, onSearch }: AppShellProps) {
     const narrow = useNarrowScreen();
     // The drawer opens first when the tab was just switched in it, and when the Shelf is waiting for conditions to be entered.
@@ -137,7 +139,7 @@ export function AppShell({ location, shelf, actions, children, panel, footer, on
                 </section>
             ) : (
                 <div role="tabpanel" aria-label={t("appShell.shelfTab")} className="flex min-h-0 flex-1 flex-col">
-                    <div className="min-h-0 flex-1 overflow-y-auto">
+                    <div className="relative min-h-0 flex-1 overflow-y-auto">
                         <ShelfList
                             currentId={shelf?.id}
                             months={
@@ -169,7 +171,7 @@ export function AppShell({ location, shelf, actions, children, panel, footer, on
 
     if (narrow) {
         return (
-            <div className="flex h-dvh flex-col bg-background text-sm text-foreground">
+            <div className="relative flex h-dvh flex-col overflow-clip bg-background text-sm text-foreground">
                 <NarrowHeader
                     location={location}
                     shelf={shelf}
@@ -194,7 +196,7 @@ export function AppShell({ location, shelf, actions, children, panel, footer, on
     }
 
     return (
-        <div className="flex h-dvh flex-col bg-background text-sm text-foreground">
+        <div className="relative flex h-dvh flex-col overflow-clip bg-background text-sm text-foreground">
             <Toolbar location={location} shelf={shelf} actions={actions} onSearch={onSearch} />
             <div className="flex min-h-0 flex-1">
                 <nav
