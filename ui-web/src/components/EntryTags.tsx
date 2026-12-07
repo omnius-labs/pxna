@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "i18next";
 import { X } from "lucide-react";
 import { useId, useState } from "react";
-import { toast } from "sonner";
+import { toastError } from "../library/notify";
 
 import {
     entryTagsQuery,
@@ -36,7 +36,7 @@ export function EntryTags({ libraryId, path }: { libraryId: string; path: string
             await putEntryTags(client, libraryId, path, next);
             return true;
         } catch {
-            toast.error(t("entryTags.saveFailed"));
+            toastError(t("entryTags.saveFailed"));
             return false;
         } finally {
             setBusy(false);
@@ -45,7 +45,7 @@ export function EntryTags({ libraryId, path }: { libraryId: string; path: string
     const add = async () => {
         const tag = normalizeTag(draft);
         if (tag === undefined) {
-            if (draft.trim() !== "") toast.error(t("entryTags.tooLong", { count: MAX_TAG_CHARS }));
+            if (draft.trim() !== "") toastError(t("entryTags.tooLong", { count: MAX_TAG_CHARS }));
             return;
         }
         if (current.includes(tag)) {
@@ -53,7 +53,7 @@ export function EntryTags({ libraryId, path }: { libraryId: string; path: string
             return;
         }
         if (current.length >= MAX_TAGS_PER_ENTRY) {
-            toast.error(t("entryTags.tooMany", { count: MAX_TAGS_PER_ENTRY }));
+            toastError(t("entryTags.tooMany", { count: MAX_TAGS_PER_ENTRY }));
             return;
         }
         if (await save([...current, tag])) setDraft("");

@@ -1,9 +1,8 @@
 import { t } from "i18next";
 import { type KeyboardEvent, type MouseEvent, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
-
 import type { Entry } from "./entries";
 import { type Listing, ListingSnapshotChanged, PAGE_SIZE } from "./listing";
+import { toastError } from "./notify";
 import { clickSelection, extendSelection, type Selection, selectAll, selectionItem, selectionValue } from "./selection";
 
 export interface SelectionProgress {
@@ -162,7 +161,7 @@ export function useEntryInteraction({
         } catch (error) {
             if (current.current === controller && !controller.signal.aborted) {
                 if (error instanceof ListingSnapshotChanged) onSelectionChange({ ...selection, anchor: undefined });
-                else toast.error(t("errors.selectionNotLoaded"));
+                else toastError(t("errors.selectionNotLoaded"));
             }
         } finally {
             if (current.current === controller) {

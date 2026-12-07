@@ -1,10 +1,9 @@
 import { type QueryClient, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "i18next";
 import { useEffect, useSyncExternalStore } from "react";
-import { toast } from "sonner";
-
 import { api, unwrap } from "../api/client";
 import type { components } from "../api/schema";
+import { toastError } from "./notify";
 
 export type Preferences = components["schemas"]["Preferences"];
 export type DisplaySet = components["schemas"]["DisplaySet"];
@@ -124,7 +123,7 @@ export class PreferencesWriter {
             if (this.saved !== undefined) {
                 this.client.setQueryData(preferencesQuery.queryKey, this.saved);
             }
-            (this.options.notify ?? ((message) => void toast.error(message)))(t("errors.preferencesSaveFailed"));
+            (this.options.notify ?? ((message) => void toastError(message)))(t("errors.preferencesSaveFailed"));
         } finally {
             this.saving = false;
         }

@@ -1,10 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { t } from "i18next";
 import { type ReactNode, useState } from "react";
-import { toast } from "sonner";
 import type { ActivityState } from "../library/activity";
 import { ActivityContext, type ActivityItem, activityKey } from "../library/activity";
 import type { Operation } from "../library/entryActions";
+import { toastError } from "../library/notify";
 import { cancelOperation, isRunning, operationsQuery, useOperations } from "../library/operations";
 import { isUploadRunning, useUploads } from "../library/upload";
 import { TransferProvider } from "./TransferProvider";
@@ -30,7 +30,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
                 current.map((item) => (item.id === id ? operation : item)),
             );
         } catch {
-            toast.error(t("activity.undoFailed"));
+            toastError(t("activity.undoFailed"));
         }
     };
     return (

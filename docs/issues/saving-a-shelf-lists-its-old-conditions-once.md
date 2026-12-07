@@ -14,8 +14,8 @@ It was not looked for in a browser.
 
 ## Location
 
-- [ShelfPage.tsx#L212](../../ui-web/src/pages/ShelfPage.tsx#L212): saving waits for the daemon's answer and then drops the draft.
-- [ShelfPage.tsx#L169](../../ui-web/src/pages/ShelfPage.tsx#L169): without a draft, the screen shows the saved value that its parent gave it.
+- [ShelfPage.tsx#L211](../../ui-web/src/pages/ShelfPage.tsx#L211): saving waits for the daemon's answer and then drops the draft.
+- [ShelfPage.tsx#L168](../../ui-web/src/pages/ShelfPage.tsx#L168): without a draft, the screen shows the saved value that its parent gave it.
 - [shelves.ts#L79](../../ui-web/src/library/shelves.ts#L79): the answer is put in the cached list of Shelves.
 
 ## Cause

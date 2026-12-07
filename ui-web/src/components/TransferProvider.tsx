@@ -7,6 +7,7 @@ import { useActivity } from "../library/activity";
 import { type TransferSource, useClipboard } from "../library/clipboard";
 import { type CollisionChoice, findCollisions, resolveConflict, type TransferDestination } from "../library/collision";
 import { canMutate, childPath, transferSelection } from "../library/entryActions";
+import { toastError } from "../library/notify";
 import { useNarrowScreen } from "../library/preferences";
 import { folderQuery, librariesQuery } from "../library/queries";
 import { TransferContext } from "../library/transfer";
@@ -118,12 +119,12 @@ export function TransferProvider({ children }: { children: ReactNode }) {
                           : t("transfer.copied"),
                 );
             if (result.failures.length)
-                toast.error(t("transfer.someRejected"), {
+                toastError(t("transfer.someRejected"), {
                     description: result.failures.map((error) => describeError(error, String(error))).join("\n"),
                 });
         } catch (error) {
             if (!signal.aborted)
-                toast.error(t("transfer.failed"), {
+                toastError(t("transfer.failed"), {
                     description: error instanceof Error ? describeError(error, "") : undefined,
                 });
         } finally {
@@ -156,7 +157,7 @@ export function TransferProvider({ children }: { children: ReactNode }) {
             activity?.show();
         } catch (error) {
             if (!signal.aborted)
-                toast.error(t("transfer.uploadFailed"), {
+                toastError(t("transfer.uploadFailed"), {
                     description: error instanceof Error ? describeError(error, "") : undefined,
                 });
         } finally {

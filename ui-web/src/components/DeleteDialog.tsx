@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { describeError } from "../i18n/errors";
 import { useActivity } from "../library/activity";
 import { DeleteEntriesError, deleteEntries } from "../library/entryActions";
+import { toastError } from "../library/notify";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -57,7 +58,7 @@ export function DeleteDialog({
                 if (error.operations.length) activity?.show(error.operations);
                 if (error.acceptedCount > 0) onDeleted();
             }
-            toast.error(t("deleteDialog.failed"), {
+            toastError(t("deleteDialog.failed"), {
                 description: error instanceof Error ? describeError(error, "") : undefined,
                 toasterId: toasters?.failure,
             });

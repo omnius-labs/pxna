@@ -2,10 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { t } from "i18next";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-
 import { ApiError } from "../api/client";
 import { useEntryActions } from "../library/actionContext";
 import { childPath, createFolder, renameEntry, validateName } from "../library/entryActions";
+import { toastError } from "../library/notify";
 import { emptySelection } from "../library/selection";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -57,7 +57,7 @@ function NameForm({ target, onClose, onDone }: NameDialogProps & { target: NameT
             onDone();
             onClose();
         } catch (error) {
-            toast.error(
+            toastError(
                 error instanceof ApiError && error.status === 409
                     ? t("nameDialog.exists")
                     : error instanceof ApiError && error.status === 403

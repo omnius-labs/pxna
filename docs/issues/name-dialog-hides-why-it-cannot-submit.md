@@ -9,7 +9,7 @@ One item of [issues.md](../issues.md).
 ## Symptom
 
 When a name typed in the dialog for a new folder or a rename contains `/`, or is `.` or `..`, the send button is disabled with nothing saying why.
-When the daemon rejects the name, for example because an Entry of the same name exists, the reason appears in a toast away from the field, and the toast closes after four seconds.
+When the daemon rejects the name, for example because an Entry of the same name exists, the reason appears in a toast away from the field.
 
 ## Location
 
@@ -24,10 +24,9 @@ The reason that `validateName` returns is not read, and the messages of the dial
 
 ## Impact
 
-The owner has to guess why a name is refused, and a rejection by the daemon can close before it is read.
+The owner has to guess why a name is refused, and reads a rejection by the daemon away from the field it concerns.
 The input stays in the dialog, so nothing is lost.
 [Web UI Design §5](../design/web-ui.md#5-errors-and-notifications) and the name dialog of [Client Design §3.7](../design/client.md#37-entry-operations) are not met.
-The toast lifetime is [error-toasts-close-by-themselves](./error-toasts-close-by-themselves.md); this item moves the dialog's rejection out of toasts.
 
 ## Remedy
 

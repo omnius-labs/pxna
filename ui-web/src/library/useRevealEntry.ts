@@ -1,11 +1,10 @@
 import { t } from "i18next";
 import { useEffect, useRef } from "react";
-import { toast } from "sonner";
 import { describeError } from "../i18n/errors";
-
 import { joinPath, pathSegments } from "../location";
 import type { Entry } from "./entries";
 import type { Listing } from "./listing";
+import { toastError } from "./notify";
 
 /// 開いたフォルダの直下の Entry を、名前から探して選び、見える位置までスクロールする。見つけても見つけられなくても、終わったら `onDone` を呼ぶ。
 /// タイムラインの「フォルダで表示」が、フォルダ表示の URL の `reveal` に載せた名前で使う。
@@ -41,7 +40,7 @@ export function useRevealEntry({
                 if (controller.signal.aborted) return;
                 handled.current = name;
                 const entry = index === undefined ? undefined : listing.entryAt(index);
-                if (index === undefined || entry === undefined) toast.error(t("errors.revealNotFound"));
+                if (index === undefined || entry === undefined) toastError(t("errors.revealNotFound"));
                 else {
                     latest.current.virtualizer.scrollToIndex(Math.floor(index / latest.current.columns));
                     latest.current.onSelect(entry, index);
@@ -51,7 +50,7 @@ export function useRevealEntry({
             .catch((error) => {
                 if (controller.signal.aborted) return;
                 handled.current = name;
-                toast.error(describeError(error, t("errors.revealFailed")));
+                toastError(describeError(error, t("errors.revealFailed")));
                 latest.current.onDone();
             });
         return () => controller.abort();
