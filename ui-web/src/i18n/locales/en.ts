@@ -268,6 +268,8 @@ export const en = {
         deleteTitle: "Delete the Shelf “{{name}}”?",
         deleteDescription: "The folders and files it lists are not deleted.",
         deleteFailed: "Could not delete the Shelf.",
+        moveUp: "Move up",
+        moveDown: "Move down",
         reorderFailed: "Could not reorder the Shelves.",
         addTo: "Add to Shelf…",
         newShelf: "New Shelf…",
