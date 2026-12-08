@@ -7,6 +7,7 @@ import { PLACE_HEIGHT } from "../library/grid";
 import type { DisplaySet } from "../library/preferences";
 import { useFlipbook } from "../thumbnails/useFlipbook";
 import { EntryIcon } from "./EntryIcon";
+import { SelectionCheck } from "./SelectionCheck";
 
 interface TileProps {
     entry: Entry;
@@ -55,7 +56,8 @@ export function Tile({
             data-kind={kind}
             tabIndex={focusable ? 0 : -1}
             title={entry.name}
-            className={`flex flex-col outline-none ${selected ? "rounded bg-accent text-accent-foreground" : ""} focus-visible:ring-2 focus-visible:ring-ring`}
+            // A selected tile has a frame in `primary`, and the focus ring is drawn outside it with a gap, so that a focused selected tile shows both (Web UI Design §3.2, §3.3).
+            className={`flex flex-col rounded outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring focus-visible:outline-solid ${selected ? "bg-accent text-accent-foreground ring-2 ring-primary" : ""}`}
             style={{ width: tileSide, opacity: cut ? 0.4 : undefined }}
             onClick={(event) => onClick(event, index)}
             onDoubleClick={onDoubleClick}
@@ -80,6 +82,7 @@ export function Tile({
                 ) : (
                     <EntryIcon kind={kind} className="h-16 w-16" />
                 )}
+                {selected && <SelectionCheck className="top-1.5 left-1.5" />}
                 {kind === "video" && (
                     <span
                         role="img"
@@ -91,6 +94,7 @@ export function Tile({
                 )}
             </div>
             <span className="truncate px-1 pt-1 text-center text-xs">{entry.name}</span>
+            {cut && <span className="sr-only">{t("common.cutState")}</span>}
             {place !== undefined && (
                 <span
                     title={place}

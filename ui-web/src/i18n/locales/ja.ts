@@ -10,6 +10,7 @@ export const ja = {
         download: "ダウンロード",
         paste: "貼り付け",
         cut: "切り取り",
+        cutState: "切り取り中（未貼り付け）",
         copy: "コピー",
         rename: "名前の変更",
         newFolder: "新しいフォルダ",
