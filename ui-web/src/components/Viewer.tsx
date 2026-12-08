@@ -17,7 +17,6 @@ import {
     Undo2,
 } from "lucide-react";
 import { type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 import { clientTimings } from "../api/clientTimings";
 import { imageSource } from "../images/source";
 import type { ImageSpec } from "../images/spec";
@@ -25,6 +24,7 @@ import { useImageWants } from "../images/wants";
 import { type Entry, entryKind } from "../library/entries";
 import { canMutate } from "../library/entryActions";
 import { type Listing, type ListingSource, useListing } from "../library/listing";
+import { toastError } from "../library/notify";
 import type { DisplaySet, SortPreference } from "../library/preferences";
 import { putRating, RATING_LABELS, type Rating, ratingQuery } from "../library/ratingTags";
 import { keepRange, reachablePages, type TimelineSource, useTimelineStore } from "../library/timeline";
@@ -445,7 +445,7 @@ function ViewerView({
         void settled.then(() => {
             if (ratingWrites.current.get(path) === settled) ratingWrites.current.delete(path);
         });
-        void write.catch(() => toast.error(failure, { toasterId: VIEWER_TOASTER }));
+        void write.catch(() => toastError(failure, { toasterId: VIEWER_TOASTER }));
     };
     // 評価の操作の履歴。ビューアを開いている間だけ持ち、取り消すと新しいものから戻す。
     // 記録する前の評価は、キャッシュになければ読んでから記録する。

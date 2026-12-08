@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { ApiError } from "../api/client";
 import { ActivityContext } from "../library/activity";
 import { DeleteEntriesError, type Operation } from "../library/entryActions";
+import { ERROR_TOAST } from "../library/notify";
 import { DeleteDialog } from "./DeleteDialog";
 
 const { remove, success, error } = vi.hoisted(() => ({ remove: vi.fn(), success: vi.fn(), error: vi.fn() }));
@@ -150,6 +151,7 @@ it("失敗のトーストだけを指定した Toaster に出し、成功のト�
         remove.mockRejectedValue(new ApiError(403, "Forbidden", "denied"));
         await h.click("Delete");
         expect(error).toHaveBeenCalledExactlyOnceWith("Some items could not be deleted.", {
+            ...ERROR_TOAST,
             description: "This is not allowed.",
             toasterId: "viewer",
         });

@@ -3,8 +3,6 @@ import { useBlocker, useNavigate, useParams, useSearch } from "@tanstack/react-r
 import { t } from "i18next";
 import { RefreshCw } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
-
 import { AppShell, forgetDrawerRequest } from "../components/AppShell";
 import { DeleteDialog, type DeleteTarget } from "../components/DeleteDialog";
 import { EntryToolbar } from "../components/EntryMenu";
@@ -40,6 +38,7 @@ import { canMutate } from "../library/entryActions";
 import { type ArchiveOpen, useArchiveOpening } from "../library/folderSettings";
 import { useInfoPanel } from "../library/infoPanel";
 import type { ListingSource } from "../library/listing";
+import { toastError } from "../library/notify";
 import { type SortPreference, useNarrowScreen, usePreferences } from "../library/preferences";
 import { folderQuery, librariesQuery } from "../library/queries";
 import { emptySelection, type Selection, selectionBytes } from "../library/selection";
@@ -211,7 +210,7 @@ function SavedShelfScreen({
             await replaceShelf(client, id, shelfInput(name, draft));
             setDraft(undefined);
         } catch {
-            toast.error(t("shelf.saveFailed"));
+            toastError(t("shelf.saveFailed"));
         } finally {
             setSaving(false);
         }
@@ -948,7 +947,7 @@ function useShelfTimeline({
                 await startTimelineScan(libraryIds);
                 await refreshTimeline(client, libraryIds);
             } catch {
-                toast.error(t("pages.refreshFailed"));
+                toastError(t("pages.refreshFailed"));
             }
         },
     };

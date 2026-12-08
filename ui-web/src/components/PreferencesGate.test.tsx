@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { folderSettingsQuery, UNREAD_FOLDER_SETTINGS } from "../library/folderSettings";
+import { ERROR_TOAST } from "../library/notify";
 import { DEFAULT_PREFERENCES, type Preferences, preferencesQuery } from "../library/preferences";
 import { PreferencesGate } from "./PreferencesGate";
 
@@ -109,6 +110,9 @@ it("waits for the folder settings too, and runs without them, marked unread, whe
     await until(() => host.querySelector("[data-child]") !== null);
     expect(client.getQueryData(folderSettingsQuery.queryKey)).toEqual(UNREAD_FOLDER_SETTINGS);
     expect(mocks.error).toHaveBeenCalledTimes(1);
-    expect(mocks.error).toHaveBeenCalledWith("Could not load the folder settings, so they are not applied.");
+    expect(mocks.error).toHaveBeenCalledWith(
+        "Could not load the folder settings, so they are not applied.",
+        ERROR_TOAST,
+    );
     await act(async () => root.unmount());
 });

@@ -2,10 +2,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Outlet } from "@tanstack/react-router";
 import { t } from "i18next";
 import { type ReactNode, useEffect } from "react";
-import { toast } from "sonner";
-
 import { ApiError } from "../api/client";
 import { folderSettingsQuery, UNREAD_FOLDER_SETTINGS } from "../library/folderSettings";
+import { toastError } from "../library/notify";
 import { DEFAULT_PREFERENCES, preferencesQuery } from "../library/preferences";
 import { ActivityProvider } from "./ActivityProvider";
 import { ClipboardProvider } from "./ClipboardProvider";
@@ -25,13 +24,13 @@ export function PreferencesGate({ children }: { children: ReactNode }) {
     useEffect(() => {
         if (query.isError && !unauthorized) {
             client.setQueryData(preferencesQuery.queryKey, DEFAULT_PREFERENCES);
-            toast.error(t("preferences.loadFailed"));
+            toastError(t("preferences.loadFailed"));
         }
     }, [query.isError, unauthorized, client]);
     useEffect(() => {
         if (folders.isError && !unauthorized) {
             client.setQueryData(folderSettingsQuery.queryKey, UNREAD_FOLDER_SETTINGS);
-            toast.error(t("preferences.folderSettingsLoadFailed"));
+            toastError(t("preferences.folderSettingsLoadFailed"));
         }
     }, [folders.isError, unauthorized, client]);
 

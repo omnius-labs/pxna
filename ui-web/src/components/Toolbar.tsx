@@ -3,11 +3,10 @@ import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
 import { ChevronLeft, LogOut, Menu, Search, User } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
-import { toast } from "sonner";
-
 import { ApiError } from "../api/client";
 import { currentUserQuery, logout } from "../auth/session";
 import { breadcrumbs, parentLocation } from "../library/breadcrumb";
+import { toastError } from "../library/notify";
 import { librariesQuery } from "../library/queries";
 import type { ShelfCrumb } from "../library/shelfBreadcrumb";
 import { type BrowseLocation, browseHref, pathSegments } from "../location";
@@ -227,7 +226,7 @@ function UserMenu() {
                 await toLogin();
                 return;
             }
-            toast.error(t("toolbar.logoutFailed"));
+            toastError(t("toolbar.logoutFailed"));
         },
     });
 

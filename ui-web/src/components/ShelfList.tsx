@@ -3,8 +3,8 @@ import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
 import { ChevronDown, ChevronRight, Layers, Plus } from "lucide-react";
 import { type DragEvent, type MouseEvent, useState } from "react";
-import { toast } from "sonner";
 import { readExpandedShelves, writeExpandedShelves } from "../library/expandedShelves";
+import { toastError } from "../library/notify";
 import { useNarrowScreen } from "../library/preferences";
 import {
     deleteShelf,
@@ -106,7 +106,7 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
         try {
             await reorderShelves(client, movedOrder(ids, moved, target));
         } catch {
-            toast.error(t("shelf.reorderFailed"));
+            toastError(t("shelf.reorderFailed"));
         }
     };
 
@@ -255,7 +255,7 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
                         try {
                             await replaceShelf(client, renaming.id, shelfInput(name, savedShelfValue(renaming)));
                         } catch (error) {
-                            toast.error(t("shelf.renameFailed"));
+                            toastError(t("shelf.renameFailed"));
                             throw error;
                         }
                     }}
@@ -273,7 +273,7 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
                             onClick={() => {
                                 const target = deleting;
                                 if (target === undefined) return;
-                                deleteShelf(client, target.id).catch(() => toast.error(t("shelf.deleteFailed")));
+                                deleteShelf(client, target.id).catch(() => toastError(t("shelf.deleteFailed")));
                             }}
                         >
                             {t("shelf.delete")}

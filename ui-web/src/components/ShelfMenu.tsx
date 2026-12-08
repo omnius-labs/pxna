@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "i18next";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import { toastError } from "../library/notify";
 
 import { replaceShelf, savedShelfValue, shelfInput, shelvesQuery, withLocation } from "../library/shelves";
 import type { ShelfLocation } from "../location";
@@ -44,7 +45,7 @@ export function AddToShelfSubmenu({ location }: { location: ShelfLocation }) {
             await replaceShelf(client, id, shelfInput(shelf.name, value));
             toast.success(t("shelf.added", { name: shelf.name }));
         } catch {
-            toast.error(t("shelf.addFailed"));
+            toastError(t("shelf.addFailed"));
         }
     };
     return (

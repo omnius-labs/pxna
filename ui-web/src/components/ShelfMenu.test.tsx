@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-
+import { ERROR_TOAST } from "../library/notify";
 import { librariesQuery } from "../library/queries";
 import { type Shelf, type ShelfList, shelvesQuery } from "../library/shelves";
 import { stubResizeObserver } from "../testing/preferences";
@@ -122,7 +122,7 @@ it("sends nothing for a location the Shelf already has, and shows a toast when a
     api.PUT.mockResolvedValue(failed());
     await open();
     await choose("Books");
-    expect(toast.error).toHaveBeenCalledWith("Could not add to the Shelf.");
+    expect(toast.error).toHaveBeenCalledWith("Could not add to the Shelf.", ERROR_TOAST);
     expect(client.getQueryData<ShelfList>(shelvesQuery.queryKey)?.shelves[0]).toEqual(books);
 });
 
@@ -141,7 +141,7 @@ it("asks for a name and a type, and creates a Shelf whose only location is the f
             (button) => button.textContent === "Create",
         )!;
     await act(async () => save().click());
-    expect(toast.error).toHaveBeenCalledWith("Could not create the Shelf.");
+    expect(toast.error).toHaveBeenCalledWith("Could not create the Shelf.", ERROR_TOAST);
     expect(document.querySelector("[role=dialog]")).not.toBeNull();
     await act(async () => save().click());
     expect(api.POST).toHaveBeenLastCalledWith("/shelves", {

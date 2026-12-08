@@ -1,9 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
-import { toast } from "sonner";
-
 import { requestPanelUnfold } from "../library/conditionsPanel";
+import { toastError } from "../library/notify";
 import { librariesQuery } from "../library/queries";
 import { createShelf, newShelfValue, shelfInput } from "../library/shelves";
 import { type ShelfLocation, shelfHref } from "../location";
@@ -31,7 +30,7 @@ export function NewShelfDialog({ location, onClose }: { location?: ShelfLocation
                     requestPanelUnfold(shelf.id);
                     void navigate({ href: shelfHref(shelf.id) });
                 } catch (error) {
-                    toast.error(t("shelf.createFailed"));
+                    toastError(t("shelf.createFailed"));
                     throw error;
                 }
             }}

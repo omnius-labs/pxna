@@ -2,12 +2,11 @@ import { type QueryClient, queryOptions, useQuery, useQueryClient } from "@tanst
 import { useNavigate } from "@tanstack/react-router";
 import { t } from "i18next";
 import { useEffect, useState } from "react";
-import { toast } from "sonner";
-
 import { api, problemError, unwrap } from "../api/client";
 import type { components } from "../api/schema";
 import { browseHref, relativePath } from "../location";
 import { firstViewableEntry } from "./entries";
+import { toastError } from "./notify";
 import { type DisplaySet, type Preferences, type SortPreference, usePreferences, WRITE_DELAY_MS } from "./preferences";
 
 export type FolderSetting = components["schemas"]["FolderSetting"];
@@ -336,7 +335,7 @@ export class FolderSettingsWriter {
     }
 
     private notify(message: string): void {
-        (this.options.notify ?? ((text) => void toast.error(text)))(message);
+        (this.options.notify ?? ((text) => void toastError(text)))(message);
     }
 }
 

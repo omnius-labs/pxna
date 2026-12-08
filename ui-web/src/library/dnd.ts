@@ -1,9 +1,9 @@
 import { t } from "i18next";
 import { type DragEvent, useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 import { describeError } from "../i18n/errors";
 import type { TransferSource } from "./clipboard";
 import type { TransferDestination } from "./collision";
+import { toastError } from "./notify";
 import { useTransfer } from "./transfer";
 import { droppedInputs } from "./upload";
 
@@ -170,7 +170,7 @@ export function useEntryDrop(
                     void droppedInputs(event.dataTransfer)
                         .then((inputs) => transfer.upload?.(inputs, uploadDestination))
                         .catch((error) =>
-                            toast.error(t("errors.dropFailed"), {
+                            toastError(t("errors.dropFailed"), {
                                 description: error instanceof Error ? describeError(error, "") : undefined,
                             }),
                         );

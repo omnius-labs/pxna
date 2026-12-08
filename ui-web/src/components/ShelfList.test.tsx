@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-
+import { ERROR_TOAST } from "../library/notify";
 import { librariesQuery } from "../library/queries";
 import { type ShelfList as CachedShelves, type Shelf, shelvesQuery } from "../library/shelves";
 import { stubMatchMedia, stubResizeObserver } from "../testing/preferences";
@@ -278,16 +278,16 @@ it("leaves the list as it was and shows a toast when a rename, a delete, or a re
     api.DELETE.mockResolvedValue(failed());
     await render();
     await drag("Books", "Timeline");
-    expect(toast.error).toHaveBeenLastCalledWith("Could not reorder the Shelves.");
+    expect(toast.error).toHaveBeenLastCalledWith("Could not reorder the Shelves.", ERROR_TOAST);
     await menu("Books");
     await choose("Delete");
     await act(async () => button("Delete").click());
-    expect(toast.error).toHaveBeenLastCalledWith("Could not delete the Shelf.");
+    expect(toast.error).toHaveBeenLastCalledWith("Could not delete the Shelf.", ERROR_TOAST);
     await menu("Books");
     await choose("Rename");
     await type("Comics");
     await act(async () => button("Rename").click());
-    expect(toast.error).toHaveBeenLastCalledWith("Could not rename the Shelf.");
+    expect(toast.error).toHaveBeenLastCalledWith("Could not rename the Shelf.", ERROR_TOAST);
     expect(document.querySelector("[role=dialog]")).not.toBeNull();
     expect(names()).toEqual(["Timeline", "Books"]);
 });

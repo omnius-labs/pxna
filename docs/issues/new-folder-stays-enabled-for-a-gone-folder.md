@@ -20,7 +20,7 @@ In the menu of a tree folder, they stay enabled in the same way while its metada
 ## Cause
 
 Folder view and the tree's menu look only at whether the query succeeded, which says nothing of a failing reread until its retries end ([TanStack Query keeps the success status of a query whose reread fails until its retries end](../knowledge/tanstack-query-failed-reread.md)).
-A Shelf's open node already takes a failed attempt since the last success into account ([ShelfPage.tsx#L495](../../ui-web/src/pages/ShelfPage.tsx#L495)).
+A Shelf's open node already takes a failed attempt since the last success into account ([ShelfPage.tsx#L494](../../ui-web/src/pages/ShelfPage.tsx#L494)).
 
 ## Impact
 

@@ -14,8 +14,8 @@ They appear only when "今すぐ更新" is pressed again, or when a month is cho
 
 ## Location
 
-- [ShelfPage.tsx#L851](../../ui-web/src/pages/ShelfPage.tsx#L851): `refresh` awaits `startTimelineScan` and then `refreshTimeline` at once.
-- [ShelfPage.tsx#L819](../../ui-web/src/pages/ShelfPage.tsx#L819): when the aggregation ends, only the per-month counts are read again.
+- [ShelfPage.tsx#L850](../../ui-web/src/pages/ShelfPage.tsx#L850): `refresh` awaits `startTimelineScan` and then `refreshTimeline` at once.
+- [ShelfPage.tsx#L818](../../ui-web/src/pages/ShelfPage.tsx#L818): when the aggregation ends, only the per-month counts are read again.
 - [timeline.ts#L551](../../ui-web/src/library/timeline.ts#L551): `startTimelineScan` returns the Operations that follow the aggregation, which nobody reads.
 
 ## Cause
