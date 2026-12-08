@@ -1,4 +1,5 @@
 import { t } from "i18next";
+import { Play } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ImageWants } from "../images/wants";
 import { useImageWants } from "../images/wants";
@@ -384,9 +385,9 @@ function GalleryItem({
                 <span
                     role="img"
                     aria-label={t("tile.video")}
-                    className="absolute bottom-2 right-2 rounded bg-black/60 px-1.5 text-xs leading-5 text-white"
+                    className="absolute bottom-2 right-2 flex items-center rounded bg-black/60 px-1.5 h-5 text-white"
                 >
-                    ▶
+                    <Play aria-hidden="true" className="size-3 fill-current" />
                 </span>
             )}
         </button>

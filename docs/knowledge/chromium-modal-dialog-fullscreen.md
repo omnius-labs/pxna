@@ -50,6 +50,6 @@ For the check of removing the full-screen element, in a separate procedure, imme
 ## Implication
 
 This is the premise of the decision in [Client Design §5.1](../design/client.md#draw-the-viewers-confirmation-dialogs-menus-and-toasts-inside-the-outer-frame-element).
-[Modal.tsx](../../ui-web/src/components/Modal.tsx#L72) passes the outer frame element, and [Viewer.tsx](../../ui-web/src/components/Viewer.tsx#L207) makes that element full screen and also uses it as the target for drawing confirmation dialogs, menus, and toasts.
+[Modal.tsx](../../ui-web/src/components/Modal.tsx#L72) passes the outer frame element, and [Viewer.tsx](../../ui-web/src/components/Viewer.tsx#L386) makes that element full screen and also uses it as the target for drawing confirmation dialogs, menus, and toasts.
 Making the `dialog` element full screen, or going back to a Portal directly under `body`, does not work.
 [useFullscreen.ts](../../ui-web/src/viewer/useFullscreen.ts#L6) does not throw an exception when the full-screen request is refused, and simply does not enter full screen.

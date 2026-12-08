@@ -189,9 +189,7 @@ async function harness(
     );
     await wait(() => expect(host.textContent).toContain(folderCount ? "folder-00000" : "tree"));
     const item = (name: string) =>
-        [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(
-            (item) => item.textContent?.replace(/[▾▸]/g, "") === name,
-        )!;
+        [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find((item) => item.textContent === name)!;
     const menu = async (name: string) => {
         await act(async () => item(name).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
     };
@@ -316,6 +314,30 @@ it("狭いツリーにはメニューを出さない", async () => {
     }
 });
 
+it("狭い画面では行の高さを 44 CSS px にし、名前の全文を title に持たせ、展開の操作は 24 CSS px 以上にする", async () => {
+    for (const [narrow, height] of [
+        [false, "32px"],
+        [true, "44px"],
+    ] as const) {
+        const h = await harness(narrow);
+        try {
+            const row = await vi.waitFor(() => {
+                const found = [...h.host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(
+                    (item) => item.textContent === "tree",
+                );
+                if (found === undefined) throw new Error("no row");
+                return found;
+            });
+            expect(row.closest<HTMLElement>("[style*=translateY]")?.style.height).toBe(height);
+            expect(row.querySelector("[title]")?.getAttribute("title")).toBe("tree");
+            // jsdom does not lay out: the unfold toggle is 24 CSS px wide and fills the height inside the row, at least 24 by 24 (§6.1).
+            expect(row.querySelector('span[aria-hidden="true"]')?.classList).toContain("w-6");
+            expect(row.querySelector('span[aria-hidden="true"]')?.classList).toContain("self-stretch");
+        } finally {
+            await h.dispose();
+        }
+    }
+});
 it("ツリーの入力と削除確認も狭い画面への切り替えで取り消す", async () => {
     const h = await harness();
     try {

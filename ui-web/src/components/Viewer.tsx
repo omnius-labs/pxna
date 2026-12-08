@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "i18next";
 import {
+    ChevronLeft,
+    ChevronRight,
     CircleSlash,
     Download,
     Ellipsis,
@@ -15,6 +17,7 @@ import {
     ThumbsUp,
     Trash2,
     Undo2,
+    X,
 } from "lucide-react";
 import { type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { clientTimings } from "../api/clientTimings";
@@ -643,19 +646,19 @@ function ViewerView({
                             type="button"
                             aria-label={t("viewer.previous")}
                             disabled={previous === undefined || moving}
-                            className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-white/10 px-3 py-2 text-2xl hover:bg-white/20 disabled:opacity-20"
+                            className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-white/10 p-2 hover:bg-white/20 disabled:opacity-20 max-md:p-2.5"
                             onClick={stepBackward}
                         >
-                            ‹
+                            <ChevronLeft className="size-6" />
                         </button>
                         <button
                             type="button"
                             aria-label={t("viewer.next")}
                             disabled={next === undefined || moving}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-white/10 px-3 py-2 text-2xl hover:bg-white/20 disabled:opacity-20"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-white/10 p-2 hover:bg-white/20 disabled:opacity-20 max-md:p-2.5"
                             onClick={stepForward}
                         >
-                            ›
+                            <ChevronRight className="size-6" />
                         </button>
                     </>
                 ) : null}
@@ -838,7 +841,7 @@ function HeaderActions({
     const slideshowLabel = slideshow.running ? t("viewer.stopSlideshow") : t("viewer.slideshow");
     const fullscreenLabel = fullscreen.active ? t("viewer.exitFullscreen") : t("viewer.fullscreen");
     const toggleSlideshow = slideshow.running ? slideshow.stop : slideshow.start;
-    const buttonClass = "rounded p-1.5 hover:bg-white/10";
+    const buttonClass = "inline-flex items-center justify-center rounded p-1.5 hover:bg-white/10 max-md:size-11";
     return (
         <div className="flex items-center gap-1">
             {displayMode && <DisplayModeSwitch {...displayMode} />}
@@ -925,13 +928,8 @@ function HeaderActions({
                 </>
             )}
             {!narrow && <ViewerSettings {...settings} container={container} />}
-            <button
-                type="button"
-                aria-label={t("common.close")}
-                className="rounded px-2 py-1 text-lg hover:bg-white/10"
-                onClick={onClose}
-            >
-                ×
+            <button type="button" aria-label={t("common.close")} className={buttonClass} onClick={onClose}>
+                <X className="size-4" />
             </button>
         </div>
     );

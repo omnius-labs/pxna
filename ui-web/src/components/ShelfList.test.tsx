@@ -316,6 +316,13 @@ it("leaves the list as it was and shows a toast when a rename, a delete, or a re
     expect(names()).toEqual(["Timeline", "Books"]);
 });
 
+it("gives each Shelf's name its full text in title, for a name cut short", async () => {
+    const name = "A Shelf with a name far longer than the left area is wide";
+    client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("l", name)] });
+    await render();
+    expect(links()[0]?.querySelector("[title]")?.getAttribute("title")).toBe(name);
+});
+
 it("offers no menu or dragging on a narrow screen", async () => {
     client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("t", "Timeline")] });
     await render(undefined, undefined, true);

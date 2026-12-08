@@ -17,7 +17,7 @@ Saving unsaved changes made from a list of Shelves read before the change writes
 - [listing.ts#L516](../../ui-web/src/library/listing.ts#L516): the refresh after a change of Entries rereads the listings, the timeline, and the folder settings, not the list of Shelves.
 - [ShelfPage.tsx#L230](../../ui-web/src/pages/ShelfPage.tsx#L230): the screen shows the unsaved changes, a copy of the whole Shelf value, in place of the saved value.
 - [ShelfPage.tsx#L257](../../ui-web/src/pages/ShelfPage.tsx#L257): saving replaces the Shelf with that copy.
-- [ShelfList.tsx#L272](../../ui-web/src/components/ShelfList.tsx#L272): renaming a Shelf replaces it with the value the left area held when its menu was chosen.
+- [ShelfList.tsx#L274](../../ui-web/src/components/ShelfList.tsx#L274): renaming a Shelf replaces it with the value the left area held when its menu was chosen.
 - [shelves.ts#L27](../../ui-web/src/library/shelves.ts#L27): `GET /shelves` is read again only when something else asks for the list.
 
 ## Cause

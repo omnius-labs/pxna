@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { t } from "i18next";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEntryActions } from "../library/actionContext";
 import { ENTRY_MIME, useEntryDrop } from "../library/dnd";
@@ -129,10 +130,12 @@ export function Tree({ location, libraryIds, roots, excluded, onSelect, checks, 
     const itemRefs = useRef(new Map<string, HTMLDivElement>());
     const activeIndex = nodes.findIndex((node) => node.key === activeKey);
     const editingIndex = editing ? nodes.findIndex((node) => node.key === editing.node.key) : -1;
+    // A narrow screen makes the rows 44 CSS px, the target size of Web UI Design §6.1.
+    const rowHeight = narrow ? 44 : 32;
     const virtualizer = useVirtualizer({
         count: nodes.length,
         getScrollElement: () => scrollElement,
-        estimateSize: (index) => (editing?.type === "create" && index === editingIndex ? 64 : 32),
+        estimateSize: (index) => (editing?.type === "create" && index === editingIndex ? rowHeight + 32 : rowHeight),
         getItemKey: (index) => nodes[index]?.key ?? index,
         initialRect: { width: 224, height: 600 },
         overscan: 4,
@@ -167,10 +170,10 @@ export function Tree({ location, libraryIds, roots, excluded, onSelect, checks, 
         setProbeWanted((current) => (current === next ? current : next));
     }, [probeVisibleKey, nodes, listings]);
 
-    // biome-ignore lint/correctness/useExhaustiveDependencies: 編集行の高さが変わったら推定値を再計算する
+    // biome-ignore lint/correctness/useExhaustiveDependencies: 編集行の高さか、狭い画面の行の高さが変わったら推定値を再計算する
     useEffect(() => {
         virtualizer.measure();
-    }, [virtualizer, editingIndex, editing?.type]);
+    }, [virtualizer, editingIndex, editing?.type, rowHeight]);
 
     useEffect(() => {
         const pages = new Map<string, Set<number>>();
@@ -365,7 +368,7 @@ export function Tree({ location, libraryIds, roots, excluded, onSelect, checks, 
                                         }
                                         aria-busy={parent?.pageStatus(page) !== "error" || undefined}
                                         tabIndex={-1}
-                                        className="flex h-8 items-center px-2 text-muted-foreground"
+                                        className={`flex items-center px-2 text-muted-foreground ${narrow ? "h-11" : "h-8"}`}
                                     >
                                         {parent?.pageStatus(page) === "error" ? (
                                             <button type="button" onClick={() => parent.retry(page)}>
@@ -406,7 +409,7 @@ export function Tree({ location, libraryIds, roots, excluded, onSelect, checks, 
                                                 }
                                                 aria-busy={loadingKeys.has(node.key) || undefined}
                                                 tabIndex={node.key === activeKey ? 0 : -1}
-                                                className={`flex h-8 cursor-pointer items-center gap-1 truncate py-0.5 pr-2 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${node.key === currentKey ? "bg-sidebar-accent text-sidebar-accent-foreground" : ""}`}
+                                                className={`flex ${narrow ? "h-11" : "h-8"} cursor-pointer items-center gap-1 truncate py-0.5 pr-2 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${node.key === currentKey ? "bg-sidebar-accent text-sidebar-accent-foreground" : ""}`}
                                                 style={{ paddingLeft: `${(node.level - 1) * 0.875 + 0.25}rem` }}
                                                 onClick={() => {
                                                     setFocusedKey(node.key);
@@ -415,13 +418,17 @@ export function Tree({ location, libraryIds, roots, excluded, onSelect, checks, 
                                             >
                                                 <span
                                                     aria-hidden="true"
-                                                    className={`inline-block w-4 shrink-0 text-center text-muted-foreground ${node.expandable ? "" : "invisible"}`}
+                                                    className={`flex w-6 shrink-0 items-center justify-center self-stretch text-muted-foreground ${node.expandable ? "" : "invisible"}`}
                                                     onClick={(event) => {
                                                         event.stopPropagation();
                                                         toggle(node.key, !node.expanded);
                                                     }}
                                                 >
-                                                    {node.expanded ? "▾" : "▸"}
+                                                    {node.expanded ? (
+                                                        <ChevronDown className="size-3.5" />
+                                                    ) : (
+                                                        <ChevronRight className="size-3.5" />
+                                                    )}
                                                 </span>
                                                 {checks && (
                                                     <Checkbox
@@ -439,7 +446,9 @@ export function Tree({ location, libraryIds, roots, excluded, onSelect, checks, 
                                                     kind={node.kind}
                                                     className="h-4 w-4 shrink-0 text-muted-foreground"
                                                 />
-                                                <span className="truncate">{node.name}</span>
+                                                <span className="truncate" title={node.name}>
+                                                    {node.name}
+                                                </span>
                                                 {failedKeys.has(node.key) && (
                                                     <span
                                                         role="alert"
