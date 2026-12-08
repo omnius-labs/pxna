@@ -68,8 +68,8 @@ it("opens the newest year at first, with the counts, and the year of the month b
             row.getAttribute("aria-expanded"),
         ]);
     expect(years()).toEqual([
-        ["▾20255", "true"],
-        ["▸20245", "false"],
+        ["20255", "true"],
+        ["20245", "false"],
     ]);
     expect(host.querySelectorAll("a[title]")).toHaveLength(2);
     await render(<ShelfMonths {...props({ activeMonth: "2024-12" })} />);

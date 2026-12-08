@@ -42,7 +42,7 @@ export function ViewerSettings({
                     type="button"
                     aria-label={t("viewerSettings.label")}
                     title={t("viewerSettings.label")}
-                    className="rounded p-1.5 hover:bg-white/10"
+                    className="inline-flex items-center justify-center rounded p-1.5 hover:bg-white/10 max-md:size-11"
                 >
                     <Settings className="size-4" />
                 </button>

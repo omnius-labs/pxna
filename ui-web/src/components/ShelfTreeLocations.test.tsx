@@ -145,7 +145,7 @@ async function harness() {
     );
     const item = (name: string) =>
         [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(
-            (row) => row.textContent?.replace(/[▾▸]/g, "") === name,
+            (row) => row.textContent === name,
         ) as HTMLElement;
     await wait(() => expect(item("Ops/pack.zip")).toBeDefined());
     await wait(() => expect(item("Ro/dir")).toBeDefined());

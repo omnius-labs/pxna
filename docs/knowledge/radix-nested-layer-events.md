@@ -39,6 +39,6 @@ The text of `document.activeElement` after each press was "削除する" (Delete
 
 ## Implication
 
-[Viewer.tsx](../../ui-web/src/components/Viewer.tsx#L257)'s `keydown` looks at `defaultPrevented` and does not handle Esc, so that a menu or dialog Radix closed with Esc stays closed and the viewer does not close too. Arrow keys are stopped by `nestedOpen` while a confirmation dialog or menu is open.
+[Viewer.tsx](../../ui-web/src/components/Viewer.tsx#L509)'s `keydown` looks at `defaultPrevented` and does not handle Esc, so that a menu or dialog Radix closed with Esc stays closed and the viewer does not close too. Arrow keys are stopped by `nestedOpen` while a confirmation dialog or menu is open.
 `NESTED_LAYER` in [Modal.tsx](../../ui-web/src/components/Modal.tsx#L13) excludes a Tab inside `role="alertdialog"` and `role="menu"` from the Modal's cycling and leaves it to Radix's focus trap.
 This is the premise of the rules in [Client Design §3.4](../design/client.md#34-viewer) for key operations between nested dialogs and menus.

@@ -256,19 +256,11 @@ There are no deferred items.
 A selected tile or list row shows the check mark of [SelectionCheck.tsx](../../ui-web/src/components/SelectionCheck.tsx), and a selected tile its frame in `primary`; the focus ring of tiles is an outline 4 CSS px outside the tile, beyond that frame, the light `--ring` and the browser's own focus outline in [index.css](../../ui-web/src/index.css) reach 3:1, and a cut tile or row says that it is cut in its text for assistive technology.
 Controls that show only an icon have names, the viewer's modal `dialog` and the dialogs of shadcn/ui manage focus as §4.4 says, `<html lang>` follows the interface language in [i18n/index.ts](../../ui-web/src/i18n/index.ts), the tag field of the info panel and the exclusion pattern fields of the conditions panel wait for composition through `isComposing` in [composition.ts](../../ui-web/src/library/composition.ts), Shelves are reordered from their context menu as well as by dragging, and the gallery strip's scrolling respects reduced motion.
 The name dialogs show below the field why a name cannot be sent and the daemon's rejection of a name, and every error toast goes through `toastError` in [notify.ts](../../ui-web/src/library/notify.ts), which keeps it until it is closed and gives it a close button (§5).
+On a narrow screen, the buttons of the header and of the viewer and the rows of the tree and the list of Shelves are 44 CSS px (§6.1).
+The names in the tree and the list of Shelves carry their full text in `title` (§7.1), icons are Lucide icons (§4.3), and under reduced motion the opening and closing animations of dialogs, menus, popovers, and sheets are not played, through a rule on their `data-slot` in [index.css](../../ui-web/src/index.css) (§7.3).
 
 ### 9.2 Roadmap
 
-The order is provisional.
-Only the dependencies must be respected.
-
-| No. | Content | Dependencies assumed |
-| --- | --- | --- |
-| U1 | Bring the narrow screen's main targets to 44 CSS px: the header and toolbar buttons (now 32 CSS px), the viewer's buttons such as those of its header (now 28 CSS px), and the rows of the tree and the list of Shelves (now 32 CSS px) (§6.1) | None |
-| U2 | Give truncated names in the tree and the list of Shelves their full text through `title` (§7.1) | None |
-| U3 | Replace the text characters used as icons (`‹`, `›`, `×`, `▶`, `▾`, `▸`) with Lucide icons (§4.3) | None |
-| U4 | Stop the opening and closing animations of dialogs, menus, and sheets under reduced motion (§7.3) | None |
-
-U1 to U4 are what remains of M39 of [design.md §12.2](../design.md#122-roadmap); its other part, C23 of [Client Design §6.2](./client.md#62-roadmap), is complete.
+M39 of [design.md §12.2](../design.md#122-roadmap), which this document's U1 to U5 and C23 of [Client Design §6.2](./client.md#62-roadmap) made up, has no remaining work.
 
 For confirmed defects, see [issues.md](../issues.md).

@@ -161,10 +161,12 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
                                 }}
                                 onDragEnd={() => setDragged(undefined)}
                                 onClick={(event) => follow(event, href)}
-                                className={`flex h-8 min-w-0 flex-1 items-center gap-2 truncate px-2 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${current ? "bg-sidebar-accent text-sidebar-accent-foreground" : ""} ${dragged === shelf.id ? "opacity-50" : ""}`}
+                                className={`flex h-8 min-w-0 flex-1 items-center gap-2 truncate px-2 outline-none max-md:h-11 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${current ? "bg-sidebar-accent text-sidebar-accent-foreground" : ""} ${dragged === shelf.id ? "opacity-50" : ""}`}
                             >
                                 <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                                <span className="truncate">{shelf.name}</span>
+                                <span className="truncate" title={shelf.name}>
+                                    {shelf.name}
+                                </span>
                             </a>
                         );
                         return (
@@ -185,7 +187,7 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
                                                 ? t("shelf.collapse", { name: shelf.name })
                                                 : t("shelf.expand", { name: shelf.name })
                                         }
-                                        className="flex size-6 shrink-0 items-center justify-center outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                        className="flex size-6 shrink-0 items-center justify-center outline-none hover:bg-sidebar-accent max-md:h-11 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                                         onClick={() => toggleExpanded(shelf.id)}
                                     >
                                         {open ? (

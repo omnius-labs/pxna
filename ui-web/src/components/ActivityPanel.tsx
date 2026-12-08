@@ -1,4 +1,5 @@
 import { t } from "i18next";
+import { X } from "lucide-react";
 import { currentLanguage } from "../i18n";
 import { type ActivityItem, useActivity } from "../library/activity";
 import { isRunning } from "../library/operations";
@@ -17,11 +18,11 @@ function DismissButton({ item }: { item: ActivityItem }) {
     return (
         <button
             type="button"
-            className="absolute right-0 top-2"
+            className="absolute right-0 top-2 text-muted-foreground hover:text-foreground"
             aria-label={t("activity.dismiss")}
             onClick={() => activity.dismiss(item)}
         >
-            ×
+            <X className="size-3.5" />
         </button>
     );
 }

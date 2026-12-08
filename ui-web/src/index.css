@@ -130,3 +130,12 @@
     @apply font-sans;
     }
 }
+/* Under reduced motion, dialogs, menus, popovers, and sheets open and close without animation (Web UI Design §7.3).
+   Unlayered, so it wins over the animation utilities of the UI parts. */
+@media (prefers-reduced-motion: reduce) {
+    [data-slot$="-overlay"],
+    [data-slot$="-content"]:not([data-slot="tabs-content"]) {
+        animation: none;
+        transition: none;
+    }
+}

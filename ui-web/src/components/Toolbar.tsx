@@ -99,7 +99,7 @@ export function NarrowHeader({ location, shelf, actions, onOpenTree, onSearch }:
     const trail = shelf ? "" : segments.length > 0 ? [libraryName, ...segments.slice(0, -1)].join(" / ") : "";
 
     return (
-        <header className="flex h-12 shrink-0 items-center gap-1 border-b px-1.5">
+        <header className="flex h-12 shrink-0 items-center gap-1 border-b px-1.5 [&_button]:size-11">
             <Button variant="ghost" size="icon" aria-label={t("appShell.navigation")} onClick={onOpenTree}>
                 <Menu />
             </Button>

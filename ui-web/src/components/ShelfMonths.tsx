@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { t } from "i18next";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { type MouseEvent, useMemo, useState } from "react";
 
 import { type TimelineSource, timelineMonthsQuery } from "../library/timeline";
@@ -18,7 +19,7 @@ export interface ShelfMonthsProps {
 
 /// The rows have the tree's height, and the column of the open mark sits where the tree puts it.
 const ROW =
-    "flex h-8 items-center gap-1 pr-3 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+    "flex h-8 items-center gap-1 pr-3 outline-none max-md:h-11 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
 /// The years and months of a Shelf in the timeline Layout, newest first with their counts, in the shape of the tree one level below the Shelf.
 /// A year opens and closes; at first only the year of the month being viewed, or the newest year when there is none, is open, and the year the month being viewed moves into opens too.
@@ -72,11 +73,8 @@ export function ShelfMonths({ source, activeMonth, onSelectMonth, monthHref }: S
                             onClick={() => toggleYear(year)}
                             className={`${ROW} w-full pl-5 text-left hover:bg-sidebar-accent`}
                         >
-                            <span
-                                aria-hidden="true"
-                                className="inline-block w-4 shrink-0 text-center text-muted-foreground"
-                            >
-                                {open ? "▾" : "▸"}
+                            <span aria-hidden="true" className="flex w-4 shrink-0 justify-center text-muted-foreground">
+                                {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
                             </span>
                             <span className="min-w-0 flex-1 truncate">{t("timelineSidebar.year", { year })}</span>
                             <span className="tabular-nums text-muted-foreground">{count}</span>

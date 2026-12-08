@@ -1,4 +1,5 @@
 import { t } from "i18next";
+import { Play } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, useState, useSyncExternalStore } from "react";
 import type { ImageWants } from "../images/wants";
 import { isCut, useClipboard } from "../library/clipboard";
@@ -87,9 +88,9 @@ export function Tile({
                     <span
                         role="img"
                         aria-label={t("tile.video")}
-                        className="absolute bottom-1 right-1 rounded bg-black/60 px-1 text-[10px] leading-4 text-white"
+                        className="absolute bottom-1 right-1 flex items-center rounded bg-black/60 px-1 h-4 text-white"
                     >
-                        ▶
+                        <Play aria-hidden="true" className="size-2.5 fill-current" />
                     </span>
                 )}
             </div>
