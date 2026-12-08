@@ -1986,7 +1986,7 @@ M7 and M31 are retired numbers and are not used; M34 took over the removal of M3
 | M36 | Rebuild the web client's left area and search: the tabs, the conditions panel, the Shelf types and Shelf nodes, putting Entries in a node, and search as a narrowing of folder view and of a Shelf ([Client Design §3.1](./design/client.md#31-web), [§3.6](./design/client.md#36-shelves-and-search)) | M30, M35 | Done |
 | M37 | List a normal Shelf's direct children, expand any Shelf, group its conditions, replace excluded places with glob patterns, show the Shelf breadcrumb, and remove the saved name condition ([Client Design §3.6](./design/client.md#36-shelves-and-search), [Listing and Search Design §5.3](./design/listing.md#53-listing-several-locations)) | M35, M36 | Done |
 | M38 | Build, verify, and publish the image from a version tag together with the Windows zip, check both with one smoke test, attest them, and switch `compose.yaml` to the published image (§9.3) | M9, M21 | Done |
-| M39 | Bring the web client to the rules of [Web UI Design](./design/web-ui.md): targets on narrow screens, full text of truncated names, icons, reduced motion, and reordering Shelves from their context menu | None | Not started |
+| M39 | Bring the web client to the rules of [Web UI Design](./design/web-ui.md): targets on narrow screens, full text of truncated names, icons, reduced motion, and reordering Shelves from their context menu | None | In progress |
 
 The first milestone is the state in which M1, M2, M4, and M6 are in place and you can browse a Library in a browser with the tree and the thumbnail grid.
 M3 is not included in this milestone, but may proceed in parallel.
@@ -1999,7 +1999,7 @@ The breakdown of M4 is in [Thumbnail Design §11.2](./design/thumbnail.md#112-ro
 The server side of M14 is V5 of the same §8.2.
 The current state of the completed M13, M14, and M15 is in [Client Design §6](./design/client.md#6-current-state-and-remaining-work).
 The current state of the completed M19 is in [Listing and Search Design §9.1](./design/listing.md#91-current-code), [Timeline Design §10.1](./design/timeline.md#101-current-code), and [Client Design §6.1](./design/client.md#61-current-code).
-The breakdown of M39 is U1 to U4 of [Web UI Design §9.2](./design/web-ui.md#92-roadmap) and C23 of [Client Design §6.2](./design/client.md#62-roadmap).
+The breakdown of M39 is U1 to U4 of [Web UI Design §9.2](./design/web-ui.md#92-roadmap) and C23 of [Client Design §6.2](./design/client.md#62-roadmap); C23 is complete.
 The breakdown of M20 is T1 of [Thumbnail Design §11.2](./design/thumbnail.md#112-roadmap) and C11 of [Client Design §6.2](./design/client.md#62-roadmap).
 The breakdown of M23 is IC1 to IC3 of [Image Socket Design §10.2](./design/image-socket.md#102-roadmap); M20 follows M23, because its revalidation comes with the image socket.
 M16, M17, and M18 have no remaining work. The current state of M16 is in [Timeline Design §10](./design/timeline.md#10-current-state-and-remaining-work), of M17 in [Client Design §6.1](./design/client.md#61-current-code), and of M18 in [Rating and Tag Design §9](./design/rating-tags.md#9-current-state-and-remaining-work).

@@ -312,3 +312,44 @@ it("shows that there are no tags instead of a button while the user has created 
     expect(host.querySelector('button[aria-label^="Tags:"]')).toBeNull();
     expect(host.textContent).toContain("There are no tags.");
 });
+
+it("does not act on the Enter that confirms text composition, and cancels its default", async () => {
+    await renderPanel({ tags: [], excludePatterns: ["**/old/**"] });
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    const set = async (input: HTMLInputElement, value: string) =>
+        act(async () => {
+            setValue?.call(input, value);
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+    const field = (selector: string) => {
+        const input = host.querySelector<HTMLInputElement>(selector);
+        if (input === null) throw new Error(`no ${selector}`);
+        return input;
+    };
+    // Browsers mark the confirming Enter with `isComposing`, or only with `keyCode` 229.
+    const enter = async (input: HTMLInputElement, init: KeyboardEventInit = {}) => {
+        let notCanceled = true;
+        await act(async () => {
+            notCanceled = input.dispatchEvent(
+                new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }),
+            );
+        });
+        return !notCanceled;
+    };
+    const add = field('input[aria-label="Exclusion pattern"]:not(ul input)');
+    await set(add, "**/かな/**");
+    expect(await enter(add, { isComposing: true })).toBe(true);
+    expect(await enter(add, { keyCode: 229 })).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(await enter(add)).toBe(true);
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludePatterns: ["**/old/**", "**/かな/**"] });
+
+    onChange.mockReset();
+    const row = field('ul input[aria-label="Exclusion pattern"]');
+    await set(row, "");
+    expect(await enter(row, { isComposing: true })).toBe(true);
+    expect(await enter(row, { keyCode: 229 })).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(await enter(row)).toBe(true);
+    expect(onChange).toHaveBeenLastCalledWith({ tags: [], excludePatterns: undefined });
+});

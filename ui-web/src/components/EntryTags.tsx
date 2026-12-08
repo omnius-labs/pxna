@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "i18next";
 import { X } from "lucide-react";
 import { useId, useState } from "react";
+import { isComposing } from "../library/composition";
 import { toastError } from "../library/notify";
 
 import {
@@ -98,9 +99,9 @@ export function EntryTags({ libraryId, path }: { libraryId: string; path: string
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
                     // 変換の確定の Enter は、語の追加にしない。
-                    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    if (event.key === "Enter") {
                         event.preventDefault();
-                        void add();
+                        if (!isComposing(event)) void add();
                     }
                 }}
             />

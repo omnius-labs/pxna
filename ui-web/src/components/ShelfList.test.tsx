@@ -272,6 +272,30 @@ it("reorders the Shelves by dragging one onto another", async () => {
     expect(names()).toEqual(["Albums", "Timeline", "Books"]);
 });
 
+it("moves a Shelf up or down from its menu, sent as the reorder that dragging sends", async () => {
+    const all = [shelf("t", "Timeline"), shelf("b", "Books"), shelf("a", "Albums")];
+    client.setQueryData(shelvesQuery.queryKey, { shelves: all });
+    api.PUT.mockImplementation(async (_route: string, options: { body: { ids: string[] } }) =>
+        ok({ shelves: options.body.ids.map((id) => all.find((item) => item.id === id)) }),
+    );
+    await render();
+    const items = () => [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+    await menu("Timeline");
+    expect(items()).toEqual(["Rename", "Move down", "Delete"]);
+    await choose("Move down");
+    expect(api.PUT).toHaveBeenLastCalledWith("/shelves/order", { body: { ids: ["b", "t", "a"] } });
+    expect(names()).toEqual(["Books", "Timeline", "Albums"]);
+    await menu("Timeline");
+    expect(items()).toEqual(["Rename", "Move up", "Move down", "Delete"]);
+    await choose("Move down");
+    expect(api.PUT).toHaveBeenLastCalledWith("/shelves/order", { body: { ids: ["b", "a", "t"] } });
+    await menu("Timeline");
+    expect(items()).toEqual(["Rename", "Move up", "Delete"]);
+    await choose("Move up");
+    expect(api.PUT).toHaveBeenLastCalledWith("/shelves/order", { body: { ids: ["b", "t", "a"] } });
+    expect(names()).toEqual(["Books", "Timeline", "Albums"]);
+});
+
 it("leaves the list as it was and shows a toast when a rename, a delete, or a reorder fails", async () => {
     client.setQueryData(shelvesQuery.queryKey, { shelves: [shelf("t", "Timeline"), shelf("b", "Books")] });
     api.PUT.mockResolvedValue(failed());

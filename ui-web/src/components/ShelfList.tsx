@@ -56,7 +56,7 @@ export function movedOrder(ids: readonly string[], moved: string, target: string
 }
 
 /// The list of Shelves in the Shelf tab, in the order the daemon returns them, with the button that creates one.
-/// On a wide screen, each Shelf has a context menu to rename and delete it, and can be dragged to reorder.
+/// On a wide screen, each Shelf has a context menu to rename, move up or down, and delete it, and can be dragged to reorder.
 export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) {
     const shelves = useQuery(shelvesQuery);
     const client = useQueryClient();
@@ -97,17 +97,21 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
         void navigate({ href });
         if (close) onOpen?.();
     };
-    const drop = async (event: DragEvent<HTMLLIElement>, target: string) => {
-        event.preventDefault();
-        const moved = dragged;
-        setDragged(undefined);
-        const ids = (shelves.data?.shelves ?? []).map((shelf) => shelf.id);
-        if (moved === undefined || moved === target) return;
+    const ids = (shelves.data?.shelves ?? []).map((shelf) => shelf.id);
+    /// Moves a Shelf to the place of another, by dragging or from the context menu.
+    const reorder = async (moved: string, target: string) => {
+        if (moved === target) return;
         try {
             await reorderShelves(client, movedOrder(ids, moved, target));
         } catch {
             toastError(t("shelf.reorderFailed"));
         }
+    };
+    const drop = async (event: DragEvent<HTMLLIElement>, target: string) => {
+        event.preventDefault();
+        const moved = dragged;
+        setDragged(undefined);
+        if (moved !== undefined) await reorder(moved, target);
     };
 
     return (
@@ -138,7 +142,9 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
                 <p className="px-3 py-1 text-muted-foreground">{t("shelf.none")}</p>
             ) : (
                 <ul className="flex flex-col">
-                    {shelves.data.shelves.map((shelf) => {
+                    {shelves.data.shelves.map((shelf, index) => {
+                        const previous = ids[index - 1];
+                        const next = ids[index + 1];
                         const href = shelfHref(shelf.id);
                         const current = shelf.id === currentId;
                         const open = expanded.has(shelf.id);
@@ -199,6 +205,16 @@ export function ShelfList({ currentId, onOpen, months, nodes }: ShelfListProps) 
                                                 >
                                                     {t("shelf.rename")}
                                                 </ContextMenuItem>
+                                                {previous !== undefined && (
+                                                    <ContextMenuItem onSelect={() => void reorder(shelf.id, previous)}>
+                                                        {t("shelf.moveUp")}
+                                                    </ContextMenuItem>
+                                                )}
+                                                {next !== undefined && (
+                                                    <ContextMenuItem onSelect={() => void reorder(shelf.id, next)}>
+                                                        {t("shelf.moveDown")}
+                                                    </ContextMenuItem>
+                                                )}
                                                 <ContextMenuItem onSelect={() => setDeleting(shelf)}>
                                                     {t("shelf.delete")}
                                                 </ContextMenuItem>

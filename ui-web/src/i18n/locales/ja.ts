@@ -267,6 +267,8 @@ export const ja = {
         deleteTitle: "Shelf「{{name}}」を削除しますか？",
         deleteDescription: "並んでいるフォルダとファイルは削除されません。",
         deleteFailed: "Shelf を削除できませんでした。",
+        moveUp: "上へ移動",
+        moveDown: "下へ移動",
         reorderFailed: "Shelf を並べ替えられませんでした。",
         addTo: "Shelf に追加…",
         newShelf: "新しい Shelf…",
