@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use tokio::io::AsyncWriteExt as _;
 
 use omnius_pxna_engine::{
     model::ImageFormatType,
@@ -422,6 +423,39 @@ impl DaemonConfig {
         let toml = tokio::fs::read_to_string(toml_path).await?;
         Ok(toml::from_str(&toml)?)
     }
+
+    /// Creates `pxna.toml` in `dir` with the bytes of `template` when it is missing, and returns its path when created.
+    /// The image names its template so that the daemon creates the configuration on first start.
+    pub async fn create_from_template<P: AsRef<Path>>(dir: P, template: &Path) -> Result<Option<PathBuf>> {
+        let toml_path = dir.as_ref().join(CONFIG_FILE_NAME);
+        if tokio::fs::try_exists(&toml_path).await? {
+            return Ok(None);
+        }
+
+        let content = tokio::fs::read(template)
+            .await
+            .map_err(|error| Error::from_error(error, ErrorKind::IoError).with_message(format!("failed to read the configuration template {}", template.display())))?;
+
+        // A file that appears after the check above is the operator's, so it is never replaced.
+        let mut file = match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&toml_path).await {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let written = async {
+            file.write_all(&content).await?;
+            file.sync_all().await
+        }
+        .await;
+        if let Err(error) = written {
+            // A partial file would be loaded on the next start, so remove it.
+            drop(file);
+            _ = tokio::fs::remove_file(&toml_path).await;
+            return Err(error.into());
+        }
+
+        Ok(Some(toml_path))
+    }
 }
 
 const LIBRARY_ID_MAX_LENGTH: usize = 64;
@@ -662,6 +696,50 @@ mod tests {
 
         let toml = format!("{BASE_TOML}\n[storage.archive]\nunknown_key = 1\n");
         load(&toml).await.expect_err("unknown key should be rejected");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn create_from_template_when_config_is_missing_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let template = dir.path().join("template.toml");
+        std::fs::write(&template, BASE_TOML)?;
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir(&config_dir)?;
+
+        let created = DaemonConfig::create_from_template(&config_dir, &template).await?;
+        assert_eq!(created, Some(config_dir.join(CONFIG_FILE_NAME)));
+        assert_eq!(std::fs::read(config_dir.join(CONFIG_FILE_NAME))?, BASE_TOML.as_bytes());
+        DaemonConfig::load(&config_dir).await?;
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn create_from_template_keeps_existing_config_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let template = dir.path().join("template.toml");
+        std::fs::write(&template, BASE_TOML)?;
+        let existing = format!("{BASE_TOML}\n# edited by the owner\n");
+        std::fs::write(dir.path().join(CONFIG_FILE_NAME), &existing)?;
+
+        let created = DaemonConfig::create_from_template(dir.path(), &template).await?;
+        assert_eq!(created, None);
+        assert_eq!(std::fs::read_to_string(dir.path().join(CONFIG_FILE_NAME))?, existing);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn create_from_template_names_unreadable_template_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let template = dir.path().join("missing.toml");
+
+        let error = DaemonConfig::create_from_template(dir.path(), &template).await.expect_err("a missing template should fail");
+        assert_eq!(*error.kind(), ErrorKind::IoError);
+        assert!(error.message().is_some_and(|message| message.contains(&template.display().to_string())));
+        assert!(!dir.path().join(CONFIG_FILE_NAME).exists());
+
         Ok(())
     }
 
