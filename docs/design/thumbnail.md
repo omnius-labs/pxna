@@ -347,8 +347,8 @@ Byte sizes, counts, times, and parallelism allow only positive values and are va
 | `[media] ffprobe_path` | `ffprobe` | The ffprobe executable |
 | `[media] heif_dec_path` | `heif-dec` | libheif's heif-dec executable, from libheif 1.17 or newer, used for HEIC/HEIF/AVIF with alpha and as a fallback. TIFF is used when the build supports it (1.19 or newer with libtiff); otherwise the decode uses a level-0 PNG |
 
-The defaults of `[media]` are names searched from `PATH`.
-The Docker image for distribution bundles all three ([design.md §9.3](../design.md#93-distribution)).
+The defaults above are the names searched from `PATH`, which a build from source and the Docker image use; the image installs all three there.
+The Windows package bundles ffmpeg and ffprobe, not heif-dec, and its daemon defaults to them beside its executable ([design.md §9.3](../design.md#93-distribution)).
 
 ## 10. Design Decisions
 

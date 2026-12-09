@@ -746,6 +746,7 @@ How the client reads listings and search is covered by [Client Design §3.5](./d
 
 The configuration is TOML, and the default location is `~/.config/pxna/pxna.toml`.
 It can be changed with the `PXNA_DAEMON_CONFIG_DIR` environment variable or the `--config-dir` argument.
+When `pxna.toml` is missing and the `PXNA_DAEMON_CONFIG_TEMPLATE` environment variable names a template, the daemon copies the template into the configuration directory before loading it; the image uses this to create the configuration on first start (§9.3).
 
 ```toml
 [core]
@@ -772,10 +773,11 @@ readonly = false
 `[logging] performance = true` turns on the `pxna::performance` measurement logs at debug level even when `level` is `info`, and `RUST_LOG` overrides both.
 While it is on, `/capabilities` reports `performanceLogging`, and the web client sends the load times of display images, original images, and thumbnails, and the time until the viewer shows an entry, to `/performance/client-timings`, which writes them to the same log as `client_timing`.
 `[web] dir` is the directory of the web build output the daemon serves, and relative paths are based on the configuration directory.
-If omitted, the daemon provides only the API (§10.1).
+If omitted, the daemon serves the web build output its distribution bundles (§9.3), and a build from source provides only the API (§10.1).
 `[web] insecure_cookie = true` removes `Secure` and the `__Host-` prefix from the session cookie and makes the name `pxna_session`.
 Browsers reject a `Secure` cookie over `http://` from anywhere other than `localhost`, so the plaintext operation of §2 needs it.
-The daemon's default is `false`, and the template `config/pxna.toml.example`, from which `start.sh` creates the `config/pxna.toml` that `compose.yaml` mounts, sets it to `true` (§11.1).
+The daemon's default is `false`, and the image's template `config/pxna.toml.example` sets it to `true` (§11.1).
+`[update] check = false` turns off the check for a newer release (§9.5); the default is `true`.
 
 Libraries can be defined only here.
 There is no means of adding or removing a Library through the API.
@@ -789,6 +791,7 @@ The authoritative keys and defaults are recorded in [Listing and Search Design �
 
 The thumbnail configuration (including output format and quality) goes in `[thumbnail]`, the video transcoding configuration in `[video]`, and the locations of the ffmpeg and ffprobe executables in `[media]`.
 The authoritative keys and defaults are recorded in [Thumbnail Design §9](./design/thumbnail.md#9-configuration) and [Video Playback Design §6](./design/video.md#6-configuration).
+A path omitted from `[media]` points to the executable the distribution bundles, and in a build from source to the name searched from `PATH` (§9.3).
 
 The timeline's time zone and the aggregation interval and concurrency go in `[timeline]`.
 The authoritative keys and defaults are recorded in [Timeline Design §8](./design/timeline.md#8-configuration).
@@ -817,32 +820,39 @@ This is so that engine tests can create the same tables without going through th
 
 ### 9.3 Distribution
 
-The daemon is distributed as a Docker image and, for Windows, as a portable zip.
-The image is built for two architectures, amd64 and arm64, on Debian trixie, and contains the daemon's executable, the web build output, a pinned ffmpeg 9 and ffprobe, and libheif's heif-dec for images with alpha.
-The daemon checks at startup that ffmpeg and ffprobe are version 9 or newer.
+The daemon is distributed as a Docker image for servers and as an installed package for Windows desktops (§11.1 "Split Distribution by Server and Desktop").
+A server keeps Pxna running headless, while a desktop runs it while its user is logged in and browses that machine's own drives.
+Linux and NAS run the image, macOS runs it through Docker Desktop until a native package is decided (§11.2), and Windows runs the package (§9.4).
+Both bundle the web build output and the same pinned ffmpeg 9 and ffprobe, and the daemon checks at startup that ffmpeg and ffprobe are version 9 or newer.
 
-For Windows, the zip contains the daemon, the web build output, and the same pinned ffmpeg 9 and ffprobe as the image.
-Docker Desktop on Windows uses WSL 2 by default and reaches a bind-mounted library through a VM, which is slow for large local archives, and it asks a non-technical operator to install and maintain Docker.
-The zip removes both burdens: the operator installs neither Rust nor ffmpeg, and the daemon reads local drives directly.
-It is an addition to the image, not a replacement; Linux, NAS, and macOS use the image.
-The package directory is the configuration directory, and its `state_dir`, web directory, and library paths are relative to it.
-The `release` workflow builds the zip; `ci` does not.
+Each build of the daemon records its distribution: `docker`, `windows`, or `source` for a build from source.
+The distribution decides where the bundled components are when the configuration omits them (§11.1 "Locate Bundled Components by the Distribution"), and which step the update notice of §9.5 names.
+
+| Distribution | Web build output when `[web] dir` is omitted | ffmpeg, ffprobe, and heif-dec when `[media]` omits them |
+| --- | --- | --- |
+| `docker` | `/opt/pxna/web` | The names searched from `PATH`, where the image installs them |
+| `windows` | `web` beside the daemon's executable | `ffmpeg\ffmpeg.exe` and `ffmpeg\ffprobe.exe` beside the daemon's executable; heif-dec is not bundled |
+| `source` | None; the daemon provides only the API | The names searched from `PATH` |
+
+The image is built for two architectures, amd64 and arm64, on Debian trixie, and contains the daemon's executable, the web build output, ffmpeg and ffprobe, libheif's heif-dec for images with alpha, the configuration template, and the script that the `init` service runs.
+What changes with a release is inside the image, so pulling a newer image is the whole update, and an operator needs only `compose.yaml` and `.env`, without a clone of the repository (§11.1 "Keep compose.yaml to What the Host Decides").
+Each Release attaches the compose bundle, which holds `compose.yaml`, `.env.example`, `compose.override.yaml.example`, `start.sh`, and `stop.sh` from the repository.
 
 | What is passed in from outside the container | How it is passed |
 | --- | --- |
-| Configuration directory | A volume. `PXNA_DAEMON_CONFIG_DIR` points to its location inside the container |
-| `state_dir` | A volume. It holds the locations in §9.2 together |
+| Configuration directory | A bind mount of `.pxna/config` at `/config`, which `PXNA_DAEMON_CONFIG_DIR` names. On first start the daemon creates `pxna.toml` in it from the template that `PXNA_DAEMON_CONFIG_TEMPLATE` names inside the image |
+| `state_dir` | A bind mount of `.pxna/state` at `/state`. It holds the locations in §9.2 together |
 | Library | A bind mount. The configuration's `path` is written as a path inside the container |
 | The listening port | Publish the port of `listen_addr`. `compose.yaml` publishes it on the address of `PXNA_BIND`, `127.0.0.1` by default (§11.1) |
 
-The container starts as a user with UID and GID 10001.
-The configuration directory is passed in writable by this user for creating the lock, and state and writable Libraries for saving.
-The web build output is placed at `/opt/pxna/web` inside the image.
+The image's user has UID and GID 10001, and `compose.yaml` runs the daemon as `PXNA_UID:PXNA_GID` so that it can write the owner's files.
+Before the daemon starts, the `init` service runs the image's script as root, creates the configuration directory and `state_dir`, and gives them to that user.
+The configuration directory is writable by that user for the lock and the created `pxna.toml`, and state and writable Libraries for saving.
 
-The `release` workflow builds, verifies, and publishes the image together with the Windows zip.
-A version tag `vX.Y.Z` builds the image on a native runner for each architecture, pushes it to `ghcr.io/omnius-labs/pxna` by digest without a tag, and runs the smoke test against the pulled digest; the zip runs the same smoke test (§11.1 "Publish the Container Only After Verifying Both Architectures").
-After every verification passes, one job tags the verified digests `X.Y.Z`, `X.Y`, and `latest`, creates the GitHub Release with the zip, and attests the image digest and the zip.
-A prerelease tag, one with a hyphen, gets only its full version and leaves `X.Y` and `latest` where they are.
+The `release` workflow builds and verifies the image and the Windows package, and publishes them together with the compose bundle.
+A version tag `vX.Y.Z` builds the image on a native runner for each architecture, pushes it to `ghcr.io/omnius-labs/pxna` by digest without a tag, and runs the smoke test against the pulled digest; the daemon of the Windows package runs the same smoke test (§11.1 "Publish the Container Only After Verifying Both Architectures").
+After every verification passes, one job tags the verified digests `X.Y.Z`, `X.Y`, and `latest`, creates the GitHub Release with the files of the Windows package (§9.4) and the compose bundle, and attests the image digest and those files.
+A prerelease tag, one with a hyphen, gets only its full version and leaves `X.Y` and `latest` where they are; the update check of §9.5 and the Windows update feed skip it as well.
 A push to main publishes nothing, and a manual run, even on a tag, builds and verifies the image without pushing it.
 
 The package is public, and `compose.yaml` runs the published image, `latest` unless `PXNA_VERSION` names a version, so an operator neither builds Rust nor logs in to run Pxna.
@@ -850,6 +860,62 @@ Building from source is a separate compose override.
 
 The image includes ffmpeg, so operators do not need to install ffmpeg separately.
 When using a hardware encoder, the operator passes the device to the container and changes the encoder setting in `[video]` ([Video Playback Design §5.3](./design/video.md#53-output)).
+
+### 9.4 Windows Package
+
+The Windows package is a per-user installer built with Velopack, and it installs and updates without elevation (§11.1 "Install the Windows Package with Velopack").
+Velopack installs it in `%LOCALAPPDATA%` under the package id `OmniusLabs.Pxna`, replaces the installed files on an update, and removes the whole install directory on an uninstall ([Velopack's install directory](./knowledge/velopack-install-directory.md)).
+The installer adds Start menu and desktop shortcuts to the tray, and no portable zip is published.
+
+The package holds the tray `pxna.exe`, the daemon `pxna-daemon.exe`, the web build output, and ffmpeg and ffprobe; heif-dec is not bundled, so HEIC and AVIF with alpha are not supported.
+The daemon is the same program as in the image, and only the tray knows Windows (§11.1 "Run the Windows Daemon Under a Tray").
+The tray is the executable the installer starts and the shortcuts open.
+It starts the daemon as a child process without a console window and keeps an icon in the notification area while the user is logged in.
+Its menu opens Pxna in the browser, opens `pxna.toml` in Notepad, opens the data folder, restarts the daemon, checks for and applies an update (§9.5), turns starting at login on and off, and quits.
+Starting at login is a per-user registry entry that the tray adds after installation and removes on uninstall.
+A second start of the tray opens the browser and exits, so one tray holds the daemon.
+
+The tray stops the daemon by closing the daemon's standard input, which only the tray holds, and kills it only when it has not exited within a deadline.
+The daemon treats the end of its standard input as a stop request only when started with an option of `start` that the tray passes; it is off by default because a container's standard input is empty and would stop the daemon at once.
+Stopping by a request lets the daemon finish its shutdown, while a kill can lose an upload or an Operation in progress (§9.2).
+If the daemon exits on its own, the tray shows it in its icon and a notification and does not restart it, so a daemon that fails at startup does not restart in a loop.
+
+The configuration directory is `%LOCALAPPDATA%\Pxna`, and `state_dir` is `state` inside it; both are outside the install directory, which updates replace and an uninstall removes (§11.1 "Keep the Windows Configuration and State Outside the Install Directory").
+The tray writes the daemon's standard output and error to `logs` in the same directory, keeping the file of the previous run.
+When `pxna.toml` is missing, the tray writes one that listens on `127.0.0.1:6050` and registers the user's Pictures folder as a `readonly` Library, so the first look shows the owner's own images without editing anything.
+Libraries are defined only in `pxna.toml`, as on every distribution (§9.1); the tray opens the file and restarts the daemon, and does not change Libraries itself (§11.1 "Keep pxna.toml the Only Place to Define Libraries on Windows").
+Uninstalling leaves `%LOCALAPPDATA%\Pxna`, so ratings, tags, and settings survive a reinstall, and the owner deletes it by hand to remove them.
+The executables are not signed (§11.2 "Signing the Windows Executables").
+
+### 9.5 Updates
+
+Every distribution tells the owner when a newer release exists, and the owner applies it in the way the distribution allows; nothing applies an update by itself (§11.1 "Notify Updates Everywhere and Apply Them Only by the Owner").
+The engine migrates its tables when it constructs its components (§9.2), so an older version cannot simply be started again after an update.
+
+The daemon checks for a newer release shortly after startup and every 24 hours, by asking GitHub's API for the latest release of `omnius-labs/pxna`, which leaves out prereleases and drafts ([GitHub's latest release](./knowledge/github-latest-release.md), §11.1 "Check for Updates from the Daemon by Default").
+The request carries nothing about the owner, the Libraries, or the daemon beyond what an HTTP request needs, and its user agent is `pxna` without a version.
+`[update] check = false` turns the check off.
+A failed check keeps the last result and is logged, and the result is held only in memory, so a restart checks again.
+The daemon's version and the release's tag are compared as semantic versions after dropping a leading `v`, since a release build carries its tag, such as `v0.1.0`.
+A build from source carries what `git describe` gives, such as `v0.1.0-3-gabc1234`, and the suffix `-<n>-g<hash>` is dropped, so it counts as the release it follows and is told of any later one.
+A version that does not start with a semantic version, such as `dev-run-<n>` of a manual run of the `release` workflow, is never reported as older than a release.
+
+`GET /version` returns to an authenticated client the daemon's version, its distribution, whether the check is on, and the latest release with its URL when one is known.
+The web client and the iOS app show the notice from it, with the step that applies the update for the distribution.
+The version is not returned before authentication, so it does not tell anyone on the network which known vulnerabilities apply.
+
+| Distribution | How an update is applied |
+| --- | --- |
+| `docker` | The operator runs `docker compose pull` and `docker compose up -d`, or `start.sh`, which runs both. Automating it, for example with Watchtower, is left to the operator |
+| `windows` | The owner chooses to update in the tray. The tray downloads the update with Velopack, stops the daemon, and Velopack replaces the installed files and starts the tray again |
+| `source` | The operator pulls the source and builds again |
+
+The tray finds updates through Velopack, which reads the release feed attached to the same GitHub Releases and skips prereleases ([Velopack's GitHub source](./knowledge/velopack-github-source.md)).
+It checks with the same timing and honors `[update] check` of the same `pxna.toml`, and when the check is off it looks only when the owner asks from its menu.
+When the `PXNA_TRAY_UPDATE_FEED` environment variable names a local directory, the tray reads its feed from there instead, so an update can be tried without publishing two releases.
+Velopack checks a downloaded package against the checksum in the feed, and the feed and the packages come from the same Release over HTTPS; the attestation of §9.3 is for the owner to check by hand, and the tray does not check it.
+Velopack applies a downloaded newer package when the application next starts unless told not to, so the tray turns that off, and a download that was not applied waits for the owner's choice ([Velopack's update on startup](./knowledge/velopack-apply-on-startup.md)).
+The web client does not apply updates.
 
 ## 10. Clients
 
@@ -1242,7 +1308,7 @@ Video players can handle it, but a browser download without `Range` could fetch 
 #### Make the Docker Image the Basis of Distribution
 
 **Decision**
-The daemon is distributed as a Docker image containing ffmpeg 9, ffprobe, heif-dec for images with alpha, and the web build output, for amd64 and arm64 (§9.3).
+The daemon is distributed to servers as a Docker image containing ffmpeg 9, ffprobe, heif-dec for images with alpha, and the web build output, for amd64 and arm64 (§9.3).
 
 **Reason**
 Thumbnails and video transcoding call ffmpeg as an external process ([Thumbnail Design](./design/thumbnail.md#call-ffmpeg-as-an-external-process)), so the execution environment needs ffmpeg.
@@ -1254,21 +1320,236 @@ We also build for arm64 so that it can run on ARM NAS devices and small servers.
 Distributing only native executables per OS.
 The operator would have to install ffmpeg separately, and differences in version can change the behavior of frame extraction and conversion, so we rejected it.
 
-#### Add a Portable Windows Package Without Replacing the Image
+#### Add a Windows Package Without Replacing the Image
 
 **Decision**
-Windows is also distributed as a portable zip containing the daemon, the web build output, and the pinned ffmpeg 9 and ffprobe (§9.3).
+Windows is also distributed as a package containing the daemon, the web build output, and the pinned ffmpeg 9 and ffprobe (§9.4).
 The `release` workflow builds it.
 
 **Reason**
 Docker Desktop on Windows uses WSL 2 by default and reaches a bind-mounted library through a VM, which is slow for large local archives and undermines the promise that browsing is fast.
 A non-technical operator cannot be asked to install and maintain Docker only to browse a local folder.
-The zip bundles ffmpeg, so the reason for rejecting native-only distribution, the operator installing a different ffmpeg, does not apply.
+The package bundles ffmpeg, so the reason for rejecting native-only distribution, the operator installing a different ffmpeg, does not apply.
 The Docker image remains the basis for Linux, NAS, and macOS.
 
 **Rejected alternative**
 Making the Windows package the only distribution and dropping the image.
 Linux and NAS operators would lose the container's pinned environment and restart behavior, and macOS would need another native package, so we rejected it.
+
+#### Split Distribution by Server and Desktop
+
+**Decision**
+Distribution is split by how Pxna runs, not by operating system: servers run the image, and Windows desktops run the installed package (§9.3).
+Each distribution fills its own gaps instead of the two converging: the image needs no clone of the repository, and the Windows package runs without a console window and updates itself on the owner's request.
+
+**Reason**
+The gaps that set the distributions apart were a clone and `git pull` for the image, and a console window that had to stay open and no way to update for the zip.
+They came from what each distribution lacked, not from having two, and the reasons for each, a pinned environment and restart behavior on servers and direct access to local drives on Windows, still hold.
+
+**Rejected alternative 1**
+Native packages on every operating system, each updating itself and registering a per-OS service.
+The experience would be the same everywhere, but an ARM NAS would lose the container, macOS would need signing and notarization, and it is the most work, so we rejected it.
+
+**Rejected alternative 2**
+The image on every operating system.
+It drops the reason the Windows package exists, the slow bind mounts of WSL 2, so we rejected it.
+
+**Rejected alternative 3**
+One launcher on every operating system that drives compose on a server and replaces the package on Windows.
+It would give every platform the same commands, but adds an executable that every platform has to keep working, so we rejected it.
+
+#### Keep compose.yaml to What the Host Decides
+
+**Decision**
+`compose.yaml` holds only what the operator's host decides: the image tag, the user, the published address, and the mounts of the configuration directory, `state_dir`, and the Libraries.
+The configuration template and what the `init` service does are in the image, and the daemon creates `pxna.toml` from the template on first start (§9.3).
+Each Release attaches the compose bundle, built from the repository's own files.
+
+**Reason**
+`git pull` was needed because the parts that change with a release, the template and the setup steps, lived in files on the operator's host.
+Moving them into the image makes pulling the image the whole update, and leaves `compose.yaml` stable enough that an operator copies it once.
+The bundle is built from the same `compose.yaml` as the repository, so there is still one compose file to keep.
+
+**Rejected alternative 1**
+Attaching the compose files to each Release while leaving them as they were.
+No clone would be needed, but every change to `compose.yaml` or the template would need another download, so we rejected it.
+
+**Rejected alternative 2**
+Having `start.sh` download the compose files of the chosen release before it starts the containers.
+It would follow every change, but the script would rewrite itself and would have to tell the files it may replace from the operator's own, so we rejected it.
+
+**Rejected alternative 3**
+An install script run with `curl | sh`.
+It is common, but what it runs is hard to check before running it, so we rejected it.
+
+**Rejected alternative 4**
+A clone of the repository as the setup, with `start.sh` creating `config/pxna.toml` from the template, as before.
+Every change to the compose files or the template needed `git pull`, which is the gap this decision closes.
+
+#### Locate Bundled Components by the Distribution
+
+**Decision**
+When `[web] dir` or a path of `[media]` is omitted, the daemon uses the location that its distribution bundles, relative to the daemon's executable in the Windows package; a build from source bundles nothing, so it provides only the API and searches `PATH` for the executables (§9.3).
+
+**Reason**
+On Windows the configuration lives outside the install directory, and the owner can install the package elsewhere, so a path written into `pxna.toml` on first start would break when the install moves.
+Leaving the bundled paths out of the configuration also lets a release move its own files without editing the configuration of every operator.
+
+**Rejected alternative 1**
+Writing absolute paths into `pxna.toml` on first start.
+They would break when the package is installed elsewhere, so we rejected it.
+
+**Rejected alternative 2**
+Resolving the bundled paths from the configuration directory, as the zip did when the package directory was the configuration directory.
+The configuration directory is no longer the install directory, so we rejected it.
+
+#### Install the Windows Package with Velopack
+
+**Decision**
+The Windows package is a per-user installer built with Velopack, and the tray updates it in place through Velopack (§9.4, §9.5).
+No portable zip is published.
+
+**Reason**
+The hard parts of updating are replacing files in use, recovering from a failed replacement, and updating the updater, and they are the core of Velopack, not something worth writing here.
+A tray that starts at login fits an installer, which gives shortcuts and an uninstall entry.
+Velopack installs per user without elevation, builds delta packages so that an update does not download the rarely changing ffmpeg again, and reads its feed from GitHub Releases, which the `release` workflow already publishes ([Velopack's GitHub source](./knowledge/velopack-github-source.md)).
+Its cost is the .NET SDK that its packaging tool needs in the `release` workflow.
+
+**Rejected alternative 1**
+Keeping the portable zip and writing the update in the tray.
+Nothing would be added, but the hard parts above would be ours to write and maintain, so we rejected it.
+
+**Rejected alternative 2**
+Publishing to winget or Scoop and leaving updates to the package manager.
+Our own code would be smallest, but an update would be a command rather than one action from the tray, and a winget manifest goes through review, so we rejected it.
+
+**Rejected alternative 3**
+MSIX or MSI.
+MSIX effectively needs a signature and virtualizes parts of the file system, which does not suit a file manager reading any drive, and an MSI has no way to update without an updater such as Velopack, so we rejected it.
+
+**Rejected alternative 4**
+Publishing the portable zip beside the installer.
+The zip would keep the problems this decision removes, no updates and the state inside the package folder, so we rejected it.
+
+#### Run the Windows Daemon Under a Tray
+
+**Decision**
+On Windows, the tray `pxna.exe` starts the daemon `pxna-daemon.exe` as a child process without a console window, supervises it, and offers the owner's actions from its icon (§9.4).
+The tray and the daemon are separate executables.
+
+**Reason**
+The Windows package is for an owner browsing the drives of the machine in front of them, so running while that user is logged in is enough, and running as that user sees the drives and mapped network drives the user sees.
+A separate tray keeps Windows-specific code, the message loop of the icon, Velopack, and process control, out of the daemon, which stays the same program as in the image.
+It also survives a crash of the daemon, so the owner learns that the daemon stopped.
+
+**Rejected alternative 1**
+A Windows service.
+It would run before login, but installing it needs elevation, a service account does not see the user's mapped network drives, and UAC comes into play, so we rejected it.
+
+**Rejected alternative 2**
+Starting the daemon with its console window hidden.
+It changes the least, but the owner could stop it only from the Task Manager, and nothing would be there to apply an update, so we rejected it.
+
+**Rejected alternative 3**
+Building the tray into the daemon.
+One process is simpler to ship, but the daemon would host a GUI message loop beside tokio, and a crash would take the icon with it, so we rejected it.
+
+**Rejected alternative 4**
+A desktop application with its own window, for example on WebView2.
+It would not need a browser, but it widens the scope beyond the web client served by the daemon, so we rejected it.
+
+**Rejected alternative 5**
+Starting the daemon from `start.bat` in a console window, as the zip did.
+The window had to stay open while Pxna ran, and closing it stopped Pxna, so we rejected it.
+
+#### Keep the Windows Configuration and State Outside the Install Directory
+
+**Decision**
+The Windows package uses `%LOCALAPPDATA%\Pxna` as the configuration directory, with `state_dir`, the logs, and `pxna.toml` inside it (§9.4).
+
+**Reason**
+Velopack replaces the installed files on an update and removes the whole install directory on an uninstall ([Velopack's install directory](./knowledge/velopack-install-directory.md)), so the state has to live elsewhere to survive both.
+The state holds SQLite and caches that are large and break when synchronized, so it belongs to the local, not the roaming, profile.
+The tray opens the folder from its menu, which makes up for the folder being hard to find.
+
+**Rejected alternative 1**
+Putting `pxna.toml` in the roaming `%APPDATA%\Pxna` and only the state in `%LOCALAPPDATA%`.
+It follows the Windows convention, but the configuration holds paths of this machine's drives, which mean nothing on another machine, so we rejected it.
+
+**Rejected alternative 2**
+A folder the owner chooses, `Documents\Pxna` by default.
+It is easy to find, but Documents is often synchronized by OneDrive, which would copy and could corrupt SQLite and the caches, so we rejected it.
+
+**Rejected alternative 3**
+The package folder as the configuration directory, as the zip did.
+An update replaces that folder, so we rejected it.
+
+#### Keep pxna.toml the Only Place to Define Libraries on Windows
+
+**Decision**
+The Windows package defines Libraries only in `pxna.toml`, as every distribution does (§9.1).
+The tray opens the file in Notepad and restarts the daemon, and on first start writes one that registers the Pictures folder as a `readonly` Library (§9.4).
+
+**Reason**
+Deciding the exposed scope is the authority of whoever runs the daemon, not of whoever holds a web session.
+On Windows the daemon runs as the user, so a web session that could add a Library could expose every file of that user.
+
+**Rejected alternative 1**
+Adding and editing Libraries from the web client.
+It is the easiest for the owner, but it gives a stolen session that reach, and on Docker it would still need a mount first, so we rejected it.
+
+**Rejected alternative 2**
+A folder picker in the tray that adds a Library to `pxna.toml`.
+It is easy to use, but it adds GUI code that only Windows has, which editing one file in Notepad does not need, so we rejected it.
+
+#### Notify Updates Everywhere and Apply Them Only by the Owner
+
+**Decision**
+Every distribution tells the owner when a newer release exists, and only the owner applies it: from the tray on Windows, and with `docker compose` or `start.sh` on a server (§9.5).
+The web client shows the notice and does not apply updates.
+
+**Reason**
+The owner of the Windows package is expected not to be technical, so an update has to be one action, while on a server `start.sh` is already one command.
+The engine's migrations cannot be undone by starting an older version, so the owner chooses when to update.
+An update replaces or stops the program on the host, which a web session should not be able to do, for the same reason that Libraries are not defined from it.
+
+**Rejected alternative 1**
+A notice only, with the Windows owner replacing the package by hand.
+It is too much to ask of the owner the Windows package is for, so we rejected it.
+
+**Rejected alternative 2**
+Updating automatically, on start on Windows and with Watchtower in `compose.yaml`.
+It would need nothing from the owner, but it would run migrations that cannot be undone without the owner's consent, so we rejected it as the default.
+
+**Rejected alternative 3**
+Applying the update from the web client through the daemon and a channel to the tray.
+The owner could update from the phone, but it gives a stolen session the power to replace and stop the program, and the channel would need its own authorization, so we rejected it.
+
+**Rejected alternative 4**
+The daemon updating its own image through the Docker socket.
+Mounting the socket gives the container root on the host, so we rejected it.
+
+#### Check for Updates from the Daemon by Default
+
+**Decision**
+The daemon asks GitHub for the latest release once after startup and every 24 hours, unless `[update] check = false`, and returns the result through `GET /version` to authenticated clients (§9.5).
+
+**Reason**
+A notice that is off by default reaches almost no one, and a Windows owner who never learns of an update never applies it.
+The request carries no file, name, or usage, so it leaves the owner's sovereignty over the files intact (§11.1 "Judge Scope by Whether the Owner Keeps Sovereignty"), and a failed check changes nothing else, so Pxna keeps working without the outside service.
+One check in the daemon serves the web client and the iOS app alike.
+
+**Rejected alternative 1**
+Checking only when the owner turns it on.
+No request would leave the host by default, but the notice would reach almost no one, so we rejected it.
+
+**Rejected alternative 2**
+Checking only when the owner presses a button.
+Every request would follow an action, but an owner who never presses it never learns of an update, so we rejected it.
+
+**Rejected alternative 3**
+Having the browser ask GitHub.
+The host's address would not be sent, but the content security policy would have to allow GitHub, and the iOS app would need its own check, so we rejected it.
 
 #### Bundle a Pinned Static Build of ffmpeg
 
@@ -1293,10 +1574,10 @@ It would add the management of a repository and its signing key, and installs un
 
 **Decision**
 For amd64 and arm64, we build the image on a native runner each, push it by digest without a tag, and pass the smoke test against the pulled digest.
-The Windows zip passes the same smoke test, except `heif-dec`, which it does not bundle.
+The daemon of the Windows package passes the same smoke test, except `heif-dec`, which the package does not bundle.
 The smoke test checks the health endpoint and the SPA, creates the owner and logs in, reads the media info of a short video made with the bundled ffmpeg, fetches one HLS segment of it, runs `heif-dec --version` in the image, and logs in again after a restart.
 Tags are added only to the digests that passed.
-The container starts with UID/GID 10001, and the operator gives the permissions for the configuration, state, and writable Libraries.
+The daemon runs as a non-root user: the image's user is UID/GID 10001, `compose.yaml` runs it as `PXNA_UID:PXNA_GID`, and the `init` service gives that user the configuration directory and the state, while the operator decides its permissions on the Libraries (§9.3).
 
 **Reason**
 A successful build alone cannot confirm that the executable and ffmpeg work on each architecture.
@@ -1325,25 +1606,25 @@ The daemon answers the health endpoint only after its startup check of the media
 #### Release the Image and the Windows Package from One Version Tag
 
 **Decision**
-A push of a version tag `v*` publishes the image and the Windows zip from the `release` workflow.
-One job publishes both, and only after every verification of the image and the zip has passed.
+A push of a version tag `v*` publishes the image, the Windows package, and the compose bundle from the `release` workflow.
+One job publishes them, and only after every verification of the image and the Windows package has passed.
 A push to main publishes nothing, and a manual run, even with a tag as its ref, builds and verifies without pushing to the registry.
 
 **Reason**
-`latest` then means the last release, and the image and the zip of one tag are always the same version.
+`latest` then means the last release, and the image and the Windows package of one tag are always the same version.
 Publishing only after every verification keeps a tag from having one without the other.
 A manual run is for trying the workflow, so it leaves the public registry alone; a prerelease tag such as `v0.0.0-verify.1` tries the publication itself.
 
 **Rejected alternative 1**
 Publishing `latest` and the commit SHA on every push to main.
-The newest image would arrive sooner, but `latest` would not be a release, and it would differ from the Windows zip of the last tag, so we rejected it.
+The newest image would arrive sooner, but `latest` would not be a release, and it would differ from the Windows package of the last tag, so we rejected it.
 
 **Rejected alternative 2**
 Publishing `edge` on every push to main and `latest` on a tag.
 Main could be tried without building from source, but it adds a trigger and a second set of tagging rules, and building from source already serves that purpose, so we rejected it.
 
 **Rejected alternative 3**
-Publishing the image and the zip independently, each after its own verification.
+Publishing the image and the Windows package independently, each after its own verification.
 A failure of one would leave a tag with only the other, so we rejected it.
 
 #### Tag the Image by Semantic Version
@@ -1359,7 +1640,7 @@ A prerelease must not move a tag that operators follow.
 
 **Rejected alternative 1**
 Publishing `vX.Y.Z` and `latest`, the same strings as the Git tag.
-The names would match the Release and the zip, but there would be no way to follow patch releases alone, so we rejected it.
+The names would match the Release and the files of the Windows package, but there would be no way to follow patch releases alone, so we rejected it.
 
 **Rejected alternative 2**
 Publishing the major version `X` as well.
@@ -1368,17 +1649,17 @@ While the version is 0.x, `0` would mean the same as `latest`, so we rejected it
 #### Attest the Published Image and the Windows Package
 
 **Decision**
-The publication attests the image digest and the Windows zip with GitHub artifact attestations.
+The publication attests the image digest, the files of the Windows package, and the compose bundle with GitHub artifact attestations.
 It attaches no SBOM.
 
 **Reason**
-An operator can check where both came from with `gh attestation verify`, without a key that the project manages.
-The zip is not signed, so an attestation is what lets an operator check its origin.
+An operator can check where each of them came from with `gh attestation verify`, without a key that the project manages.
+The Windows executables are not signed, so an attestation is what lets an operator check their origin.
 An SBOM would list the Debian packages but not the contents of the static ffmpeg build, which is the dependency that matters most, so it is not worth its cost now.
 
 **Rejected alternative 1**
 Relying on the provenance that buildx attaches by default.
-It costs nothing, but an operator has no simple way to check it, and the zip gets nothing, so we rejected it.
+It costs nothing, but an operator has no simple way to check it, and the Windows package gets nothing, so we rejected it.
 
 **Rejected alternative 2**
 Attaching an SBOM as well.
@@ -1398,8 +1679,8 @@ The image holds only what the public repository builds, so making it public disc
 GitHub does not let a public package become private again, so this cannot be undone short of deleting the package.
 
 **Rejected alternative 1**
-Attaching a compose file and the configuration template to each Release, so that no clone is needed.
-There would then be two compose files to keep in step, so we rejected it.
+Keeping a second compose file for Releases beside the repository's own, so that no clone is needed.
+There would then be two compose files to keep in step, so we rejected it; the compose bundle is built from the repository's file instead (§11.1 "Keep compose.yaml to What the Host Decides").
 
 **Rejected alternative 2**
 Leaving `compose.yaml` building from source and documenting how to run the image.
@@ -1891,11 +2172,30 @@ When Shelves are in use and finding generated images by name, rating, and tags i
 macOS runs the image through Docker Desktop (§9.3).
 
 **Why not decide now**
-Docker Desktop on macOS also reaches a bind-mounted library through a VM, the reason the Windows zip exists (§11.1 "Add a Portable Windows Package Without Replacing the Image"), but no macOS operator has reported browsing as slow.
+Docker Desktop on macOS also reaches a bind-mounted library through a VM, the reason the Windows package exists (§11.1 "Add a Windows Package Without Replacing the Image"), but no macOS operator has reported browsing as slow.
 A native package would also need its own signing and notarization to start without warnings.
 
 **Conditions for deciding**
 When a macOS operator finds browsing a local library through Docker Desktop too slow.
+
+#### Signing the Windows Executables
+
+**Current state**
+The installer, the tray, and the daemon of the Windows package are not signed (§9.4).
+SmartScreen warns on the first run of the downloaded installer, and where Smart App Control is on, Windows blocks unsigned executables without reputation and offers no exception for one app ([Unsigned executables on Windows](./knowledge/windows-unsigned-executables.md)).
+
+**Why not decide now**
+Before operation, the author is the only Windows owner, and can allow the installer by hand or turn Smart App Control off.
+No signature removes the SmartScreen warning at once, since reputation builds over weeks of downloads, and Azure Artifact Signing is open to individuals only in the USA and Canada.
+
+The options, and the cost of each:
+
+1. Azure Artifact Signing: about USD 9.99 a month, open only to an organization that passes its validation, or to an individual in the USA or Canada.
+2. An OV certificate from a CA in the Microsoft Trusted Root Program: a yearly fee and the custody of its key, with the same slow reputation.
+3. The Microsoft Store: the Store signs an MSIX package it distributes, but MSIX does not suit Pxna (§11.1 "Install the Windows Package with Velopack"), an installer listed in the Store still needs our own signature, and the Store is another channel beside the GitHub Release, with its own review.
+
+**Conditions for deciding**
+When the Windows package is given to a Windows owner other than the author, or when someone reports that SmartScreen or Smart App Control kept them from installing it.
 
 ## 12. Current State and Remaining Work
 
@@ -1929,9 +2229,12 @@ The mutating side has `LibraryMutation` as its entry point and is connected to s
 Uploads check the chunk offset and the final size, and Operations hold individual failures, skips, cancellation, and the destinations processed.
 The implementation status of the storage layer, listing and search, thumbnails, video playback, the client, the timeline, and ratings and tags is authoritative in [Storage Layer Design §10](./design/storage.md#10-current-state-and-remaining-work), [Listing and Search Design §9](./design/listing.md#9-current-state-and-remaining-work), [Thumbnail Design §11](./design/thumbnail.md#11-current-state-and-remaining-work), [Video Playback Design §8](./design/video.md#8-current-state-and-remaining-work), [Client Design §6](./design/client.md#6-current-state-and-remaining-work), [Timeline Design §10](./design/timeline.md#10-current-state-and-remaining-work), and [Rating and Tag Design §9](./design/rating-tags.md#9-current-state-and-remaining-work) respectively, and is not restated in this section.
 
-The `release` workflow builds the image for amd64 and arm64 and the Windows zip, runs `packaging/smoke-test.sh` against each, and on a pushed version tag publishes and attests both as §9.3 describes.
-No release has been tagged yet, so `latest` does not exist until the first one.
+The `release` workflow builds the image for amd64 and arm64 and a portable Windows zip, runs `packaging/smoke-test.sh` against each, and on a pushed version tag publishes and attests both; `v0.1.0` is the first release.
 `compose.yaml` runs the published image, and `start-from-source.sh` builds it from source.
+The setup still needs a clone: `start.sh` creates `config/pxna.toml` from the template, and `compose.yaml` mounts it.
+The zip runs the daemon from `start.bat` in a console window, keeps its configuration and state in the package folder, and has no update.
+Nothing checks for a newer release, and no build records its distribution.
+§9.3 to §9.5 describe the distribution these become; the work is M40 to M42 in §12.2.
 
 The library-local trash and the content hash for ratings and tags are not implemented; they are M25 and M26 in §12.2.
 The documents describe browsing through the tree and the Shelves (§2, §6.5).
@@ -1987,6 +2290,9 @@ M7 and M31 are retired numbers and are not used; M34 took over the removal of M3
 | M37 | List a normal Shelf's direct children, expand any Shelf, group its conditions, replace excluded places with glob patterns, show the Shelf breadcrumb, and remove the saved name condition ([Client Design §3.6](./design/client.md#36-shelves-and-search), [Listing and Search Design §5.3](./design/listing.md#53-listing-several-locations)) | M35, M36 | Done |
 | M38 | Build, verify, and publish the image from a version tag together with the Windows zip, check both with one smoke test, attest them, and switch `compose.yaml` to the published image (§9.3) | M9, M21 | Done |
 | M39 | Bring the web client to the rules of [Web UI Design](./design/web-ui.md): targets on narrow screens, full text of truncated names, icons, reduced motion, and reordering Shelves from their context menu | None | Done |
+| M40 | Run the image without a clone: create `pxna.toml` from the template in the image, move the `init` steps into the image, mount `.pxna/config`, and attach the compose bundle to each Release (§9.3) | M38 | Not started |
+| M41 | Record the distribution in each build, locate the bundled components by it, check for a newer release in the daemon, return it from `GET /version`, and show the notice in the web client (§9.3, §9.5) | M38 | Not started |
+| M42 | Replace the Windows zip with the Velopack installer: the tray that supervises the daemon, the configuration and state in `%LOCALAPPDATA%\Pxna`, updates from the tray, and the packaging, smoke test, and publication in the `release` workflow (§9.4, §9.5) | M41 | Not started |
 
 The first milestone is the state in which M1, M2, M4, and M6 are in place and you can browse a Library in a browser with the tree and the thumbnail grid.
 M3 is not included in this milestone, but may proceed in parallel.
