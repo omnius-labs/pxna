@@ -1,5 +1,5 @@
 #!/bin/sh
-# Stop and remove the containers that start.sh started. .pxna/state and config/pxna.toml are kept.
+# Stop and remove the containers that start.sh started. .pxna, which holds the configuration and the state, is kept.
 # Extra arguments are passed to `docker compose down`.
 set -eu
 
