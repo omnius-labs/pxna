@@ -90,17 +90,17 @@ jobs:
           fi
           echo "SMOKE_IMAGE=$ref" >> "$GITHUB_ENV"
 
-      # Started with the mounts and user of compose.yaml.
+      # Started with the mounts and user of compose.yaml and an empty configuration directory, as on first start.
       - name: Smoke test
         run: |
+          config="$RUNNER_TEMP/config"
           state="$RUNNER_TEMP/state"
           library="$RUNNER_TEMP/library"
-          mkdir -p "$state" "$library"
+          mkdir -p "$config" "$state" "$library"
           uid="$(id -u)"
           gid="$(id -g)"
           docker run -d --name pxna-smoke --user "$uid:$gid" -p 127.0.0.1:6050:6050 \
-            --tmpfs "/config:uid=$uid,gid=$gid,mode=0755" \
-            -v "$PWD/config/pxna.toml.example:/config/pxna.toml:ro" \
+            -v "$config:/config" \
             -v "$state:/state" \
             -v "$library:/libraries/contents" \
             "$SMOKE_IMAGE"
@@ -112,6 +112,14 @@ jobs:
             --video-path /libraries/contents/smoke-test.mp4 \
             --restart "docker restart pxna-smoke" \
             --heif-dec "docker exec pxna-smoke heif-dec" || status=$?
+          if [ "$status" -eq 0 ]; then
+            if cmp -s config/pxna.toml.example "$config/pxna.toml"; then
+              echo "smoke: pxna.toml created from the image's template"
+            else
+              echo "smoke: pxna.toml does not match the template" >&2
+              status=1
+            fi
+          fi
           if [ "$status" -ne 0 ]; then
             echo "--- container log ---"
             docker logs pxna-smoke
@@ -266,7 +274,7 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
-  # Tags the verified digests, creates the Release with the zip, and attests both.
+  # Tags the verified digests, creates the Release with the zip and the compose bundle, and attests them.
   # It runs only for a push of a tag and only after every verification has passed.
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -338,10 +346,21 @@ jobs:
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
 
-      - name: Attest the Windows package
+      # The files an operator needs to run the image without a clone of the repository (docs/design.md §9.3).
+      - name: Pack the compose bundle
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          tar --owner=0 --group=0 --numeric-owner -czf "dist/pxna-$RELEASE_TAG-compose.tar.gz" \
+            compose.yaml .env.example compose.override.yaml.example start.sh stop.sh
+          tar -tvzf "dist/pxna-$RELEASE_TAG-compose.tar.gz"
+
+      - name: Attest the Windows package and the compose bundle
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: dist/*.zip
+          subject-path: |
+            dist/*.zip
+            dist/*-compose.tar.gz
 
       - name: Publish the release
         env:
@@ -354,4 +373,4 @@ jobs:
             *-*) prerelease="--prerelease" ;;
           esac
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes $prerelease
-          gh release upload "$RELEASE_TAG" dist/*.zip --clobber
+          gh release upload "$RELEASE_TAG" dist/*.zip dist/*-compose.tar.gz --clobber
