@@ -79,17 +79,18 @@ The compose bundle is already in [terms.md](../terms.md).
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Create `pxna.toml` from a template | - | Not started |
-| [2](#s-2) | Bake the template and the init script into the image | 1 | Not started |
-| [3](#s-3) | Shrink `compose.yaml` and the scripts | 2 | Not started |
-| [4](#s-4) | Attach the compose bundle and test the first start | 3 | Not started |
-| [5](#s-5) | Update README and verify with a prerelease | 4 | Not started |
+| [1](#s-1) | Create `pxna.toml` from a template | - | Done |
+| [2](#s-2) | Bake the template and the init script into the image | 1 | Done |
+| [3](#s-3) | Shrink `compose.yaml` and the scripts | 2 | Done |
+| [4](#s-4) | Attach the compose bundle and test the first start | 3 | In progress |
+| [5](#s-5) | Update README and verify with a prerelease | 4 | In progress |
 
 <a id="s-1"></a>
 ### Step 1. Create `pxna.toml` from a Template
 
 **Locations to change**
-[executor.rs#L72](../../daemon/entrypoints/daemon/src/executor.rs#L72): `handle_start`, after the process lock and before loading the configuration.
+[config.rs#L420](../../daemon/entrypoints/daemon/src/config.rs#L420): `DaemonConfig`, which owns the name of `pxna.toml`, gains the creation from a template.
+[executor.rs#L72](../../daemon/entrypoints/daemon/src/executor.rs#L72): The start command reads `PXNA_DAEMON_CONFIG_TEMPLATE`, and `handle_start` creates the file after the process lock and before loading the configuration.
 
 **What to do**
 When `pxna.toml` is missing and `PXNA_DAEMON_CONFIG_TEMPLATE` is set, copy the template into the configuration directory without replacing a file that appears meanwhile, then load as now.
@@ -162,7 +163,7 @@ Every row of §6 has its expected result.
 
 | Condition | Command | Expected result |
 | --- | --- | --- |
-| 1 | `cargo nextest run -p omnius-pxna-daemon executor::` in `daemon` | The tests for the created file, the existing file, and the missing variable pass |
+| 1 | `cargo nextest run -p omnius-pxna-daemon config:: executor::` in `daemon` | The tests for the created file, the existing file, and the missing variable pass |
 | 2 | `rg -nP '(?<!\.pxna/)config/pxna\.toml\|tmpfs\|cp .*pxna\.toml' compose.yaml .env.example compose.override.yaml.example start.sh stop.sh start-from-source.sh` | Nothing is printed |
 | 3 | In an empty directory: `gh release download v0.0.0-verify.<n> -R omnius-labs/pxna -p '*-compose.tar.gz'`, `tar xzf pxna-*-compose.tar.gz`, write `.env` from `.env.example` with `PXNA_VERSION=0.0.0-verify.<n>` and `PXNA_CONTENTS_DIR`, `./start.sh`, then `curl -fsS http://127.0.0.1:6050/api/v1/health` and `stat -c '%u %n' .pxna/config/pxna.toml` | The health request succeeds, and the owner is `PXNA_UID` |
 | 4 | `gh run view <run of the tag> --log \| grep -E 'smoke:'` | Every check line for amd64 and arm64 |

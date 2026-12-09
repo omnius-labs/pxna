@@ -22,6 +22,6 @@ During implementation, advance the state of the child and of this document, and 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
 | [container-release](./plans/container-release.md) | An operator outside Windows runs a verified release by pulling an image, and each release ships the same version as an image and a Windows zip | Done | - |
-| [docker-setup-without-clone](./plans/docker-setup-without-clone.md) | An operator starts and updates the image from the files of a Release, without a clone of the repository | Not started | - |
+| [docker-setup-without-clone](./plans/docker-setup-without-clone.md) | An operator starts and updates the image from the files of a Release, without a clone of the repository | In progress | - |
 | [update-notice](./plans/update-notice.md) | The owner of every distribution learns of a newer release and the step that applies it, and can turn the check off | Not started | - |
 | [windows-tray-installer](./plans/windows-tray-installer.md) | A Windows owner installs without elevation, runs without a console window, and updates with one action from the tray | Not started | update-notice |
