@@ -38,14 +38,13 @@ jobs:
       - name: Pack with the package id of the product
         shell: pwsh
         run: |
-          vpk --version
-          vpk pack --packId OmniusLabs.Pxna --packVersion 1.0.0 --packDir "$env:RUNNER_TEMP\probe\target\release" --mainExe probe.exe --outputDir "$env:RUNNER_TEMP\releases" --noPortable
+          vpk pack --packId OmniusLabs.Pxna --packVersion 1.0.0 --packDir "$env:RUNNER_TEMP\probe\target\release" --mainExe probe.exe --outputDir "$env:RUNNER_TEMP\releases" --runtime win-x64 --noPortable
           Get-ChildItem "$env:RUNNER_TEMP\releases" | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: Install into a directory without a window
         shell: pwsh
         run: |
-          $setup = "$env:RUNNER_TEMP\releases\OmniusLabs.Pxna-Setup.exe"
+          $setup = "$env:RUNNER_TEMP\releases\OmniusLabs.Pxna-win-Setup.exe"
           $target = "$env:RUNNER_TEMP\install"
           $started = Get-Date
           $process = Start-Process -FilePath $setup -ArgumentList "--silent", "--installto", $target -Wait -PassThru
@@ -53,6 +52,7 @@ jobs:
           Get-ChildItem $target -Force | Select-Object Name | Format-Table -AutoSize
           Test-Path "$target\current\probe.exe"
           Test-Path "$env:LOCALAPPDATA\OmniusLabs.Pxna"
+          if (Test-Path "$env:LOCALAPPDATA\OmniusLabs.Pxna\Update.exe") { "Update.exe is in the default install directory" }
 
       - name: Report the files of the release
         shell: pwsh
