@@ -1,7 +1,7 @@
-# Runs the published image. Copy .env.example to .env and adjust the settings.
-# On first start the daemon creates .pxna/config/pxna.toml from the template in the image; edit it and restart to change the settings.
+# Runs the published image; ./pxna.sh starts, updates, restarts, and stops it. Copy .env.example to .env and adjust the settings.
+# On first start the daemon creates .pxna/config/pxna.toml from the template in the image; edit it and run ./pxna.sh restart to apply it.
 # To add libraries, copy compose.override.yaml.example to compose.override.yaml; docker compose merges it automatically.
-# start-from-source.sh builds the image from source instead, with compose.source.yaml.
+# ./pxna.sh build builds the image from source instead, with compose.build.yaml.
 x-uid: &uid "${PXNA_UID:-1000}:${PXNA_GID:-1000}"
 x-image: &image "ghcr.io/omnius-labs/pxna:${PXNA_VERSION:-latest}"
 

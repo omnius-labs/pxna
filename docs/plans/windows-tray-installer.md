@@ -37,7 +37,7 @@ A Windows owner installs Pxna without elevation, runs it without a console windo
 5. With `PXNA_TRAY_UPDATE_FEED` naming a local feed that holds a newer version, the tray offers the update, and choosing it leaves the newer version installed and running, with the owner account of the older version still able to log in; before that, a newer full package placed in the install directory's `packages` folder is not applied when the tray starts
 6. The tray's login entry exists after installation, disappears when the owner turns it off in the tray, and after uninstalling, `%LOCALAPPDATA%\OmniusLabs.Pxna` and the login entry are gone while `%LOCALAPPDATA%\Pxna` remains
 7. The Windows job's smoke test passes every check except `heif-dec` against the daemon of the package, and `cargo make lint` passes on Linux
-8. README describes installing, updating, and uninstalling the package, where the configuration and state live, and the SmartScreen and Smart App Control warnings; `packaging/windows/start.bat` and `packaging/windows/pxna.toml` are gone; design.md §12.2 marks M42 Done; and no Release, Git tag, or tagged package version made for verification remains
+8. README describes installing, updating, and uninstalling the package, where the configuration and state live, and the SmartScreen and Smart App Control warnings; `packs/windows/start.bat` and `packs/windows/pxna.toml` are gone; design.md §12.2 marks M42 Done; and no Release, Git tag, or tagged package version made for verification remains
 
 ### 2.2 Non-Goals
 
@@ -49,8 +49,8 @@ A Windows owner installs Pxna without elevation, runs it without a console windo
 ## 3. Current State
 
 The Windows job builds the daemon, copies it with `start.bat`, `pxna.toml`, and the bundled ffmpeg into a folder, and compresses it into a zip ([release.yml#L139](../../.github/workflows/release.yml#L139), [release.yml#L202](../../.github/workflows/release.yml#L202)).
-`start.bat` runs the daemon in its console window with the package folder as the configuration directory, and pauses when it exits ([start.bat#L27](../../packaging/windows/start.bat#L27)).
-The package's `pxna.toml` keeps `state_dir`, the web directory, and the ffmpeg paths relative to the package folder ([pxna.toml#L13](../../packaging/windows/pxna.toml#L13), [pxna.toml#L23](../../packaging/windows/pxna.toml#L23)).
+`start.bat` runs the daemon in its console window with the package folder as the configuration directory, and pauses when it exits ([start.bat#L27](../../packs/windows/start.bat#L27)).
+The package's `pxna.toml` keeps `state_dir`, the web directory, and the ffmpeg paths relative to the package folder ([pxna.toml#L13](../../packs/windows/pxna.toml#L13), [pxna.toml#L23](../../packs/windows/pxna.toml#L23)).
 On Windows the daemon stops only on Ctrl+C ([executor.rs#L142](../../daemon/entrypoints/daemon/src/executor.rs#L142)), and its startup check does not require `heif-dec` ([media_check.rs#L20](../../daemon/entrypoints/daemon/src/media_check.rs#L20)).
 The Windows job's smoke test runs the daemon from the unpacked zip ([release.yml#L241](../../.github/workflows/release.yml#L241)), and the publication job uploads and attests the zip ([release.yml#L344](../../.github/workflows/release.yml#L344), [release.yml#L357](../../.github/workflows/release.yml#L357)).
 The daemon's workspace has no executable for Windows other than the daemon ([Cargo.toml#L5](../../daemon/Cargo.toml#L5)).
@@ -78,7 +78,7 @@ This plan needs the distribution and the bundled-component defaults of `update-n
 
 ### 4.2 Scope of Impact
 
-The daemon's startup gains a stop through its standard input, the daemon's workspace gains the tray, the Windows and publication jobs of the `release` workflow change, `packaging/windows` loses `start.bat` and `pxna.toml`, and README changes.
+The daemon's startup gains a stop through its standard input, the daemon's workspace gains the tray, the Windows and publication jobs of the `release` workflow change, `packs/windows` loses `start.bat` and `pxna.toml`, and README changes.
 The image, the compose bundle, and the `ci` workflow do not change; as a member of the workspace, the new crate falls under the lint of `ci`, which runs on Linux, and its tests, which also run on Windows and macOS for a push to main.
 Externally, the Release assets for Windows change from a zip to the installer, the packages, and the feed, the configuration and state move to `%LOCALAPPDATA%\Pxna`, and the environment variable `PXNA_TRAY_UPDATE_FEED` is added; an existing zip installation is not migrated.
 The tray is already in [terms.md](../terms.md).
@@ -157,7 +157,7 @@ On the Windows runner, a package of the tray packed with `vpk` as version 0.0.1 
 [release.yml#L202](../../.github/workflows/release.yml#L202): replacing the zip with `vpk download github` and `vpk pack`.
 [release.yml#L241](../../.github/workflows/release.yml#L241): running the smoke test against the packed daemon.
 [release.yml#L344](../../.github/workflows/release.yml#L344), [release.yml#L357](../../.github/workflows/release.yml#L357): attesting and uploading the installer, the packages, and the feed.
-[packaging/windows/start.bat](../../packaging/windows/start.bat#L1), [packaging/windows/pxna.toml](../../packaging/windows/pxna.toml#L1): deleted.
+[packs/windows/start.bat](../../packs/windows/start.bat#L1), [packs/windows/pxna.toml](../../packs/windows/pxna.toml#L1): deleted.
 
 **What to do**
 Stage the tray, the daemon, the web build output, ffmpeg, and the notices, pack them with the package id `OmniusLabs.Pxna`, the tray as the main executable, and the version from the tag without its `v`, and leave out the portable zip.
@@ -173,7 +173,7 @@ A manual run on the work branch passes the Windows job, its log has every check 
 **Locations to change**
 [README.md](../../README.md#running-on-windows-portable): running on Windows.
 [README.md](../../README.md#checking-a-release): checking a release.
-[packaging/windows/README.txt](../../packaging/windows/README.txt#L1): deleted, with what remains true moved into README.
+[packs/windows/README.txt](../../packs/windows/README.txt#L1): deleted, with what remains true moved into README.
 [design.md §12](../design.md#12-current-state-and-remaining-work): the current state and the row of M42.
 
 **What to do**
@@ -194,7 +194,7 @@ Every row of §6 has its expected result.
 | 5 | Pack versions `0.0.0-verify.<n>` and a later one into a local directory; copy the later full package into `$env:LOCALAPPDATA\OmniusLabs.Pxna\packages`, start the tray, log in to the web client, and read the version in `GET /version`; then set `PXNA_TRAY_UPDATE_FEED` to the directory, start the tray, choose the update, and log in to the web client | The first start still runs `0.0.0-verify.<n>`; the tray then offers the later version, it runs after the update, and the owner account logs in |
 | 6 | `Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run` after installation and after turning starting at login off; then uninstall from Settings and run `Test-Path` on both directories and the same `Get-ItemProperty` | The entry exists, then is gone; after uninstalling, only `%LOCALAPPDATA%\Pxna` exists and the entry is gone |
 | 7 | `gh run view <run of condition 1> --log \| grep -E 'smoke:'` and `(cd daemon && cargo make lint)` | Every Windows check line except `heif-dec`, and lint exits 0 |
-| 8 | `rg -n 'OmniusLabs.Pxna\|LOCALAPPDATA\|Smart App Control' README.md`, `test ! -e packaging/windows/start.bat && test ! -e packaging/windows/pxna.toml`, `rg -n '^\| M42 ' docs/design.md`, `gh release list -R omnius-labs/pxna \| grep -c verify`, `git ls-remote --tags origin 'v0.0.0-verify.*'`, and `gh api --paginate /orgs/omnius-labs/packages/container/pxna/versions --jq '[.[] \| select(any(.metadata.container.tags[]; startswith("0.0.0-verify")))] \| length'` (needs `read:packages`) | README has each topic, both files are gone, M42 is Done, both counts are `0`, and `git ls-remote` prints nothing |
+| 8 | `rg -n 'OmniusLabs.Pxna\|LOCALAPPDATA\|Smart App Control' README.md`, `test ! -e packs/windows/start.bat && test ! -e packs/windows/pxna.toml`, `rg -n '^\| M42 ' docs/design.md`, `gh release list -R omnius-labs/pxna \| grep -c verify`, `git ls-remote --tags origin 'v0.0.0-verify.*'`, and `gh api --paginate /orgs/omnius-labs/packages/container/pxna/versions --jq '[.[] \| select(any(.metadata.container.tags[]; startswith("0.0.0-verify")))] \| length'` (needs `read:packages`) | README has each topic, both files are gone, M42 is Done, both counts are `0`, and `git ls-remote` prints nothing |
 
 Conditions 1 to 6 are checked before Step 6 deletes the verification Release.
 

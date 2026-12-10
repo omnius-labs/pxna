@@ -14,10 +14,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Packs the compose bundle once, so that the smoke test of the image runs the file that the publication attaches.
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PXNA_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-run-{0}', github.run_number) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # The files an operator needs to run the image without a clone of the repository (docs/design.md §9.3).
+      - name: Pack the compose bundle
+        run: |
+          mkdir -p dist
+          tar --owner=0 --group=0 --numeric-owner -czf "dist/pxna-$PXNA_VERSION-compose.tar.gz" \
+            compose.yaml .env.example compose.override.yaml.example pxna.sh
+          tar -tvzf "dist/pxna-$PXNA_VERSION-compose.tar.gz"
+
+      - name: Upload the compose bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-bundle
+          path: dist/*-compose.tar.gz
+          if-no-files-found: error
+
   # Builds the image on a native runner for each architecture and runs the smoke test against it.
   # A push of a tag pushes the image by digest and tests the pulled digest, so `publish` tags the tested bytes.
   # A manual run, whatever its ref, loads the image into the runner and pushes nothing.
   image:
+    needs: bundle
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -90,42 +116,19 @@ jobs:
           fi
           echo "SMOKE_IMAGE=$ref" >> "$GITHUB_ENV"
 
-      # Started with the mounts and user of compose.yaml and an empty configuration directory, as on first start.
+      - name: Download the compose bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: compose-bundle
+          path: ${{ runner.temp }}/bundle
+
+      # Runs the image from the compose bundle with pxna.sh in an empty directory, as an operator does on first start.
       - name: Smoke test
-        run: |
-          config="$RUNNER_TEMP/config"
-          state="$RUNNER_TEMP/state"
-          library="$RUNNER_TEMP/library"
-          mkdir -p "$config" "$state" "$library"
-          uid="$(id -u)"
-          gid="$(id -g)"
-          docker run -d --name pxna-smoke --user "$uid:$gid" -p 127.0.0.1:6050:6050 \
-            -v "$config:/config" \
-            -v "$state:/state" \
-            -v "$library:/libraries/contents" \
-            "$SMOKE_IMAGE"
-          status=0
-          bash packaging/smoke-test.sh \
-            --url http://127.0.0.1:6050 \
-            --library contents \
-            --ffmpeg "docker exec pxna-smoke ffmpeg" \
-            --video-path /libraries/contents/smoke-test.mp4 \
-            --restart "docker restart pxna-smoke" \
-            --heif-dec "docker exec pxna-smoke heif-dec" || status=$?
-          if [ "$status" -eq 0 ]; then
-            if cmp -s config/pxna.toml.example "$config/pxna.toml"; then
-              echo "smoke: pxna.toml created from the image's template"
-            else
-              echo "smoke: pxna.toml does not match the template" >&2
-              status=1
-            fi
-          fi
-          if [ "$status" -ne 0 ]; then
-            echo "--- container log ---"
-            docker logs pxna-smoke
-          fi
-          docker rm -f pxna-smoke >/dev/null
-          exit "$status"
+        run: >-
+          python3 scripts/smoke_test.py docker
+          --bundle "$RUNNER_TEMP/bundle/pxna-$PXNA_VERSION-compose.tar.gz"
+          --image "$SMOKE_IMAGE"
+          --template config/pxna.toml.example
 
       - name: Record the digest
         if: env.PUBLISH == 'true'
@@ -220,10 +223,10 @@ jobs:
 
           Copy-Item "daemon/target/release/omnius-pxna-daemon.exe" (Join-Path $stage "pxna-daemon.exe")
           Copy-Item "ui-web/dist/*" (Join-Path $stage "web") -Recurse
-          Copy-Item "packaging/windows/start.bat" $stage
-          Copy-Item "packaging/windows/pxna.toml" $stage
-          Copy-Item "packaging/windows/README.txt" $stage
-          Copy-Item "packaging/windows/THIRD_PARTY_NOTICES.txt" $stage
+          Copy-Item "packs/windows/start.bat" $stage
+          Copy-Item "packs/windows/pxna.toml" $stage
+          Copy-Item "packs/windows/README.txt" $stage
+          Copy-Item "packs/windows/THIRD_PARTY_NOTICES.txt" $stage
           Copy-Item "LICENSE" $stage
 
           $ffmpeg = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP "ffmpeg") -Directory | Select-Object -First 1
@@ -245,27 +248,10 @@ jobs:
           $app = Get-ChildItem -Path $smoke -Directory | Select-Object -First 1
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, "PXNA_APP=$($app.FullName)`n", [System.Text.UTF8Encoding]::new($false))
 
-      # The package bundles no heif-dec, so that check is left out. A restart stops the process and starts it again.
+      # The package bundles no heif-dec, so the smoke test leaves that check out.
       - name: Smoke test
-        shell: bash
-        run: |
-          cd "$(cygpath -u "$PXNA_APP")"
-          ./pxna-daemon.exe start --config-dir . >smoke.stdout.log 2>smoke.stderr.log &
-          status=0
-          bash "$GITHUB_WORKSPACE/packaging/smoke-test.sh" \
-            --url http://127.0.0.1:6050 \
-            --library contents \
-            --ffmpeg ./ffmpeg/ffmpeg.exe \
-            --video-path library/smoke-test.mp4 \
-            --restart "taskkill //F //IM pxna-daemon.exe >/dev/null && sleep 1 && { ./pxna-daemon.exe start --config-dir . >>smoke.stdout.log 2>>smoke.stderr.log & }" || status=$?
-          if [ "$status" -ne 0 ]; then
-            echo "--- stdout ---"
-            cat smoke.stdout.log || true
-            echo "--- stderr ---"
-            cat smoke.stderr.log || true
-          fi
-          taskkill //F //IM pxna-daemon.exe >/dev/null 2>&1 || true
-          exit "$status"
+        shell: pwsh
+        run: python scripts/smoke_test.py windows --package "$env:PXNA_APP"
 
       - name: Upload the Windows package
         uses: actions/upload-artifact@v4
@@ -274,7 +260,7 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
-  # Tags the verified digests, creates the Release with the zip and the compose bundle, and attests them.
+  # Tags the verified digests, creates the Release with the zip and the compose bundle that the smoke test ran, and attests them.
   # It runs only for a push of a tag and only after every verification has passed.
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -296,6 +282,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: windows-portable
+          path: dist
+
+      - name: Download the compose bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: compose-bundle
           path: dist
 
       - name: Download the digests
@@ -320,7 +312,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          tags="$(sh packaging/image-tags.sh "$RELEASE_TAG")"
+          tags="$(python3 scripts/image_tags.py "$RELEASE_TAG")"
           args=()
           for tag in $tags; do
             args+=(-t "$IMAGE:$tag")
@@ -345,15 +337,6 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
-
-      # The files an operator needs to run the image without a clone of the repository (docs/design.md §9.3).
-      - name: Pack the compose bundle
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          tar --owner=0 --group=0 --numeric-owner -czf "dist/pxna-$RELEASE_TAG-compose.tar.gz" \
-            compose.yaml .env.example compose.override.yaml.example start.sh stop.sh
-          tar -tvzf "dist/pxna-$RELEASE_TAG-compose.tar.gz"
 
       - name: Attest the Windows package and the compose bundle
         uses: actions/attest-build-provenance@v4
