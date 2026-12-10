@@ -11,7 +11,7 @@ use omnius_pxna_engine::{
 use crate::{
     distribution::Distribution,
     prelude::*,
-    service::{timeline::TimelineConfig, video::VideoOptions},
+    service::{timeline::TimelineConfig, update::UpdateConfig, video::VideoOptions},
 };
 
 const CONFIG_FILE_NAME: &str = "pxna.toml";
@@ -37,6 +37,8 @@ struct DaemonConfigToml {
     pub listing: ListingConfig,
     #[serde(default)]
     pub timeline: TimelineConfig,
+    #[serde(default)]
+    pub update: UpdateConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -255,6 +257,8 @@ pub struct DaemonConfig {
     pub video: VideoOptions,
     pub listing: ListingConfig,
     pub timeline: TimelineConfig,
+    /// The update check (design.md §9.5).
+    pub update: UpdateConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -417,6 +421,7 @@ impl DaemonConfig {
             video: toml.video,
             listing: toml.listing,
             timeline: toml.timeline,
+            update: toml.update,
             // state_dir と同じく設定 directory を基準にする。省略したときは、この配布物に同梱した web を配信する。
             web: WebConfig {
                 dir: toml.web.dir.map(|web_dir| dir.join(web_dir)).or_else(|| distribution.web_dir(exe_dir)),
@@ -532,6 +537,13 @@ mod tests {
         .await?;
         assert!(configured.web.dir.is_some_and(|dir| dir.ends_with("ui-web/dist")));
         assert_eq!(configured.media.ffmpeg_path, PathBuf::from("/srv/ffmpeg"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn update_check_defaults_on_and_can_be_turned_off_test() -> TestResult {
+        assert!(load(BASE_TOML).await?.update.check);
+        assert!(!load(&format!("{BASE_TOML}\n[update]\ncheck = false\n")).await?.update.check);
         Ok(())
     }
 

@@ -21,6 +21,7 @@ use crate::{
         mutation::{LibraryMutation, OperationService, UploadService},
         sockets::image::{ImageSocketLimits, ImageSockets},
         timeline::TimelineService,
+        update::UpdateService,
         video::VideoService,
     },
 };
@@ -43,6 +44,8 @@ pub struct DaemonState {
     pub pools: WorkPools,
     pub videos: Arc<VideoService>,
     pub timeline: Arc<TimelineService>,
+    /// The update check and the last release it found (design.md §9.5).
+    pub update: Arc<UpdateService>,
     /// The names of every Entry outside archives, which aggregation and our own changes keep up to date.
     #[cfg(test)]
     pub names: Arc<NameIndex>,
@@ -132,6 +135,7 @@ impl DaemonState {
         .await?;
 
         let preferences = PreferencesService::new(db).await?;
+        let update = Arc::new(UpdateService::for_config(&conf));
 
         Ok(Self {
             conf,
@@ -148,6 +152,7 @@ impl DaemonState {
             pools,
             videos,
             timeline,
+            update,
             #[cfg(test)]
             names,
             image_sockets: ImageSockets::new(ImageSocketLimits::default()),
@@ -177,6 +182,7 @@ mod tests {
     fn config(state_dir: PathBuf) -> DaemonConfig {
         DaemonConfig {
             distribution: crate::distribution::Distribution::Source,
+            update: crate::service::update::UpdateConfig::default(),
             core: CoreConfig {
                 state_dir,
                 listen_addr: "127.0.0.1:0".to_string(),

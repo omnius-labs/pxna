@@ -104,6 +104,7 @@ impl Executor {
 
             let state = Arc::new(DaemonState::new(conf).await?);
             state.timeline.start();
+            _ = state.update.start(token.clone());
             ApiServer::serve(state, token.clone()).await
         };
 
