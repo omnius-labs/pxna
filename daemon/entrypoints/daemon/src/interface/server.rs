@@ -184,6 +184,18 @@ pub(crate) mod tests {
         ApiServer::router(fixture.server.state.clone())
     }
 
+    /// Replaces the update service before a router shares the state, so that a test can pick the distribution and the API.
+    pub(crate) fn set_update(fixture: &mut Fixture, update: crate::service::update::UpdateService) {
+        let state = Arc::get_mut(&mut fixture.server.state).expect("the state is shared");
+        state.update = Arc::new(update);
+    }
+
+    /// Runs the update check of the fixture's daemon once, against the API its service points at.
+    pub(crate) async fn check_for_updates(fixture: &Fixture) -> TestResult {
+        fixture.server.state.update.check().await?;
+        Ok(())
+    }
+
     pub(crate) async fn send(router: &axum::Router, method: Method, uri: &str, headers: &[(&str, &str)], body: Option<Value>) -> TestResult<HttpResponse> {
         let mut request = http::Request::builder().method(method).uri(uri).header(http::header::HOST, "localhost");
         for (name, value) in headers {
@@ -285,6 +297,8 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&videos)?;
 
         let conf = DaemonConfig {
+            distribution: crate::distribution::Distribution::Source,
+            update: crate::service::update::UpdateConfig::default(),
             core: CoreConfig {
                 state_dir: dir.path().join("state"),
                 listen_addr: "127.0.0.1:0".to_string(),

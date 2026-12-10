@@ -177,6 +177,15 @@ export const ja = {
         reset: "リセット",
         fromFolder: "{{folder}} の設定",
     },
+    update: {
+        available: "Pxna {{version}} が公開されています",
+        open: "リリースを開く",
+        step: {
+            docker: "ホストで ./pxna.sh update を実行すると適用されます。",
+            windows: "トレイで更新を選ぶと適用されます。",
+            source: "ソースを pull して再びビルドすると適用されます。",
+        },
+    },
     deleteDialog: {
         done: "削除しました。",
         failed: "削除できない項目があります。",

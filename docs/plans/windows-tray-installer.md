@@ -62,13 +62,11 @@ So the owner keeps a console window open to run Pxna, has no way to update it, a
 
 Confirm Velopack on a Windows runner first, then give the daemon a stop request that the tray can send, build the tray as a Windows-only executable of the daemon's workspace, and add Velopack's hooks and updates to it.
 Then replace the zip in the `release` workflow with `vpk pack`, and the README with the installer.
-This plan needs the distribution and the bundled-component defaults of `update-notice`.
 
 ### 4.1 Decisions Assumed
 
 | Decision | Source |
 | --- | --- |
-| `update-notice` is done | [update-notice](./update-notice.md) |
 | The Windows package is a per-user Velopack installer, and no zip is published | [design.md §11.1](../design.md#install-the-windows-package-with-velopack) |
 | The tray is a separate executable that starts the daemon without a console window, supervises it, and stops it by closing its standard input | [design.md §11.1](../design.md#run-the-windows-daemon-under-a-tray), [design.md §9.4](../design.md#94-windows-package) |
 | The configuration and state live in `%LOCALAPPDATA%\Pxna`, and the package id is `OmniusLabs.Pxna` | [design.md §11.1](../design.md#keep-the-windows-configuration-and-state-outside-the-install-directory), [design.md §9.4](../design.md#94-windows-package) |

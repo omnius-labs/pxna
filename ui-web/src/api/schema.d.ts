@@ -604,6 +604,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/version": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the daemon's version and the latest release
+         * @description The daemon's version and distribution, whether it checks for a
+         *     newer release, and that release with its page when one is newer
+         *     than this build. The version is not returned before
+         *     authentication, so that it does not tell anyone on the network
+         *     which known vulnerabilities apply.
+         */
+        get: operations["getVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/performance/client-timings": {
         parameters: {
             query?: never;
@@ -1840,6 +1864,33 @@ export interface components {
             childProbes: boolean;
             /** @description Whether the daemon writes the performance log, so a client should send its timings to `/performance/client-timings`. */
             performanceLogging: boolean;
+        };
+        /**
+         * @description The distribution of a build: the Docker image, the Windows
+         *     package, or a build from source. It decides where the bundled
+         *     files are and which step applies an update.
+         * @enum {string}
+         */
+        Distribution: "docker" | "windows" | "source";
+        VersionInfo: {
+            /** @description The daemon's version, such as `v0.1.0`, or what `git describe` gives for a build from source, such as `v0.1.0-3-gabc1234`. */
+            version: string;
+            distribution: components["schemas"]["Distribution"];
+            /** @description Whether the daemon asks GitHub for the latest release. `[update] check = false` turns it off. */
+            checkEnabled: boolean;
+            latest?: components["schemas"]["LatestRelease"];
+        };
+        /** @description A release newer than this build, known from the last successful check. */
+        LatestRelease: {
+            /** @description The release's version without the leading `v`, such as `0.2.0`. */
+            version: string;
+            /**
+             * Format: uri
+             * @description The release's page.
+             */
+            url: string;
+            /** Format: date-time */
+            publishedAt?: string;
         };
         ClientTimingReport: {
             timings: components["schemas"]["ClientTiming"][];
@@ -3184,6 +3235,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Capabilities"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The daemon's version and the result of the update check. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionInfo"];
                 };
             };
             401: components["responses"]["Unauthorized"];

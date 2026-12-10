@@ -2399,6 +2399,52 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<DisplayValue
     }
 }
 
+/// The distribution of a build: the Docker image, the Windows package, or a build from source. It decides where the bundled files are and which step applies an update.
+/// Enumeration of values.
+/// Since this enum's variants do not hold data, we can easily define them as `#[repr(C)]`
+/// which helps with FFI.
+#[allow(non_camel_case_types, clippy::large_enum_variant)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "conversion", derive(frunk_enum_derive::LabelledGenericEnum))]
+pub enum Distribution {
+    #[serde(rename = "docker")]
+    Docker,
+    #[serde(rename = "windows")]
+    Windows,
+    #[serde(rename = "source")]
+    Source,
+}
+
+impl validator::Validate for Distribution {
+    fn validate(&self) -> std::result::Result<(), validator::ValidationErrors> {
+        std::result::Result::Ok(())
+    }
+}
+
+impl std::fmt::Display for Distribution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Distribution::Docker => write!(f, "docker"),
+            Distribution::Windows => write!(f, "windows"),
+            Distribution::Source => write!(f, "source"),
+        }
+    }
+}
+
+impl std::str::FromStr for Distribution {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "docker" => std::result::Result::Ok(Distribution::Docker),
+            "windows" => std::result::Result::Ok(Distribution::Windows),
+            "source" => std::result::Result::Ok(Distribution::Source),
+            _ => std::result::Result::Err(format!(r#"Value not valid: {s}"#)),
+        }
+    }
+}
+
 /// Delete request over Entries of one Library. `recursive`, false when omitted, deletes non-empty folders and everything below them.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
@@ -6993,6 +7039,135 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<InitialSetup
             std::result::Result::Ok(value) => match <InitialSetupRequest as std::str::FromStr>::from_str(value) {
                 std::result::Result::Ok(value) => std::result::Result::Ok(header::IntoHeaderValue(value)),
                 std::result::Result::Err(err) => std::result::Result::Err(format!(r#"Unable to convert header value '{value}' into InitialSetupRequest - {err}"#)),
+            },
+            std::result::Result::Err(e) => std::result::Result::Err(format!(r#"Unable to convert header: {hdr_value:?} to string: {e}"#)),
+        }
+    }
+}
+
+/// A release newer than this build, known from the last successful check.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
+#[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
+pub struct LatestRelease {
+    /// The release's version without the leading `v`, such as `0.2.0`.
+    #[serde(rename = "version")]
+    #[validate(custom(function = "check_xss_string"))]
+    pub version: String,
+
+    /// The release's page.
+    #[serde(rename = "url")]
+    #[validate(custom(function = "check_xss_string"))]
+    pub url: String,
+
+    #[serde(rename = "publishedAt")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl LatestRelease {
+    #[allow(clippy::new_without_default, clippy::too_many_arguments)]
+    pub fn new(version: String, url: String) -> LatestRelease {
+        LatestRelease { version, url, published_at: None }
+    }
+}
+
+/// Converts the LatestRelease value to the Query Parameters representation (style=form, explode=false)
+/// specified in https://swagger.io/docs/specification/serialization/
+/// Should be implemented in a serde serializer
+impl std::fmt::Display for LatestRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let params: Vec<Option<String>> = vec![
+            Some("version".to_string()),
+            Some(self.version.to_string()),
+            Some("url".to_string()),
+            Some(self.url.to_string()),
+            // Skipping publishedAt in query parameter serialization
+        ];
+
+        write!(f, "{}", params.into_iter().flatten().collect::<Vec<_>>().join(","))
+    }
+}
+
+/// Converts Query Parameters representation (style=form, explode=false) to a LatestRelease value
+/// as specified in https://swagger.io/docs/specification/serialization/
+/// Should be implemented in a serde deserializer
+impl std::str::FromStr for LatestRelease {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        /// An intermediate representation of the struct to use for parsing.
+        #[derive(Default)]
+        #[allow(dead_code)]
+        struct IntermediateRep {
+            pub version: Vec<String>,
+            pub url: Vec<String>,
+            pub published_at: Vec<chrono::DateTime<chrono::Utc>>,
+        }
+
+        let mut intermediate_rep = IntermediateRep::default();
+
+        // Parse into intermediate representation
+        let mut string_iter = s.split(',');
+        let mut key_result = string_iter.next();
+
+        while key_result.is_some() {
+            let val = match string_iter.next() {
+                Some(x) => x,
+                None => return std::result::Result::Err("Missing value while parsing LatestRelease".to_string()),
+            };
+
+            if let Some(key) = key_result {
+                #[allow(clippy::match_single_binding)]
+                match key {
+                    #[allow(clippy::redundant_clone)]
+                    "version" => intermediate_rep.version.push(<String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                    #[allow(clippy::redundant_clone)]
+                    "url" => intermediate_rep.url.push(<String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                    #[allow(clippy::redundant_clone)]
+                    "publishedAt" => intermediate_rep
+                        .published_at
+                        .push(<chrono::DateTime<chrono::Utc> as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                    _ => return std::result::Result::Err("Unexpected key while parsing LatestRelease".to_string()),
+                }
+            }
+
+            // Get the next key
+            key_result = string_iter.next();
+        }
+
+        // Use the intermediate representation to return the struct
+        std::result::Result::Ok(LatestRelease {
+            version: intermediate_rep.version.into_iter().next().ok_or_else(|| "version missing in LatestRelease".to_string())?,
+            url: intermediate_rep.url.into_iter().next().ok_or_else(|| "url missing in LatestRelease".to_string())?,
+            published_at: intermediate_rep.published_at.into_iter().next(),
+        })
+    }
+}
+
+// Methods for converting between header::IntoHeaderValue<LatestRelease> and HeaderValue
+
+#[cfg(feature = "server")]
+impl std::convert::TryFrom<header::IntoHeaderValue<LatestRelease>> for HeaderValue {
+    type Error = String;
+
+    fn try_from(hdr_value: header::IntoHeaderValue<LatestRelease>) -> std::result::Result<Self, Self::Error> {
+        let hdr_value = hdr_value.to_string();
+        match HeaderValue::from_str(&hdr_value) {
+            std::result::Result::Ok(value) => std::result::Result::Ok(value),
+            std::result::Result::Err(e) => std::result::Result::Err(format!(r#"Invalid header value for LatestRelease - value: {hdr_value} is invalid {e}"#)),
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<LatestRelease> {
+    type Error = String;
+
+    fn try_from(hdr_value: HeaderValue) -> std::result::Result<Self, Self::Error> {
+        match hdr_value.to_str() {
+            std::result::Result::Ok(value) => match <LatestRelease as std::str::FromStr>::from_str(value) {
+                std::result::Result::Ok(value) => std::result::Result::Ok(header::IntoHeaderValue(value)),
+                std::result::Result::Err(err) => std::result::Result::Err(format!(r#"Unable to convert header value '{value}' into LatestRelease - {err}"#)),
             },
             std::result::Result::Err(e) => std::result::Result::Err(format!(r#"Unable to convert header: {hdr_value:?} to string: {e}"#)),
         }
@@ -12988,6 +13163,158 @@ impl std::ops::Deref for Username {
 impl std::ops::DerefMut for Username {
     fn deref_mut(&mut self) -> &mut String {
         &mut self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
+#[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
+pub struct VersionInfo {
+    /// The daemon's version, such as `v0.1.0`, or what `git describe` gives for a build from source, such as `v0.1.0-3-gabc1234`.
+    #[serde(rename = "version")]
+    #[validate(custom(function = "check_xss_string"))]
+    pub version: String,
+
+    #[serde(rename = "distribution")]
+    #[validate(nested)]
+    pub distribution: models::Distribution,
+
+    /// Whether the daemon asks GitHub for the latest release. `[update] check = false` turns it off.
+    #[serde(rename = "checkEnabled")]
+    pub check_enabled: bool,
+
+    #[serde(rename = "latest")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest: Option<models::LatestRelease>,
+}
+
+impl VersionInfo {
+    #[allow(clippy::new_without_default, clippy::too_many_arguments)]
+    pub fn new(version: String, distribution: models::Distribution, check_enabled: bool) -> VersionInfo {
+        VersionInfo {
+            version,
+            distribution,
+            check_enabled,
+            latest: None,
+        }
+    }
+}
+
+/// Converts the VersionInfo value to the Query Parameters representation (style=form, explode=false)
+/// specified in https://swagger.io/docs/specification/serialization/
+/// Should be implemented in a serde serializer
+impl std::fmt::Display for VersionInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let params: Vec<Option<String>> = vec![
+            Some("version".to_string()),
+            Some(self.version.to_string()),
+            // Skipping distribution in query parameter serialization
+            Some("checkEnabled".to_string()),
+            Some(self.check_enabled.to_string()),
+            // Skipping latest in query parameter serialization
+        ];
+
+        write!(f, "{}", params.into_iter().flatten().collect::<Vec<_>>().join(","))
+    }
+}
+
+/// Converts Query Parameters representation (style=form, explode=false) to a VersionInfo value
+/// as specified in https://swagger.io/docs/specification/serialization/
+/// Should be implemented in a serde deserializer
+impl std::str::FromStr for VersionInfo {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        /// An intermediate representation of the struct to use for parsing.
+        #[derive(Default)]
+        #[allow(dead_code)]
+        struct IntermediateRep {
+            pub version: Vec<String>,
+            pub distribution: Vec<models::Distribution>,
+            pub check_enabled: Vec<bool>,
+            pub latest: Vec<models::LatestRelease>,
+        }
+
+        let mut intermediate_rep = IntermediateRep::default();
+
+        // Parse into intermediate representation
+        let mut string_iter = s.split(',');
+        let mut key_result = string_iter.next();
+
+        while key_result.is_some() {
+            let val = match string_iter.next() {
+                Some(x) => x,
+                None => return std::result::Result::Err("Missing value while parsing VersionInfo".to_string()),
+            };
+
+            if let Some(key) = key_result {
+                #[allow(clippy::match_single_binding)]
+                match key {
+                    #[allow(clippy::redundant_clone)]
+                    "version" => intermediate_rep.version.push(<String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                    #[allow(clippy::redundant_clone)]
+                    "distribution" => intermediate_rep
+                        .distribution
+                        .push(<models::Distribution as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                    #[allow(clippy::redundant_clone)]
+                    "checkEnabled" => intermediate_rep.check_enabled.push(<bool as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                    #[allow(clippy::redundant_clone)]
+                    "latest" => intermediate_rep
+                        .latest
+                        .push(<models::LatestRelease as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                    _ => return std::result::Result::Err("Unexpected key while parsing VersionInfo".to_string()),
+                }
+            }
+
+            // Get the next key
+            key_result = string_iter.next();
+        }
+
+        // Use the intermediate representation to return the struct
+        std::result::Result::Ok(VersionInfo {
+            version: intermediate_rep.version.into_iter().next().ok_or_else(|| "version missing in VersionInfo".to_string())?,
+            distribution: intermediate_rep
+                .distribution
+                .into_iter()
+                .next()
+                .ok_or_else(|| "distribution missing in VersionInfo".to_string())?,
+            check_enabled: intermediate_rep
+                .check_enabled
+                .into_iter()
+                .next()
+                .ok_or_else(|| "checkEnabled missing in VersionInfo".to_string())?,
+            latest: intermediate_rep.latest.into_iter().next(),
+        })
+    }
+}
+
+// Methods for converting between header::IntoHeaderValue<VersionInfo> and HeaderValue
+
+#[cfg(feature = "server")]
+impl std::convert::TryFrom<header::IntoHeaderValue<VersionInfo>> for HeaderValue {
+    type Error = String;
+
+    fn try_from(hdr_value: header::IntoHeaderValue<VersionInfo>) -> std::result::Result<Self, Self::Error> {
+        let hdr_value = hdr_value.to_string();
+        match HeaderValue::from_str(&hdr_value) {
+            std::result::Result::Ok(value) => std::result::Result::Ok(value),
+            std::result::Result::Err(e) => std::result::Result::Err(format!(r#"Invalid header value for VersionInfo - value: {hdr_value} is invalid {e}"#)),
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<VersionInfo> {
+    type Error = String;
+
+    fn try_from(hdr_value: HeaderValue) -> std::result::Result<Self, Self::Error> {
+        match hdr_value.to_str() {
+            std::result::Result::Ok(value) => match <VersionInfo as std::str::FromStr>::from_str(value) {
+                std::result::Result::Ok(value) => std::result::Result::Ok(header::IntoHeaderValue(value)),
+                std::result::Result::Err(err) => std::result::Result::Err(format!(r#"Unable to convert header value '{value}' into VersionInfo - {err}"#)),
+            },
+            std::result::Result::Err(e) => std::result::Result::Err(format!(r#"Unable to convert header: {hdr_value:?} to string: {e}"#)),
+        }
     }
 }
 

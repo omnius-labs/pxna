@@ -4,6 +4,7 @@ use crate::{executor::Executor, prelude::*};
 
 mod config;
 mod db;
+mod distribution;
 mod error;
 mod executor;
 mod interface;

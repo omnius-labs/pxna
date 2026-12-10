@@ -9,8 +9,9 @@ use omnius_pxna_engine::{
 };
 
 use crate::{
+    distribution::Distribution,
     prelude::*,
-    service::{timeline::TimelineConfig, video::VideoOptions},
+    service::{timeline::TimelineConfig, update::UpdateConfig, video::VideoOptions},
 };
 
 const CONFIG_FILE_NAME: &str = "pxna.toml";
@@ -36,6 +37,8 @@ struct DaemonConfigToml {
     pub listing: ListingConfig,
     #[serde(default)]
     pub timeline: TimelineConfig,
+    #[serde(default)]
+    pub update: UpdateConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -180,8 +183,7 @@ struct MediaConfigToml {
 }
 
 impl MediaConfigToml {
-    fn into_options(self) -> MediaOptions {
-        let defaults = MediaOptions::default();
+    fn into_options(self, defaults: MediaOptions) -> MediaOptions {
         MediaOptions {
             ffmpeg_path: self.ffmpeg_path.map(PathBuf::from).unwrap_or(defaults.ffmpeg_path),
             ffprobe_path: self.ffprobe_path.map(PathBuf::from).unwrap_or(defaults.ffprobe_path),
@@ -242,6 +244,8 @@ struct LibraryConfigToml {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonConfig {
+    /// The distribution of this build, which decides where bundled files are when the configuration omits them.
+    pub distribution: Distribution,
     pub core: CoreConfig,
     pub logging: LoggingConfig,
     pub libraries: Vec<LibraryConfig>,
@@ -253,6 +257,8 @@ pub struct DaemonConfig {
     pub video: VideoOptions,
     pub listing: ListingConfig,
     pub timeline: TimelineConfig,
+    /// The update check (design.md §9.5).
+    pub update: UpdateConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,6 +368,10 @@ impl LibraryConfig {
 
 impl DaemonConfig {
     pub async fn load<P: AsRef<Path>>(dir: P) -> Result<Self> {
+        Self::load_with(dir, Distribution::built(), &Distribution::exe_dir()).await
+    }
+
+    async fn load_with<P: AsRef<Path>>(dir: P, distribution: Distribution, exe_dir: &Path) -> Result<Self> {
         let dir = dir.as_ref();
         tokio::fs::create_dir_all(dir).await?;
 
@@ -390,6 +400,7 @@ impl DaemonConfig {
             .validate()
             .map_err(|error| Error::from_error(error, ErrorKind::InvalidFormat).with_message("invalid [video] configuration"))?;
         Ok(DaemonConfig {
+            distribution,
             core: CoreConfig {
                 state_dir: dir.join(toml.core.state_dir),
                 listen_addr: toml.core.listen_addr,
@@ -406,13 +417,14 @@ impl DaemonConfig {
             },
             thumbnail: toml.thumbnail.into_options()?,
             scheduler: toml.scheduler.into_options()?,
-            media: toml.media.into_options(),
+            media: toml.media.into_options(distribution.media_defaults(exe_dir)),
             video: toml.video,
             listing: toml.listing,
             timeline: toml.timeline,
-            // state_dir と同じく設定 directory を基準にする。
+            update: toml.update,
+            // state_dir と同じく設定 directory を基準にする。省略したときは、この配布物に同梱した web を配信する。
             web: WebConfig {
-                dir: toml.web.dir.map(|web_dir| dir.join(web_dir)),
+                dir: toml.web.dir.map(|web_dir| dir.join(web_dir)).or_else(|| distribution.web_dir(exe_dir)),
                 insecure_cookie: toml.web.insecure_cookie,
             },
         })
@@ -487,6 +499,52 @@ mod tests {
         let dir = tempfile::tempdir()?;
         std::fs::File::create(dir.path().join(CONFIG_FILE_NAME))?.write_all(toml.as_bytes())?;
         DaemonConfig::load(dir.path()).await
+    }
+
+    async fn load_for(toml: &str, distribution: Distribution) -> Result<DaemonConfig> {
+        let dir = tempfile::tempdir()?;
+        std::fs::File::create(dir.path().join(CONFIG_FILE_NAME))?.write_all(toml.as_bytes())?;
+        DaemonConfig::load_with(dir.path(), distribution, Path::new("/opt/pxna")).await
+    }
+
+    #[tokio::test]
+    async fn resolves_the_bundled_files_by_distribution_test() -> TestResult {
+        let docker = load_for(BASE_TOML, Distribution::Docker).await?;
+        assert_eq!(docker.distribution, Distribution::Docker);
+        assert_eq!(docker.web.dir, Some(PathBuf::from("/opt/pxna/web")));
+        assert_eq!(docker.media, MediaOptions::default());
+
+        let windows = load_for(BASE_TOML, Distribution::Windows).await?;
+        assert_eq!(windows.web.dir, Some(PathBuf::from("/opt/pxna/web")));
+        assert_eq!(
+            windows.media,
+            MediaOptions {
+                ffmpeg_path: PathBuf::from("/opt/pxna/ffmpeg/ffmpeg.exe"),
+                ffprobe_path: PathBuf::from("/opt/pxna/ffmpeg/ffprobe.exe"),
+                ..MediaOptions::default()
+            }
+        );
+
+        let source = load_for(BASE_TOML, Distribution::Source).await?;
+        assert_eq!(source.web.dir, None);
+        assert_eq!(source.media, MediaOptions::default());
+
+        // A path in the configuration wins over the bundled location.
+        let configured = load_for(
+            &format!("{BASE_TOML}\n[web]\ndir = \"../ui-web/dist\"\n\n[media]\nffmpeg_path = \"/srv/ffmpeg\"\n"),
+            Distribution::Windows,
+        )
+        .await?;
+        assert!(configured.web.dir.is_some_and(|dir| dir.ends_with("ui-web/dist")));
+        assert_eq!(configured.media.ffmpeg_path, PathBuf::from("/srv/ffmpeg"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn update_check_defaults_on_and_can_be_turned_off_test() -> TestResult {
+        assert!(load(BASE_TOML).await?.update.check);
+        assert!(!load(&format!("{BASE_TOML}\n[update]\ncheck = false\n")).await?.update.check);
+        Ok(())
     }
 
     #[tokio::test]

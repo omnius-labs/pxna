@@ -901,6 +901,30 @@ paths:
                 "500":
                     $ref: "#/components/responses/InternalServerError"
 
+    /version:
+        get:
+            tags:
+                - Meta
+            summary: Get the daemon's version and the latest release
+            operationId: getVersion
+            description: |
+                The daemon's version and distribution, whether it checks for a
+                newer release, and that release with its page when one is newer
+                than this build. The version is not returned before
+                authentication, so that it does not tell anyone on the network
+                which known vulnerabilities apply.
+            responses:
+                "200":
+                    description: The daemon's version and the result of the update check.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/VersionInfo"
+                "401":
+                    $ref: "#/components/responses/Unauthorized"
+                "500":
+                    $ref: "#/components/responses/InternalServerError"
+
     /performance/client-timings:
         post:
             tags:
@@ -3436,6 +3460,45 @@ components:
                 performanceLogging:
                     type: boolean
                     description: Whether the daemon writes the performance log, so a client should send its timings to `/performance/client-timings`.
+
+        Distribution:
+            type: string
+            enum: [docker, windows, source]
+            description: |
+                The distribution of a build: the Docker image, the Windows
+                package, or a build from source. It decides where the bundled
+                files are and which step applies an update.
+
+        VersionInfo:
+            type: object
+            required: [version, distribution, checkEnabled]
+            properties:
+                version:
+                    type: string
+                    description: The daemon's version, such as `v0.1.0`, or what `git describe` gives for a build from source, such as `v0.1.0-3-gabc1234`.
+                distribution:
+                    $ref: "#/components/schemas/Distribution"
+                checkEnabled:
+                    type: boolean
+                    description: Whether the daemon asks GitHub for the latest release. `[update] check = false` turns it off.
+                latest:
+                    $ref: "#/components/schemas/LatestRelease"
+
+        LatestRelease:
+            type: object
+            required: [version, url]
+            description: A release newer than this build, known from the last successful check.
+            properties:
+                version:
+                    type: string
+                    description: The release's version without the leading `v`, such as `0.2.0`.
+                url:
+                    type: string
+                    format: uri
+                    description: The release's page.
+                publishedAt:
+                    type: string
+                    format: date-time
 
         ClientTimingReport:
             type: object

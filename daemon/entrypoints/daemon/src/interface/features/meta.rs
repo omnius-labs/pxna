@@ -33,6 +33,17 @@ impl apis::meta::Meta for ApiServer {
             Err(error) => ApiError::from(error).into(),
         })
     }
+
+    async fn get_version(&self, method: &Method, host: &Host, cookies: &CookieJar, claims: &Self::Claims) -> std::result::Result<apis::meta::GetVersionResponse, ()> {
+        let status = self.state.update.status();
+        let mut info = models::VersionInfo::new(status.version, status.distribution.into(), status.check_enabled);
+        info.latest = status.latest.map(|latest| models::LatestRelease {
+            version: latest.version,
+            url: latest.url,
+            published_at: latest.published_at,
+        });
+        Ok(apis::meta::GetVersionResponse::Status200_TheDaemon(info))
+    }
 }
 
 impl From<ApiError> for apis::meta::GetSetupStatusResponse {
@@ -90,6 +101,77 @@ mod tests {
 
         let status = send(&router, Method::GET, "/api/v1/setup/status", &[], None).await?;
         assert_eq!(status.body["initialized"].as_bool(), Some(true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn version_requires_a_session_test() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let router = router(&fixture);
+
+        let response = send(&router, Method::GET, "/api/v1/version", &[], None).await?;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn version_reports_the_check_result_test() -> TestResult {
+        use crate::{
+            distribution::Distribution,
+            service::update::{UpdateService, fake_api::FakeApi},
+        };
+
+        let api = FakeApi::start(StatusCode::OK, crate::service::update::fake_api::release("v0.2.0")).await?;
+        let mut fixture = fixture(ArchiveOptions::default()).await?;
+        set_update(&mut fixture, UpdateService::new(true, Distribution::Windows, "v0.1.0", &api.base));
+        check_for_updates(&fixture).await?;
+        let router = router(&fixture);
+
+        let created = send(&router, Method::POST, "/api/v1/setup", &[], credentials("alice", "password1", "cookie")).await?;
+        assert_eq!(created.status, StatusCode::CREATED);
+        let session_cookie = cookie(&created)?;
+
+        let response = send(&router, Method::GET, "/api/v1/version", &[("cookie", &session_cookie)], None).await?;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.body["version"], "v0.1.0");
+        assert_eq!(response.body["distribution"], "windows");
+        assert_eq!(response.body["checkEnabled"], true);
+        assert_eq!(response.body["latest"]["version"], "0.2.0");
+        assert_eq!(response.body["latest"]["url"], "https://github.com/omnius-labs/pxna/releases/tag/v0.2.0");
+        assert!(response.body["latest"]["publishedAt"].is_string());
+        api.stop();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn version_reports_no_newer_release_and_a_turned_off_check_test() -> TestResult {
+        use crate::{
+            distribution::Distribution,
+            service::update::{UpdateService, fake_api::FakeApi},
+        };
+
+        let api = FakeApi::start(StatusCode::OK, crate::service::update::fake_api::release("v0.2.0")).await?;
+        let mut fixture = fixture(ArchiveOptions::default()).await?;
+        set_update(&mut fixture, UpdateService::new(true, Distribution::Docker, "v0.3.0", &api.base));
+        check_for_updates(&fixture).await?;
+        let on_router = router(&fixture);
+        let created = send(&on_router, Method::POST, "/api/v1/setup", &[], credentials("alice", "password1", "cookie")).await?;
+        let session_cookie = cookie(&created)?;
+        let response = send(&on_router, Method::GET, "/api/v1/version", &[("cookie", &session_cookie)], None).await?;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.body["distribution"], "docker");
+        assert!(response.body.get("latest").is_none());
+
+        let mut off_fixture = crate::interface::server::tests::fixture(ArchiveOptions::default()).await?;
+        set_update(&mut off_fixture, UpdateService::new(false, Distribution::Source, "v0.1.0", &api.base));
+        let off_router = router(&off_fixture);
+        let created = send(&off_router, Method::POST, "/api/v1/setup", &[], credentials("alice", "password1", "cookie")).await?;
+        let session_cookie = cookie(&created)?;
+        let response = send(&off_router, Method::GET, "/api/v1/version", &[("cookie", &session_cookie)], None).await?;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.body["checkEnabled"], false);
+        assert!(response.body.get("latest").is_none());
+        api.stop();
         Ok(())
     }
 }
