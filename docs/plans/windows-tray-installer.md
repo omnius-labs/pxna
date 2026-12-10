@@ -22,7 +22,7 @@ It is M42 of [design.md §12.2](../design.md#122-roadmap).
 
 ### 1.2 Creation Date and Target Commit
 
-Created 2026-12-09 / Target commit `1258c9c`
+Created 2026-12-09 / Target commit `35959bd`
 
 ## 2. Purpose and Completion Conditions
 
@@ -91,7 +91,7 @@ The tray is already in [terms.md](../terms.md).
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
 | [1](#s-1) | Confirm Velopack on a Windows runner | - | Done |
-| [2](#s-2) | Stop the daemon when its standard input closes | - | Not started |
+| [2](#s-2) | Stop the daemon when its standard input closes | - | Done |
 | [3](#s-3) | Build the tray that supervises the daemon | 1, 2 | Not started |
 | [4](#s-4) | Add Velopack's hooks and updates to the tray | 3 | Not started |
 | [5](#s-5) | Package with `vpk` in the `release` workflow | 4 | Not started |
