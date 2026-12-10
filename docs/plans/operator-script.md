@@ -88,10 +88,10 @@ The compose bundle is already in [terms.md](../terms.md).
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Write the image tags in Python and test `scripts/` in `ci` | - | Not started |
-| [2](#s-2) | Replace the three scripts with `pxna.sh` | - | Not started |
-| [3](#s-3) | Write the smoke test in Python | 2 | Not started |
-| [4](#s-4) | Pack the bundle in every run and call the scripts from `release` | 1, 3 | Not started |
+| [1](#s-1) | Write the image tags in Python and test `scripts/` in `ci` | - | In progress |
+| [2](#s-2) | Replace the three scripts with `pxna.sh` | - | Done |
+| [3](#s-3) | Write the smoke test in Python | 2 | Done |
+| [4](#s-4) | Pack the bundle in every run and call the scripts from `release` | 1, 3 | In progress |
 | [5](#s-5) | Verify, record the state, and fold the finished plans | 4 | Not started |
 
 <a id="s-1"></a>
@@ -145,7 +145,7 @@ Run the checks of `smoke-test.sh` with `urllib` and print one `smoke:` line per 
 The subcommand `docker` takes the bundle, the image, the template, and a work directory: it unpacks the bundle into an empty directory, tags the image under `ghcr.io/omnius-labs/pxna`, writes `.env` with that tag, a contents directory, and the caller's user and group, and runs `./pxna.sh start`.
 It runs ffmpeg and `heif-dec` with `docker compose exec`, compares `.pxna/config/pxna.toml` with the template, and restarts with `./pxna.sh restart`.
 The subcommand `windows` takes the unpacked package, starts `pxna-daemon.exe start --config-dir .` in it, and restarts by stopping that process and starting it again.
-On a failure both print the daemon's log, and both always stop the daemon and remove what they created.
+On a failure both print the daemon's log, and both always stop the daemon; `docker` also removes the containers, the image tag, and the directory it created, and `windows` leaves its logs and the test video in the unpacked copy.
 
 **Completion criterion**
 Against an image built locally and a bundle packed as the workflow packs it, `python3 scripts/smoke_test.py docker` prints every check line, exits 0, and leaves no container; with another file as the template, it exits non-zero after printing the daemon's log.
