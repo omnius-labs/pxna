@@ -32,7 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -211,9 +211,9 @@ def check_daemon(daemon: Daemon, client: Client) -> None:
     passed("login after restart")
 
 
-def run(args: list[str], cwd: Path | None = None, what: str | None = None) -> None:
+def run(args: list[str], cwd: Path | None = None, what: str | None = None, env: dict[str, str] | None = None) -> None:
     """Runs a command whose output goes to this script's output, failing the check when it fails."""
-    result = subprocess.run(args, cwd=cwd, check=False)
+    result = subprocess.run(args, cwd=cwd, env=env, check=False)
     if result.returncode != 0:
         raise SmokeFailure(f"{what or args[0]} failed with status {result.returncode}")
 
@@ -228,6 +228,20 @@ def ffmpeg_test_video_args(output: str) -> list[str]:
 
 
 # --- docker ---------------------------------------------------------------------------------------------------------
+
+
+def env_file(settings: dict[str, str]) -> str:
+    """Returns the content of the .env that holds `settings`."""
+    return "".join(f"{name}={value}\n" for name, value in settings.items())
+
+
+def compose_environment(settings: dict[str, str], environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Returns the environment for the compose commands: the caller's, with `settings` over it.
+
+    Compose prefers the environment to .env, so a variable such as PXNA_VERSION that the release workflow sets for
+    its own steps would otherwise choose another image than the one under test.
+    """
+    return {**(os.environ if environ is None else environ), **settings}
 
 
 def unpack_bundle(bundle: Path, directory: Path) -> None:
@@ -250,31 +264,30 @@ def docker_daemon(args: argparse.Namespace) -> Iterator[tuple[Daemon, Path, Call
     contents.mkdir()
     tag = f"smoke-{uuid.uuid4().hex[:12]}"
     image = f"{IMAGE_REPOSITORY}:{tag}"
+    settings = {
+        "COMPOSE_PROJECT_NAME": f"pxna-{tag}",
+        "PXNA_VERSION": tag,
+        "PXNA_CONTENTS_DIR": str(contents),
+        "PXNA_UID": str(os.getuid()),
+        "PXNA_GID": str(os.getgid()),
+        "PXNA_BIND": args.bind,
+        "PXNA_PORT": str(args.port),
+    }
+    env = compose_environment(settings)
     started = False
     try:
         unpack_bundle(Path(args.bundle), bundle_dir)
         run(["docker", "tag", args.image, image], what="tagging the image")
-        (bundle_dir / ".env").write_text(
-            "\n".join(
-                [
-                    f"COMPOSE_PROJECT_NAME=pxna-{tag}",
-                    f"PXNA_VERSION={tag}",
-                    f"PXNA_CONTENTS_DIR={contents}",
-                    f"PXNA_UID={os.getuid()}",
-                    f"PXNA_GID={os.getgid()}",
-                    f"PXNA_BIND={args.bind}",
-                    f"PXNA_PORT={args.port}",
-                    "",
-                ]
-            )
-        )
+        (bundle_dir / ".env").write_text(env_file(settings))
 
         def compose_exec(*command: str) -> list[str]:
             return ["docker", "compose", "exec", "-T", "pxna", *command]
 
         def logs() -> None:
             print("--- container log ---", file=sys.stderr, flush=True)
-            subprocess.run(["docker", "compose", "logs", "--no-color"], cwd=bundle_dir, check=False, stdout=sys.stderr)
+            subprocess.run(
+                ["docker", "compose", "logs", "--no-color"], cwd=bundle_dir, env=env, check=False, stdout=sys.stderr
+            )
 
         daemon = Daemon(
             base_url=f"http://{args.host}:{args.port}",
@@ -282,20 +295,23 @@ def docker_daemon(args: argparse.Namespace) -> Iterator[tuple[Daemon, Path, Call
                 compose_exec("ffmpeg", *ffmpeg_test_video_args(f"/libraries/contents/{VIDEO_NAME}")),
                 cwd=bundle_dir,
                 what="ffmpeg making the test video",
+                env=env,
             ),
-            restart=lambda: run(["./pxna.sh", "restart"], cwd=bundle_dir, what="./pxna.sh restart"),
-            heif_dec_version=lambda: run(compose_exec("heif-dec", "--version"), cwd=bundle_dir, what="heif-dec --version"),
+            restart=lambda: run(["./pxna.sh", "restart"], cwd=bundle_dir, what="./pxna.sh restart", env=env),
+            heif_dec_version=lambda: run(
+                compose_exec("heif-dec", "--version"), cwd=bundle_dir, what="heif-dec --version", env=env
+            ),
         )
         started = True
         try:
-            run(["./pxna.sh", "start"], cwd=bundle_dir, what="./pxna.sh start")
+            run(["./pxna.sh", "start"], cwd=bundle_dir, what="./pxna.sh start", env=env)
         except SmokeFailure:
             logs()
             raise
         yield daemon, bundle_dir, logs
     finally:
         if started:
-            subprocess.run(["./pxna.sh", "stop"], cwd=bundle_dir, check=False)
+            subprocess.run(["./pxna.sh", "stop"], cwd=bundle_dir, env=env, check=False)
         subprocess.run(["docker", "image", "rm", image], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         shutil.rmtree(work, ignore_errors=True)
 
