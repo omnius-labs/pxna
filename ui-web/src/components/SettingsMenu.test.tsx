@@ -14,11 +14,11 @@ import { DEFAULT_PREFERENCES, preferencesQuery } from "../library/preferences";
 import { seedFolderSettings, seedPreferences, stubMatchMedia, stubResizeObserver } from "../testing/preferences";
 import { folderViewMenuValues, SettingsMenu } from "./SettingsMenu";
 
-const mocks = vi.hoisted(() => ({ put: vi.fn(), delete: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), delete: vi.fn() }));
 
 vi.mock("../api/client", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../api/client")>()),
-    api: { PUT: mocks.put, DELETE: mocks.delete },
+    api: { GET: mocks.get, PUT: mocks.put, DELETE: mocks.delete },
 }));
 
 let host: HTMLDivElement;
@@ -41,6 +41,11 @@ beforeEach(() => {
     );
     mocks.delete.mockReset();
     mocks.delete.mockResolvedValue({ response: { ok: true, status: 204 } });
+    mocks.get.mockReset();
+    mocks.get.mockResolvedValue({
+        data: { version: "v0.1.0", distribution: "docker", checkEnabled: true },
+        response: { ok: true },
+    });
     restoreObserver = stubResizeObserver();
     client = new QueryClient();
     seedPreferences(client);
@@ -386,4 +391,41 @@ it("selects no way of opening archives while a Shelf leaves it unset, and either
     expect(item("Open archives", "In viewer").getAttribute("data-state")).toBe("off");
     await act(async () => item("Open archives", "As folder").click());
     expect(onArchiveOpen).toHaveBeenLastCalledWith("folder");
+});
+
+/// `GET /version` の応答で、新しいリリースと、それを適用する手順を出す。
+const versionAnswer = (distribution: "docker" | "windows" | "source", latest?: { version: string; url: string }) => ({
+    data: { version: "v0.1.0", distribution, checkEnabled: true, ...(latest === undefined ? {} : { latest }) },
+    response: { ok: true },
+});
+
+const settleVersion = async () =>
+    vi.waitFor(async () => {
+        await act(async () => {
+            await Promise.resolve();
+        });
+        if (client.getQueryData(["version"]) === undefined) throw new Error("version is not read");
+    });
+
+it.each([
+    ["docker", "Run ./pxna.sh update on the host to apply it."],
+    ["windows", "Choose to update from the tray to apply it."],
+    ["source", "Pull the source and build again to apply it."],
+] as const)("shows the newer release with the step of %s", async (distribution, step) => {
+    mocks.get.mockResolvedValue(
+        versionAnswer(distribution, { version: "0.2.0", url: "https://example.test/releases/v0.2.0" }),
+    );
+    await open(false);
+    await settleVersion();
+    expect(document.body.textContent).toContain("Pxna 0.2.0 is available");
+    expect(document.body.textContent).toContain(step);
+    expect(document.querySelector('a[href="https://example.test/releases/v0.2.0"]')).not.toBeNull();
+    expect(document.querySelector("[data-update-mark]")).not.toBeNull();
+});
+
+it("shows no notice and no mark when no release is newer", async () => {
+    await open(false);
+    await settleVersion();
+    expect(document.body.textContent).not.toContain("is available");
+    expect(document.querySelector("[data-update-mark]")).toBeNull();
 });

@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { t } from "i18next";
 import {
     ArrowDownWideNarrow,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { versionQuery } from "../api/version";
 import { type LanguagePreference, readLanguagePreference, setLanguagePreference } from "../i18n";
 import type { ArchiveOpen, FolderDisplayState, FolderValueName } from "../library/folderSettings";
 import { MAX_TILE_SIZE, MIN_TILE_SIZE } from "../library/grid";
@@ -106,6 +108,9 @@ export function SettingsMenu({ values }: { values?: SettingsMenuValues }) {
     const archiveOpen = values !== undefined ? values.archiveOpen : (preferences.preferences.archiveOpen ?? "folder");
     const updateArchiveOpen = values?.onArchiveOpen ?? preferences.updateArchiveOpen;
     const folder = values?.folder;
+    // The daemon tells every session of a newer release once; a failure leaves the notice off, since Pxna works without it.
+    const version = useQuery(versionQuery).data;
+    const updateAvailable = version?.latest !== undefined;
     // A tile size that a folder sets cannot be changed while the switch is off, from the shortcuts as from the menu.
     useTileSizeShortcuts(!narrow && set.view !== "list" && !folder?.locked.tileSize, set.tileSize, (tileSize) =>
         updateSet({ tileSize }),
@@ -114,11 +119,24 @@ export function SettingsMenu({ values }: { values?: SettingsMenuValues }) {
     return (
         <Popover>
             <PopoverTrigger asChild>
-                <Button variant="ghost" size="icon" aria-label={t("common.settings")} title={t("common.settings")}>
+                <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={t("common.settings")}
+                    title={t("common.settings")}
+                    className="relative"
+                >
                     <Settings />
+                    {updateAvailable && (
+                        <span
+                            data-update-mark
+                            className="bg-primary absolute top-1.5 right-1.5 size-1.5 rounded-full"
+                        />
+                    )}
                 </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-80">
+                <UpdateNotice />
                 {folder?.available && <FolderSwitch folder={folder} />}
                 <DisplaySettings
                     set={set}
@@ -131,6 +149,23 @@ export function SettingsMenu({ values }: { values?: SettingsMenuValues }) {
                 />
             </PopoverContent>
         </Popover>
+    );
+}
+
+/// The newer release the daemon found, with the step that applies the update on this distribution (design.md §9.5).
+function UpdateNotice() {
+    const version = useQuery(versionQuery).data;
+    const latest = version?.latest;
+    if (version === undefined || latest === undefined) return null;
+
+    return (
+        <div className="mb-4 space-y-1 border-b pb-3">
+            <p className="text-sm font-medium">{t("update.available", { version: latest.version })}</p>
+            <p className="text-muted-foreground text-sm">{t(`update.step.${version.distribution}`)}</p>
+            <a className="text-sm underline underline-offset-4" href={latest.url} target="_blank" rel="noreferrer">
+                {t("update.open")}
+            </a>
+        </div>
     );
 }
 

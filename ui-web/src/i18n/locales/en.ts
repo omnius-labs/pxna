@@ -177,6 +177,15 @@ export const en = {
         reset: "Reset",
         fromFolder: "Set by {{folder}}",
     },
+    update: {
+        available: "Pxna {{version}} is available",
+        open: "Open the release",
+        step: {
+            docker: "Run ./pxna.sh update on the host to apply it.",
+            windows: "Choose to update from the tray to apply it.",
+            source: "Pull the source and build again to apply it.",
+        },
+    },
     deleteDialog: {
         done: "Deleted.",
         failed: "Some items could not be deleted.",
