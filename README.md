@@ -140,7 +140,8 @@ cp .env.example .env
 ```
 
 On first start the daemon creates `.pxna/config/pxna.toml` from the template in the image, [config/pxna.toml.example](config/pxna.toml.example).
-Edit it and run `start.sh` again to apply the change. Library paths refer to paths inside the container.
+The daemon reads it only when it starts, so edit it and run `docker compose restart pxna` to apply the change; `start.sh` leaves a running container as it is while its image and the compose files are unchanged.
+Library paths refer to paths inside the container.
 
 `PXNA_VERSION` in `.env` chooses the version: a release such as `1.2.3`, `1.2` to follow its patch releases, or `latest`, the last release and the default.
 Run `start.sh` again to pull a newer image and restart the container on it.
