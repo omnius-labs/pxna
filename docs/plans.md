@@ -21,6 +21,6 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
-| [operator-script](./plans/operator-script.md) | An operator runs Pxna with one script whose subcommands name the action, and each release is published only after its smoke test has run the compose bundle it attaches | In progress | - |
+| [operator-script](./plans/operator-script.md) | An operator runs Pxna with one script whose subcommands name the action, and each release is published only after its smoke test has run the compose bundle it attaches | Done | - |
 | [update-notice](./plans/update-notice.md) | The owner of every distribution learns of a newer release and the step that applies it, and can turn the check off | Not started | operator-script |
 | [windows-tray-installer](./plans/windows-tray-installer.md) | A Windows owner installs without elevation, runs without a console window, and updates with one action from the tray | Not started | update-notice |

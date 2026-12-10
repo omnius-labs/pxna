@@ -87,11 +87,11 @@ The compose bundle is already in [terms.md](../terms.md).
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Write the image tags in Python and test `scripts/` in `ci` | - | In progress |
+| [1](#s-1) | Write the image tags in Python and test `scripts/` in `ci` | - | Done |
 | [2](#s-2) | Replace the three scripts with `pxna.sh` | - | Done |
 | [3](#s-3) | Write the smoke test in Python | 2 | Done |
 | [4](#s-4) | Pack the bundle in every run and call the scripts from `release` | 1, 3 | Done |
-| [5](#s-5) | Verify, record the state, and fold the finished plans | 4 | In progress |
+| [5](#s-5) | Verify, record the state, and fold the finished plans | 4 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Write the Image Tags in Python and Test `scripts/` in `ci`
