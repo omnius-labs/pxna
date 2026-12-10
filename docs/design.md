@@ -856,6 +856,8 @@ A version tag `vX.Y.Z` builds the image on a native runner for each architecture
 After every verification passes, one job tags the verified digests `X.Y.Z`, `X.Y`, and `latest`, creates the GitHub Release with the files of the Windows package (§9.4) and the compose bundle, and attests the image digest and those files.
 A prerelease tag, one with a hyphen, gets only its full version and leaves `X.Y` and `latest` where they are; the update check of §9.5 and the Windows update feed skip it as well.
 A push to main publishes nothing, and a manual run, even on a tag, builds and verifies the image without pushing it.
+A verification tag such as `v0.0.0-verify.1` is removed after its checks: `gh release delete <tag> --cleanup-tag` deletes its Release and tag, and `gh api -X DELETE /orgs/omnius-labs/packages/container/pxna/versions/<id>`, which needs the `delete:packages` scope, deletes each package version it published.
+A verification that fails after the push by digest leaves an untagged version; `gh api /orgs/omnius-labs/packages/container/pxna/versions --jq '.[] | select(.metadata.container.tags == []) | .id'` lists them, and those that no tagged manifest list references are deleted the same way.
 
 The package is public, and `compose.yaml` runs the published image, `latest` unless `PXNA_VERSION` names a version, so an operator neither builds Rust nor logs in to run Pxna.
 Building from source is a separate compose override, which `pxna.sh build` uses in a clone.
@@ -1588,6 +1590,7 @@ We make verification including execution and restart a condition for publication
 The test covers what can differ between architectures and packages, which are ffprobe, the libx264 of the GPL build, `heif-dec`, and the state that survives a restart, through the REST contract alone, so it does not have to follow the messages of the image socket.
 Pushing by digest before the test lets the publication tag the tested manifests instead of building again, so the published bytes are the verified ones.
 Running the image from the bundle checks on each architecture what an operator runs, `compose.yaml`, the `init` service, and `pxna.sh`, and packing the bundle in every run lets a manual run check the archive itself without a Release.
+GitHub's macOS runners cannot start containers, so no run tries Docker Desktop on a Mac, and the Linux runs of the same image stand in for it.
 By starting as non-root, permissions on the Library can be specified on the host side.
 
 **Rejected alternative 1**
@@ -1684,7 +1687,7 @@ The package is public, so the image is pulled without logging in.
 An operator on a NAS should not have to build Rust to run Pxna.
 One compose file for both keeps the `init` service, the mounts, and the published address in one place.
 The image holds only what the public repository builds, so making it public discloses nothing new, and an operator needs no GitHub account or token to pull it.
-GitHub does not let a public package become private again, so this cannot be undone short of deleting the package.
+GitHub does not let a public package become private again, so this cannot be undone short of deleting the package, and even that leaves the copies that hosts already pulled.
 
 **Rejected alternative 1**
 Keeping a second compose file for Releases beside the repository's own, so that no clone is needed.
@@ -2293,9 +2296,10 @@ The mutating side has `LibraryMutation` as its entry point and is connected to s
 Uploads check the chunk offset and the final size, and Operations hold individual failures, skips, cancellation, and the destinations processed.
 The implementation status of the storage layer, listing and search, thumbnails, video playback, the client, the timeline, and ratings and tags is authoritative in [Storage Layer Design §10](./design/storage.md#10-current-state-and-remaining-work), [Listing and Search Design §9](./design/listing.md#9-current-state-and-remaining-work), [Thumbnail Design §11](./design/thumbnail.md#11-current-state-and-remaining-work), [Video Playback Design §8](./design/video.md#8-current-state-and-remaining-work), [Client Design §6](./design/client.md#6-current-state-and-remaining-work), [Timeline Design §10](./design/timeline.md#10-current-state-and-remaining-work), and [Rating and Tag Design §9](./design/rating-tags.md#9-current-state-and-remaining-work) respectively, and is not restated in this section.
 
-The `release` workflow builds the image for amd64 and arm64 and a portable Windows zip, runs `packaging/smoke-test.sh` against each, and on a pushed version tag publishes them with the compose bundle and attests all three; `v0.1.0` is the first release.
-`compose.yaml` runs the published image, and `start-from-source.sh` builds it from source.
+The `release` workflow packs the compose bundle, builds the image for amd64 and arm64 and a portable Windows zip, and runs `scripts/smoke_test.py` against each, the image from that bundle with `pxna.sh`; on a pushed version tag it publishes them with the compose bundle and attests all three.
+`pxna.sh` starts, updates, restarts, and stops the published image with `compose.yaml`, and `pxna.sh build` builds it from source in a clone.
 The daemon creates `.pxna/config/pxna.toml` from the image's template on first start, so the compose bundle of a Release runs the image without a clone.
+`v0.1.0`, the only release, predates the compose bundle and the image's `pxna-init`, which the `init` service runs, so the steps of README need the next release.
 The zip runs the daemon from `start.bat` in a console window, keeps its configuration and state in the package folder, and has no update.
 Nothing checks for a newer release, and no build records its distribution.
 §9.3 to §9.5 describe the distribution these become; the remaining work is M43, M41, and M42 in §12.2.
@@ -2357,7 +2361,7 @@ M7 and M31 are retired numbers and are not used; M34 took over the removal of M3
 | M40 | Run the image without a clone: create `pxna.toml` from the template in the image, move the `init` steps into the image, mount `.pxna/config`, and attach the compose bundle to each Release (§9.3) | M38 | Done |
 | M41 | Record the distribution in each build, locate the bundled components by it, check for a newer release in the daemon, return it from `GET /version`, and show the notice in the web client (§9.3, §9.5) | M38, M43 | Not started |
 | M42 | Replace the Windows zip with the Velopack installer: the tray that supervises the daemon, the configuration and state in `%LOCALAPPDATA%\Pxna`, updates from the tray, and the packaging, smoke test, and publication in the `release` workflow (§9.4, §9.5) | M41 | Not started |
-| M43 | Replace `start.sh`, `stop.sh`, and `start-from-source.sh` with `pxna.sh`, write the smoke test and the image tags of the `release` workflow in Python with tests in `ci`, rename `packaging/` to `packs/`, and pack the compose bundle in every run so that the smoke test runs it (§9.3, §9.5) | M40 | Not started |
+| M43 | Replace `start.sh`, `stop.sh`, and `start-from-source.sh` with `pxna.sh`, write the smoke test and the image tags of the `release` workflow in Python with tests in `ci`, rename `packaging/` to `packs/`, and pack the compose bundle in every run so that the smoke test runs it (§9.3, §9.5) | M40 | In progress |
 
 The first milestone is the state in which M1, M2, M4, and M6 are in place and you can browse a Library in a browser with the tree and the thumbnail grid.
 M3 is not included in this milestone, but may proceed in parallel.

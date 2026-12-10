@@ -47,13 +47,13 @@ An operator starts, updates, reconfigures, and stops Pxna and follows its log wi
 
 ## 3. Current State
 
-`start.sh` pulls the image and runs `docker compose up -d` ([start.sh#L9](../../start.sh#L9), [start.sh#L10](../../start.sh#L10)), and `stop.sh` runs `docker compose down` ([stop.sh#L8](../../stop.sh#L8)).
-`start-from-source.sh` initializes the submodules and passes `compose.source.yaml`, and `compose.override.yaml` when it exists, to `docker compose up --build -d` ([start-from-source.sh#L8](../../start-from-source.sh#L8), [start-from-source.sh#L11](../../start-from-source.sh#L11)).
+`start.sh` pulls the image and runs `docker compose up -d` ([start.sh#L9](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/start.sh#L9), [start.sh#L10](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/start.sh#L10)), and `stop.sh` runs `docker compose down` ([stop.sh#L8](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/stop.sh#L8)).
+`start-from-source.sh` initializes the submodules and passes `compose.source.yaml`, and `compose.override.yaml` when it exists, to `docker compose up --build -d` ([start-from-source.sh#L8](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/start-from-source.sh#L8), [start-from-source.sh#L11](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/start-from-source.sh#L11)).
 No script restarts a running container, and `docker compose up -d` leaves one as it is while its image and the compose files are unchanged, so README has the operator type `docker compose restart pxna` after an edit of `pxna.toml` ([README.md](../../README.md#running-in-docker)).
 The `Dockerfile` copies the `init` service's script from `packaging/docker/pxna-init` ([Dockerfile#L48](../../Dockerfile#L48)).
-`packaging/smoke-test.sh` is bash that needs curl and jq and takes the commands that run ffmpeg and restart the daemon as strings ([smoke-test.sh#L16](../../packaging/smoke-test.sh#L16)).
+`packaging/smoke-test.sh` is bash that needs curl and jq and takes the commands that run ffmpeg and restart the daemon as strings ([smoke-test.sh#L16](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/packaging/smoke-test.sh#L16)).
 The image job starts the container, compares `pxna.toml` with the template, prints the log on a failure, and removes the container in the workflow itself ([release.yml#L94](../../.github/workflows/release.yml#L94)), and the Windows job starts the daemon and restarts it with `taskkill` there ([release.yml#L249](../../.github/workflows/release.yml#L249)).
-`packaging/image-tags.sh` checks the tag in POSIX sh, and no test runs it ([image-tags.sh#L20](../../packaging/image-tags.sh#L20)).
+`packaging/image-tags.sh` checks the tag in POSIX sh, and no test runs it ([image-tags.sh#L20](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/packaging/image-tags.sh#L20)).
 The publication job packs the compose bundle from the checkout after the smoke tests ([release.yml#L350](../../.github/workflows/release.yml#L350)), so no run before a tag checks the archive.
 The Windows job copies the package's files from `packaging/windows` ([release.yml#L223](../../.github/workflows/release.yml#L223)).
 The `ci` workflow has the scopes `daemon`, `ui`, and `interface`, and none covers scripts ([ci.yml#L69](../../.github/workflows/ci.yml#L69)).
@@ -70,7 +70,6 @@ A new `bundle` job packs the archive that the image job's smoke test unpacks and
 
 | Decision | Source |
 | --- | --- |
-| `docker-setup-without-clone` is done | [docker-setup-without-clone](./docker-setup-without-clone.md) |
 | The operator runs the containers through `pxna.sh` and its subcommands `start`, `update`, `restart`, `stop`, `logs`, and `build`, and the compose bundle holds it instead of `start.sh` and `stop.sh` | [design.md §11.1](../design.md#operate-the-container-with-pxnash) |
 | The scripts of the `release` workflow are Python on the standard library in `scripts/`, tested by the `ci` workflow; the files of a package are in `packs/<distribution>/` | [design.md §11.1](../design.md#write-the-release-scripts-in-python-without-dependencies) |
 | Every run packs the compose bundle once, the image's smoke test runs it with `pxna.sh`, and the publication attests and uploads that file | [design.md §11.1](../design.md#publish-the-container-only-after-verifying-both-architectures) |
@@ -91,14 +90,14 @@ The compose bundle is already in [terms.md](../terms.md).
 | [1](#s-1) | Write the image tags in Python and test `scripts/` in `ci` | - | In progress |
 | [2](#s-2) | Replace the three scripts with `pxna.sh` | - | Done |
 | [3](#s-3) | Write the smoke test in Python | 2 | Done |
-| [4](#s-4) | Pack the bundle in every run and call the scripts from `release` | 1, 3 | In progress |
-| [5](#s-5) | Verify, record the state, and fold the finished plans | 4 | Not started |
+| [4](#s-4) | Pack the bundle in every run and call the scripts from `release` | 1, 3 | Done |
+| [5](#s-5) | Verify, record the state, and fold the finished plans | 4 | In progress |
 
 <a id="s-1"></a>
 ### Step 1. Write the Image Tags in Python and Test `scripts/` in `ci`
 
 **Locations to change**
-New `scripts/image_tags.py`: prints the image tags of a Git tag, as [image-tags.sh#L1](../../packaging/image-tags.sh#L1) does.
+New `scripts/image_tags.py`: prints the image tags of a Git tag, as [image-tags.sh#L1](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/packaging/image-tags.sh#L1) does.
 New `scripts/test_image_tags.py`: its unit tests.
 [ci.yml#L69](../../.github/workflows/ci.yml#L69): the scopes; [ci.yml#L322](../../.github/workflows/ci.yml#L322): `gate`.
 [ci.md §3.2](../design/ci.md#32-change-scope), [ci.md §4](../design/ci.md#4-jobs), [ci.md §7](../design/ci.md#7-runtime-conventions), [ci.md §9](../design/ci.md#9-current-state-and-remaining-work): the scope, the job, its time limit, and the current state.
@@ -117,10 +116,10 @@ Ignore `__pycache__/`.
 ### Step 2. Replace the Three Scripts with `pxna.sh`
 
 **Locations to change**
-[start.sh#L1](../../start.sh#L1), [stop.sh#L1](../../stop.sh#L1), [start-from-source.sh#L1](../../start-from-source.sh#L1): deleted.
-[compose.source.yaml#L1](../../compose.source.yaml#L1): renamed to `compose.build.yaml`.
+[start.sh#L1](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/start.sh#L1), [stop.sh#L1](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/stop.sh#L1), [start-from-source.sh#L1](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/start-from-source.sh#L1): deleted.
+[compose.source.yaml#L1](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/compose.source.yaml#L1): renamed to `compose.build.yaml`.
 New `pxna.sh`: the script of the compose bundle.
-[Dockerfile#L48](../../Dockerfile#L48), [pxna-init#L1](../../packaging/docker/pxna-init#L1): the init script, written into the `Dockerfile`.
+[Dockerfile#L48](../../Dockerfile#L48), [pxna-init#L1](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/packaging/docker/pxna-init#L1): the init script, written into the `Dockerfile`.
 [.dockerignore#L20](../../.dockerignore#L20), [compose.yaml#L1](../../compose.yaml#L1), [.env.example#L3](../../.env.example#L3), [compose.override.yaml.example#L2](../../compose.override.yaml.example#L2), [Dockerfile#L16](../../Dockerfile#L16): the names of the scripts and the override.
 [release.yml#L355](../../.github/workflows/release.yml#L355): the files of the compose bundle.
 [README.md](../../README.md#running-in-docker): running in Docker, adding Libraries, and building from source.
@@ -138,7 +137,7 @@ With an image built locally from the branch, the checks of conditions 1 to 4 in 
 ### Step 3. Write the Smoke Test in Python
 
 **Locations to change**
-New `scripts/smoke_test.py`: replaces [smoke-test.sh#L1](../../packaging/smoke-test.sh#L1), which stays until Step 4 switches the workflow.
+New `scripts/smoke_test.py`: replaces [smoke-test.sh#L1](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/packaging/smoke-test.sh#L1), which stays until Step 4 switches the workflow.
 
 **What to do**
 Run the checks of `smoke-test.sh` with `urllib` and print one `smoke:` line per passed check.
@@ -158,7 +157,7 @@ Against an image built locally and a bundle packed as the workflow packs it, `py
 [release.yml#L94](../../.github/workflows/release.yml#L94), [release.yml#L249](../../.github/workflows/release.yml#L249): the smoke tests.
 [release.yml#L223](../../.github/workflows/release.yml#L223): the files of the Windows package.
 [release.yml#L318](../../.github/workflows/release.yml#L318), [release.yml#L350](../../.github/workflows/release.yml#L350): tagging the image and the compose bundle in the publication.
-[image-tags.sh#L1](../../packaging/image-tags.sh#L1), [smoke-test.sh#L1](../../packaging/smoke-test.sh#L1): deleted; [packaging/windows](../../packaging/windows/README.txt#L1): moved to `packs/windows`.
+[image-tags.sh#L1](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/packaging/image-tags.sh#L1), [smoke-test.sh#L1](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/packaging/smoke-test.sh#L1): deleted; [packaging/windows](https://github.com/omnius-labs/pxna/blob/4cee93c3e64efee9a2d22b85b7a778f114767e7a/packaging/windows/README.txt#L1): moved to `packs/windows`.
 [README.md](../../README.md#running-on-windows-portable), [windows-tray-installer.md](./windows-tray-installer.md#42-scope-of-impact): the paths under `packaging/windows`.
 
 **What to do**

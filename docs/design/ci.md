@@ -111,7 +111,7 @@ A finding is fixed in the dependency or filed in [issues.md](../issues.md); it d
 
 The `scripts` job runs `python3 -m unittest discover -s scripts` with the Python of the runner.
 The scripts use only the standard library, so the job has no setup step ([design.md §11.1](../design.md#write-the-release-scripts-in-python-without-dependencies)).
-The tests cover `scripts/image_tags.py` and the parts of `scripts/smoke_test.py` that run without a daemon, and they run `pxna.sh`, which the smoke test of the image runs, with fake `docker` and `git` commands, so a change to `pxna.sh` runs the job too.
+The tests cover `scripts/image_tags.py` and the helpers of `scripts/smoke_test.py` that build the settings of compose, and they run `pxna.sh`, which the smoke test of the image runs, with fake `docker` and `git` commands, so a change to `pxna.sh` runs the job too.
 A broken script or `pxna.sh` is then found on its pull request, not when a version tag runs the `release` workflow, as far as these tests reach.
 The checks of the smoke test against a daemon run only in the `release` workflow, in every run including a manual one.
 
