@@ -71,7 +71,7 @@ jobs:
           if touches '^daemon/'; then daemon=true; fi
           if touches '^(ui-web/|daemon/openapi\.yaml$|daemon/sockets/image\.schema\.json$|mise\.toml$|mise\.lock$)'; then ui=true; fi
           if touches '^(daemon/openapi\.yaml$|daemon/entrypoints/interface/|daemon/entrypoints/gen-interface\.sh$)'; then interface=true; fi
-          if touches '^scripts/'; then scripts=true; fi
+          if touches '^(scripts/|pxna\.sh$)'; then scripts=true; fi
           {
             echo "daemon=$daemon"
             echo "ui=$ui"

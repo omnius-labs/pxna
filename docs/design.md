@@ -1729,7 +1729,7 @@ It would remember the choice, but which image runs would depend on a setting the
 #### Write the Release Scripts in Python Without Dependencies
 
 **Decision**
-The scripts that the `release` workflow runs, the smoke test and the image tags, are Python on the standard library in `scripts/`, run with the Python 3.12 or later that the runners provide, and the `ci` workflow runs their unit tests when they change.
+The scripts that the `release` workflow runs, the smoke test and the image tags, are Python on the standard library in `scripts/`, run with the Python 3.12 or later that the runners provide, and the `ci` workflow runs their unit tests and those of `pxna.sh` when they change.
 A step of the workflow only calls a script with arguments; the smoke test itself starts, restarts, and stops the daemon of each distribution and prints its log on a failure.
 The files that go into a package are in `packs/<distribution>/`, and the image's init script is written in the `Dockerfile`.
 

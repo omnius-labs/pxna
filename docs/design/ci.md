@@ -62,7 +62,7 @@ A manual dispatch and a change under `.github/` select every scope.
 | daemon | `daemon/**` | `daemon-lint`, `daemon-test` |
 | ui | `ui-web/**`, `daemon/openapi.yaml`, `daemon/sockets/image.schema.json`, `mise.toml`, `mise.lock` | `ui` |
 | interface | `daemon/openapi.yaml`, `daemon/entrypoints/interface/**`, `daemon/entrypoints/gen-interface.sh` | `interface` |
-| scripts | `scripts/**` | `scripts` |
+| scripts | `scripts/**`, `pxna.sh` | `scripts` |
 
 A path can belong to more than one scope: `daemon/openapi.yaml` is in the daemon, ui, and interface scopes, and `daemon/sockets/image.schema.json` is in the daemon and ui scopes.
 A change that touches no scope, such as a documentation-only change, runs `changes` and `gate` only.
@@ -111,6 +111,7 @@ A finding is fixed in the dependency or filed in [issues.md](../issues.md); it d
 
 The `scripts` job runs `python3 -m unittest discover -s scripts` with the Python of the runner.
 The scripts use only the standard library, so the job has no setup step ([design.md §11.1](../design.md#write-the-release-scripts-in-python-without-dependencies)).
+The tests also run `pxna.sh`, which the smoke test of the image runs, with fake `docker` and `git` commands, so a change to it runs the job too.
 A broken script is then found on its pull request, not when a version tag runs the `release` workflow.
 
 ## 5. Platforms
