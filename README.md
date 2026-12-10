@@ -198,7 +198,7 @@ The package is built by the `release` workflow; until a tagged release exists, r
 
 The sample library is read-only. The executable is not signed, so Windows SmartScreen may ask for confirmation.
 The package is not a Windows service; Pxna runs while the console window is open.
-See [packaging/windows/README.txt](packaging/windows/README.txt) for the details.
+See [packs/windows/README.txt](packs/windows/README.txt) for the details.
 
 ## Checking a Release
 
