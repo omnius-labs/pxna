@@ -347,6 +347,7 @@ pub(crate) mod tests {
         let root = dir.path().join("library");
         std::fs::create_dir(&root)?;
         let conf = DaemonConfig {
+            distribution: crate::distribution::Distribution::Source,
             core: CoreConfig {
                 state_dir: dir.path().join("state"),
                 listen_addr: "127.0.0.1:0".to_string(),

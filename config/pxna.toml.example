@@ -13,7 +13,7 @@ json = true
 # performance = true       # Log processing times (pxna::performance) at debug level even when level is "info"
 
 [web]
-dir = "/opt/pxna/web" # The web UI built into the image
+# dir = "/opt/pxna/web" # The image's web output, which the daemon finds without this line
 # The compose setup is reached over plain HTTP, so drop Secure and __Host- from the session cookie.
 # Keep the path protected by other means, such as a trusted LAN or Tailscale. The daemon's default is false
 insecure_cookie = true

@@ -203,6 +203,7 @@ jobs:
         shell: pwsh
         run: |
           $env:PXNA_BUILD_VERSION = $env:PXNA_VERSION
+          $env:PXNA_BUILD_DISTRIBUTION = "windows"
           Push-Location daemon
           try {
             cargo build --locked --release -p omnius-pxna-daemon

@@ -285,6 +285,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&videos)?;
 
         let conf = DaemonConfig {
+            distribution: crate::distribution::Distribution::Source,
             core: CoreConfig {
                 state_dir: dir.path().join("state"),
                 listen_addr: "127.0.0.1:0".to_string(),

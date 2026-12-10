@@ -10,6 +10,8 @@ RUN npm run build
 FROM rust:${RUST_VERSION}-trixie AS daemon
 ARG TARGETARCH
 ARG PXNA_BUILD_VERSION=0.1.0
+# The build records its distribution, so that the daemon finds the web output and ffmpeg that the image bundles (design.md §9.3).
+ARG PXNA_BUILD_DISTRIBUTION=docker
 WORKDIR /build/daemon
 RUN apt-get update && apt-get install -y --no-install-recommends libclang-dev pkg-config cmake && rm -rf /var/lib/apt/lists/*
 COPY daemon/ ./

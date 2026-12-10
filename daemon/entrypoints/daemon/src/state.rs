@@ -176,6 +176,7 @@ mod tests {
 
     fn config(state_dir: PathBuf) -> DaemonConfig {
         DaemonConfig {
+            distribution: crate::distribution::Distribution::Source,
             core: CoreConfig {
                 state_dir,
                 listen_addr: "127.0.0.1:0".to_string(),
