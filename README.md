@@ -149,6 +149,10 @@ Library paths refer to paths inside the container.
 `PXNA_VERSION` in `.env` chooses the version: a release such as `1.2.3`, `1.2` to follow its patch releases, or `latest`, the last release and the default.
 Run `./pxna.sh update` to pull the image it names and recreate the container on it when the image changed.
 
+The daemon asks GitHub for the latest release of `omnius-labs/pxna` a minute after it starts and every 24 hours, and the web client then shows the new version with the step that applies it, which for the image is `./pxna.sh update`.
+The request carries the user agent `pxna` and nothing about the operator or the files, the result is held in memory only, and a failed check changes nothing else.
+Set `[update] check = false` in `pxna.toml` and run `./pxna.sh restart` to stop the check.
+
 Open `http://localhost:6050` and create the owner account. The image includes the SPA, ffmpeg 9, ffprobe, and libheif's heif-dec for images with alpha.
 The container listens on `127.0.0.1` only. Change the address with `PXNA_BIND` and the port with `PXNA_PORT`.
 Setting `PXNA_BIND=0.0.0.0` exposes pxna to your network. Authentication is a single owner password, so use it only on a trusted network or behind an HTTPS reverse proxy.
@@ -156,7 +160,7 @@ The container runs as `PXNA_UID:PXNA_GID` (default `1000:1000`), so match them t
 The SQLite database, uploads, and caches live in `.pxna/state`, which survives restarts. The `init` service creates `.pxna/config` and `.pxna/state` and gives them to that user on startup.
 `PXNA_CONTENTS_DIR` is mounted at `/libraries/contents`, which backs the `contents` library.
 `TZ` (default `Asia/Tokyo`) sets the time zone used by the timeline.
-Without `compose.yaml`, the image runs as UID/GID `10001:10001` and reads its configuration from `/config`, which must be writable for the process lock and the created `pxna.toml`. Set `[web] dir` to `/opt/pxna/web` when supplying another configuration.
+Without `compose.yaml`, the image runs as UID/GID `10001:10001` and reads its configuration from `/config`, which must be writable for the process lock and the created `pxna.toml`. The image finds its web output and ffmpeg without `[web] dir` and `[media]`, so another configuration omits them as well.
 
 Run `./pxna.sh stop` to stop and remove the container. `.pxna`, which holds the configuration and the state, is kept:
 

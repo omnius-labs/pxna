@@ -2300,9 +2300,10 @@ The `release` workflow packs the compose bundle, builds the image for amd64 and 
 `pxna.sh` starts, updates, restarts, and stops the published image with `compose.yaml`, and `pxna.sh build` builds it from source in a clone.
 The daemon creates `.pxna/config/pxna.toml` from the image's template on first start, so the compose bundle of a Release runs the image without a clone.
 `v0.1.0`, the only release, predates the compose bundle and the image's `pxna-init`, which the `init` service runs, so the steps of README need the next release.
-The zip runs the daemon from `start.bat` in a console window, keeps its configuration and state in the package folder, and has no update.
-Nothing checks for a newer release, and no build records its distribution.
-§9.3 to §9.5 describe the distribution these become; the remaining work is M41 and M42 in §12.2.
+The zip runs the daemon from `start.bat` in a console window, keeps its configuration and state in the package folder, and has no tray that applies an update.
+Each build records its distribution, so the image and the package find their bundled web output and ffmpeg without those paths in `pxna.toml`, and a build from source serves only the API and searches `PATH`.
+The daemon asks GitHub for the latest release a minute after it starts and every 24 hours unless `[update] check = false`, and `GET /version` returns the result to an authenticated client, which the web client shows in its settings menu.
+§9.3 to §9.5 describe the distribution these become; the remaining work is M42 in §12.2.
 
 The library-local trash and the content hash for ratings and tags are not implemented; they are M25 and M26 in §12.2.
 The documents describe browsing through the tree and the Shelves (§2, §6.5).
@@ -2359,7 +2360,7 @@ M7 and M31 are retired numbers and are not used; M34 took over the removal of M3
 | M38 | Build, verify, and publish the image from a version tag together with the Windows zip, check both with one smoke test, attest them, and switch `compose.yaml` to the published image (§9.3) | M9, M21 | Done |
 | M39 | Bring the web client to the rules of [Web UI Design](./design/web-ui.md): targets on narrow screens, full text of truncated names, icons, reduced motion, and reordering Shelves from their context menu | None | Done |
 | M40 | Run the image without a clone: create `pxna.toml` from the template in the image, move the `init` steps into the image, mount `.pxna/config`, and attach the compose bundle to each Release (§9.3) | M38 | Done |
-| M41 | Record the distribution in each build, locate the bundled components by it, check for a newer release in the daemon, return it from `GET /version`, and show the notice in the web client (§9.3, §9.5) | M38, M43 | Not started |
+| M41 | Record the distribution in each build, locate the bundled components by it, check for a newer release in the daemon, return it from `GET /version`, and show the notice in the web client (§9.3, §9.5) | M38, M43 | Done |
 | M42 | Replace the Windows zip with the Velopack installer: the tray that supervises the daemon, the configuration and state in `%LOCALAPPDATA%\Pxna`, updates from the tray, and the packaging, smoke test, and publication in the `release` workflow (§9.4, §9.5) | M41 | Not started |
 | M43 | Replace `start.sh`, `stop.sh`, and `start-from-source.sh` with `pxna.sh`, write the smoke test and the image tags of the `release` workflow in Python with tests in `ci`, rename `packaging/` to `packs/`, and pack the compose bundle in every run so that the smoke test runs it (§9.3, §9.5) | M40 | Done |
 
