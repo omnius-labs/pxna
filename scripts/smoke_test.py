@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""Smoke test of a Pxna distribution, run by the release workflow against each build before it is published.
+
+    smoke_test.py docker --bundle FILE --image REF --template FILE [--work-dir DIR] [--bind ADDR] [--host HOST] [--port PORT]
+    smoke_test.py windows --package DIR
+
+`docker` unpacks the compose bundle into a new directory, runs the image there with pxna.sh as an operator does,
+and checks that the daemon created pxna.toml from the template. `windows` runs the daemon of an unpacked Windows
+package from its folder. Both then run the same checks against the daemon, which starts with no owner and a
+writable "contents" Library, print one "smoke:" line per passed check, print the daemon's log on a failure, and
+always stop the daemon. `docker` also removes the containers, the image tag, and the directory it created;
+`windows` leaves its logs and the test video in the package folder, which is an unpacked copy.
+
+The Docker host has to see the work directory, which holds the bind mounts. When the Docker host is another
+machine, pass a work directory it shares, --bind 0.0.0.0, and --host with its address.
+
+Needs Python 3.12 or later and nothing outside the standard library.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+IMAGE_REPOSITORY = "ghcr.io/omnius-labs/pxna"
+LIBRARY = "contents"
+VIDEO_NAME = "smoke-test.mp4"
+USERNAME = "smoke"
+PASSWORD = "smoke-test-password"
+HEALTH_TIMEOUT_SECONDS = 60
+SEGMENT_ATTEMPTS = 30
+
+
+class SmokeFailure(Exception):
+    """A check failed; the message says which."""
+
+
+def passed(name: str) -> None:
+    print(f"smoke: ok: {name}", flush=True)
+
+
+@dataclass
+class Response:
+    status: int
+    body: bytes
+
+    def json(self) -> dict:
+        try:
+            return json.loads(self.body)
+        except ValueError as error:
+            raise SmokeFailure(f"the response is not JSON: {self.body[:200]!r}") from error
+
+
+class Client:
+    """Talks to the daemon's REST API, keeping the access token of the session."""
+
+    def __init__(self, base_url: str) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api = f"{self.base_url}/api/v1"
+        self.token: str | None = None
+        self.last: Response | None = None
+
+    def url(self, path_or_url: str) -> str:
+        return urllib.parse.urljoin(self.base_url + "/", path_or_url)
+
+    def request(self, method: str, path_or_url: str, body: dict | None = None) -> Response:
+        headers = {}
+        data = None
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body).encode()
+        request = urllib.request.Request(self.url(path_or_url), data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                self.last = Response(response.status, response.read())
+        except urllib.error.HTTPError as error:
+            self.last = Response(error.code, error.read())
+        except (urllib.error.URLError, OSError) as error:
+            # Status 0 stands for a daemon that cannot be reached.
+            self.last = Response(0, str(error).encode())
+        return self.last
+
+    def wait_healthy(self) -> None:
+        deadline = time.monotonic() + HEALTH_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            response = self.request("GET", f"{self.api}/health")
+            if response.status == 200:
+                try:
+                    if json.loads(response.body).get("result") is True:
+                        return
+                except ValueError:
+                    pass
+            time.sleep(1)
+        raise SmokeFailure(f"the health endpoint did not answer within {HEALTH_TIMEOUT_SECONDS} seconds")
+
+    def sign_in(self, path: str, expected_status: int) -> None:
+        self.token = None
+        credentials = {"username": USERNAME, "password": PASSWORD, "sessionTransport": "bearer"}
+        response = self.request("POST", f"{self.api}/{path}", credentials)
+        if response.status != expected_status:
+            raise SmokeFailure(f"{path} returned {response.status}")
+        token = response.json().get("accessToken")
+        if not token:
+            raise SmokeFailure(f"{path} returned no access token")
+        self.token = token
+        response = self.request("GET", f"{self.api}/auth/session")
+        if response.status != 200:
+            raise SmokeFailure(f"the session of {path} was not accepted: {response.status}")
+
+
+@dataclass
+class Daemon:
+    """What the checks need from a running distribution."""
+
+    base_url: str
+    make_video: Callable[[], None]
+    restart: Callable[[], None]
+    heif_dec_version: Callable[[], None] | None
+
+
+def run_checks(daemon: Daemon) -> None:
+    client = Client(daemon.base_url)
+    try:
+        check_daemon(daemon, client)
+    except SmokeFailure:
+        if client.last is not None and client.last.body:
+            print("--- last response ---", file=sys.stderr)
+            print(client.last.body[:2000].decode(errors="replace"), file=sys.stderr, flush=True)
+        raise
+
+
+def check_daemon(daemon: Daemon, client: Client) -> None:
+    client.wait_healthy()
+    passed("health")
+
+    response = client.request("GET", "/")
+    if response.status != 200:
+        raise SmokeFailure(f"the web client root returned {response.status}")
+    if b'<div id="root"' not in response.body:
+        raise SmokeFailure("the web client root is not the SPA")
+    passed("web client")
+
+    client.sign_in("setup", 201)
+    passed("setup and session")
+
+    daemon.make_video()
+    query = urllib.parse.urlencode({"path": f"/{VIDEO_NAME}"})
+    response = client.request("GET", f"{client.api}/libraries/{LIBRARY}/entries/media?{query}")
+    if response.status != 200:
+        raise SmokeFailure(f"media info returned {response.status}")
+    media_info = response.json().get("mediaInfo") or {}
+    if media_info.get("kind") != "video" or media_info.get("video") is None:
+        raise SmokeFailure("media info is not a video")
+    passed("media info")
+
+    response = client.request("POST", f"{client.api}/libraries/{LIBRARY}/video/sessions", {"path": f"/{VIDEO_NAME}"})
+    if response.status != 201:
+        raise SmokeFailure(f"creating a video session returned {response.status}")
+    playlist = (response.json().get("session") or {}).get("playlistUrl")
+    if not playlist:
+        raise SmokeFailure("the video session has no playlist URL")
+    playlist = client.url(playlist)
+    response = client.request("GET", playlist)
+    if response.status != 200:
+        raise SmokeFailure(f"the playlist returned {response.status}")
+    lines = [line.strip() for line in response.body.decode(errors="replace").splitlines()]
+    segment = next((line for line in lines if line and not line.startswith("#")), None)
+    if segment is None:
+        raise SmokeFailure("the playlist names no segment")
+    segment = urllib.parse.urljoin(playlist, segment)
+    # The transcoder writes the first segment a little after the playlist appears.
+    for _ in range(SEGMENT_ATTEMPTS):
+        response = client.request("GET", segment)
+        if response.status == 200:
+            break
+        time.sleep(2)
+    if response.status != 200:
+        raise SmokeFailure(f"the first segment returned {response.status}")
+    if not response.body:
+        raise SmokeFailure("the first segment is empty")
+    passed("HLS segment")
+
+    if daemon.heif_dec_version is not None:
+        daemon.heif_dec_version()
+        passed("heif-dec")
+
+    daemon.restart()
+    client.token = None
+    try:
+        client.wait_healthy()
+    except SmokeFailure as error:
+        raise SmokeFailure(f"after the restart, {error}") from error
+    client.sign_in("auth/login", 200)
+    passed("login after restart")
+
+
+def run(args: list[str], cwd: Path | None = None, what: str | None = None) -> None:
+    """Runs a command whose output goes to this script's output, failing the check when it fails."""
+    result = subprocess.run(args, cwd=cwd, check=False)
+    if result.returncode != 0:
+        raise SmokeFailure(f"{what or args[0]} failed with status {result.returncode}")
+
+
+def ffmpeg_test_video_args(output: str) -> list[str]:
+    return [
+        "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "testsrc=duration=4:size=320x240:rate=25",
+        "-f", "lavfi", "-i", "sine=duration=4",
+        "-c:v", "mpeg4", "-c:a", "aac", "-shortest", output,
+    ]
+
+
+# --- docker ---------------------------------------------------------------------------------------------------------
+
+
+def unpack_bundle(bundle: Path, directory: Path) -> None:
+    with tarfile.open(bundle) as archive:
+        archive.extractall(directory, filter="tar")
+    script = directory / "pxna.sh"
+    if not script.is_file() or not os.access(script, os.X_OK):
+        raise SmokeFailure("the bundle has no executable pxna.sh")
+
+
+@contextmanager
+def docker_daemon(args: argparse.Namespace) -> Iterator[tuple[Daemon, Path, Callable[[], None]]]:
+    work_root = Path(args.work_dir).resolve() if args.work_dir else None
+    if work_root is not None:
+        work_root.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="pxna-smoke-", dir=work_root))
+    bundle_dir = work / "bundle"
+    contents = work / "contents"
+    bundle_dir.mkdir()
+    contents.mkdir()
+    tag = f"smoke-{uuid.uuid4().hex[:12]}"
+    image = f"{IMAGE_REPOSITORY}:{tag}"
+    started = False
+    try:
+        unpack_bundle(Path(args.bundle), bundle_dir)
+        run(["docker", "tag", args.image, image], what="tagging the image")
+        (bundle_dir / ".env").write_text(
+            "\n".join(
+                [
+                    f"COMPOSE_PROJECT_NAME=pxna-{tag}",
+                    f"PXNA_VERSION={tag}",
+                    f"PXNA_CONTENTS_DIR={contents}",
+                    f"PXNA_UID={os.getuid()}",
+                    f"PXNA_GID={os.getgid()}",
+                    f"PXNA_BIND={args.bind}",
+                    f"PXNA_PORT={args.port}",
+                    "",
+                ]
+            )
+        )
+
+        def compose_exec(*command: str) -> list[str]:
+            return ["docker", "compose", "exec", "-T", "pxna", *command]
+
+        def logs() -> None:
+            print("--- container log ---", file=sys.stderr, flush=True)
+            subprocess.run(["docker", "compose", "logs", "--no-color"], cwd=bundle_dir, check=False, stdout=sys.stderr)
+
+        daemon = Daemon(
+            base_url=f"http://{args.host}:{args.port}",
+            make_video=lambda: run(
+                compose_exec("ffmpeg", *ffmpeg_test_video_args(f"/libraries/contents/{VIDEO_NAME}")),
+                cwd=bundle_dir,
+                what="ffmpeg making the test video",
+            ),
+            restart=lambda: run(["./pxna.sh", "restart"], cwd=bundle_dir, what="./pxna.sh restart"),
+            heif_dec_version=lambda: run(compose_exec("heif-dec", "--version"), cwd=bundle_dir, what="heif-dec --version"),
+        )
+        started = True
+        try:
+            run(["./pxna.sh", "start"], cwd=bundle_dir, what="./pxna.sh start")
+        except SmokeFailure:
+            logs()
+            raise
+        yield daemon, bundle_dir, logs
+    finally:
+        if started:
+            subprocess.run(["./pxna.sh", "stop"], cwd=bundle_dir, check=False)
+        subprocess.run(["docker", "image", "rm", image], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def smoke_docker(args: argparse.Namespace) -> None:
+    with docker_daemon(args) as (daemon, bundle_dir, logs):
+        try:
+            run_checks(daemon)
+            created = bundle_dir / ".pxna" / "config" / "pxna.toml"
+            if not created.is_file():
+                raise SmokeFailure("the daemon did not create .pxna/config/pxna.toml")
+            if created.read_bytes() != Path(args.template).read_bytes():
+                raise SmokeFailure(".pxna/config/pxna.toml does not match the template")
+            passed("pxna.toml created from the image's template")
+        except SmokeFailure:
+            logs()
+            raise
+
+
+# --- windows --------------------------------------------------------------------------------------------------------
+
+
+class WindowsDaemon:
+    """Runs pxna-daemon.exe of an unpacked package with the package folder as its configuration directory."""
+
+    def __init__(self, package: Path) -> None:
+        self.package = package
+        self.executable = package / "pxna-daemon.exe"
+        self.stdout = package / "smoke.stdout.log"
+        self.stderr = package / "smoke.stderr.log"
+        self.process: subprocess.Popen | None = None
+
+    def start(self) -> None:
+        with self.stdout.open("ab") as stdout, self.stderr.open("ab") as stderr:
+            self.process = subprocess.Popen(
+                [str(self.executable), "start", "--config-dir", "."], cwd=self.package, stdout=stdout, stderr=stderr
+            )
+
+    def stop(self) -> None:
+        if self.process is not None and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(timeout=30)
+        self.process = None
+
+    def restart(self) -> None:
+        self.stop()
+        time.sleep(1)
+        self.start()
+
+    def make_video(self) -> None:
+        ffmpeg = self.package / "ffmpeg" / "ffmpeg.exe"
+        output = self.package / "library" / VIDEO_NAME
+        run([str(ffmpeg), *ffmpeg_test_video_args(str(output))], what="ffmpeg making the test video")
+
+    def logs(self) -> None:
+        for name, path in (("stdout", self.stdout), ("stderr", self.stderr)):
+            print(f"--- {name} ---", file=sys.stderr, flush=True)
+            if path.exists():
+                print(path.read_text(errors="replace"), file=sys.stderr, flush=True)
+
+
+def smoke_windows(args: argparse.Namespace) -> None:
+    package = Path(args.package).resolve()
+    windows = WindowsDaemon(package)
+    if not windows.executable.is_file():
+        raise SmokeFailure(f"{windows.executable} does not exist")
+    # The package bundles no heif-dec, so that check is left out.
+    daemon = Daemon(
+        base_url="http://127.0.0.1:6050",
+        make_video=windows.make_video,
+        restart=windows.restart,
+        heif_dec_version=None,
+    )
+    windows.start()
+    try:
+        run_checks(daemon)
+    except SmokeFailure:
+        windows.logs()
+        raise
+    finally:
+        windows.stop()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    docker = commands.add_parser("docker", help="run the image from the compose bundle with pxna.sh")
+    docker.add_argument("--bundle", required=True, help="the compose bundle, pxna-<version>-compose.tar.gz")
+    docker.add_argument("--image", required=True, help="the image to test, such as pxna:local or a digest reference")
+    docker.add_argument("--template", required=True, help="the template the image holds, config/pxna.toml.example")
+    docker.add_argument("--work-dir", help="where to create the test directory; the default is the system's temporary directory")
+    docker.add_argument("--bind", default="127.0.0.1", help="PXNA_BIND, the address the port is published on")
+    docker.add_argument("--host", default="127.0.0.1", help="the host the checks connect to")
+    docker.add_argument("--port", type=int, default=6050, help="PXNA_PORT, the published port")
+    docker.set_defaults(handler=smoke_docker)
+
+    windows = commands.add_parser("windows", help="run the daemon of an unpacked Windows package")
+    windows.add_argument("--package", required=True, help="the folder that holds pxna-daemon.exe")
+    windows.set_defaults(handler=smoke_windows)
+
+    args = parser.parse_args(argv)
+    try:
+        args.handler(args)
+    except SmokeFailure as error:
+        print(f"smoke: FAILED: {error}", file=sys.stderr, flush=True)
+        return 1
+    print("smoke: all checks passed", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
