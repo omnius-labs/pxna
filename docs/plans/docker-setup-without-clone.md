@@ -82,8 +82,8 @@ The compose bundle is already in [terms.md](../terms.md).
 | [1](#s-1) | Create `pxna.toml` from a template | - | Done |
 | [2](#s-2) | Bake the template and the init script into the image | 1 | Done |
 | [3](#s-3) | Shrink `compose.yaml` and the scripts | 2 | Done |
-| [4](#s-4) | Attach the compose bundle and test the first start | 3 | In progress |
-| [5](#s-5) | Update README and verify with a prerelease | 4 | In progress |
+| [4](#s-4) | Attach the compose bundle and test the first start | 3 | Done |
+| [5](#s-5) | Update README and verify with a prerelease | 4 | Done |
 
 <a id="s-1"></a>
 ### Step 1. Create `pxna.toml` from a Template
