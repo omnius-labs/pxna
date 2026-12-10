@@ -22,7 +22,7 @@ It is M41 of [design.md §12.2](../design.md#122-roadmap).
 
 ### 1.2 Creation Date and Target Commit
 
-Created 2026-12-09 / Target commit `1258c9c`
+Created 2026-12-09 / Target commit `4ae0fff`
 
 ## 2. Purpose and Completion Conditions
 
@@ -48,10 +48,10 @@ The owner of every distribution learns from the web client that a newer release 
 
 ## 3. Current State
 
-`build.rs` records only the version, from `PXNA_BUILD_VERSION` or `git describe` ([build.rs#L5](../../daemon/entrypoints/daemon/build.rs#L5)), and the command line reports it as its version ([executor.rs#L20](../../daemon/entrypoints/daemon/src/executor.rs#L20)).
+`build.rs` records only the version, from `PXNA_BUILD_VERSION` or `git describe` ([build.rs#L5](../../daemon/entrypoints/daemon/build.rs#L5)), and the command line reports it as its version ([executor.rs#L22](../../daemon/entrypoints/daemon/src/executor.rs#L22)).
 `[web] dir` is joined to the configuration directory, and the daemon serves no web build output when it is omitted ([config.rs#L414](../../daemon/entrypoints/daemon/src/config.rs#L414)).
 An omitted path of `[media]` falls back to the names `ffmpeg`, `ffprobe`, and `heif-dec` ([config.rs#L185](../../daemon/entrypoints/daemon/src/config.rs#L185), [media.rs#L26](../../daemon/modules/engine/src/core/media.rs#L26)).
-The configuration has no `[update]` section, and the top-level table does not reject unknown sections ([config.rs#L17](../../daemon/entrypoints/daemon/src/config.rs#L17)).
+The configuration has no `[update]` section, and the top-level table does not reject unknown sections ([config.rs#L19](../../daemon/entrypoints/daemon/src/config.rs#L19)).
 The Meta tag serves `GET /capabilities` from the configuration ([meta.rs#L20](../../daemon/entrypoints/daemon/src/interface/features/meta.rs#L20), [openapi.yaml#L881](../../daemon/openapi.yaml#L881)).
 The daemon already depends on `reqwest` ([Cargo.toml#L44](../../daemon/entrypoints/daemon/Cargo.toml#L44)).
 The web client's settings menu is [SettingsMenu.tsx#L96](../../ui-web/src/components/SettingsMenu.tsx#L96).
@@ -83,7 +83,7 @@ The distribution is already in [terms.md](../terms.md).
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Record the distribution and locate the bundled components | - | Not started |
+| [1](#s-1) | Record the distribution and locate the bundled components | - | In progress |
 | [2](#s-2) | Check for a newer release in the daemon | 1 | Not started |
 | [3](#s-3) | Return the result from `GET /version` | 2 | Not started |
 | [4](#s-4) | Show the notice in the web client | 3 | Not started |
