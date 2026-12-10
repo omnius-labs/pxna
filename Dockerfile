@@ -13,7 +13,7 @@ ARG PXNA_BUILD_VERSION=0.1.0
 WORKDIR /build/daemon
 RUN apt-get update && apt-get install -y --no-install-recommends libclang-dev pkg-config cmake && rm -rf /var/lib/apt/lists/*
 COPY daemon/ ./
-RUN test -f refs/core-rs/Cargo.toml || { echo "The core-rs submodule is empty. Run ./start-from-source.sh, or 'git submodule update --init' first." >&2; exit 1; }
+RUN test -f refs/core-rs/Cargo.toml || { echo "The core-rs submodule is empty. Run ./pxna.sh build, or 'git submodule update --init' first." >&2; exit 1; }
 RUN --mount=type=cache,id=pxna-registry-${TARGETARCH},target=/usr/local/cargo/registry \
     --mount=type=cache,id=pxna-target-${TARGETARCH},target=/build/daemon/target \
     RUSTC_WRAPPER= cargo build --locked --release -p omnius-pxna-daemon && \
@@ -45,7 +45,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     mkdir -p /config /state /libraries && chown pxna:pxna /config /state /libraries
 COPY --from=ffmpeg /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/local/bin/
 COPY --from=daemon /usr/local/bin/pxna-daemon /usr/local/bin/pxna-daemon
-COPY --chmod=0755 packaging/docker/pxna-init /usr/local/bin/pxna-init
+# The init service of compose.yaml runs this as root before the daemon starts.
+# Docker creates a missing bind-mount source owned by root, so create the configuration directory and the state
+# under /pxna and give them to the user that runs the daemon, which writes its lock, pxna.toml, and its state there.
+COPY --chmod=0755 <<"EOF" /usr/local/bin/pxna-init
+#!/bin/sh
+set -eu
+uid="${PXNA_UID:-1000}"
+gid="${PXNA_GID:-1000}"
+mkdir -p /pxna/config /pxna/state
+chown "${uid}:${gid}" /pxna /pxna/config /pxna/state
+EOF
 COPY --from=web /build/ui-web/dist/ /opt/pxna/web/
 # The daemon creates /config/pxna.toml from the template on first start, so a mounted configuration directory starts empty.
 COPY config/pxna.toml.example /opt/pxna/pxna.toml.example

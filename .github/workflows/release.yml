@@ -352,7 +352,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           tar --owner=0 --group=0 --numeric-owner -czf "dist/pxna-$RELEASE_TAG-compose.tar.gz" \
-            compose.yaml .env.example compose.override.yaml.example start.sh stop.sh
+            compose.yaml .env.example compose.override.yaml.example pxna.sh
           tar -tvzf "dist/pxna-$RELEASE_TAG-compose.tar.gz"
 
       - name: Attest the Windows package and the compose bundle

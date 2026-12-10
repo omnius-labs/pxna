@@ -126,8 +126,8 @@ The `postgres` test binary starts a container, so it needs a container runtime a
 ## Running in Docker
 
 Each release publishes the image `ghcr.io/omnius-labs/pxna` for amd64 and arm64, for Linux, NAS, and macOS with Docker Desktop.
-It also attaches the compose bundle `pxna-v<version>-compose.tar.gz`, which holds `compose.yaml`, `.env.example`, `compose.override.yaml.example`, `start.sh`, and `stop.sh`, so a clone of the repository is not needed.
-Unpack the bundle into an empty directory, create `.env`, then run `start.sh`. It pulls the image and starts the container (arguments are passed to `docker compose up`):
+It also attaches the compose bundle `pxna-v<version>-compose.tar.gz`, which holds `compose.yaml`, `.env.example`, `compose.override.yaml.example`, and `pxna.sh`, so a clone of the repository is not needed.
+Unpack the bundle into an empty directory, create `.env`, then run `./pxna.sh start`. It pulls the image when it is missing and starts the container:
 
 ```sh
 mkdir pxna && cd pxna
@@ -136,15 +136,18 @@ gh release download -R omnius-labs/pxna -p '*-compose.tar.gz'
 tar xzf pxna-*-compose.tar.gz
 cp .env.example .env
 # Edit .env and set PXNA_CONTENTS_DIR to the absolute path of your library.
-./start.sh
+./pxna.sh start
 ```
 
+`pxna.sh` runs `docker compose` in its own directory, and each subcommand names an action: `start`, `update`, `restart`, `stop`, `logs` to follow the daemon's log, and `build`.
+Run it without arguments for the list. Arguments after a subcommand are passed to its `docker compose` command.
+
 On first start the daemon creates `.pxna/config/pxna.toml` from the template in the image, [config/pxna.toml.example](config/pxna.toml.example).
-The daemon reads it only when it starts, so edit it and run `docker compose restart pxna` to apply the change; `start.sh` leaves a running container as it is while its image and the compose files are unchanged.
+The daemon reads it only when it starts, so edit it and run `./pxna.sh restart` to apply the change; `./pxna.sh start` leaves a running container as it is while its image and the compose files are unchanged.
 Library paths refer to paths inside the container.
 
 `PXNA_VERSION` in `.env` chooses the version: a release such as `1.2.3`, `1.2` to follow its patch releases, or `latest`, the last release and the default.
-Run `start.sh` again to pull a newer image and restart the container on it.
+Run `./pxna.sh update` to pull the image it names and recreate the container on it when the image changed.
 
 Open `http://localhost:6050` and create the owner account. The image includes the SPA, ffmpeg 9, ffprobe, and libheif's heif-dec for images with alpha.
 The container listens on `127.0.0.1` only. Change the address with `PXNA_BIND` and the port with `PXNA_PORT`.
@@ -155,10 +158,10 @@ The SQLite database, uploads, and caches live in `.pxna/state`, which survives r
 `TZ` (default `Asia/Tokyo`) sets the time zone used by the timeline.
 Without `compose.yaml`, the image runs as UID/GID `10001:10001` and reads its configuration from `/config`, which must be writable for the process lock and the created `pxna.toml`. Set `[web] dir` to `/opt/pxna/web` when supplying another configuration.
 
-Run `stop.sh` to stop and remove the container. `.pxna`, which holds the configuration and the state, is kept (arguments are passed to `docker compose down`):
+Run `./pxna.sh stop` to stop and remove the container. `.pxna`, which holds the configuration and the state, is kept:
 
 ```sh
-./stop.sh
+./pxna.sh stop
 ```
 
 ### Adding Libraries
@@ -169,18 +172,19 @@ Run `stop.sh` to stop and remove the container. `.pxna`, which holds the configu
 cp compose.override.yaml.example compose.override.yaml
 # Edit compose.override.yaml and mount each directory at /libraries/<id>.
 # Add a matching [[libraries]] entry with path = "/libraries/<id>" to .pxna/config/pxna.toml.
-./start.sh
+./pxna.sh start
 ```
 
 ### Building from Source
 
-In a clone of the repository, `start-from-source.sh` initializes the submodules, builds the image from the `Dockerfile` as `pxna:local`, and starts it with the same settings, ignoring `PXNA_VERSION`. `stop.sh` stops it as well:
+In a clone of the repository, `./pxna.sh build` initializes the submodules, builds the image from the `Dockerfile` as `pxna:local`, and starts it with the same settings, ignoring `PXNA_VERSION`.
+`./pxna.sh stop` stops it as well, and `./pxna.sh start` or `./pxna.sh update` returns to the published image:
 
 ```sh
-./start-from-source.sh
+./pxna.sh build
 ```
 
-The image build fails with a message if the submodules are empty, for example when you build with `compose.source.yaml` directly without `start-from-source.sh`.
+The image build fails with a message if the submodules are empty, for example when you build with `compose.build.yaml` directly without `./pxna.sh build`.
 
 ## Running on Windows (Portable)
 

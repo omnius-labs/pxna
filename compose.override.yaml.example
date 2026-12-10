@@ -1,5 +1,5 @@
 # Local additions to compose.yaml. Copy this file to compose.override.yaml (not tracked by git);
-# docker compose merges it automatically, and start-from-source.sh passes it too, so neither script needs changes.
+# docker compose merges it automatically, and ./pxna.sh build passes it too, so pxna.sh needs no changes.
 # Each mount here needs a matching [[libraries]] entry in .pxna/config/pxna.toml, for example:
 #
 #   [[libraries]]
