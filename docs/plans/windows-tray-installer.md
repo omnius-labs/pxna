@@ -54,7 +54,12 @@ The package's `pxna.toml` keeps `state_dir`, the web directory, and the ffmpeg p
 On Windows the daemon stops only on Ctrl+C ([executor.rs#L142](../../daemon/entrypoints/daemon/src/executor.rs#L142)), and its startup check does not require `heif-dec` ([media_check.rs#L20](../../daemon/entrypoints/daemon/src/media_check.rs#L20)).
 The Windows job's smoke test runs the daemon from the unpacked zip ([release.yml#L241](../../.github/workflows/release.yml#L241)), and the publication job uploads and attests the zip ([release.yml#L344](../../.github/workflows/release.yml#L344), [release.yml#L357](../../.github/workflows/release.yml#L357)).
 The daemon's workspace has no executable for Windows other than the daemon ([Cargo.toml#L5](../../daemon/Cargo.toml#L5)).
-Velopack's documentation does not give the exact asset names of `vpk pack`, whether `Setup.exe` installs silently, or which `vpk` version matches the `velopack` crate 1.2.161; Step 1 confirms them.
+Velopack's documentation does not give the exact asset names of `vpk pack`, whether `Setup.exe` installs silently, or which `vpk` version matches the `velopack` crate 1.2.161; Step 1 confirmed them on `windows-latest` (https://github.com/omnius-labs/pxna/actions/runs/48668624156).
+
+- The CLI is `vpk` 1.2.161, installed with `dotnet tool install --global vpk --version 1.2.161`, and it reports `Velopack CLI 1.2.161`, so it matches the crate.
+- With `--packId OmniusLabs.Pxna --runtime win-x64 --noPortable`, the default channel `win` writes `OmniusLabs.Pxna-<version>-full.nupkg`, `OmniusLabs.Pxna-win-Setup.exe`, `releases.win.json`, `assets.win.json`, and `RELEASES`, and no portable zip. The installer's name carries the channel.
+- Without `--runtime`, `vpk` warns that it defaults to x86, so every pack names `win-x64`.
+- `Setup.exe --silent --installto <dir>` exits 0 in about 3 seconds without a window, writes the application under `<dir>\current`, and leaves `%LOCALAPPDATA%\OmniusLabs.Pxna` absent.
 
 So the owner keeps a console window open to run Pxna, has no way to update it, and loses the state when replacing the folder.
 
@@ -85,7 +90,7 @@ The tray is already in [terms.md](../terms.md).
 
 | No. | Content | Dependencies | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Confirm Velopack on a Windows runner | - | Not started |
+| [1](#s-1) | Confirm Velopack on a Windows runner | - | Done |
 | [2](#s-2) | Stop the daemon when its standard input closes | - | Not started |
 | [3](#s-3) | Build the tray that supervises the daemon | 1, 2 | Not started |
 | [4](#s-4) | Add Velopack's hooks and updates to the tray | 3 | Not started |
