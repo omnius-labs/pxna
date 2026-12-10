@@ -34,7 +34,7 @@ If you want to know what works now, read §9 first.
 The continuous integration answers one question for a change: may it merge?
 It runs commands the repository already defines and holds no build logic of its own, so a failure in the workflow can be reproduced by running the same command on a developer's machine, apart from the operating system and the tool versions.
 It does not release, deploy, or publish, and it holds no secret.
-The container image and the Windows portable package ([design.md §9.3](../design.md#93-distribution)) are release concerns outside these workflows; the `release` workflow builds, verifies, and publishes both from a version tag.
+The container image, the Windows package, and the compose bundle ([design.md §9.3](../design.md#93-distribution)) are release concerns outside these workflows; the `release` workflow builds and verifies the image and the Windows package, and publishes them with the compose bundle from a version tag.
 
 **A required check stops a change only before the merge.**
 A check that runs after the merge can report a failure but cannot keep the change out of `main`, so the checks that must hold for every merge run on the pull request.

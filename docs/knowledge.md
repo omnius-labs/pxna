@@ -53,6 +53,11 @@ For items whose source is `Literature only`, reread the primary sources every 3 
 | [TanStack Query tells its subscribers of a cache change only after the promises that follow it](./knowledge/tanstack-query-notifies-later.md) | @tanstack/query-core 5.105.0 | Verified | 2026-12-03 |
 | [TanStack Query keeps the success status of a query whose reread fails until its retries end](./knowledge/tanstack-query-failed-reread.md) | @tanstack/query-core 5.105.0 | Verified | 2026-12-03 |
 | [A Radix context menu returns the focus to what had it when the menu opened](./knowledge/radix-menu-returns-focus.md) | @radix-ui/react-focus-scope 1.3.1, @radix-ui/react-menu 2.2.1, @radix-ui/react-context-menu 2.4.1 | Literature only | 2026-12-03 |
+| [Velopack installs per user, replaces only `current` on an update, and removes the whole install directory on an uninstall](./knowledge/velopack-install-directory.md) | Velopack documentation (as of 2026-12-09) | Literature only | 2026-12-09 |
+| [Velopack's Rust GithubSource reads `releases.{channel}.json` from the ten newest Releases by asset name and checks each package's checksum](./knowledge/velopack-github-source.md) | velopack 1.2.161 | Literature only | 2026-12-09 |
+| [VelopackApp applies a downloaded newer package on startup unless that is turned off](./knowledge/velopack-apply-on-startup.md) | velopack 1.2.161 | Literature only | 2026-12-09 |
+| [GitHub's latest release is the newest Release that is neither a prerelease nor a draft](./knowledge/github-latest-release.md) | GitHub REST API documentation (as of 2026-12-09) | Literature only | 2026-12-09 |
+| [Smart App Control blocks unsigned executables without reputation, and no signature gives instant SmartScreen reputation](./knowledge/windows-unsigned-executables.md) | Microsoft Learn (2026-08-17, 2026-09-28, 2026-10-06, 2026-11-10), Microsoft Support (as of 2026-12-09) | Literature only | 2026-12-09 |
 
 The first 2 items, the WebP size item, and the webp crate item are the premises of the decision to output thumbnails as lossy WebP.
 The first 2 items hold as a pair, and if image gains a lossy WebP encoder, there is no longer a reason to depend on libwebp-sys.
@@ -77,3 +82,6 @@ The touch-action item is the premise of keeping pull-to-refresh from starting on
 The TanStack Router item is the premise of how the Shelf screen asks before leaving with unsaved changes. It does not depend on the other items.
 The two TanStack Query items are the premises of two known defects, one each. They are about the same library, and do not depend on each other.
 The Radix context-menu item is the premise of how the items of a context menu move the focus. It is about the same library as the item of the confirmation dialog and menu, at a later version, and does not depend on it.
+The three Velopack items are the premises of the Windows package: where it keeps the configuration and state, how the `release` workflow publishes what the tray reads, and why the tray turns off applying updates on startup. They are about the same Velopack, and do not depend on each other.
+The GitHub latest release item is the premise of the daemon's update check skipping prereleases. The Velopack GitHub source item reaches the same result for the tray by its own filter, and neither depends on the other.
+The unsigned executables item is the premise of deferring the signing of the Windows package. It does not depend on the other items.

@@ -43,6 +43,9 @@ Design rationale, implementation status, defects, and external behavior are each
 | Shelf filter | listing | `ShelfFilter` | `filter` of a Shelf (`rating`, `tags`, `kinds`) | The conditions a Shelf saves: rating, tags, and kinds. It has no name condition, and a search joins its own conditions to it | - |
 | Folder settings | all | `FolderSetting` | `/api/v1/libraries/{id}/entries/folder-settings`, "このフォルダ以下に保存" (Save for this folder and below) | Display settings saved for one folder and inherited by the folders under it, applied between the display preferences and a Shelf | per-folder preferences |
 | Background work | all | - | - | Work the daemon starts on its own and no request waits for, such as aggregation | job |
+| Distribution | all | `Distribution` | `distribution` (`docker`, `windows`, `source`) | The form in which a build of the daemon is delivered, which decides where its bundled components are and how an update is applied | platform, edition, flavor |
+| Tray | all | - | `pxna.exe` | The Windows executable that starts and supervises the daemon, keeps an icon in the notification area, and applies updates | launcher, agent |
+| Compose bundle | all | - | `pxna-<tag>-compose.tar.gz` | The archive attached to each Release that holds `compose.yaml` and the files around it, so the image runs without a clone | compose kit |
 | block | storage | `ArchiveBlockId` | `-` | The unit extracted in one decode. One entry for ZIP and non-solid 7z | - |
 | ResolvedStoragePath | storage | `ResolvedStoragePath` | - | A value that holds the resolved driver, the path within the namespace, and the archive identity for the duration of a request | - |
 | ArchiveIdentity | storage | `ArchiveIdentity` | `-` | A SHA3-256 value that identifies one archive | archive key |
