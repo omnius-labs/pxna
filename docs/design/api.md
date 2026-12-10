@@ -812,7 +812,6 @@ When the control of background work ([design.md §11.2](../design.md#controlling
 
 `daemon/openapi.yaml` serves the contract of §3 through §13: every error as the Problem of §11.1 (A1), the single-Entry operations of §4 with `view`, ratings, tags, and folder settings beside them (A2), every listing through `POST /entries` into the Entry page, with its summary and the metadata batch (A3), copy, move, delete, and timeline scans as Operations answered with `202` (A4), and ended video sessions answered with `410`, `GET /auth/session`, and the twelve tags of §12 (A5).
 No statement in other design documents describes the replaced contract.
-`GET /version` is not in the contract yet; it comes with the update check, M41 of [design.md §12.2](../design.md#122-roadmap).
 
 ### 15.2 Roadmap
 

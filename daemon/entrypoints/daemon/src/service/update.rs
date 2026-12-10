@@ -286,7 +286,7 @@ impl PartialOrd for SemanticVersion {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod fake_api {
     use std::{net::SocketAddr, time::Duration};
 
     use axum::{
@@ -300,14 +300,14 @@ mod tests {
     use super::*;
 
     /// A release API that answers with `body`, records the headers of every request, and can be stopped.
-    struct FakeApi {
-        base: String,
-        requests: Arc<Mutex<Vec<HeaderMap>>>,
+    pub(crate) struct FakeApi {
+        pub(crate) base: String,
+        pub(crate) requests: Arc<Mutex<Vec<HeaderMap>>>,
         handle: JoinHandle<()>,
     }
 
     impl FakeApi {
-        async fn start(status: StatusCode, body: serde_json::Value) -> TestResult<Self> {
+        pub(crate) async fn start(status: StatusCode, body: serde_json::Value) -> TestResult<Self> {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let state = (requests.clone(), status, Arc::new(body));
             let router = Router::new()
@@ -336,22 +336,33 @@ mod tests {
             })
         }
 
-        fn stop(&self) {
+        pub(crate) fn stop(&self) {
             self.handle.abort();
         }
 
-        fn request_count(&self) -> usize {
+        pub(crate) fn request_count(&self) -> usize {
             self.requests.lock().len()
         }
     }
 
-    fn release(tag: &str) -> serde_json::Value {
+    pub(crate) fn release(tag: &str) -> serde_json::Value {
         json!({
             "tag_name": tag,
             "html_url": format!("https://github.com/omnius-labs/pxna/releases/tag/{tag}"),
             "published_at": "2026-12-01T09:00:00Z",
         })
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use axum::http::StatusCode;
+    use testresult::TestResult;
+
+    use super::fake_api::{FakeApi, release};
+    use super::*;
 
     fn schedule() -> UpdateSchedule {
         UpdateSchedule {

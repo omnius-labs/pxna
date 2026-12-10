@@ -72,6 +72,16 @@ impl Distribution {
     }
 }
 
+impl From<Distribution> for omnius_pxna_interface::models::Distribution {
+    fn from(value: Distribution) -> Self {
+        match value {
+            Distribution::Docker => Self::Docker,
+            Distribution::Windows => Self::Windows,
+            Distribution::Source => Self::Source,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
