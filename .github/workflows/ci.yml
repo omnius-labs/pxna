@@ -25,6 +25,7 @@ jobs:
       daemon: ${{ steps.scope.outputs.daemon }}
       ui: ${{ steps.scope.outputs.ui }}
       interface: ${{ steps.scope.outputs.interface }}
+      scripts: ${{ steps.scope.outputs.scripts }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -66,14 +67,16 @@ jobs:
           touches() {
             [ "$all" = true ] || printf '%s\n' "$files" | grep -Eq "$1"
           }
-          daemon=false; ui=false; interface=false
+          daemon=false; ui=false; interface=false; scripts=false
           if touches '^daemon/'; then daemon=true; fi
           if touches '^(ui-web/|daemon/openapi\.yaml$|daemon/sockets/image\.schema\.json$|mise\.toml$|mise\.lock$)'; then ui=true; fi
           if touches '^(daemon/openapi\.yaml$|daemon/entrypoints/interface/|daemon/entrypoints/gen-interface\.sh$)'; then interface=true; fi
+          if touches '^(scripts/|pxna\.sh$)'; then scripts=true; fi
           {
             echo "daemon=$daemon"
             echo "ui=$ui"
             echo "interface=$interface"
+            echo "scripts=$scripts"
           } | tee -a "$GITHUB_OUTPUT"
 
   daemon-lint:
@@ -318,10 +321,23 @@ jobs:
           git status --porcelain -- src/api
           test -z "$(git status --porcelain -- src/api)"
 
+  # The scripts of the `release` workflow use only the standard library, so the runner's Python runs their tests.
+  scripts:
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Test
+        run: python3 -m unittest discover -s scripts -v
+
   # A skipped job does not report, so `gate` is the only job that branch protection can require.
   gate:
     if: always()
-    needs: [changes, daemon-lint, daemon-test, ui]
+    needs: [changes, daemon-lint, daemon-test, ui, scripts]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -835,8 +835,9 @@ The distribution decides where the bundled components are when the configuration
 | `source` | None; the daemon provides only the API | The names searched from `PATH` |
 
 The image is built for two architectures, amd64 and arm64, on Debian trixie, and contains the daemon's executable, the web build output, ffmpeg and ffprobe, libheif's heif-dec for images with alpha, the configuration template, and the script that the `init` service runs.
-What changes with a release is inside the image, so pulling a newer image is the whole update, and an operator needs only `compose.yaml` and `.env`, without a clone of the repository (§11.1 "Keep compose.yaml to What the Host Decides").
-Each Release attaches the compose bundle, which holds `compose.yaml`, `.env.example`, `compose.override.yaml.example`, `start.sh`, and `stop.sh` from the repository.
+What changes with a release is inside the image, so pulling a newer image is the whole update, and an operator needs only the files of the compose bundle and `.env`, without a clone of the repository (§11.1 "Keep compose.yaml to What the Host Decides").
+Each Release attaches the compose bundle, which holds `compose.yaml`, `.env.example`, `compose.override.yaml.example`, and `pxna.sh` from the repository.
+The operator starts, updates, restarts, and stops the containers and follows the daemon's log with the subcommands of `pxna.sh` (§11.1 "Operate the Container with pxna.sh").
 
 | What is passed in from outside the container | How it is passed |
 | --- | --- |
@@ -850,13 +851,16 @@ Before the daemon starts, the `init` service runs the image's script as root, cr
 The configuration directory is writable by that user for the lock and the created `pxna.toml`, and state and writable Libraries for saving.
 
 The `release` workflow builds and verifies the image and the Windows package, and publishes them together with the compose bundle.
-A version tag `vX.Y.Z` builds the image on a native runner for each architecture, pushes it to `ghcr.io/omnius-labs/pxna` by digest without a tag, and runs the smoke test against the pulled digest; the daemon of the Windows package runs the same smoke test (§11.1 "Publish the Container Only After Verifying Both Architectures").
+Every run of the workflow packs the compose bundle before the image's smoke tests.
+A version tag `vX.Y.Z` builds the image on a native runner for each architecture, pushes it to `ghcr.io/omnius-labs/pxna` by digest without a tag, and runs the smoke test against the pulled digest from that bundle with `pxna.sh`; the daemon of the Windows package runs the same smoke test (§11.1 "Publish the Container Only After Verifying Both Architectures").
 After every verification passes, one job tags the verified digests `X.Y.Z`, `X.Y`, and `latest`, creates the GitHub Release with the files of the Windows package (§9.4) and the compose bundle, and attests the image digest and those files.
 A prerelease tag, one with a hyphen, gets only its full version and leaves `X.Y` and `latest` where they are; the update check of §9.5 and the Windows update feed skip it as well.
 A push to main publishes nothing, and a manual run, even on a tag, builds and verifies the image without pushing it.
+A verification tag such as `v0.0.0-verify.1` is removed after its checks: `gh release delete <tag> --cleanup-tag` deletes its Release and tag, and `gh api -X DELETE /orgs/omnius-labs/packages/container/pxna/versions/<id>`, which needs the `delete:packages` scope, deletes each package version it published.
+A verification that fails after the push by digest leaves an untagged version; `gh api /orgs/omnius-labs/packages/container/pxna/versions --jq '.[] | select(.metadata.container.tags == []) | .id'` lists them, and those that no tagged manifest list references are deleted the same way.
 
 The package is public, and `compose.yaml` runs the published image, `latest` unless `PXNA_VERSION` names a version, so an operator neither builds Rust nor logs in to run Pxna.
-Building from source is a separate compose override.
+Building from source is a separate compose override, which `pxna.sh build` uses in a clone.
 
 The image includes ffmpeg, so operators do not need to install ffmpeg separately.
 When using a hardware encoder, the operator passes the device to the container and changes the encoder setting in `[video]` ([Video Playback Design §5.3](./design/video.md#53-output)).
@@ -906,7 +910,7 @@ The version is not returned before authentication, so it does not tell anyone on
 
 | Distribution | How an update is applied |
 | --- | --- |
-| `docker` | The operator runs `docker compose pull` and `docker compose up -d`, or `start.sh`, which runs both. Automating it, for example with Watchtower, is left to the operator |
+| `docker` | The operator runs `./pxna.sh update`, which pulls the image that `PXNA_VERSION` names and recreates the containers on it. Automating it, for example with Watchtower, is left to the operator |
 | `windows` | The owner chooses to update in the tray. The tray downloads the update with Velopack, stops the daemon, and Velopack replaces the installed files and starts the tray again |
 | `source` | The operator pulls the source and builds again |
 
@@ -1375,7 +1379,7 @@ Attaching the compose files to each Release while leaving them as they were.
 No clone would be needed, but every change to `compose.yaml` or the template would need another download, so we rejected it.
 
 **Rejected alternative 2**
-Having `start.sh` download the compose files of the chosen release before it starts the containers.
+Having `pxna.sh` download the compose files of the chosen release before it starts the containers.
 It would follow every change, but the script would rewrite itself and would have to tell the files it may replace from the operator's own, so we rejected it.
 
 **Rejected alternative 3**
@@ -1505,11 +1509,11 @@ It is easy to use, but it adds GUI code that only Windows has, which editing one
 #### Notify Updates Everywhere and Apply Them Only by the Owner
 
 **Decision**
-Every distribution tells the owner when a newer release exists, and only the owner applies it: from the tray on Windows, and with `docker compose` or `start.sh` on a server (§9.5).
+Every distribution tells the owner when a newer release exists, and only the owner applies it: from the tray on Windows, and with `pxna.sh update` on a server (§9.5).
 The web client shows the notice and does not apply updates.
 
 **Reason**
-The owner of the Windows package is expected not to be technical, so an update has to be one action, while on a server `start.sh` is already one command.
+The owner of the Windows package is expected not to be technical, so an update has to be one action, while on a server `pxna.sh update` is already one command.
 The engine's migrations cannot be undone by starting an older version, so the owner chooses when to update.
 An update replaces or stops the program on the host, which a web session should not be able to do, for the same reason that Libraries are not defined from it.
 
@@ -1577,6 +1581,7 @@ For amd64 and arm64, we build the image on a native runner each, push it by dige
 The daemon of the Windows package passes the same smoke test, except `heif-dec`, which the package does not bundle.
 The smoke test checks the health endpoint and the SPA, creates the owner and logs in, reads the media info of a short video made with the bundled ffmpeg, fetches one HLS segment of it, runs `heif-dec --version` in the image, and logs in again after a restart.
 Tags are added only to the digests that passed.
+Every run packs the compose bundle once before the smoke tests; the smoke test of the image unpacks it into an empty directory, runs the image there with `pxna.sh` as an operator does, and checks that the daemon creates `pxna.toml` from the image's template, and the publication attests and uploads that same file.
 The daemon runs as a non-root user: the image's user is UID/GID 10001, `compose.yaml` runs it as `PXNA_UID:PXNA_GID`, and the `init` service gives that user the configuration directory and the state, while the operator decides its permissions on the Libraries (§9.3).
 
 **Reason**
@@ -1584,6 +1589,8 @@ A successful build alone cannot confirm that the executable and ffmpeg work on e
 We make verification including execution and restart a condition for publication.
 The test covers what can differ between architectures and packages, which are ffprobe, the libx264 of the GPL build, `heif-dec`, and the state that survives a restart, through the REST contract alone, so it does not have to follow the messages of the image socket.
 Pushing by digest before the test lets the publication tag the tested manifests instead of building again, so the published bytes are the verified ones.
+Running the image from the bundle checks on each architecture what an operator runs, `compose.yaml`, the `init` service, and `pxna.sh`, and packing the bundle in every run lets a manual run check the archive itself without a Release.
+GitHub's macOS runners cannot start containers, so no run tries Docker Desktop on a Mac, and the Linux runs of the same image stand in for it.
 By starting as non-root, permissions on the Library can be specified on the host side.
 
 **Rejected alternative 1**
@@ -1602,6 +1609,10 @@ The cost of the adopted method is that a failed verification leaves an untagged 
 **Rejected alternative 4**
 Checking only the health endpoint and the SPA.
 The daemon answers the health endpoint only after its startup check of the media tools passes, but that check reads only their versions and options, and the tools at work and the state across a restart would stay unchecked, so we rejected it.
+
+**Rejected alternative 5**
+Packing the compose bundle in the publication job and running the smoke test from the files of the checkout.
+A file left out of the archive or a lost executable bit would show only after a version tag, so we rejected it.
 
 #### Release the Image and the Windows Package from One Version Tag
 
@@ -1670,13 +1681,13 @@ It would miss the contents of the static ffmpeg build, as the reason above says,
 **Decision**
 `compose.yaml` runs `ghcr.io/omnius-labs/pxna`, at `latest` unless `PXNA_VERSION` names a version.
 The package is public, so the image is pulled without logging in.
-`start.sh` pulls and starts it without the submodules, and building from source is a separate compose override and script.
+`pxna.sh start` pulls it when it is missing and starts it without the submodules, and building from source is a separate compose override that `pxna.sh build` uses.
 
 **Reason**
 An operator on a NAS should not have to build Rust to run Pxna.
 One compose file for both keeps the `init` service, the mounts, and the published address in one place.
 The image holds only what the public repository builds, so making it public discloses nothing new, and an operator needs no GitHub account or token to pull it.
-GitHub does not let a public package become private again, so this cannot be undone short of deleting the package.
+GitHub does not let a public package become private again, so this cannot be undone short of deleting the package, and even that leaves the copies that hosts already pulled.
 
 **Rejected alternative 1**
 Keeping a second compose file for Releases beside the repository's own, so that no clone is needed.
@@ -1689,6 +1700,62 @@ The operator would have to write the compose setup, including the `init` service
 **Rejected alternative 3**
 Keeping the package private and having operators log in to `ghcr.io`.
 Every operator would need a GitHub account and a token with read access to the package, for an image built from a public repository, so we rejected it.
+
+#### Operate the Container with pxna.sh
+
+**Decision**
+The compose bundle holds `pxna.sh`, a POSIX shell script with one subcommand per action of the operator (§9.3).
+`start` starts the containers, `update` pulls the image that `PXNA_VERSION` names and recreates them on it, `restart` restarts the daemon so that it reads `pxna.toml` again, `stop` removes the containers and keeps `.pxna`, and `logs` follows the daemon's log.
+In a clone, `build` builds the image from source with `compose.build.yaml` and starts it; the other subcommands run the published image, so `start` or `update` after `build` returns to it.
+Without a subcommand, or with one it does not know, it prints its usage and runs nothing.
+
+**Reason**
+The operator should not have to remember which compose subcommands, flags, and service name do what they want, so each action is one word.
+`docker compose up -d` leaves a running container as it is while its image and the compose files are unchanged, and the daemon reads `pxna.toml` only when it starts, so applying an edit needs its own action.
+`update` is then the one command that the notice of §9.5 names.
+The script holds no state, so the last subcommand alone tells which image runs.
+Apart from initializing the submodules for `build`, it only runs compose commands, so what changes with a release stays in the image, and the operator copies the script once with `compose.yaml`.
+A NAS may have no Python, so the script is POSIX shell.
+
+**Rejected alternative 1**
+Plain `docker compose` commands, documented in README.
+They are standard and match the GUIs of NAS devices, but the operator has to type the right combination of subcommands, flags, and the service name, so we rejected it.
+
+**Rejected alternative 2**
+A script per action, as `start.sh`, `stop.sh`, and `start-from-source.sh` were.
+Each name had to be remembered on its own, and none of them restarted the daemon, so we rejected it.
+
+**Rejected alternative 3**
+A setting in `.env` that makes `start` and `update` build from source.
+It would remember the choice, but which image runs would depend on a setting the operator may have forgotten, so we rejected it.
+
+#### Write the Release Scripts in Python Without Dependencies
+
+**Decision**
+The scripts that the `release` workflow runs, the smoke test and the image tags, are Python on the standard library in `scripts/`, run with the Python 3.12 or later that the runners provide, and the `ci` workflow runs their unit tests and those of `pxna.sh` when they change, while the checks of the smoke test against a daemon run in every run of the `release` workflow.
+The smoke-test steps of the workflow only call the script with arguments; the smoke test itself starts, restarts, and stops the daemon of each distribution and prints its log on a failure.
+The files that go into a package are in `packs/<distribution>/`, and the image's init script is written in the `Dockerfile`.
+
+**Reason**
+Starting the daemon, comparing the configuration, printing the log, and cleaning up had grown inline in the workflow, where they could be neither run locally nor tested.
+The standard library has HTTP, JSON, and processes, and the runners provide Python 3.12 or later ([GitHub's hosted runners](./knowledge/github-runner-python.md)), so the scripts need no setup step and run alike on the Linux and Windows runners and locally.
+The image's init script, the workflow's scripts, and the files of the Windows package shared `packaging/`, though they change for different reasons.
+
+**Rejected alternative 1**
+Keeping the smoke test in bash with curl and jq.
+On Windows it needs Git Bash, which rewrites arguments that look like paths, and the inline steps would remain, so we rejected it.
+
+**Rejected alternative 2**
+Pinning Python with mise.
+The version would match everywhere, but every job that sets up mise would install Python as well, which scripts on the standard library do not need, so we rejected it.
+
+**Rejected alternative 3**
+Python with third-party packages run through uv.
+HTTP would be easier to write, but it adds a tool and outside packages to the release path, so we rejected it.
+
+**Rejected alternative 4**
+Keeping the scripts in `.github/scripts/`.
+It is a common place for the scripts of workflows, but the scripts are also run locally, for example against an image built from source, and a hidden directory is easy to miss there, so we rejected it.
 
 #### Leave Encryption to the Network and Serve Plain HTTP
 
@@ -2229,12 +2296,13 @@ The mutating side has `LibraryMutation` as its entry point and is connected to s
 Uploads check the chunk offset and the final size, and Operations hold individual failures, skips, cancellation, and the destinations processed.
 The implementation status of the storage layer, listing and search, thumbnails, video playback, the client, the timeline, and ratings and tags is authoritative in [Storage Layer Design §10](./design/storage.md#10-current-state-and-remaining-work), [Listing and Search Design §9](./design/listing.md#9-current-state-and-remaining-work), [Thumbnail Design §11](./design/thumbnail.md#11-current-state-and-remaining-work), [Video Playback Design §8](./design/video.md#8-current-state-and-remaining-work), [Client Design §6](./design/client.md#6-current-state-and-remaining-work), [Timeline Design §10](./design/timeline.md#10-current-state-and-remaining-work), and [Rating and Tag Design §9](./design/rating-tags.md#9-current-state-and-remaining-work) respectively, and is not restated in this section.
 
-The `release` workflow builds the image for amd64 and arm64 and a portable Windows zip, runs `packaging/smoke-test.sh` against each, and on a pushed version tag publishes and attests both; `v0.1.0` is the first release.
-`compose.yaml` runs the published image, and `start-from-source.sh` builds it from source.
-The setup still needs a clone: `start.sh` creates `config/pxna.toml` from the template, and `compose.yaml` mounts it.
+The `release` workflow packs the compose bundle, builds the image for amd64 and arm64 and a portable Windows zip, and runs `scripts/smoke_test.py` against each, the image from that bundle with `pxna.sh`; on a pushed version tag it publishes them with the compose bundle and attests all three.
+`pxna.sh` starts, updates, restarts, and stops the published image with `compose.yaml`, and `pxna.sh build` builds it from source in a clone.
+The daemon creates `.pxna/config/pxna.toml` from the image's template on first start, so the compose bundle of a Release runs the image without a clone.
+`v0.1.0`, the only release, predates the compose bundle and the image's `pxna-init`, which the `init` service runs, so the steps of README need the next release.
 The zip runs the daemon from `start.bat` in a console window, keeps its configuration and state in the package folder, and has no update.
 Nothing checks for a newer release, and no build records its distribution.
-§9.3 to §9.5 describe the distribution these become; the work is M40 to M42 in §12.2.
+§9.3 to §9.5 describe the distribution these become; the remaining work is M41 and M42 in §12.2.
 
 The library-local trash and the content hash for ratings and tags are not implemented; they are M25 and M26 in §12.2.
 The documents describe browsing through the tree and the Shelves (§2, §6.5).
@@ -2290,9 +2358,10 @@ M7 and M31 are retired numbers and are not used; M34 took over the removal of M3
 | M37 | List a normal Shelf's direct children, expand any Shelf, group its conditions, replace excluded places with glob patterns, show the Shelf breadcrumb, and remove the saved name condition ([Client Design §3.6](./design/client.md#36-shelves-and-search), [Listing and Search Design §5.3](./design/listing.md#53-listing-several-locations)) | M35, M36 | Done |
 | M38 | Build, verify, and publish the image from a version tag together with the Windows zip, check both with one smoke test, attest them, and switch `compose.yaml` to the published image (§9.3) | M9, M21 | Done |
 | M39 | Bring the web client to the rules of [Web UI Design](./design/web-ui.md): targets on narrow screens, full text of truncated names, icons, reduced motion, and reordering Shelves from their context menu | None | Done |
-| M40 | Run the image without a clone: create `pxna.toml` from the template in the image, move the `init` steps into the image, mount `.pxna/config`, and attach the compose bundle to each Release (§9.3) | M38 | Not started |
-| M41 | Record the distribution in each build, locate the bundled components by it, check for a newer release in the daemon, return it from `GET /version`, and show the notice in the web client (§9.3, §9.5) | M38 | Not started |
+| M40 | Run the image without a clone: create `pxna.toml` from the template in the image, move the `init` steps into the image, mount `.pxna/config`, and attach the compose bundle to each Release (§9.3) | M38 | Done |
+| M41 | Record the distribution in each build, locate the bundled components by it, check for a newer release in the daemon, return it from `GET /version`, and show the notice in the web client (§9.3, §9.5) | M38, M43 | Not started |
 | M42 | Replace the Windows zip with the Velopack installer: the tray that supervises the daemon, the configuration and state in `%LOCALAPPDATA%\Pxna`, updates from the tray, and the packaging, smoke test, and publication in the `release` workflow (§9.4, §9.5) | M41 | Not started |
+| M43 | Replace `start.sh`, `stop.sh`, and `start-from-source.sh` with `pxna.sh`, write the smoke test and the image tags of the `release` workflow in Python with tests in `ci`, rename `packaging/` to `packs/`, and pack the compose bundle in every run so that the smoke test runs it (§9.3, §9.5) | M40 | Done |
 
 The first milestone is the state in which M1, M2, M4, and M6 are in place and you can browse a Library in a browser with the tree and the thumbnail grid.
 M3 is not included in this milestone, but may proceed in parallel.

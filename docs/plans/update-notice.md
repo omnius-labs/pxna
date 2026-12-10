@@ -67,6 +67,7 @@ Add a small update service in the daemon that a timer drives and the Meta handle
 
 | Decision | Source |
 | --- | --- |
+| `operator-script` is done | [operator-script](./operator-script.md) |
 | Each build records `docker`, `windows`, or `source`, and omitted bundled paths fall back to the distribution's locations | [design.md §11.1](../design.md#locate-bundled-components-by-the-distribution) |
 | The daemon checks the latest release after startup and every 24 hours unless `[update] check = false`, and holds the result in memory | [design.md §11.1](../design.md#check-for-updates-from-the-daemon-by-default) |
 | Only the owner applies updates, and the web client only shows the notice | [design.md §11.1](../design.md#notify-updates-everywhere-and-apply-them-only-by-the-owner) |

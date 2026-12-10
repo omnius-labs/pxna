@@ -1,19 +1,19 @@
-# Runs the published image. Copy .env.example to .env and adjust the settings.
-# start.sh and start-from-source.sh create config/pxna.toml from config/pxna.toml.example when it is missing.
+# Runs the published image; ./pxna.sh starts, updates, restarts, and stops it. Copy .env.example to .env and adjust the settings.
+# On first start the daemon creates .pxna/config/pxna.toml from the template in the image; edit it and run ./pxna.sh restart to apply it.
 # To add libraries, copy compose.override.yaml.example to compose.override.yaml; docker compose merges it automatically.
-# start-from-source.sh builds the image from source instead, with compose.source.yaml.
+# ./pxna.sh build builds the image from source instead, with compose.build.yaml.
 x-uid: &uid "${PXNA_UID:-1000}:${PXNA_GID:-1000}"
 x-image: &image "ghcr.io/omnius-labs/pxna:${PXNA_VERSION:-latest}"
 
 services:
-  # Docker creates ./.pxna owned by root, so change its owner to the user that runs pxna.
+  # Docker creates ./.pxna owned by root, so give its configuration directory and state to the user that runs pxna.
   init:
     image: *image
     user: "0:0"
-    entrypoint:
-      - sh
-      - -c
-      - mkdir -p /pxna/state && chown ${PXNA_UID:-1000}:${PXNA_GID:-1000} /pxna /pxna/state
+    entrypoint: ["/usr/local/bin/pxna-init"]
+    environment:
+      PXNA_UID: ${PXNA_UID:-1000}
+      PXNA_GID: ${PXNA_GID:-1000}
     volumes:
       - ./.pxna:/pxna
     restart: "no"
@@ -28,11 +28,8 @@ services:
       - "${PXNA_BIND:-127.0.0.1}:${PXNA_PORT:-6050}:6050"
     environment:
       TZ: ${TZ:-Asia/Tokyo}
-    tmpfs:
-      # The daemon places its process lock here, so it must be writable.
-      - /config:uid=${PXNA_UID:-1000},gid=${PXNA_GID:-1000},mode=0755
     volumes:
-      - ./config/pxna.toml:/config/pxna.toml:ro
+      - ./.pxna/config:/config
       - ./.pxna/state:/state
       - ${PXNA_CONTENTS_DIR:?Set PXNA_CONTENTS_DIR to your contents directory}:/libraries/contents
     restart: unless-stopped
