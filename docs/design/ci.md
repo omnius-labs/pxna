@@ -62,6 +62,7 @@ A manual dispatch and a change under `.github/` select every scope.
 | daemon | `daemon/**` | `daemon-lint`, `daemon-test` |
 | ui | `ui-web/**`, `daemon/openapi.yaml`, `daemon/sockets/image.schema.json`, `mise.toml`, `mise.lock` | `ui` |
 | interface | `daemon/openapi.yaml`, `daemon/entrypoints/interface/**`, `daemon/entrypoints/gen-interface.sh` | `interface` |
+| scripts | `scripts/**` | `scripts` |
 
 A path can belong to more than one scope: `daemon/openapi.yaml` is in the daemon, ui, and interface scopes, and `daemon/sockets/image.schema.json` is in the daemon and ui scopes.
 A change that touches no scope, such as a documentation-only change, runs `changes` and `gate` only.
@@ -75,6 +76,7 @@ A change that touches no scope, such as a documentation-only change, runs `chang
 | `daemon-test` | daemon | §5 | The daemon tests with all features |
 | `ui` | ui | Linux | The client's lint, typecheck, build, unit tests, and regenerated API and socket types |
 | `interface` | interface | Linux | The generated Rust interface equals the regeneration of `openapi.yaml` |
+| `scripts` | scripts | Linux | The unit tests of the scripts that the `release` workflow runs |
 | `gate` | always | Linux | §6 |
 
 ### 4.1 Daemon
@@ -104,6 +106,12 @@ The script needs Java and downloads the generator, so a failed download fails th
 It runs on a weekly schedule and on a change to a dependency manifest or lockfile, and it does not report to `gate`.
 It runs `npm audit` for the client and `cargo audit` for the daemon, denying unmaintained and unsound advisories.
 A finding is fixed in the dependency or filed in [issues.md](../issues.md); it does not block an unrelated merge.
+
+### 4.5 Release Scripts
+
+The `scripts` job runs `python3 -m unittest discover -s scripts` with the Python of the runner.
+The scripts use only the standard library, so the job has no setup step ([design.md §11.1](../design.md#write-the-release-scripts-in-python-without-dependencies)).
+A broken script is then found on its pull request, not when a version tag runs the `release` workflow.
 
 ## 5. Platforms
 
@@ -136,7 +144,7 @@ A skipped job does not report, and a native `paths:` filter on a workflow skips 
 | --- | --- |
 | Concurrency | One group per workflow and ref. A new pull request run cancels the previous one; a run on `main` or `release/*` is never cancelled |
 | Token | The workflow grants the read-only `contents` permission, and no job asks for more |
-| Time limits | Every job sets `timeout-minutes`: 30 for the daemon jobs, 20 for `ui` and `interface`, and 5 for `changes` and `gate` |
+| Time limits | Every job sets `timeout-minutes`: 30 for the daemon jobs, 20 for `ui` and `interface`, and 5 for `changes`, `scripts`, and `gate` |
 | Rust cache | Keys scoped by operating system and job, saved only on `main`, so pull requests read the cache of `main` and do not crowd the cache quota |
 | Node cache | The npm cache keyed by the lockfile and the mise tool cache |
 | Setup steps | The free-space step, the submodule checkout, the timestamp restore, LLVM 20.1, cargo-make, and nextest stay as the current workflows have them. The client jobs install Node and the client's OpenAPI type generator with mise; the interface job installs Node with mise and downloads the Rust generator with `npx` |
@@ -259,6 +267,7 @@ Decide when an unrelated pull request is the first to show a break caused by a t
 The `ci` workflow implements the jobs, the scope, and `gate`, and it replaced the earlier `test-daemon-all`, `test-daemon-slim`, and `test-web` workflows.
 `main` must require `gate` in its branch protection, which is a repository setting outside the workflow; until it does, a failing check does not stop a merge.
 The separate `dependency-audit` workflow runs weekly and on dependency changes.
+The `scripts` scope and job are not in the workflow yet; they come with M43 ([design.md §12.2](../design.md#122-roadmap)).
 The macOS and Windows runs may still show failures that Linux does not, and each such failure becomes an item in [issues.md](../issues.md).
 
 For confirmed defects, see [issues.md](../issues.md).

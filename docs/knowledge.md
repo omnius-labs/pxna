@@ -58,6 +58,7 @@ For items whose source is `Literature only`, reread the primary sources every 3 
 | [VelopackApp applies a downloaded newer package on startup unless that is turned off](./knowledge/velopack-apply-on-startup.md) | velopack 1.2.161 | Literature only | 2026-12-09 |
 | [GitHub's latest release is the newest Release that is neither a prerelease nor a draft](./knowledge/github-latest-release.md) | GitHub REST API documentation (as of 2026-12-09) | Literature only | 2026-12-09 |
 | [Smart App Control blocks unsigned executables without reputation, and no signature gives instant SmartScreen reputation](./knowledge/windows-unsigned-executables.md) | Microsoft Learn (2026-08-17, 2026-09-28, 2026-10-06, 2026-11-10), Microsoft Support (as of 2026-12-09) | Literature only | 2026-12-09 |
+| [GitHub's hosted runners for the release workflow come with Python 3.12 or later](./knowledge/github-runner-python.md) | actions/runner-images, images 20261129 | Literature only | 2026-12-10 |
 
 The first 2 items, the WebP size item, and the webp crate item are the premises of the decision to output thumbnails as lossy WebP.
 The first 2 items hold as a pair, and if image gains a lossy WebP encoder, there is no longer a reason to depend on libwebp-sys.
@@ -85,3 +86,4 @@ The Radix context-menu item is the premise of how the items of a context menu mo
 The three Velopack items are the premises of the Windows package: where it keeps the configuration and state, how the `release` workflow publishes what the tray reads, and why the tray turns off applying updates on startup. They are about the same Velopack, and do not depend on each other.
 The GitHub latest release item is the premise of the daemon's update check skipping prereleases. The Velopack GitHub source item reaches the same result for the tray by its own filter, and neither depends on the other.
 The unsigned executables item is the premise of deferring the signing of the Windows package. It does not depend on the other items.
+The GitHub runner Python item is the premise of running the scripts of the `release` workflow on the runner's Python without a setup step. It does not depend on the other items.
