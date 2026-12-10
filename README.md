@@ -126,31 +126,42 @@ The `postgres` test binary starts a container, so it needs a container runtime a
 ## Running in Docker
 
 Each release publishes the image `ghcr.io/omnius-labs/pxna` for amd64 and arm64, for Linux, NAS, and macOS with Docker Desktop.
-Create `.env`, then run `start.sh`. It creates `config/pxna.toml` from the template if it is missing, pulls the image, and starts the container (arguments are passed to `docker compose up`):
+It also attaches the compose bundle `pxna-v<version>-compose.tar.gz`, which holds `compose.yaml`, `.env.example`, `compose.override.yaml.example`, and `pxna.sh`, so a clone of the repository is not needed.
+Unpack the bundle into an empty directory, create `.env`, then run `./pxna.sh start`. It pulls the image when it is missing and starts the container:
 
 ```sh
+mkdir pxna && cd pxna
+# Download the bundle of the latest release, or take it from the Releases page.
+gh release download -R omnius-labs/pxna -p '*-compose.tar.gz'
+tar xzf pxna-*-compose.tar.gz
 cp .env.example .env
 # Edit .env and set PXNA_CONTENTS_DIR to the absolute path of your library.
-./start.sh
+./pxna.sh start
 ```
 
+`pxna.sh` runs `docker compose` in its own directory, and each subcommand names an action: `start`, `update`, `restart`, `stop`, `logs` to follow the daemon's log, and `build`.
+Run it without arguments for the list. Arguments after a subcommand are passed to its `docker compose` command.
+
+On first start the daemon creates `.pxna/config/pxna.toml` from the template in the image, [config/pxna.toml.example](config/pxna.toml.example).
+The daemon reads it only when it starts, so edit it and run `./pxna.sh restart` to apply the change; `./pxna.sh start` leaves a running container as it is while its image and the compose files are unchanged.
+Library paths refer to paths inside the container.
+
 `PXNA_VERSION` in `.env` chooses the version: a release such as `1.2.3`, `1.2` to follow its patch releases, or `latest`, the last release and the default.
-Run `start.sh` again to pull a newer image.
+Run `./pxna.sh update` to pull the image it names and recreate the container on it when the image changed.
 
 Open `http://localhost:6050` and create the owner account. The image includes the SPA, ffmpeg 9, ffprobe, and libheif's heif-dec for images with alpha.
 The container listens on `127.0.0.1` only. Change the address with `PXNA_BIND` and the port with `PXNA_PORT`.
 Setting `PXNA_BIND=0.0.0.0` exposes pxna to your network. Authentication is a single owner password, so use it only on a trusted network or behind an HTTPS reverse proxy.
 The container runs as `PXNA_UID:PXNA_GID` (default `1000:1000`), so match them to the owner of the library (`id -u`, `id -g`) when you want to modify files.
-The SQLite database, uploads, and caches live in `.pxna/state`, which survives restarts. The `init` service sets its owner on startup.
-The configuration is `config/pxna.toml`, created from [config/pxna.toml.example](config/pxna.toml.example) and mounted read-only at `/config/pxna.toml`. It is not tracked by git, so edit it freely. Library paths refer to paths inside the container.
+The SQLite database, uploads, and caches live in `.pxna/state`, which survives restarts. The `init` service creates `.pxna/config` and `.pxna/state` and gives them to that user on startup.
 `PXNA_CONTENTS_DIR` is mounted at `/libraries/contents`, which backs the `contents` library.
 `TZ` (default `Asia/Tokyo`) sets the time zone used by the timeline.
-The image runs as UID/GID `10001:10001`, and its configuration directory must be writable so the daemon can create its process lock. Set `[web] dir` to `/opt/pxna/web` when supplying another configuration.
+Without `compose.yaml`, the image runs as UID/GID `10001:10001` and reads its configuration from `/config`, which must be writable for the process lock and the created `pxna.toml`. Set `[web] dir` to `/opt/pxna/web` when supplying another configuration.
 
-Run `stop.sh` to stop and remove the container. `.pxna/state` and `config/pxna.toml` are kept (arguments are passed to `docker compose down`):
+Run `./pxna.sh stop` to stop and remove the container. `.pxna`, which holds the configuration and the state, is kept:
 
 ```sh
-./stop.sh
+./pxna.sh stop
 ```
 
 ### Adding Libraries
@@ -160,19 +171,20 @@ Run `stop.sh` to stop and remove the container. `.pxna/state` and `config/pxna.t
 ```sh
 cp compose.override.yaml.example compose.override.yaml
 # Edit compose.override.yaml and mount each directory at /libraries/<id>.
-# Add a matching [[libraries]] entry with path = "/libraries/<id>" to config/pxna.toml.
-./start.sh
+# Add a matching [[libraries]] entry with path = "/libraries/<id>" to .pxna/config/pxna.toml.
+./pxna.sh start
 ```
 
 ### Building from Source
 
-`start-from-source.sh` initializes the submodules, builds the image from the `Dockerfile` as `pxna:local`, and starts it with the same settings, ignoring `PXNA_VERSION`. `stop.sh` stops it as well:
+In a clone of the repository, `./pxna.sh build` initializes the submodules, builds the image from the `Dockerfile` as `pxna:local`, and starts it with the same settings, ignoring `PXNA_VERSION`.
+`./pxna.sh stop` stops it as well, and `./pxna.sh start` or `./pxna.sh update` returns to the published image:
 
 ```sh
-./start-from-source.sh
+./pxna.sh build
 ```
 
-The image build fails with a message if the submodules are empty, for example when you build with `compose.source.yaml` directly without `start-from-source.sh`.
+The image build fails with a message if the submodules are empty, for example when you build with `compose.build.yaml` directly without `./pxna.sh build`.
 
 ## Running on Windows (Portable)
 
@@ -186,15 +198,16 @@ The package is built by the `release` workflow; until a tagged release exists, r
 
 The sample library is read-only. The executable is not signed, so Windows SmartScreen may ask for confirmation.
 The package is not a Windows service; Pxna runs while the console window is open.
-See [packaging/windows/README.txt](packaging/windows/README.txt) for the details.
+See [packs/windows/README.txt](packs/windows/README.txt) for the details.
 
 ## Checking a Release
 
-Each release attests the image and the Windows zip with GitHub artifact attestations, so you can check that they were built by this repository's `release` workflow:
+Each release attests the image, the Windows zip, and the compose bundle with GitHub artifact attestations, so you can check that they were built by this repository's `release` workflow:
 
 ```sh
 gh attestation verify oci://ghcr.io/omnius-labs/pxna:<version> -R omnius-labs/pxna
 gh attestation verify pxna-v<version>-windows-x86_64.zip -R omnius-labs/pxna
+gh attestation verify pxna-v<version>-compose.tar.gz -R omnius-labs/pxna
 ```
 
 ## Contributing
