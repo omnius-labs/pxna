@@ -345,10 +345,27 @@ class WindowsDaemon:
         self.process: subprocess.Popen | None = None
 
     def start(self) -> None:
+        self.prepare_config()
         with self.stdout.open("ab") as stdout, self.stderr.open("ab") as stderr:
             self.process = subprocess.Popen(
                 [str(self.executable), "start", "--config-dir", "."], cwd=self.package, stdout=stdout, stderr=stderr
             )
+
+    def prepare_config(self) -> None:
+        """Writes the configuration the tray writes on the first start, with a Library this test may read.
+
+        The daemon finds the bundled web output and ffmpeg from its distribution, so the file names neither.
+        """
+        config = self.package / "pxna.toml"
+        if config.exists():
+            return
+        (self.package / "library").mkdir(exist_ok=True)
+        config.write_text(
+            '[core]\nlisten_addr = "127.0.0.1:6050"\nstate_dir = "state"\n\n'
+            "[logging]\nlevel = \"info\"\njson = false\n\n"
+            '[[libraries]]\nid = "contents"\nname = "Contents"\npath = "library"\nreadonly = false\n',
+            encoding="utf-8",
+        )
 
     def stop(self) -> None:
         if self.process is not None and self.process.poll() is None:

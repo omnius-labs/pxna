@@ -199,34 +199,36 @@ jobs:
           }
           Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP "ffmpeg") -Force
 
-      - name: Build the daemon
+      - name: Install the Velopack CLI
+        shell: pwsh
+        run: |
+          dotnet tool install --global vpk --version 1.2.161
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build the daemon and the tray
         shell: pwsh
         run: |
           $env:PXNA_BUILD_VERSION = $env:PXNA_VERSION
           $env:PXNA_BUILD_DISTRIBUTION = "windows"
           Push-Location daemon
           try {
-            cargo build --locked --release -p omnius-pxna-daemon
+            cargo build --locked --release -p omnius-pxna-daemon -p omnius-pxna-tray
           } finally {
             Pop-Location
           }
 
-      - name: Package
+      # The package holds the tray as its main executable, the daemon, the web build output, and ffmpeg (docs/design.md §9.4).
+      - name: Stage the package
         shell: pwsh
         run: |
-          $version = $env:PXNA_VERSION -replace '[^0-9A-Za-z._-]', '-'
-          $name = "pxna-$version-windows-x86_64"
-          $stage = Join-Path $env:RUNNER_TEMP $name
+          $stage = Join-Path $env:RUNNER_TEMP "pxna-windows"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           New-Item -ItemType Directory -Path (Join-Path $stage "web") -Force | Out-Null
           New-Item -ItemType Directory -Path (Join-Path $stage "ffmpeg") -Force | Out-Null
-          New-Item -ItemType Directory -Path (Join-Path $stage "library") -Force | Out-Null
 
+          Copy-Item "daemon/target/release/pxna.exe" (Join-Path $stage "pxna.exe")
           Copy-Item "daemon/target/release/omnius-pxna-daemon.exe" (Join-Path $stage "pxna-daemon.exe")
           Copy-Item "ui-web/dist/*" (Join-Path $stage "web") -Recurse
-          Copy-Item "packs/windows/start.bat" $stage
-          Copy-Item "packs/windows/pxna.toml" $stage
-          Copy-Item "packs/windows/README.txt" $stage
           Copy-Item "packs/windows/THIRD_PARTY_NOTICES.txt" $stage
           Copy-Item "LICENSE" $stage
 
@@ -235,30 +237,35 @@ jobs:
           Copy-Item (Join-Path $ffmpeg.FullName "bin/ffprobe.exe") (Join-Path $stage "ffmpeg/ffprobe.exe")
           Copy-Item (Join-Path $ffmpeg.FullName "LICENSE.txt") (Join-Path $stage "ffmpeg/LICENSE.txt")
 
-          $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
-          Compress-Archive -Path $stage -DestinationPath $zip -Force
-          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
-          Copy-Item $zip "dist/"
-          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "PXNA_ZIP=$zip`n", [System.Text.UTF8Encoding]::new($false))
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "PXNA_STAGE=$stage`n", [System.Text.UTF8Encoding]::new($false))
 
-      - name: Unpack the package for the smoke test
+      # A tag carries its version; a manual run carries one older than every release, so that no host installs it.
+      - name: Pack the installer
         shell: pwsh
         run: |
-          $smoke = Join-Path $env:RUNNER_TEMP "smoke"
-          Expand-Archive -Path $env:PXNA_ZIP -DestinationPath $smoke -Force
-          $app = Get-ChildItem -Path $smoke -Directory | Select-Object -First 1
-          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "PXNA_APP=$($app.FullName)`n", [System.Text.UTF8Encoding]::new($false))
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:PXNA_VERSION -replace "^v", "" } else { "0.0.0-dev.$env:GITHUB_RUN_NUMBER" }
+          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+          try {
+            vpk download github --repoUrl "https://github.com/omnius-labs/pxna" --token "${{ github.token }}" --outputDir "dist"
+          } catch {
+            Write-Host "no previous release to build delta packages from"
+          }
+          vpk pack --packId OmniusLabs.Pxna --packVersion $version --packDir "$env:PXNA_STAGE" --mainExe pxna.exe --packTitle Pxna --runtime win-x64 --noPortable --delta None --outputDir "dist"
+          Get-ChildItem "dist" | Select-Object Name, Length | Format-Table -AutoSize
 
       # The package bundles no heif-dec, so the smoke test leaves that check out.
       - name: Smoke test
         shell: pwsh
-        run: python scripts/smoke_test.py windows --package "$env:PXNA_APP"
+        run: python scripts/smoke_test.py windows --package "$env:PXNA_STAGE"
 
       - name: Upload the Windows package
         uses: actions/upload-artifact@v4
         with:
-          name: windows-portable
-          path: dist/*.zip
+          name: windows
+          path: |
+            dist/*-Setup.exe
+            dist/*-full.nupkg
+            dist/releases.*.json
           if-no-files-found: error
 
   # Tags the verified digests, creates the Release with the zip and the compose bundle that the smoke test ran, and attests them.
@@ -282,7 +289,7 @@ jobs:
       - name: Download the Windows package
         uses: actions/download-artifact@v4
         with:
-          name: windows-portable
+          name: windows
           path: dist
 
       - name: Download the compose bundle
@@ -343,7 +350,9 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            dist/*.zip
+            dist/*-Setup.exe
+            dist/*-full.nupkg
+            dist/releases.*.json
             dist/*-compose.tar.gz
 
       - name: Publish the release
@@ -357,4 +366,4 @@ jobs:
             *-*) prerelease="--prerelease" ;;
           esac
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes $prerelease
-          gh release upload "$RELEASE_TAG" dist/*.zip dist/*-compose.tar.gz --clobber
+          gh release upload "$RELEASE_TAG" dist/*-Setup.exe dist/*-full.nupkg dist/releases.*.json dist/*-compose.tar.gz --clobber
