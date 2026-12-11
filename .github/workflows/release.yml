@@ -286,6 +286,40 @@ jobs:
             Stop-Process -Id $tray.Id -Force -ErrorAction SilentlyContinue
           }
 
+      # An installed older package must find a newer one through the feed the owner points it at (Step 4 of the plan).
+      - name: Find an update from a local feed
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "localappdata-update"
+          New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
+          $install = Join-Path $env:RUNNER_TEMP "installed"
+          $setup = Get-ChildItem "dist" -Filter "*-Setup.exe" | Select-Object -First 1
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList "--silent", "--installto", $install -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "the installer exited with $($process.ExitCode)" }
+
+          $feed = Join-Path $env:RUNNER_TEMP "feed"
+          vpk pack --packId OmniusLabs.Pxna --packVersion 0.0.2 --packDir "$env:PXNA_STAGE" --mainExe pxna.exe --packTitle Pxna --runtime win-x64 --noPortable --delta None --outputDir $feed
+          Get-ChildItem $feed | Select-Object Name
+
+          $env:PXNA_TRAY_UPDATE_FEED = $feed
+          $tray = Start-Process -FilePath (Join-Path $install "current\pxna.exe") -PassThru
+          try {
+            $log = Join-Path $env:LOCALAPPDATA "Pxna\logs\tray.log"
+            $deadline = (Get-Date).AddSeconds(150)
+            do {
+              Start-Sleep -Seconds 5
+              $found = (Test-Path $log) -and ((Get-Content $log -Raw) -match "found release 0\.0\.2")
+            } until ($found -or (Get-Date) -gt $deadline)
+            if (-not $found) {
+              if (Test-Path $log) { Get-Content $log }
+              throw "the tray did not find 0.0.2"
+            }
+            Get-Content $log
+          } finally {
+            Stop-Process -Name pxna-daemon -ErrorAction SilentlyContinue
+            Stop-Process -Id $tray.Id -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Upload the Windows package
         uses: actions/upload-artifact@v4
         with:
