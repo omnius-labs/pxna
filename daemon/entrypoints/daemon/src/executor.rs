@@ -30,6 +30,9 @@ enum SubCommand {
     Start {
         #[arg(long, default_value_os_t = Executor::default_config_dir())]
         config_dir: PathBuf,
+        /// Treat the end of the standard input as a stop request, which the tray of the Windows package closes to stop the daemon.
+        #[arg(long)]
+        stop_on_stdin_close: bool,
     },
 }
 
@@ -67,7 +70,7 @@ impl Executor {
 
     async fn execute(args: Args) -> Result<()> {
         match args.command {
-            SubCommand::Start { config_dir } => Self::handle_start(config_dir, Self::config_template()).await?,
+            SubCommand::Start { config_dir, stop_on_stdin_close } => Self::handle_start(config_dir, Self::config_template(), stop_on_stdin_close).await?,
         }
 
         Ok(())
@@ -80,7 +83,7 @@ impl Executor {
         FileLock::acquire(config_dir.join(LOCK_FILE_NAME)).await
     }
 
-    async fn handle_start(config_dir: impl AsRef<Path>, config_template: Option<PathBuf>) -> Result<()> {
+    async fn handle_start(config_dir: impl AsRef<Path>, config_template: Option<PathBuf>, stop_on_stdin_close: bool) -> Result<()> {
         let config_dir = config_dir.as_ref();
 
         // tracing はまだ初期化していないため、多重起動の拒否は stderr へ直接出す。
@@ -90,6 +93,9 @@ impl Executor {
 
         let token = CancellationToken::new();
         _ = Self::spawn_signal_handler(&token)?;
+        if stop_on_stdin_close {
+            _ = Self::spawn_stdin_stop(token.clone());
+        }
 
         let operation = async {
             let (conf, created) = Self::load_config(config_dir, config_template.as_deref()).await?;
@@ -140,6 +146,17 @@ impl Executor {
         tokio::time::timeout(timeout, operation)
             .await
             .map_err(|error| Error::from_error(error, ErrorKind::Timeout).with_message("daemon shutdown timed out"))?
+    }
+
+    // The tray keeps the daemon's standard input open and closes it to ask for a stop, which lets the daemon finish its shutdown.
+    // A container's standard input is empty, so the option stays off unless the tray passes it.
+    fn spawn_stdin_stop(token: CancellationToken) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut input = tokio::io::stdin();
+            let mut buffer = [0u8; 256];
+            while matches!(tokio::io::AsyncReadExt::read(&mut input, &mut buffer).await, Ok(read) if read > 0) {}
+            token.cancel();
+        })
     }
 
     fn spawn_signal_handler(token: &CancellationToken) -> Result<JoinHandle<()>> {

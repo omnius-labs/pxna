@@ -12,6 +12,7 @@ members = [
   "./refs/core-rs/entrypoints/lint-style",
 
   "./entrypoints/daemon",
+  "./entrypoints/tray",
   "./modules/engine",
 ]
 exclude = ["refs/core-rs"]
