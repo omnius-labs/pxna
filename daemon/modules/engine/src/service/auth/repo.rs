@@ -244,3 +244,28 @@ CREATE INDEX index_sessions_user_id ON sessions(user_id);
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use testresult::TestResult;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn stored_timestamp_reads_text_written_before_jiff_test() -> TestResult {
+        let db = SqlitePool::connect("sqlite::memory:").await?;
+        for text in [
+            "2026-09-30T00:00:00Z",
+            "2026-09-30T00:00:00.120Z",
+            "2026-09-30T00:00:00+00:00",
+            "2026-09-30T00:00:00.120+00:00",
+        ] {
+            let value: StoredTimestamp = sqlx::query_scalar("SELECT ?1").bind(text).fetch_one(&db).await?;
+            assert_eq!(value.0, text.parse::<Timestamp>()?);
+
+            let written: String = sqlx::query_scalar("SELECT ?1").bind(value).fetch_one(&db).await?;
+            assert_eq!(written, value.0.to_string());
+        }
+        Ok(())
+    }
+}
