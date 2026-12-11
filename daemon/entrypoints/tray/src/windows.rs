@@ -199,7 +199,7 @@ impl App {
     /// Creates the window, the daemon, and the icon, and hangs the state on the window.
     fn start() -> Result<(), String> {
         unsafe {
-            CoInitializeEx(null(), COINIT_APARTMENTTHREADED);
+            CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
         }
 
         let config_dir = LocalAppData::path()?.join(CONFIG_DIR_NAME);
@@ -293,7 +293,7 @@ impl App {
                 Daemon::start(&self.daemon, &self.config_dir, &self.log_dir, self.window);
                 TrayIcon::show(self, APP_TITLE);
             }
-            MENU_CHECK_UPDATES => Updates::start(self.window, self.config_dir.clone(), self.log_dir.clone(), self.updates.clone()),
+            MENU_CHECK_UPDATES => Updates::start(self.window, self.log_dir.clone(), self.updates.clone()),
             MENU_APPLY_UPDATE => Updates::apply(self.log_dir.clone(), self.daemon.clone(), self.updates.clone()),
             MENU_LOGIN => {
                 if Login::enabled() {
@@ -320,7 +320,7 @@ impl App {
             SetTimer(self.window, TIMER_UPDATE, CHECK_INTERVAL_MS, None);
         }
         if !Config::check_disabled(&self.config_dir) {
-            Updates::start(self.window, self.config_dir.clone(), self.log_dir.clone(), self.updates.clone());
+            Updates::start(self.window, self.log_dir.clone(), self.updates.clone());
         }
     }
 }
@@ -458,25 +458,20 @@ impl Daemon {
         drop(state);
 
         let daemon = daemon.clone();
+        let window = window as isize;
         thread::spawn(move || {
             loop {
                 thread::sleep(MONITOR_INTERVAL);
                 let exited = {
                     let mut state = daemon.lock().expect("the daemon lock is never poisoned");
-                    match state.child.as_mut() {
-                        Some(child) => match child.try_wait() {
-                            Ok(Some(_)) => {
-                                state.child = None;
-                                true
-                            }
-                            Ok(None) => false,
-                            Err(_) => {
-                                state.child = None;
-                                true
-                            }
-                        },
+                    let exited = match state.child.as_mut() {
+                        Some(child) => !matches!(child.try_wait(), Ok(None)),
                         None => return,
+                    };
+                    if exited {
+                        state.child = None;
                     }
+                    exited
                 };
                 if exited {
                     unsafe {
@@ -696,8 +691,8 @@ impl Updates {
     }
 
     /// Checks in the background, so that the notification area keeps answering while the network is slow.
-    fn start(window: HWND, config_dir: PathBuf, log_dir: PathBuf, updates: Arc<Mutex<Updates>>) {
-        let _ = config_dir;
+    fn start(window: HWND, log_dir: PathBuf, updates: Arc<Mutex<Updates>>) {
+        let window = window as isize;
         thread::spawn(move || {
             let manager = match Self::manager() {
                 Ok(manager) => Arc::new(manager),
@@ -716,7 +711,7 @@ impl Updates {
             };
             *updates.lock().expect("the update lock is never poisoned") = state;
             unsafe {
-                PostMessageW(window, WM_UPDATE_CHECKED, 0, 0);
+                PostMessageW(window as HWND, WM_UPDATE_CHECKED, 0, 0);
             }
         });
     }
