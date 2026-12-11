@@ -93,7 +93,7 @@ The tray is already in [terms.md](../terms.md).
 | [1](#s-1) | Confirm Velopack on a Windows runner | - | Done |
 | [2](#s-2) | Stop the daemon when its standard input closes | - | Done |
 | [3](#s-3) | Build the tray that supervises the daemon | 1, 2 | Done |
-| [4](#s-4) | Add Velopack's hooks and updates to the tray | 3 | In progress |
+| [4](#s-4) | Add Velopack's hooks and updates to the tray | 3 | Done |
 | [5](#s-5) | Package with `vpk` in the `release` workflow | 4 | Done |
 | [6](#s-6) | Verify on Windows and update README | 5 | Not started |
 
@@ -153,6 +153,8 @@ When the owner chooses the update, download it, stop the daemon as in Step 2, an
 
 **Completion criterion**
 On the Windows runner, a package of the tray packed with `vpk` as version 0.0.1 and installed with its installer logs that it found version 0.0.2 when `PXNA_TRAY_UPDATE_FEED` names a local feed that holds it; applying it is checked in Step 6.
+
+https://github.com/omnius-labs/pxna/actions/runs/48700086280 passed: the installed 0.0.1 tray started with `PXNA_TRAY_UPDATE_FEED` naming a feed that holds 0.0.2 and wrote `found release 0.0.2` to `%LOCALAPPDATA%\Pxna\logs\tray.log`.
 
 <a id="s-5"></a>
 ### Step 5. Package with `vpk` in the `release` Workflow
