@@ -92,9 +92,9 @@ The tray is already in [terms.md](../terms.md).
 | --- | --- | --- | --- |
 | [1](#s-1) | Confirm Velopack on a Windows runner | - | Done |
 | [2](#s-2) | Stop the daemon when its standard input closes | - | Done |
-| [3](#s-3) | Build the tray that supervises the daemon | 1, 2 | Not started |
-| [4](#s-4) | Add Velopack's hooks and updates to the tray | 3 | Not started |
-| [5](#s-5) | Package with `vpk` in the `release` workflow | 4 | Not started |
+| [3](#s-3) | Build the tray that supervises the daemon | 1, 2 | In progress |
+| [4](#s-4) | Add Velopack's hooks and updates to the tray | 3 | In progress |
+| [5](#s-5) | Package with `vpk` in the `release` workflow | 4 | Done |
 | [6](#s-6) | Verify on Windows and update README | 5 | Not started |
 
 <a id="s-1"></a>
@@ -169,6 +169,8 @@ Upload the installer, the packages, and `releases.win.json` as the artifact, and
 
 **Completion criterion**
 A manual run on the work branch passes the Windows job, its log has every check line except `heif-dec`, and its artifact holds the installer, the full package, and `releases.win.json` and no zip.
+
+https://github.com/omnius-labs/pxna/actions/runs/48684840799 passed: the smoke test printed every check except `heif-dec`, and the `windows` artifact (302 MB) holds `OmniusLabs.Pxna-win-Setup.exe`, `OmniusLabs.Pxna-0.0.1-dev.15-full.nupkg`, and `releases.win.json`.
 
 <a id="s-6"></a>
 ### Step 6. Verify on Windows and Update README
