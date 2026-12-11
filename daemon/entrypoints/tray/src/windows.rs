@@ -702,7 +702,10 @@ impl Updates {
                 }
             };
             let state = match manager.check_for_updates() {
-                Ok(UpdateCheck::UpdateAvailable(info)) => Updates::Available { info: *info, manager },
+                Ok(UpdateCheck::UpdateAvailable(info)) => {
+                    Tray::log(&log_dir, &format!("found release {}", info.TargetFullRelease.Version));
+                    Updates::Available { info: *info, manager }
+                }
                 Ok(_) => Updates::Idle,
                 Err(error) => {
                     Tray::log(&log_dir, &format!("the update check failed: {error}"));

@@ -258,6 +258,34 @@ jobs:
         shell: pwsh
         run: python scripts/smoke_test.py windows --package "$env:PXNA_STAGE"
 
+      # The runner has no notification area, so what this checks is the daemon the tray starts and supervises (Step 3 of the plan).
+      - name: Run the tray beside the package
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "localappdata"
+          New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
+          $tray = Start-Process -FilePath "$env:PXNA_STAGE\pxna.exe" -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            do {
+              Start-Sleep -Seconds 1
+              try { $health = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:6050/api/v1/health } catch { $health = $null }
+            } until ($health -or (Get-Date) -gt $deadline)
+            if (-not $health) { throw "the tray did not start the daemon" }
+            "the daemon answers $($health.StatusCode)"
+            Get-Content (Join-Path $env:LOCALAPPDATA "Pxna\pxna.toml")
+            Get-Process pxna, pxna-daemon | Select-Object Name, Id | Format-Table -AutoSize
+
+            # Killing the daemon must leave it stopped, as the notification of §9.4 says (condition 4 of the plan, without the icon).
+            Stop-Process -Name pxna-daemon -Force
+            Start-Sleep -Seconds 10
+            if (Get-Process pxna-daemon -ErrorAction SilentlyContinue) { throw "the tray restarted the daemon" }
+            "the tray did not restart the daemon"
+          } finally {
+            Stop-Process -Name pxna-daemon -ErrorAction SilentlyContinue
+            Stop-Process -Id $tray.Id -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Upload the Windows package
         uses: actions/upload-artifact@v4
         with:
