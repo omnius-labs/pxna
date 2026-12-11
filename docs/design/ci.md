@@ -106,6 +106,7 @@ The script needs Java and downloads the generator, so a failed download fails th
 It runs on a weekly schedule and on a change to a dependency manifest or lockfile, and it does not report to `gate`.
 It runs `npm audit` for the client and `cargo audit` for the daemon, denying unmaintained and unsound advisories.
 A finding is fixed in the dependency or filed in [issues.md](../issues.md); it does not block an unrelated merge.
+Because `cargo audit` reads the lockfile, it also reports an optional dependency that no feature activates; a guard step fails when `chrono` returns to the built graph, so the ignore for that advisory cannot hide a real use.
 
 ### 4.5 Release Scripts
 
