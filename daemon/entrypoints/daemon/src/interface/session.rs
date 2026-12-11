@@ -50,7 +50,7 @@ impl SessionCookie {
     }
 
     pub fn issue(&self, token: &str) -> String {
-        let max_age = AuthService::session_lifetime().num_seconds();
+        let max_age = AuthService::session_lifetime().as_secs();
         format!("{}={token}; {}; Max-Age={max_age}", self.name(), self.attributes())
     }
 

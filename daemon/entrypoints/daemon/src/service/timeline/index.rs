@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::Path};
 
-use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 use sqlx::{
     Row as _, Sqlite, SqlitePool, Transaction,
@@ -89,7 +89,7 @@ pub struct TimelineRow {
     pub kind: TimelineKind,
     pub date: TimelineDate,
     pub size: u64,
-    pub modified: Option<DateTime<Utc>>,
+    pub modified: Option<Timestamp>,
     pub readonly: bool,
 }
 
@@ -107,7 +107,7 @@ impl TimelineRow {
             kind: TimelineKind::parse(&kind)?,
             date: TimelineDate::parse(&date, &source, instant)?,
             size: u64::try_from(size)?,
-            modified: modified.map(DateTime::from_timestamp_nanos),
+            modified: modified.and_then(|nanos| Timestamp::from_nanosecond(i128::from(nanos)).ok()),
             readonly: row.try_get("readonly")?,
         })
     }
@@ -764,9 +764,9 @@ ALTER TABLE timeline_month_counts RENAME TO timeline_months;
         Ok(generation)
     }
 
-    pub async fn complete_scan(&self, library: &str, at: DateTime<Utc>) -> Result<()> {
+    pub async fn complete_scan(&self, library: &str, at: Timestamp) -> Result<()> {
         sqlx::query("UPDATE timeline_scans SET completed_at = ? WHERE library_id = ?")
-            .bind(at.timestamp_nanos_opt())
+            .bind(i64::try_from(at.as_nanosecond()).ok())
             .bind(library)
             .execute(&self.db)
             .await?;
@@ -774,12 +774,12 @@ ALTER TABLE timeline_month_counts RENAME TO timeline_months;
     }
 
     /// 最後に全体の集計を終えた時刻。
-    pub async fn completed_at(&self, library: &str) -> Result<Option<DateTime<Utc>>> {
+    pub async fn completed_at(&self, library: &str) -> Result<Option<Timestamp>> {
         let completed: Option<Option<i64>> = sqlx::query_scalar("SELECT completed_at FROM timeline_scans WHERE library_id = ?")
             .bind(library)
             .fetch_optional(&self.db)
             .await?;
-        Ok(completed.flatten().map(DateTime::from_timestamp_nanos))
+        Ok(completed.flatten().and_then(|nanos| Timestamp::from_nanosecond(i128::from(nanos)).ok()))
     }
 
     /// ファイルの行を 1 つでも持つか。
@@ -899,7 +899,7 @@ ON CONFLICT (library_id, path) DO UPDATE SET
         .bind(row.date.source.as_str())
         .bind(row.date.instant_nanos())
         .bind(i64::try_from(row.size)?)
-        .bind(row.modified.and_then(|time| time.timestamp_nanos_opt()))
+        .bind(row.modified.and_then(|time| i64::try_from(time.as_nanosecond()).ok()))
         .bind(row.readonly)
         .execute(&mut **tx)
         .await?;
@@ -1384,17 +1384,17 @@ ON CONFLICT (library_id, path) DO UPDATE SET
     /// `YYYY-MM` の翌月の 1 日 0 時。その月の Entry はすべてこれより前に並ぶ。
     pub fn month_end(month: &str) -> Result<String> {
         let invalid = || Error::new(ErrorKind::InvalidInput).with_message("month must be YYYY-MM");
-        let first = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").map_err(|_| invalid())?;
+        let first = Date::strptime("%Y-%m-%d", format!("{month}-01")).map_err(|_| invalid())?;
         if month.len() != 7 {
             return Err(invalid());
         }
         let next = if first.month() == 12 {
-            NaiveDate::from_ymd_opt(first.year() + 1, 1, 1)
+            Date::new(first.year() + 1, 1, 1).ok()
         } else {
-            NaiveDate::from_ymd_opt(first.year(), first.month() + 1, 1)
+            Date::new(first.year(), first.month() + 1, 1).ok()
         }
         .ok_or_else(invalid)?;
-        Ok(format!("{}T00:00:00", next.format("%Y-%m-%d")))
+        Ok(format!("{}T00:00:00", next.strftime("%Y-%m-%d")))
     }
 }
 
@@ -1723,7 +1723,7 @@ mod tests {
         let index = index(&dir).await?;
         let utc = TimelineZone::new(Some("UTC"))?;
         index.rezone(&utc).await?;
-        let instant = DateTime::parse_from_rfc3339("2024-01-31T20:00:00Z")?.with_timezone(&Utc);
+        let instant = "2024-01-31T20:00:00Z".parse::<Timestamp>()?;
         let mut modified = row("/m.jpg", "/m.jpg", "2000-01-01T00:00:00");
         modified.date = TimelineDate::choose(&utc, None, None, Some(instant), None).unwrap();
         insert(&index, &[modified, row("/e.jpg", "/e.jpg", "2024-01-15T00:00:00")]).await?;

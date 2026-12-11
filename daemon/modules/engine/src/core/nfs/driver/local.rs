@@ -6,6 +6,7 @@ use std::{
 
 use async_trait::async_trait;
 use futures::StreamExt as _;
+use jiff::Timestamp;
 use omnius_core_base::tsid::TsidProvider;
 use tokio_util::sync::CancellationToken;
 use tracing::field::Empty;
@@ -76,9 +77,9 @@ impl FileStorageLocal {
         FsMetadata {
             len: meta.len(),
             readonly: meta.permissions().readonly(),
-            created: meta.created().ok().map(Into::into),
-            modified: meta.modified().ok().map(Into::into),
-            accessed: meta.accessed().ok().map(Into::into),
+            created: meta.created().ok().and_then(|time| Timestamp::try_from(time).ok()),
+            modified: meta.modified().ok().and_then(|time| Timestamp::try_from(time).ok()),
+            accessed: meta.accessed().ok().and_then(|time| Timestamp::try_from(time).ok()),
         }
     }
 
@@ -251,7 +252,6 @@ impl FileStorageDriver for FileStorageLocal {
 
 #[cfg(test)]
 mod tests {
-    use futures::StreamExt as _;
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;

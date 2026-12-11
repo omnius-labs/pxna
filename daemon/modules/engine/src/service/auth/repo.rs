@@ -1,9 +1,50 @@
-use chrono::{DateTime, Utc};
-use sqlx::{SqliteExecutor, SqlitePool};
+use jiff::Timestamp;
+use sqlx::{
+    Decode, Encode, Sqlite, SqliteExecutor, SqlitePool, Type,
+    encode::IsNull,
+    error::BoxDynError,
+    sqlite::{SqliteArgumentsBuffer, SqliteTypeInfo, SqliteValueRef},
+};
 
 use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 
 use crate::prelude::*;
+
+/// A `Timestamp` written to SQLite as RFC 3339 text.
+///
+/// SQLx has no jiff support, so the text form is kept compatible with what its chrono support
+/// wrote before the daemon moved to jiff.
+#[derive(Debug, Clone, Copy)]
+struct StoredTimestamp(Timestamp);
+
+impl Type<Sqlite> for StoredTimestamp {
+    fn type_info() -> SqliteTypeInfo {
+        <String as Type<Sqlite>>::type_info()
+    }
+
+    fn compatible(ty: &SqliteTypeInfo) -> bool {
+        <String as Type<Sqlite>>::compatible(ty)
+    }
+}
+
+impl Encode<'_, Sqlite> for StoredTimestamp {
+    fn encode_by_ref(&self, buf: &mut SqliteArgumentsBuffer) -> std::result::Result<IsNull, BoxDynError> {
+        <String as Encode<Sqlite>>::encode(self.0.to_string(), buf)
+    }
+}
+
+impl<'r> Decode<'r, Sqlite> for StoredTimestamp {
+    fn decode(value: SqliteValueRef<'r>) -> std::result::Result<Self, BoxDynError> {
+        let text = <&str as Decode<Sqlite>>::decode(value)?;
+        Ok(Self(text.parse::<Timestamp>().map_err(|error| -> BoxDynError { Box::new(error) })?))
+    }
+}
+
+impl From<StoredTimestamp> for Timestamp {
+    fn from(value: StoredTimestamp) -> Self {
+        value.0
+    }
+}
 
 /// `users` と `sessions` を読み書きする。テーブルは生成時に自分で migrate する。
 pub struct AuthRepo {
@@ -14,7 +55,7 @@ pub struct AuthRepo {
 pub struct StoredSession {
     pub user: User,
     pub session: Session,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<Timestamp>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -22,8 +63,8 @@ struct CredentialsRecord {
     id: String,
     username: String,
     role: String,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: StoredTimestamp,
+    updated_at: StoredTimestamp,
     password_hash: String,
 }
 
@@ -32,14 +73,14 @@ struct SessionRecord {
     user_id: String,
     username: String,
     role: String,
-    user_created_at: DateTime<Utc>,
-    user_updated_at: DateTime<Utc>,
+    user_created_at: StoredTimestamp,
+    user_updated_at: StoredTimestamp,
     session_id: String,
     transport: String,
-    created_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-    last_seen_at: Option<DateTime<Utc>>,
-    revoked_at: Option<DateTime<Utc>>,
+    created_at: StoredTimestamp,
+    expires_at: StoredTimestamp,
+    last_seen_at: Option<StoredTimestamp>,
+    revoked_at: Option<StoredTimestamp>,
 }
 
 impl AuthRepo {
@@ -96,8 +137,8 @@ CREATE INDEX index_sessions_user_id ON sessions(user_id);
                 .bind(&user.username)
                 .bind(password_hash)
                 .bind(user.role.as_str())
-                .bind(user.created_at)
-                .bind(user.updated_at)
+                .bind(StoredTimestamp(user.created_at))
+                .bind(StoredTimestamp(user.updated_at))
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
@@ -125,8 +166,8 @@ CREATE INDEX index_sessions_user_id ON sessions(user_id);
                     id: record.id,
                     username: record.username,
                     role: UserRole::parse(&record.role)?,
-                    created_at: record.created_at,
-                    updated_at: record.updated_at,
+                    created_at: record.created_at.into(),
+                    updated_at: record.updated_at.into(),
                 };
                 Ok((user, record.password_hash))
             })
@@ -143,8 +184,8 @@ CREATE INDEX index_sessions_user_id ON sessions(user_id);
             .bind(token_hash)
             .bind(&session.user_id)
             .bind(session.transport.as_str())
-            .bind(session.created_at)
-            .bind(session.expires_at)
+            .bind(StoredTimestamp(session.created_at))
+            .bind(StoredTimestamp(session.expires_at))
             .execute(executor)
             .await?;
         Ok(())
@@ -167,37 +208,37 @@ CREATE INDEX index_sessions_user_id ON sessions(user_id);
                         id: record.session_id,
                         user_id: record.user_id.clone(),
                         transport: SessionTransport::parse(&record.transport)?,
-                        created_at: record.created_at,
-                        expires_at: record.expires_at,
-                        last_seen_at: record.last_seen_at,
+                        created_at: record.created_at.into(),
+                        expires_at: record.expires_at.into(),
+                        last_seen_at: record.last_seen_at.map(Into::into),
                     },
                     user: User {
                         id: record.user_id,
                         username: record.username,
                         role: UserRole::parse(&record.role)?,
-                        created_at: record.user_created_at,
-                        updated_at: record.user_updated_at,
+                        created_at: record.user_created_at.into(),
+                        updated_at: record.user_updated_at.into(),
                     },
-                    revoked_at: record.revoked_at,
+                    revoked_at: record.revoked_at.map(Into::into),
                 })
             })
             .transpose()
     }
 
-    pub async fn touch_session(&self, session_id: &str, now: DateTime<Utc>) -> Result<()> {
+    pub async fn touch_session(&self, session_id: &str, now: Timestamp) -> Result<()> {
         sqlx::query("UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1")
             .bind(session_id)
-            .bind(now)
+            .bind(StoredTimestamp(now))
             .execute(&self.db)
             .await?;
         Ok(())
     }
 
     /// 失効済みのセッションは、最初に失効させた時刻を保つ。
-    pub async fn revoke_session(&self, session_id: &str, now: DateTime<Utc>) -> Result<()> {
+    pub async fn revoke_session(&self, session_id: &str, now: Timestamp) -> Result<()> {
         sqlx::query("UPDATE sessions SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL")
             .bind(session_id)
-            .bind(now)
+            .bind(StoredTimestamp(now))
             .execute(&self.db)
             .await?;
         Ok(())

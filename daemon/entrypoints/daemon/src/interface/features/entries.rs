@@ -1571,12 +1571,12 @@ mod tests {
     }
 
     /// Writes a file of `size` bytes whose modification time, which is its timeline date, is noon UTC on `date`, as `year-month-day`.
-    fn write_dated(path: &std::path::Path, size: usize, date: (i32, u32, u32)) -> TestResult {
-        use chrono::TimeZone as _;
+    fn write_dated(path: &std::path::Path, size: usize, date: (i16, i8, i8)) -> TestResult {
+        use jiff::civil::date as civil_date;
         std::fs::create_dir_all(path.parent().ok_or("a path under a folder")?)?;
         std::fs::write(path, vec![b'x'; size])?;
-        let time = chrono::Utc.with_ymd_and_hms(date.0, date.1, date.2, 12, 0, 0).single().ok_or("a date")?;
-        std::fs::File::options().write(true).open(path)?.set_modified(time.into())?;
+        let time = civil_date(date.0, date.1, date.2).at(12, 0, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::UTC)?.timestamp();
+        std::fs::File::options().write(true).open(path)?.set_modified(std::time::SystemTime::try_from(time)?)?;
         Ok(())
     }
 

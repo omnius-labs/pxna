@@ -2,7 +2,7 @@
 
 use std::{cmp::Ordering, sync::Arc, time::Duration};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -46,7 +46,7 @@ pub struct LatestRelease {
     pub version: String,
     /// The release's page.
     pub url: String,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<Timestamp>,
 }
 
 /// What `GET /version` returns.
@@ -172,7 +172,7 @@ struct LatestReleaseResponse {
     tag_name: String,
     html_url: String,
     #[serde(default)]
-    published_at: Option<DateTime<Utc>>,
+    published_at: Option<Timestamp>,
 }
 
 impl LatestReleaseResponse {
@@ -287,7 +287,7 @@ impl PartialOrd for SemanticVersion {
 
 #[cfg(test)]
 pub(crate) mod fake_api {
-    use std::{net::SocketAddr, time::Duration};
+    use std::net::SocketAddr;
 
     use axum::{
         Json, Router,

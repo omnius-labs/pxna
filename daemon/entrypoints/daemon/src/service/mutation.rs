@@ -341,7 +341,7 @@ pub(crate) mod tests {
 
     pub async fn state_with_clock(
         listing: crate::config::ListingConfig,
-        clock: Arc<dyn omnius_core_base::clock::Clock<chrono::Utc> + Send + Sync>,
+        clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>,
     ) -> TestResult<(tempfile::TempDir, Arc<DaemonState>)> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("library");

@@ -10,7 +10,9 @@ npx --yes @openapitools/openapi-generator-cli@v2.38.0 generate \
   -i ../openapi.yaml \
   -g rust-axum \
   -o ./interface \
-  --additional-properties=packageName=omnius-pxna-interface,packageVersion=0.1.0
+  -t ./templates \
+  --additional-properties=packageName=omnius-pxna-interface,packageVersion=0.1.0 \
+  --type-mappings 'string+date-time=jiff::Timestamp'
 
 # openapi-generator-cli exits with 0 even when the generator jar download fails.
 if [[ ! -f ./interface/Cargo.toml ]]; then
@@ -21,5 +23,9 @@ fi
 # Drop the build timestamp so that regenerating from the same openapi.yaml yields no diff.
 sed -i.bak '/^- Build date: /d' ./interface/README.md
 rm ./interface/README.md.bak
+
+# The generator maps date-time with jiff but still writes chrono into the manifest.
+sed -i.bak 's|^chrono = .*|jiff = { version = "1", features = ["serde"] }|' ./interface/Cargo.toml
+rm ./interface/Cargo.toml.bak
 
 cargo fmt --all

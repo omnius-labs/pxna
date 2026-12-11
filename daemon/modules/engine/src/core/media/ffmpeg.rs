@@ -46,7 +46,7 @@ impl super::MediaTools {
     }
 
     /// ffprobe で、コンテナか stream の `creation_time` を得る。書かれていなければ `None` にする。
-    pub async fn probe_creation_time(&self, file: &Path, class: WorkClass) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+    pub async fn probe_creation_time(&self, file: &Path, class: WorkClass) -> Result<Option<jiff::Timestamp>> {
         let mut command = Command::new(&self.options.ffprobe_path);
         command
             .args(["-v", "error", "-show_entries", "format_tags=creation_time:stream_tags=creation_time", "-of", "json", "-i"])

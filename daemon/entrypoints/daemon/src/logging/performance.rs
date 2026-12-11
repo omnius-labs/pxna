@@ -67,7 +67,7 @@ impl<W> PerformanceLayer<W> {
     }
 
     fn line(&self, name: &str, timing: &Timing, parent: Option<&str>) -> String {
-        let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let timestamp = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
         let mut fields = Map::new();
         fields.insert("message".to_string(), json!("span closed"));
         fields.insert("operation".to_string(), json!(name));

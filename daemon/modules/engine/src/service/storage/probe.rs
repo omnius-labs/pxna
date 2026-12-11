@@ -1,6 +1,6 @@
 use super::StorageService;
 use crate::core::nfs::{ArchiveFormat, ArchiveIdentity, CachedArchiveFolder, SourceFingerprint};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChildProbeVersion {
-    Local(DateTime<Utc>),
+    Local(Timestamp),
     Archive(ArchiveIdentity),
 }
 
@@ -34,7 +34,7 @@ impl ChildProbeTarget {
     }
     pub fn source_version(&self) -> String {
         match self.version {
-            ChildProbeVersion::Local(modified) => format!("local:{}:{}", modified.timestamp(), modified.timestamp_subsec_nanos()),
+            ChildProbeVersion::Local(modified) => format!("local:{}:{}", modified.as_second(), modified.subsec_nanosecond()),
             ChildProbeVersion::Archive(identity) => format!("archive:{}", identity.to_hex()),
         }
     }
@@ -92,7 +92,7 @@ impl StorageService {
                     version_path: local.clone(),
                     source: SourceFingerprint::from_metadata(&meta).ok()?,
                     local,
-                    version: ChildProbeVersion::Local(modified.into()),
+                    version: ChildProbeVersion::Local(Timestamp::try_from(modified).ok()?),
                     archive: None,
                 });
             }

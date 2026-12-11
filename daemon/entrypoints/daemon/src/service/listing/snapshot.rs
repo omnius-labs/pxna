@@ -5,11 +5,11 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
 use futures::{
     FutureExt as _,
     future::{BoxFuture, WeakShared},
 };
+use jiff::{SignedDuration, Timestamp};
 use omnius_core_base::clock::Clock;
 use omnius_pxna_engine::service::{ArchiveIdentity, NestedFsEntry, ResolvedStoragePath};
 
@@ -103,7 +103,7 @@ impl SnapshotKey {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SnapshotVersion {
-    Local(Option<DateTime<Utc>>),
+    Local(Option<Timestamp>),
     Archive(ArchiveIdentity),
 }
 
@@ -118,8 +118,8 @@ impl SnapshotVersion {
         })
     }
 
-    fn needs_next_refresh(&self, started_at: DateTime<Utc>) -> bool {
-        matches!(self, Self::Local(Some(modified)) if started_at.signed_duration_since(*modified) < chrono::Duration::seconds(2))
+    fn needs_next_refresh(&self, started_at: Timestamp) -> bool {
+        matches!(self, Self::Local(Some(modified)) if started_at - *modified < SignedDuration::from_secs(2))
     }
 }
 
@@ -128,7 +128,7 @@ pub struct ListingSnapshot {
     id: String,
     entries: ListingEntries,
     version: Option<SnapshotVersion>,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     refresh_next: bool,
     orders: Mutex<HashMap<ListSort, Arc<Vec<usize>>>>,
     /// The order of the matching Entries in timeline-date order, built at the first request for it. One is kept, and a request with another key replaces it.
@@ -171,14 +171,14 @@ impl ListingSnapshot {
         self.orders.lock().entry(sort).or_insert_with(|| Arc::new(sort.indices(&self.entries))).clone()
     }
 
-    fn fresh(&self, version: &Option<SnapshotVersion>, now: DateTime<Utc>, max_age: Duration) -> bool {
-        !self.refresh_next && self.version == *version && now.signed_duration_since(self.created_at).to_std().unwrap_or_default() < max_age
+    fn fresh(&self, version: &Option<SnapshotVersion>, now: Timestamp, max_age: Duration) -> bool {
+        !self.refresh_next && self.version == *version && now - self.created_at < SignedDuration::try_from(max_age).unwrap_or(SignedDuration::MAX)
     }
 }
 
 struct CachedSnapshot {
     snapshot: Arc<ListingSnapshot>,
-    last_used: DateTime<Utc>,
+    last_used: Timestamp,
 }
 
 struct ScanFlight {
@@ -194,15 +194,15 @@ struct SnapshotStore {
 }
 
 impl SnapshotStore {
-    fn prune(&mut self, now: DateTime<Utc>, config: &ListingConfig) {
+    fn prune(&mut self, now: Timestamp, config: &ListingConfig) {
         self.cached.retain(|_, cached| {
-            now.signed_duration_since(cached.last_used).to_std().unwrap_or_default() < Duration::from_secs(config.snapshot_idle_secs)
-                && now.signed_duration_since(cached.snapshot.created_at).to_std().unwrap_or_default() < Duration::from_secs(config.snapshot_max_age_secs)
+            now - cached.last_used < SignedDuration::from_secs(config.snapshot_idle_secs as i64)
+                && now - cached.snapshot.created_at < SignedDuration::from_secs(config.snapshot_max_age_secs as i64)
         });
         self.flights.retain(|_, flight| flight.future.upgrade().is_some());
     }
 
-    fn insert(&mut self, key: SnapshotKey, snapshot: Arc<ListingSnapshot>, now: DateTime<Utc>, capacity: usize) {
+    fn insert(&mut self, key: SnapshotKey, snapshot: Arc<ListingSnapshot>, now: Timestamp, capacity: usize) {
         if snapshot.entries.len() > capacity {
             return;
         }
@@ -221,7 +221,7 @@ impl SnapshotStore {
 pub struct ListingSnapshots {
     child_probes: Arc<crate::service::library::ChildProbeCache>,
     config: ListingConfig,
-    clock: Arc<dyn Clock<Utc> + Send + Sync>,
+    clock: Arc<dyn Clock + Send + Sync>,
     store: Mutex<SnapshotStore>,
     summaries: Arc<SummaryIndex>,
 }
@@ -242,17 +242,17 @@ impl ListingSnapshots {
     }
 
     #[cfg(test)]
-    pub fn new(config: ListingConfig, clock: Arc<dyn Clock<Utc> + Send + Sync>) -> Arc<Self> {
+    pub fn new(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>) -> Arc<Self> {
         let summaries = SummaryIndex::new(config.clone(), clock.clone());
         Self::from_parts(config, clock, summaries)
     }
 
-    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock<Utc> + Send + Sync>, dir: &std::path::Path, budget: Arc<omnius_pxna_engine::service::WorkBudget>) -> Arc<Self> {
+    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &std::path::Path, budget: Arc<omnius_pxna_engine::service::WorkBudget>) -> Arc<Self> {
         let summaries = SummaryIndex::open_with_budget(config.clone(), clock.clone(), dir, budget).await;
         Self::from_parts(config, clock, summaries)
     }
 
-    fn from_parts(config: ListingConfig, clock: Arc<dyn Clock<Utc> + Send + Sync>, summaries: Arc<SummaryIndex>) -> Arc<Self> {
+    fn from_parts(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, summaries: Arc<SummaryIndex>) -> Arc<Self> {
         let interval_secs = config.snapshot_idle_secs.min(config.snapshot_max_age_secs).clamp(1, 60);
         let snapshots = Arc::new(Self {
             child_probes: Arc::new(Default::default()),
@@ -364,7 +364,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn clock() -> Arc<FakeClockUtc> {
-        Arc::new(FakeClockUtc::new(DateTime::from_timestamp(1_800_000_000, 0).unwrap()))
+        Arc::new(FakeClockUtc::new(Timestamp::from_second(1_800_000_000).unwrap()))
     }
 
     fn options(offset: u64) -> ListOptions {
@@ -426,7 +426,7 @@ mod tests {
 
     #[tokio::test]
     async fn external_change_rebuilds_snapshot_test() -> testresult::TestResult {
-        let clock = Arc::new(FakeClockUtc::new(Utc::now() + chrono::Duration::seconds(10)));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now() + SignedDuration::from_secs(10)));
         let (_dir, state) = crate::service::mutation::tests::state_with_clock(Default::default(), clock).await?;
         let root = &state.conf.libraries[0].path;
         let options = options(0);
@@ -495,7 +495,7 @@ mod tests {
     async fn recent_local_mtime_refreshes_next_request_test() -> testresult::TestResult {
         let clock = clock();
         let snapshots = ListingSnapshots::new(Default::default(), clock.clone());
-        let version = Some(SnapshotVersion::Local(Some(clock.now() - chrono::Duration::seconds(1))));
+        let version = Some(SnapshotVersion::Local(Some(clock.now() - SignedDuration::from_secs(1))));
         let first = snapshots.get_or_scan(key("/"), version.clone(), || async { Ok(entries(1)) }).await?;
         let second = snapshots.get_or_scan(key("/"), version.clone(), || async { Ok(entries(1)) }).await?;
         assert_ne!(first.id, second.id);

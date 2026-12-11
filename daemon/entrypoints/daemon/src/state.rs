@@ -1,6 +1,5 @@
 use std::{path::PathBuf, sync::Arc};
 
-use chrono::Utc;
 use omnius_core_base::{
     clock::{Clock, ClockUtc},
     tsid::TsidProviderImpl,
@@ -58,7 +57,7 @@ impl DaemonState {
         Self::new_with_clock(conf, Arc::new(ClockUtc)).await
     }
 
-    pub async fn new_with_clock(conf: DaemonConfig, clock: Arc<dyn Clock<Utc> + Send + Sync>) -> Result<Self> {
+    pub async fn new_with_clock(conf: DaemonConfig, clock: Arc<dyn Clock + Send + Sync>) -> Result<Self> {
         conf.listing.validate()?;
         conf.timeline.validate(&conf.libraries)?;
         let state_dir = PathBuf::from(&conf.core.state_dir);

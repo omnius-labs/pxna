@@ -5,10 +5,10 @@ use async_zip::{
     error::ZipError,
     spec::constructs::CDR,
 };
-use chrono::{DateTime, LocalResult, TimeZone as _, Utc};
 use crc::{CRC_32_ISO_HDLC, Crc};
 use encoding_rs::SHIFT_JIS;
 use futures::AsyncReadExt as _;
+use jiff::{Timestamp, tz::TimeZone as JiffTimeZone};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, BufReader};
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt as _};
 
@@ -114,20 +114,22 @@ impl ZipArchive {
     }
 
     /// The modification time stored in the MS-DOS format, or `None` when it is not a valid date.
-    fn modified(stored: &CDR) -> Option<DateTime<Utc>> {
+    fn modified(stored: &CDR) -> Option<Timestamp> {
         let (date, time) = (stored.cdrh.mod_date, stored.cdrh.mod_time);
-        let result = Utc.with_ymd_and_hms(
-            i32::from((date & 0xFE00) >> 9) + 1980,
-            u32::from((date & 0x1E0) >> 5),
-            u32::from(date & 0x1F),
-            u32::from((time & 0xF800) >> 11),
-            u32::from((time & 0x7E0) >> 5),
-            u32::from((time & 0x1F) << 1),
-        );
-        match result {
-            LocalResult::Single(value) => Some(value),
-            _ => None,
-        }
+        let date = jiff::civil::Date::new(
+            i16::try_from((date & 0xFE00) >> 9).ok()? + 1980,
+            i8::try_from((date & 0x1E0) >> 5).ok()?,
+            i8::try_from(date & 0x1F).ok()?,
+        )
+        .ok()?;
+        let time = jiff::civil::Time::new(
+            i8::try_from((time & 0xF800) >> 11).ok()?,
+            i8::try_from((time & 0x7E0) >> 5).ok()?,
+            i8::try_from((time & 0x1F) << 1).ok()?,
+            0,
+        )
+        .ok()?;
+        date.to_datetime(time).to_zoned_datetime(JiffTimeZone::UTC).ok().map(|zoned| zoned.timestamp())
     }
 
     async fn reject_encrypted_entries(path: &Path, entries: &[CDR]) -> Result<()> {

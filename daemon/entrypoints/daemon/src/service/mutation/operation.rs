@@ -7,8 +7,8 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{Duration, Utc};
 use futures::StreamExt as _;
+use jiff::{SignedDuration, Timestamp};
 use omnius_core_base::tsid::TsidProvider;
 use omnius_pxna_engine::{
     model::FsEntryDetail,
@@ -115,7 +115,7 @@ impl OperationService {
             record.cancel.cancel();
             if record.model.status == models::OperationStatus::Pending {
                 record.model.status = models::OperationStatus::Cancelled;
-                record.model.finished_at = Some(Nullable::Present(Utc::now()));
+                record.model.finished_at = Some(Nullable::Present(Timestamp::now()));
             }
         }
         Ok(record.model.clone())
@@ -292,7 +292,7 @@ impl OperationService {
                     models::OperationStatus::Failed
                 }
             };
-            record.model.finished_at = Some(Nullable::Present(Utc::now()));
+            record.model.finished_at = Some(Nullable::Present(Timestamp::now()));
         });
         model
     }
@@ -673,7 +673,7 @@ impl OperationService {
         self.reap();
         let id = format!("op_{}", self.ids.lock().create());
         let record = Arc::new(Mutex::new(OperationRecord {
-            model: models::Operation::new(id.clone(), kind, models::OperationStatus::Pending, library.to_string(), 0, 0, Vec::new(), Utc::now()),
+            model: models::Operation::new(id.clone(), kind, models::OperationStatus::Pending, library.to_string(), 0, 0, Vec::new(), Timestamp::now()),
             cancel: CancellationToken::new(),
             changes: Arc::new(Mutex::new(ListingInvalidation::default())),
             scan: None,
@@ -741,11 +741,11 @@ impl OperationService {
         } else {
             models::OperationStatus::Failed
         };
-        record.model.finished_at = Some(Nullable::Present(Utc::now()));
+        record.model.finished_at = Some(Nullable::Present(Timestamp::now()));
     }
 
     fn reap(&self) {
-        let before = Utc::now() - Duration::hours(1);
+        let before = Timestamp::now() - SignedDuration::from_hours(1);
         self.operations.lock().retain(|_, record| match &record.lock().model.finished_at {
             Some(Nullable::Present(time)) => *time > before,
             _ => true,
@@ -1004,7 +1004,7 @@ mod tests {
         assert!(source.exists());
         assert!(!state.conf.libraries[0].path.join("destination.txt").exists());
         assert_eq!(state.operations.cancel(&operation.id)?.status, models::OperationStatus::Cancelled);
-        state.operations.record(&operation.id)?.lock().model.finished_at = Some(Nullable::Present(Utc::now() - Duration::hours(2)));
+        state.operations.record(&operation.id)?.lock().model.finished_at = Some(Nullable::Present(Timestamp::now() - SignedDuration::from_hours(2)));
         assert_eq!(state.operations.get(&operation.id).unwrap_err().kind(), &ErrorKind::NotFound);
         Ok(())
     }

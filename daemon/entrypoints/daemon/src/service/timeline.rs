@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use omnius_core_base::clock::Clock;
 use serde::Deserialize;
 
@@ -79,7 +79,7 @@ pub struct TimelineStatus {
     pub library_id: String,
     pub running: bool,
     pub processed_files: u64,
-    pub completed_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<Timestamp>,
 }
 
 /// A running scan of a Library: the files it has processed, and its end, with the error message when it failed.
@@ -96,7 +96,7 @@ pub struct TimelineService {
     names: Arc<NameIndex>,
     scanner: Arc<TimelineScanner>,
     interval: Option<Duration>,
-    clock: Arc<dyn Clock<Utc> + Send + Sync>,
+    clock: Arc<dyn Clock + Send + Sync>,
     /// 全体の集計を実行中の Library と、その処理したファイルの数。
     running: Mutex<HashMap<String, ScanHandle>>,
 }
@@ -109,7 +109,7 @@ impl TimelineService {
         names: Arc<NameIndex>,
         tools: MediaTools,
         dir: &Path,
-        clock: Arc<dyn Clock<Utc> + Send + Sync>,
+        clock: Arc<dyn Clock + Send + Sync>,
     ) -> Result<Arc<Self>> {
         let zone = TimelineZone::new(config.time_zone.as_deref())?;
         let rules = DateRules::new(&config.date_rules, libraries)?;
@@ -183,7 +183,7 @@ impl TimelineService {
         };
         Ok(match self.index.completed_at(&library.id).await? {
             None => true,
-            Some(completed) => (self.clock.now() - completed).to_std().is_ok_and(|elapsed| elapsed >= interval),
+            Some(completed) => self.clock.now() - completed >= jiff::SignedDuration::try_from(interval).unwrap_or(jiff::SignedDuration::MAX),
         })
     }
 

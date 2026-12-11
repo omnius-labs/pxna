@@ -1,6 +1,5 @@
-use chrono::format::{Fixed, Item, ParseErrorKind, Parsed, StrftimeItems, parse};
-use chrono::{NaiveDateTime, NaiveTime};
 use glob::{MatchOptions, Pattern};
+use jiff::civil::{DateTime as CivilDateTime, Time};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +25,7 @@ pub struct DateRuleConfig {
     pub path: String,
     /// A regular expression partially matched against the file name including its extension. It must contain one `(?P<date>...)`.
     pub name: String,
-    /// A chrono strftime string that reads the text captured by `date`. A date alone is enough; a missing time becomes 00:00:00.
+    /// A strftime string that reads the text captured by `date`. A date alone is enough; a missing time becomes 00:00:00.
     pub format: String,
     /// The time zone the `format` value is in. When omitted, the value is kept without a time zone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,7 +36,7 @@ struct DateRule {
     library: Option<String>,
     path: Pattern,
     name: Regex,
-    format: Vec<Item<'static>>,
+    format: String,
     zone: Option<TimelineZone>,
 }
 
@@ -104,9 +103,12 @@ impl DateRules {
             return Err(invalid("name", format!("must contain a named capture (?P<{NAME_CAPTURE}>...)")));
         }
 
-        let format = StrftimeItems::new(&config.format).parse_to_owned().map_err(|error| invalid("format", error.to_string()))?;
-        if format.iter().any(|item| matches!(item, Item::Fixed(fixed) if Self::has_offset(fixed))) {
+        let format = config.format.clone();
+        if Self::has_offset(&format) {
             return Err(invalid("format", "must not contain a time zone or offset; use time_zone for that".to_string()));
+        }
+        if let Err(error) = jiff::fmt::strtime::format(&format, jiff::civil::date(2000, 1, 2).at(3, 4, 5, 0)) {
+            return Err(invalid("format", error.to_string()));
         }
 
         let zone = match &config.time_zone {
@@ -123,31 +125,41 @@ impl DateRules {
         })
     }
 
-    fn has_offset(fixed: &Fixed) -> bool {
-        matches!(
-            fixed,
-            Fixed::TimezoneName
-                | Fixed::TimezoneOffsetColon
-                | Fixed::TimezoneOffsetDoubleColon
-                | Fixed::TimezoneOffsetTripleColon
-                | Fixed::TimezoneOffsetColonZ
-                | Fixed::TimezoneOffset
-                | Fixed::TimezoneOffsetZ
-                | Fixed::RFC2822
-                | Fixed::RFC3339
-        )
+    fn has_offset(format: &str) -> bool {
+        let bytes = format.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] != b'%' {
+                index += 1;
+                continue;
+            }
+            index += 1;
+            if index >= bytes.len() {
+                break;
+            }
+            if bytes[index] == b'%' {
+                index += 1;
+                continue;
+            }
+            while index < bytes.len() && matches!(bytes[index], b'-' | b'_' | b'0'..=b'9' | b'^' | b'#' | b':') {
+                index += 1;
+            }
+            if index < bytes.len() && matches!(bytes[index], b'z' | b'Z' | b'Q' | b'+') {
+                return true;
+            }
+            index += 1;
+        }
+        false
     }
 
-    fn parse_value(format: &[Item<'static>], text: &str) -> Option<NaiveDateTime> {
-        let mut parsed = Parsed::new();
-        parse(&mut parsed, text, format.iter()).ok()?;
-        let date = parsed.to_naive_date().ok()?;
-        let time = match parsed.to_naive_time() {
+    fn parse_value(format: &str, text: &str) -> Option<CivilDateTime> {
+        let parsed = jiff::fmt::strtime::parse(format, text).ok()?;
+        let date = parsed.to_date().ok()?;
+        let time = match parsed.to_time() {
             Ok(time) => time,
-            Err(error) if error.kind() == ParseErrorKind::NotEnough => NaiveTime::MIN,
-            Err(_) => return None,
+            Err(_) => Time::MIN,
         };
-        Some(date.and_time(time))
+        Some(date.to_datetime(time))
     }
 }
 
@@ -218,7 +230,7 @@ mod tests {
 
         let date = rules.date(&display, "contents", "/IMG-20240501123456.jpg", "IMG-20240501123456.jpg").unwrap();
         assert_eq!(date.text(), "2024-05-01T03:34:56", "displayed in the UTC [timeline] time_zone");
-        assert_eq!(date.instant.unwrap().to_string(), "2024-05-01 03:34:56 UTC");
+        assert_eq!(date.instant.unwrap().to_string(), "2024-05-01T03:34:56Z");
         assert_eq!(date.in_zone(&tokyo).text(), "2024-05-01T12:34:56");
         Ok(())
     }

@@ -82,7 +82,7 @@ impl ScopeResults {
 mod tests {
     use std::sync::Arc;
 
-    use chrono::DateTime;
+    use jiff::Timestamp;
     use omnius_core_base::clock::FakeClockUtc;
 
     use super::*;
@@ -104,7 +104,7 @@ mod tests {
     }
 
     fn snapshots() -> Arc<ListingSnapshots> {
-        ListingSnapshots::new(Default::default(), Arc::new(FakeClockUtc::new(DateTime::from_timestamp(1_800_000_000, 0).unwrap())))
+        ListingSnapshots::new(Default::default(), Arc::new(FakeClockUtc::new(Timestamp::from_second(1_800_000_000).unwrap())))
     }
 
     fn entries(names: &[&str]) -> ListingEntries {

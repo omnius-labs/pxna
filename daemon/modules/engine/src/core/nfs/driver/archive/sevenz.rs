@@ -1,5 +1,6 @@
 use std::{io::Write as _, path::Path, sync::Arc};
 
+use jiff::Timestamp;
 use sevenz_rust2::{Archive, BlockDecoder, EncoderMethod, Password};
 
 use crate::prelude::*;
@@ -49,7 +50,10 @@ impl SevenZipArchive {
             }
             let kind = Self::classify(file)?;
             let normalized = ArchiveEntryPath::normalize(&file.name, kind == FsEntryKind::Dir)?;
-            let modified = file.has_last_modified_date.then(|| std::time::SystemTime::from(file.last_modified_date).into());
+            let modified = file
+                .has_last_modified_date
+                .then(|| Timestamp::try_from(std::time::SystemTime::from(file.last_modified_date)).ok())
+                .flatten();
             let block_id = archive.stream_map.file_block_index.get(file_index).copied().flatten().map(ArchiveBlockId::SevenZip);
             entries.push(ArchiveEntry::new(normalized, kind, file.size, modified, block_id));
         }

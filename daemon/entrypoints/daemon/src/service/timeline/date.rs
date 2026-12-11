@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike as _, NaiveDate, NaiveDateTime, Timelike as _, Utc};
+use jiff::{Timestamp, civil::DateTime as CivilDateTime};
 
 use crate::prelude::*;
 
@@ -40,9 +40,9 @@ impl TimelineDateSource {
 /// UTC の瞬間から得た日時は、タイムゾーンを変えたときに直せるよう、元の瞬間も持つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimelineDate {
-    pub value: NaiveDateTime,
+    pub value: CivilDateTime,
     pub source: TimelineDateSource,
-    pub instant: Option<DateTime<Utc>>,
+    pub instant: Option<Timestamp>,
 }
 
 impl TimelineDate {
@@ -50,7 +50,7 @@ impl TimelineDate {
     pub const FORMAT: &'static str = "%Y-%m-%dT%H:%M:%S";
 
     /// Use the first value out of the file name, the contents, the Entry's modification time, and the containing archive's modification time.
-    pub fn choose(zone: &TimelineZone, file_name: Option<Self>, content: Option<Self>, modified: Option<DateTime<Utc>>, archive_modified: Option<DateTime<Utc>>) -> Option<Self> {
+    pub fn choose(zone: &TimelineZone, file_name: Option<Self>, content: Option<Self>, modified: Option<Timestamp>, archive_modified: Option<Timestamp>) -> Option<Self> {
         file_name
             .or(content)
             .or_else(|| modified.and_then(|time| Self::from_instant(zone, time, TimelineDateSource::Modified)))
@@ -58,7 +58,7 @@ impl TimelineDate {
     }
 
     /// A value read by a file name rule. A rule time zone makes the value an instant in that zone.
-    pub fn from_file_name(display: &TimelineZone, rule_zone: Option<&TimelineZone>, value: NaiveDateTime) -> Option<Self> {
+    pub fn from_file_name(display: &TimelineZone, rule_zone: Option<&TimelineZone>, value: CivilDateTime) -> Option<Self> {
         match rule_zone {
             Some(rule_zone) => rule_zone.to_utc(value).and_then(|time| Self::from_instant(display, time, TimelineDateSource::FileName)),
             None => Self::in_range(value).then_some(Self {
@@ -71,7 +71,7 @@ impl TimelineDate {
 
     /// Exif の撮影日時（`YYYY-MM-DDTHH:MM:SS`）から作る。読めない値と、4 桁に収まらない年は `None` にする。
     pub fn from_exif(taken_at: &str) -> Option<Self> {
-        let value = NaiveDateTime::parse_from_str(taken_at, Self::FORMAT).ok()?;
+        let value = CivilDateTime::strptime(Self::FORMAT, taken_at).ok()?;
         Self::in_range(value).then_some(Self {
             value,
             source: TimelineDateSource::Exif,
@@ -79,11 +79,11 @@ impl TimelineDate {
         })
     }
 
-    pub fn from_creation_time(zone: &TimelineZone, time: DateTime<Utc>) -> Option<Self> {
+    pub fn from_creation_time(zone: &TimelineZone, time: Timestamp) -> Option<Self> {
         Self::from_instant(zone, time, TimelineDateSource::CreationTime)
     }
 
-    fn from_instant(zone: &TimelineZone, time: DateTime<Utc>, source: TimelineDateSource) -> Option<Self> {
+    fn from_instant(zone: &TimelineZone, time: Timestamp, source: TimelineDateSource) -> Option<Self> {
         let value = zone.local(time);
         Self::in_range(value).then_some(Self {
             value,
@@ -94,9 +94,8 @@ impl TimelineDate {
 
     /// 索引から読んだ値で作る。
     pub fn parse(value: &str, source: &str, instant: Option<i64>) -> Result<Self> {
-        let value =
-            NaiveDateTime::parse_from_str(value, Self::FORMAT).map_err(|error| Error::from_error(error, ErrorKind::InvalidFormat).with_message("unreadable timeline date"))?;
-        let instant = instant.map(DateTime::from_timestamp_nanos);
+        let value = CivilDateTime::strptime(Self::FORMAT, value).map_err(|error| Error::from_error(error, ErrorKind::InvalidFormat).with_message("unreadable timeline date"))?;
+        let instant = instant.and_then(|nanos| Timestamp::from_nanosecond(i128::from(nanos)).ok());
         Ok(Self {
             value,
             source: TimelineDateSource::parse(source)?,
@@ -113,15 +112,15 @@ impl TimelineDate {
     }
 
     pub fn text(&self) -> String {
-        self.value.format(Self::FORMAT).to_string()
+        self.value.strftime(Self::FORMAT).to_string()
     }
 
     /// 索引に置く元の瞬間（UNIX 時刻のナノ秒）。
     pub fn instant_nanos(&self) -> Option<i64> {
-        self.instant.and_then(|time| time.timestamp_nanos_opt())
+        self.instant.and_then(|time| i64::try_from(time.as_nanosecond()).ok())
     }
 
-    fn in_range(value: NaiveDateTime) -> bool {
+    fn in_range(value: CivilDateTime) -> bool {
         (1000..=9999).contains(&value.year())
     }
 }
@@ -149,30 +148,14 @@ impl TimelineZone {
         &self.name
     }
 
-    pub fn local(&self, time: DateTime<Utc>) -> NaiveDateTime {
-        let Ok(timestamp) = jiff::Timestamp::new(time.timestamp(), time.timestamp_subsec_nanos() as i32) else {
-            return time.naive_utc();
-        };
-        let local = self.zone.to_datetime(timestamp);
-        NaiveDate::from_ymd_opt(i32::from(local.year()), local.month() as u32, local.day() as u32)
-            .and_then(|date| date.and_hms_opt(local.hour() as u32, local.minute() as u32, local.second() as u32))
-            .unwrap_or_else(|| time.naive_utc())
+    pub fn local(&self, time: Timestamp) -> CivilDateTime {
+        let local = self.zone.to_datetime(time);
+        local.with().subsec_nanosecond(0).build().unwrap_or(local)
     }
 
     /// Turn a naive time in this zone into a UTC instant. A nonexistent or ambiguous time is resolved by jiff's default.
-    pub fn to_utc(&self, value: NaiveDateTime) -> Option<DateTime<Utc>> {
-        let civil = jiff::civil::DateTime::new(
-            i16::try_from(value.year()).ok()?,
-            i8::try_from(value.month()).ok()?,
-            i8::try_from(value.day()).ok()?,
-            i8::try_from(value.hour()).ok()?,
-            i8::try_from(value.minute()).ok()?,
-            i8::try_from(value.second()).ok()?,
-            i32::try_from(value.nanosecond()).ok()?,
-        )
-        .ok()?;
-        let timestamp = self.zone.to_zoned(civil).ok()?.timestamp();
-        DateTime::from_timestamp(timestamp.as_second(), u32::try_from(timestamp.subsec_nanosecond()).ok()?)
+    pub fn to_utc(&self, value: CivilDateTime) -> Option<Timestamp> {
+        self.zone.to_zoned_datetime(value).ok().map(|zoned| zoned.timestamp())
     }
 }
 
@@ -180,8 +163,8 @@ impl TimelineZone {
 mod tests {
     use super::*;
 
-    fn utc(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&Utc)
+    fn utc(text: &str) -> Timestamp {
+        text.parse::<Timestamp>().unwrap()
     }
 
     #[test]
@@ -199,7 +182,7 @@ mod tests {
         assert_eq!((chosen.text(), chosen.source), ("2026-01-01T00:00:00".to_string(), TimelineDateSource::ArchiveModified));
         assert_eq!(TimelineDate::choose(&zone, None, None, None, None), None);
 
-        let file_name = TimelineDate::from_file_name(&zone, None, NaiveDate::from_ymd_opt(2024, 4, 3).unwrap().and_hms_opt(2, 1, 0).unwrap()).unwrap();
+        let file_name = TimelineDate::from_file_name(&zone, None, jiff::civil::date(2024, 4, 3).at(2, 1, 0, 0)).unwrap();
         let chosen = TimelineDate::choose(&zone, Some(file_name), exif, modified, archive).unwrap();
         assert_eq!((chosen.text(), chosen.source), ("2024-04-03T02:01:00".to_string(), TimelineDateSource::FileName));
         Ok(())

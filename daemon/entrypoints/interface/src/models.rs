@@ -815,16 +815,16 @@ pub struct AuthSession {
     pub transport: models::SessionTransport,
 
     #[serde(rename = "createdAt")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 
     #[serde(rename = "expiresAt")]
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: jiff::Timestamp,
 
     #[serde(rename = "lastSeenAt")]
     #[serde(deserialize_with = "deserialize_optional_nullable")]
     #[serde(default = "default_optional_nullable")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_seen_at: Option<Nullable<chrono::DateTime<chrono::Utc>>>,
+    pub last_seen_at: Option<Nullable<jiff::Timestamp>>,
 }
 
 impl AuthSession {
@@ -834,8 +834,8 @@ impl AuthSession {
         user_id: String,
         status: models::SessionStatus,
         transport: models::SessionTransport,
-        created_at: chrono::DateTime<chrono::Utc>,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        created_at: jiff::Timestamp,
+        expires_at: jiff::Timestamp,
     ) -> AuthSession {
         AuthSession {
             id,
@@ -889,9 +889,9 @@ impl std::str::FromStr for AuthSession {
             pub user_id: Vec<String>,
             pub status: Vec<models::SessionStatus>,
             pub transport: Vec<models::SessionTransport>,
-            pub created_at: Vec<chrono::DateTime<chrono::Utc>>,
-            pub expires_at: Vec<chrono::DateTime<chrono::Utc>>,
-            pub last_seen_at: Vec<chrono::DateTime<chrono::Utc>>,
+            pub created_at: Vec<jiff::Timestamp>,
+            pub expires_at: Vec<jiff::Timestamp>,
+            pub last_seen_at: Vec<jiff::Timestamp>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -924,11 +924,11 @@ impl std::str::FromStr for AuthSession {
                     #[allow(clippy::redundant_clone)]
                     "createdAt" => intermediate_rep
                         .created_at
-                        .push(<chrono::DateTime<chrono::Utc> as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<jiff::Timestamp as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     #[allow(clippy::redundant_clone)]
                     "expiresAt" => intermediate_rep
                         .expires_at
-                        .push(<chrono::DateTime<chrono::Utc> as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<jiff::Timestamp as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     "lastSeenAt" => return std::result::Result::Err("Parsing a nullable type in this style is not supported in AuthSession".to_string()),
                     _ => return std::result::Result::Err("Unexpected key while parsing AuthSession".to_string()),
                 }
@@ -5976,19 +5976,19 @@ pub struct FileSystemMetadata {
     #[serde(deserialize_with = "deserialize_optional_nullable")]
     #[serde(default = "default_optional_nullable")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<Nullable<chrono::DateTime<chrono::Utc>>>,
+    pub created_at: Option<Nullable<jiff::Timestamp>>,
 
     #[serde(rename = "modifiedAt")]
     #[serde(deserialize_with = "deserialize_optional_nullable")]
     #[serde(default = "default_optional_nullable")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub modified_at: Option<Nullable<chrono::DateTime<chrono::Utc>>>,
+    pub modified_at: Option<Nullable<jiff::Timestamp>>,
 
     #[serde(rename = "accessedAt")]
     #[serde(deserialize_with = "deserialize_optional_nullable")]
     #[serde(default = "default_optional_nullable")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub accessed_at: Option<Nullable<chrono::DateTime<chrono::Utc>>>,
+    pub accessed_at: Option<Nullable<jiff::Timestamp>>,
 
     #[serde(rename = "contentType")]
     #[serde(deserialize_with = "deserialize_optional_nullable")]
@@ -6048,9 +6048,9 @@ impl std::str::FromStr for FileSystemMetadata {
         struct IntermediateRep {
             pub size: Vec<u64>,
             pub readonly: Vec<bool>,
-            pub created_at: Vec<chrono::DateTime<chrono::Utc>>,
-            pub modified_at: Vec<chrono::DateTime<chrono::Utc>>,
-            pub accessed_at: Vec<chrono::DateTime<chrono::Utc>>,
+            pub created_at: Vec<jiff::Timestamp>,
+            pub modified_at: Vec<jiff::Timestamp>,
+            pub accessed_at: Vec<jiff::Timestamp>,
             pub content_type: Vec<String>,
         }
 
@@ -7061,7 +7061,7 @@ pub struct LatestRelease {
 
     #[serde(rename = "publishedAt")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub published_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub published_at: Option<jiff::Timestamp>,
 }
 
 impl LatestRelease {
@@ -7101,7 +7101,7 @@ impl std::str::FromStr for LatestRelease {
         struct IntermediateRep {
             pub version: Vec<String>,
             pub url: Vec<String>,
-            pub published_at: Vec<chrono::DateTime<chrono::Utc>>,
+            pub published_at: Vec<jiff::Timestamp>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -7126,7 +7126,7 @@ impl std::str::FromStr for LatestRelease {
                     #[allow(clippy::redundant_clone)]
                     "publishedAt" => intermediate_rep
                         .published_at
-                        .push(<chrono::DateTime<chrono::Utc> as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<jiff::Timestamp as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     _ => return std::result::Result::Err("Unexpected key while parsing LatestRelease".to_string()),
                 }
             }
@@ -8237,13 +8237,13 @@ pub struct Operation {
     pub failed_entries: Vec<models::OperationFailure>,
 
     #[serde(rename = "createdAt")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 
     #[serde(rename = "finishedAt")]
     #[serde(deserialize_with = "deserialize_optional_nullable")]
     #[serde(default = "default_optional_nullable")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub finished_at: Option<Nullable<chrono::DateTime<chrono::Utc>>>,
+    pub finished_at: Option<Nullable<jiff::Timestamp>>,
 }
 
 lazy_static::lazy_static! {
@@ -8263,7 +8263,7 @@ impl Operation {
         processed_count: u64,
         skipped_count: u64,
         failed_entries: Vec<models::OperationFailure>,
-        created_at: chrono::DateTime<chrono::Utc>,
+        created_at: jiff::Timestamp,
     ) -> Operation {
         Operation {
             id,
@@ -8338,8 +8338,8 @@ impl std::str::FromStr for Operation {
             pub total_count: Vec<u64>,
             pub skipped_count: Vec<u64>,
             pub failed_entries: Vec<Vec<models::OperationFailure>>,
-            pub created_at: Vec<chrono::DateTime<chrono::Utc>>,
-            pub finished_at: Vec<chrono::DateTime<chrono::Utc>>,
+            pub created_at: Vec<jiff::Timestamp>,
+            pub finished_at: Vec<jiff::Timestamp>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -8383,7 +8383,7 @@ impl std::str::FromStr for Operation {
                     #[allow(clippy::redundant_clone)]
                     "createdAt" => intermediate_rep
                         .created_at
-                        .push(<chrono::DateTime<chrono::Utc> as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<jiff::Timestamp as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     "finishedAt" => return std::result::Result::Err("Parsing a nullable type in this style is not supported in Operation".to_string()),
                     _ => return std::result::Result::Err("Unexpected key while parsing Operation".to_string()),
                 }
@@ -12120,7 +12120,7 @@ pub struct TimelineStatus {
     /// When the last full scan finished. Absent before the first one.
     #[serde(rename = "completedAt")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub completed_at: Option<jiff::Timestamp>,
 }
 
 lazy_static::lazy_static! {
@@ -12172,7 +12172,7 @@ impl std::str::FromStr for TimelineStatus {
             pub library_id: Vec<String>,
             pub running: Vec<bool>,
             pub processed_files: Vec<u64>,
-            pub completed_at: Vec<chrono::DateTime<chrono::Utc>>,
+            pub completed_at: Vec<jiff::Timestamp>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -12199,7 +12199,7 @@ impl std::str::FromStr for TimelineStatus {
                     #[allow(clippy::redundant_clone)]
                     "completedAt" => intermediate_rep
                         .completed_at
-                        .push(<chrono::DateTime<chrono::Utc> as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<jiff::Timestamp as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     _ => return std::result::Result::Err("Unexpected key while parsing TimelineStatus".to_string()),
                 }
             }
@@ -12391,12 +12391,12 @@ pub struct Upload {
     pub status: models::UploadStatus,
 
     #[serde(rename = "expiresAt")]
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: jiff::Timestamp,
 }
 
 impl Upload {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
-    pub fn new(id: String, path: String, size: u64, committed_size: u64, status: models::UploadStatus, expires_at: chrono::DateTime<chrono::Utc>) -> Upload {
+    pub fn new(id: String, path: String, size: u64, committed_size: u64, status: models::UploadStatus, expires_at: jiff::Timestamp) -> Upload {
         Upload {
             id,
             path,
@@ -12447,7 +12447,7 @@ impl std::str::FromStr for Upload {
             pub size: Vec<u64>,
             pub committed_size: Vec<u64>,
             pub status: Vec<models::UploadStatus>,
-            pub expires_at: Vec<chrono::DateTime<chrono::Utc>>,
+            pub expires_at: Vec<jiff::Timestamp>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -12480,7 +12480,7 @@ impl std::str::FromStr for Upload {
                     #[allow(clippy::redundant_clone)]
                     "expiresAt" => intermediate_rep
                         .expires_at
-                        .push(<chrono::DateTime<chrono::Utc> as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<jiff::Timestamp as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     _ => return std::result::Result::Err("Unexpected key while parsing Upload".to_string()),
                 }
             }
@@ -12890,10 +12890,10 @@ pub struct User {
     pub role: models::UserRole,
 
     #[serde(rename = "createdAt")]
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 
     #[serde(rename = "updatedAt")]
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: jiff::Timestamp,
 }
 
 lazy_static::lazy_static! {
@@ -12902,7 +12902,7 @@ lazy_static::lazy_static! {
 
 impl User {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
-    pub fn new(id: String, username: String, role: models::UserRole, created_at: chrono::DateTime<chrono::Utc>, updated_at: chrono::DateTime<chrono::Utc>) -> User {
+    pub fn new(id: String, username: String, role: models::UserRole, created_at: jiff::Timestamp, updated_at: jiff::Timestamp) -> User {
         User {
             id,
             username,
@@ -12948,8 +12948,8 @@ impl std::str::FromStr for User {
             pub id: Vec<String>,
             pub username: Vec<String>,
             pub role: Vec<models::UserRole>,
-            pub created_at: Vec<chrono::DateTime<chrono::Utc>>,
-            pub updated_at: Vec<chrono::DateTime<chrono::Utc>>,
+            pub created_at: Vec<jiff::Timestamp>,
+            pub updated_at: Vec<jiff::Timestamp>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -12978,11 +12978,11 @@ impl std::str::FromStr for User {
                     #[allow(clippy::redundant_clone)]
                     "createdAt" => intermediate_rep
                         .created_at
-                        .push(<chrono::DateTime<chrono::Utc> as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<jiff::Timestamp as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     #[allow(clippy::redundant_clone)]
                     "updatedAt" => intermediate_rep
                         .updated_at
-                        .push(<chrono::DateTime<chrono::Utc> as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                        .push(<jiff::Timestamp as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     _ => return std::result::Result::Err("Unexpected key while parsing User".to_string()),
                 }
             }

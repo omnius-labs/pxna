@@ -2,6 +2,7 @@ use omnius_pxna_engine::service::WorkClass;
 use std::{cmp::Ordering, path::Path, time::Instant};
 
 use futures::StreamExt as _;
+use jiff::Timestamp;
 use tracing::{Instrument as _, Span, field::Empty};
 use unicode_normalization::UnicodeNormalization as _;
 
@@ -853,7 +854,7 @@ impl ListSort {
             ListSortKey::Name => SortValue::Name(entry.name.clone()),
             ListSortKey::Kind => SortValue::Kind(Self::kind_rank(&entry.kind)),
             ListSortKey::Size => SortValue::Size(entry.metadata.size),
-            ListSortKey::ModifiedAt => SortValue::ModifiedAt(Self::modified(entry).and_then(|modified| modified.timestamp_nanos_opt())),
+            ListSortKey::ModifiedAt => SortValue::ModifiedAt(Self::modified(entry).and_then(|modified| i64::try_from(modified.as_nanosecond()).ok())),
         };
         EntryPosition {
             folder_like: EntryPosition::is_folder_like(entry),
@@ -891,7 +892,7 @@ impl ListSort {
         }
     }
 
-    fn modified(entry: &models::FileSystemEntry) -> Option<chrono::DateTime<chrono::Utc>> {
+    fn modified(entry: &models::FileSystemEntry) -> Option<Timestamp> {
         match &entry.metadata.modified_at {
             Some(Nullable::Present(value)) => Some(*value),
             _ => None,
@@ -978,7 +979,7 @@ pub(crate) mod tests {
     fn sized(name: &str, size: u64, day: i64) -> models::FileSystemEntry {
         let mut e = entry(name);
         e.metadata.size = size;
-        e.metadata.modified_at = Some(Nullable::Present(chrono::DateTime::from_timestamp(1_800_000_000 + day * 86_400, 0).unwrap()));
+        e.metadata.modified_at = Some(Nullable::Present(Timestamp::from_second(1_800_000_000 + day * 86_400).unwrap()));
         e
     }
     #[test]

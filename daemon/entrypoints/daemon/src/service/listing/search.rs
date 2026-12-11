@@ -50,7 +50,7 @@ impl SearchResults {
 mod tests {
     use std::sync::Arc;
 
-    use chrono::DateTime;
+    use jiff::Timestamp;
     use omnius_core_base::clock::FakeClockUtc;
 
     use super::*;
@@ -81,7 +81,7 @@ mod tests {
     }
 
     async fn results(truncate_b: bool) -> (SearchResults, Vec<Arc<ListingSnapshot>>) {
-        let snapshots = ListingSnapshots::new(Default::default(), Arc::new(FakeClockUtc::new(DateTime::from_timestamp(1_800_000_000, 0).unwrap())));
+        let snapshots = ListingSnapshots::new(Default::default(), Arc::new(FakeClockUtc::new(Timestamp::from_second(1_800_000_000).unwrap())));
         let a = snapshot(&snapshots, "a", ListingEntries::from_entries(vec![entry("3.png"), entry("1.png"), entry("same.png")])).await;
         let b_entries = vec![entry("2.png"), entry("same.png"), entry("4.png")];
         let b = snapshot(
@@ -160,7 +160,7 @@ mod tests {
 
     #[tokio::test]
     async fn locate_search_matches_an_entry_below_a_location_test() {
-        let snapshots = ListingSnapshots::new(Default::default(), Arc::new(FakeClockUtc::new(DateTime::from_timestamp(1_800_000_000, 0).unwrap())));
+        let snapshots = ListingSnapshots::new(Default::default(), Arc::new(FakeClockUtc::new(Timestamp::from_second(1_800_000_000).unwrap())));
         let a = snapshot(&snapshots, "a", ListingEntries::from_entries(vec![entry("sub/2.png"), entry("sub/1.png")])).await;
         let results = SearchResults::new(vec![SearchSource::new("a", a, options(0, 1))]);
         let found = results.locate(&options(0, 1), "a", "/sub/2.png").expect("the Entry below the location has a position");

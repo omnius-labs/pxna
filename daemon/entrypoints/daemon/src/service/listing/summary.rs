@@ -6,11 +6,11 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
 use futures::{
     FutureExt as _, StreamExt as _,
     future::{BoxFuture, WeakShared},
 };
+use jiff::{SignedDuration, Timestamp};
 use omnius_core_base::clock::Clock;
 use omnius_pxna_engine::{
     perf_span,
@@ -342,7 +342,7 @@ pub struct SummarySnapshot {
     id: String,
     key: SummaryKey,
     version: Option<String>,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     data: SummaryData,
 }
 
@@ -355,17 +355,14 @@ impl SummarySnapshot {
         self.data.locate(options, &self.id, path)
     }
 
-    fn fresh(&self, version: &Option<String>, now: DateTime<Utc>, config: &ListingConfig) -> bool {
-        version.is_some()
-            && &self.version == version
-            && now >= self.created_at
-            && now.signed_duration_since(self.created_at).to_std().unwrap_or_default() < Duration::from_secs(config.snapshot_max_age_secs)
+    fn fresh(&self, version: &Option<String>, now: Timestamp, config: &ListingConfig) -> bool {
+        version.is_some() && &self.version == version && now >= self.created_at && now - self.created_at < SignedDuration::from_secs(config.snapshot_max_age_secs as i64)
     }
 }
 
 struct CachedSummary {
     snapshot: Arc<SummarySnapshot>,
-    used: DateTime<Utc>,
+    used: Timestamp,
 }
 struct SummaryFlight {
     id: String,
@@ -379,15 +376,13 @@ struct SummaryStore {
 }
 
 impl SummaryStore {
-    fn prune(&mut self, now: DateTime<Utc>, config: &ListingConfig) {
-        self.cached.retain(|_, value| {
-            value.snapshot.fresh(&value.snapshot.version, now, config)
-                && now.signed_duration_since(value.used).to_std().unwrap_or_default() < Duration::from_secs(config.snapshot_idle_secs)
-        });
+    fn prune(&mut self, now: Timestamp, config: &ListingConfig) {
+        self.cached
+            .retain(|_, value| value.snapshot.fresh(&value.snapshot.version, now, config) && now - value.used < SignedDuration::from_secs(config.snapshot_idle_secs as i64));
         self.flights.retain(|_, value| value.future.upgrade().is_some());
     }
 
-    fn insert(&mut self, snapshot: Arc<SummarySnapshot>, now: DateTime<Utc>, capacity: usize) {
+    fn insert(&mut self, snapshot: Arc<SummarySnapshot>, now: Timestamp, capacity: usize) {
         let len = snapshot.data.entries.len().max(1);
         if len > capacity || snapshot.version.is_none() {
             return;
@@ -422,7 +417,7 @@ impl SummaryEpochs {
 /// 同一の軽量一覧を要求間で共有する。詳細一覧の metadata を仮値へ置き換えない。
 pub struct SummaryIndex {
     config: ListingConfig,
-    clock: Arc<dyn Clock<Utc> + Send + Sync>,
+    clock: Arc<dyn Clock + Send + Sync>,
     store: Mutex<SummaryStore>,
     persistence: Option<SummaryPersistence>,
     epochs: Arc<SummaryEpochs>,
@@ -430,21 +425,21 @@ pub struct SummaryIndex {
 
 impl SummaryIndex {
     #[cfg(test)]
-    pub fn new(config: ListingConfig, clock: Arc<dyn Clock<Utc> + Send + Sync>) -> Arc<Self> {
+    pub fn new(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>) -> Arc<Self> {
         Self::from_parts(config, clock, None, Arc::new(SummaryEpochs::default()))
     }
 
     #[cfg(test)]
-    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock<Utc> + Send + Sync>, dir: &Path) -> Arc<Self> {
+    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &Path) -> Arc<Self> {
         Self::open_with_budget(config, clock, dir, Arc::new(omnius_pxna_engine::service::WorkBudget::default())).await
     }
-    pub async fn open_with_budget(config: ListingConfig, clock: Arc<dyn Clock<Utc> + Send + Sync>, dir: &Path, budget: Arc<omnius_pxna_engine::service::WorkBudget>) -> Arc<Self> {
+    pub async fn open_with_budget(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &Path, budget: Arc<omnius_pxna_engine::service::WorkBudget>) -> Arc<Self> {
         let epochs = Arc::new(SummaryEpochs::default());
         let persistence = SummaryPersistence::open_with_budget(dir, config.clone(), clock.clone(), epochs.clone(), budget).await;
         Self::from_parts(config, clock, persistence, epochs)
     }
 
-    fn from_parts(config: ListingConfig, clock: Arc<dyn Clock<Utc> + Send + Sync>, persistence: Option<SummaryPersistence>, epochs: Arc<SummaryEpochs>) -> Arc<Self> {
+    fn from_parts(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, persistence: Option<SummaryPersistence>, epochs: Arc<SummaryEpochs>) -> Arc<Self> {
         let interval_secs = config.snapshot_idle_secs.min(config.snapshot_max_age_secs).clamp(1, 60);
         let index = Arc::new(Self {
             config,
@@ -479,10 +474,10 @@ impl SummaryIndex {
         }
     }
 
-    fn version(version: &Option<SnapshotVersion>, now: DateTime<Utc>) -> Option<String> {
+    fn version(version: &Option<SnapshotVersion>, now: Timestamp) -> Option<String> {
         match version {
-            Some(SnapshotVersion::Local(Some(modified))) if now.signed_duration_since(*modified) >= chrono::Duration::seconds(2) => {
-                Some(format!("local:{}:{}", modified.timestamp(), modified.timestamp_subsec_nanos()))
+            Some(SnapshotVersion::Local(Some(modified))) if now - *modified >= SignedDuration::from_secs(2) => {
+                Some(format!("local:{}:{}", modified.as_second(), modified.subsec_nanosecond()))
             }
             Some(SnapshotVersion::Archive(identity)) => Some(format!("archive:{}", identity.to_hex())),
             _ => None,
@@ -718,7 +713,7 @@ mod tests {
 
     #[tokio::test]
     async fn summaries_match_detailed_order_filters_and_pages_test() -> TestResult {
-        let clock = Arc::new(FakeClockUtc::new(Utc::now() + chrono::Duration::seconds(10)));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now() + SignedDuration::from_secs(10)));
         let (_dir, state) = crate::service::mutation::tests::state_with_clock(Default::default(), clock).await?;
         let root = &state.conf.libraries[0].path;
         for name in ["folder2", "folder10", ".hidden"] {
@@ -810,10 +805,10 @@ mod tests {
 
     #[tokio::test]
     async fn invalidated_summary_flight_cannot_restore_old_cache_test() -> TestResult {
-        let clock = Arc::new(FakeClockUtc::new(Utc::now()));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
         let index = SummaryIndex::new(Default::default(), clock.clone());
         let key = SummaryKey::new("test", Path::new("/library"), "/", &options(serde_json::json!({"path":"/"})))?;
-        let version = Some(SnapshotVersion::Local(Some(clock.now() - chrono::Duration::seconds(10))));
+        let version = Some(SnapshotVersion::Local(Some(clock.now() - SignedDuration::from_secs(10))));
         let (send, receive) = futures::channel::oneshot::channel();
         let mut old = index
             .get_or_scan(key.clone(), version.clone(), move || async move {
@@ -840,7 +835,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_all_summary_waiters_drops_the_scan_test() {
-        let index = SummaryIndex::new(Default::default(), Arc::new(FakeClockUtc::new(Utc::now())));
+        let index = SummaryIndex::new(Default::default(), Arc::new(FakeClockUtc::new(Timestamp::now())));
         let key = SummaryKey::new("test", Path::new("/library"), "/", &options(serde_json::json!({"path":"/"}))).unwrap();
         let dropped = Arc::new(AtomicBool::new(false));
         let flag = dropped.clone();

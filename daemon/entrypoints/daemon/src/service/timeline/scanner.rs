@@ -7,8 +7,8 @@ use std::{
     },
 };
 
-use chrono::{DateTime, Utc};
 use futures::TryStreamExt as _;
+use jiff::Timestamp;
 use tokio::sync::Semaphore;
 
 use omnius_pxna_engine::{
@@ -53,7 +53,7 @@ struct Candidate {
     local: PathBuf,
     relative: String,
     size: u64,
-    modified: Option<DateTime<Utc>>,
+    modified: Option<Timestamp>,
     readonly: bool,
     content: CandidateKind,
 }
@@ -114,7 +114,7 @@ struct ArchiveReads {
 struct OpenArchive {
     archive: FileStorageArchive,
     prefix: String,
-    fallback: Option<DateTime<Utc>>,
+    fallback: Option<Timestamp>,
     depth: usize,
 }
 
@@ -641,7 +641,7 @@ impl TimelineScanner {
         }
         Some(TimelineFileVersion::Media {
             size: meta.len(),
-            modified_ns: Self::nanos(meta.modified().ok().map(DateTime::<Utc>::from)),
+            modified_ns: Self::nanos(meta.modified().ok().and_then(|time| Timestamp::try_from(time).ok())),
         })
     }
 
@@ -657,8 +657,8 @@ impl TimelineScanner {
     }
 
     /// 更新時刻を持たない filesystem では 0 にする。
-    fn nanos(time: Option<DateTime<Utc>>) -> i64 {
-        time.and_then(|time| time.timestamp_nanos_opt()).unwrap_or(0)
+    fn nanos(time: Option<Timestamp>) -> i64 {
+        time.and_then(|time| i64::try_from(time.as_nanosecond()).ok()).unwrap_or(0)
     }
 
     fn archive_media(entry: &FsEntry) -> Option<MediaKind> {

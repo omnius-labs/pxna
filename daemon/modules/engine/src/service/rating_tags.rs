@@ -3,6 +3,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use jiff::Timestamp;
 use sqlx::SqlitePool;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
@@ -135,7 +136,7 @@ CREATE INDEX entry_tags_tag ON entry_tags (tag_id);
                 .bind(library_id)
                 .bind(path)
                 .bind(rating.as_str())
-                .bind(chrono::Utc::now().to_rfc3339())
+                .bind(Timestamp::now().to_string())
                 .execute(&self.db)
                 .await?;
             }
