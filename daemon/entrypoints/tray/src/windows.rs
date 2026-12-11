@@ -21,7 +21,7 @@ use velopack::{
 };
 use windows_sys::{
     Win32::{
-        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree},
             LibraryLoader::GetModuleHandleW,
@@ -35,7 +35,7 @@ use windows_sys::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW,
-                GetWindowLongPtrW, IDI_APPLICATION, KillTimer, LoadIconW, MB_ICONERROR, MB_OK, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, POINT, PostMessageW,
+                GetWindowLongPtrW, IDI_APPLICATION, KillTimer, LoadIconW, MB_ICONERROR, MB_OK, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW,
                 PostQuitMessage, RegisterClassW, SW_SHOWNORMAL, SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
                 WM_APP, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
             },
@@ -475,7 +475,7 @@ impl Daemon {
                 };
                 if exited {
                     unsafe {
-                        PostMessageW(window, WM_DAEMON_EXIT, 0, 0);
+                        PostMessageW(window as HWND, WM_DAEMON_EXIT, 0, 0);
                     }
                     return;
                 }
