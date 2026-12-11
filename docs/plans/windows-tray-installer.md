@@ -92,7 +92,7 @@ The tray is already in [terms.md](../terms.md).
 | --- | --- | --- | --- |
 | [1](#s-1) | Confirm Velopack on a Windows runner | - | Done |
 | [2](#s-2) | Stop the daemon when its standard input closes | - | Done |
-| [3](#s-3) | Build the tray that supervises the daemon | 1, 2 | In progress |
+| [3](#s-3) | Build the tray that supervises the daemon | 1, 2 | Done |
 | [4](#s-4) | Add Velopack's hooks and updates to the tray | 3 | In progress |
 | [5](#s-5) | Package with `vpk` in the `release` workflow | 4 | Done |
 | [6](#s-6) | Verify on Windows and update README | 5 | Not started |
@@ -137,6 +137,8 @@ Find the Pictures folder through the Windows known-folder API, not from the user
 
 **Completion criterion**
 `cargo make lint` passes on Linux, `cargo build -p omnius-pxna-tray --release` passes on the Windows runner of Step 1, and running the built tray beside a built daemon on that runner, without the notification area, answers the health endpoint.
+
+https://github.com/omnius-labs/pxna/actions/runs/48698544618 passed all three: the staged `pxna.exe` started `pxna-daemon.exe`, the health endpoint answered `200`, `%LOCALAPPDATA%\Pxna\pxna.toml` named the Pictures folder with `readonly = true`, and killing the daemon left it stopped.
 
 <a id="s-4"></a>
 ### Step 4. Add Velopack's Hooks and Updates to the Tray
