@@ -56,5 +56,7 @@ jobs:
 
       # testcontainers 0.28 still depends on the unmaintained astral-tokio-tar in its test-only path.
       # chrono is unmaintained and has no patched version. Remove its ignore with docs/issues/audit-ignores-unmaintained-chrono.md.
+      # velopack 1.2.161 depends on the unmaintained derivative, a derive macro over its own structs, which only the tray uses.
+      # Remove its ignore when Velopack drops derivative.
       - name: Audit Rust dependencies
-        run: cargo audit --file daemon/Cargo.lock --deny unmaintained --deny unsound --ignore RUSTSEC-2026-0440 --ignore RUSTSEC-2026-0543
+        run: cargo audit --file daemon/Cargo.lock --deny unmaintained --deny unsound --ignore RUSTSEC-2026-0440 --ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2024-0388
