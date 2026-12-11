@@ -164,7 +164,7 @@ On the Windows runner, a package of the tray packed with `vpk` as version 0.0.1 
 
 **What to do**
 Stage the tray, the daemon, the web build output, ffmpeg, and the notices, pack them with the package id `OmniusLabs.Pxna`, the tray as the main executable, and the version from the tag without its `v`, and leave out the portable zip.
-Turn a manual run's version into a semantic version such as `0.0.0-dev.<run number>`.
+Turn a manual run's version into a semantic version such as `0.0.1-dev.<run number>`, since `vpk` rejects `0.0.0`.
 Upload the installer, the packages, and `releases.win.json` as the artifact, and have the publication job attest and upload them.
 
 **Completion criterion**

@@ -243,7 +243,7 @@ jobs:
       - name: Pack the installer
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:PXNA_VERSION -replace "^v", "" } else { "0.0.0-dev.$env:GITHUB_RUN_NUMBER" }
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:PXNA_VERSION -replace "^v", "" } else { "0.0.1-dev.$env:GITHUB_RUN_NUMBER" }
           New-Item -ItemType Directory -Path "dist" -Force | Out-Null
           try {
             vpk download github --repoUrl "https://github.com/omnius-labs/pxna" --token "${{ github.token }}" --outputDir "dist"
