@@ -43,7 +43,7 @@ fn exits_when_the_standard_input_closes_test() -> TestResult {
     let port = Probe::free_port()?;
 
     std::fs::write(
-        config_dir.join("pxna.toml"),
+        config_dir.join("config.toml"),
         format!(
             r#"libraries = []
 
@@ -86,6 +86,15 @@ heif_dec_path = "{}"
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+
+    assert!(dir.path().join("state/pxna.lock").is_file());
+    assert!(!config_dir.join("pxna.lock").exists());
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other)?;
+    std::fs::copy(config_dir.join("config.toml"), other.join("config.toml"))?;
+    let second = Command::new(env!("CARGO_BIN_EXE_omnius-pxna-daemon")).args(["start", "--config-dir"]).arg(other).output()?;
+    assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stderr).contains("failed to acquire the process lock"));
 
     drop(child.stdin.take());
 

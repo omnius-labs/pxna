@@ -23,11 +23,12 @@ class PxnaShTest(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
+        root = Path(temporary.name).resolve()
         # A copy of the script alone, as in the compose bundle.
         self.bundle = root / "bundle"
         self.bundle.mkdir()
         shutil.copy2(SCRIPT, self.bundle / "pxna.sh")
+        (self.bundle / "config.toml").touch()
         bin_dir = root / "bin"
         bin_dir.mkdir()
         for name in ["docker", "git"]:
@@ -88,6 +89,22 @@ class PxnaShTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.recorded(), calls)
                 self.assertEqual(self.recorded_directories(), {str(self.bundle)})
+
+    def test_only_commands_that_start_the_daemon_need_config(self) -> None:
+        (self.bundle / "config.toml").unlink()
+        (self.elsewhere / "config.toml").touch()
+        (self.bundle / "Dockerfile").touch()
+        (self.bundle / "compose.build.yaml").touch()
+        for command in ["start", "restart", "update", "build"]:
+            with self.subTest(command=command):
+                result = self.run_script(command)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("cp config.toml.example config.toml", result.stderr)
+                self.assertEqual(self.recorded(), [])
+                self.assertFalse((self.bundle / "config.toml").exists())
+        for command in ["stop", "logs"]:
+            self.assertEqual(self.run_script(command).returncode, 0)
+        self.assertEqual(self.recorded(), ["docker compose down", "docker compose logs -f pxna"])
 
     def test_update_stops_when_the_pull_fails(self) -> None:
         result = self.run_script("update", fail_on="pull")

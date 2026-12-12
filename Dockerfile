@@ -48,20 +48,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=ffmpeg /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/local/bin/
 COPY --from=daemon /usr/local/bin/pxna-daemon /usr/local/bin/pxna-daemon
 # The init service of compose.yaml runs this as root before the daemon starts.
-# Docker creates a missing bind-mount source owned by root, so create the configuration directory and the state
-# under /pxna and give them to the user that runs the daemon, which writes its lock, pxna.toml, and its state there.
+# Give the daemon access to its state, including the process lock.
 COPY --chmod=0755 <<"EOF" /usr/local/bin/pxna-init
 #!/bin/sh
 set -eu
 uid="${PXNA_UID:-1000}"
 gid="${PXNA_GID:-1000}"
-mkdir -p /pxna/config /pxna/state
-chown "${uid}:${gid}" /pxna /pxna/config /pxna/state
+mkdir -p /pxna/state
+chown "${uid}:${gid}" /pxna /pxna/state
 EOF
 COPY --from=web /build/ui-web/dist/ /opt/pxna/web/
-# The daemon creates /config/pxna.toml from the template on first start, so a mounted configuration directory starts empty.
-COPY packs/docker/pxna.toml.example /opt/pxna/pxna.toml.example
-ENV PXNA_DAEMON_CONFIG_DIR=/config PXNA_DAEMON_CONFIG_TEMPLATE=/opt/pxna/pxna.toml.example
+ENV PXNA_DAEMON_CONFIG_DIR=/config
 USER 10001:10001
 EXPOSE 6050
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

@@ -4,9 +4,9 @@
 /state
 /demo
 
-# Do not include the actual configuration; include only the template config/pxna.toml.example.
+# Do not include the actual configuration; include only the template config/config.toml.example.
 config/*
-!config/pxna.toml.example
+!config/config.toml.example
 
 # Visual Studio Code
 .vscode/*

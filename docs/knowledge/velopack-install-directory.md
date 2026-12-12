@@ -31,5 +31,5 @@ The documentation pages below, read on 2026-12-09.
 
 The Windows package keeps its configuration and state in `%LOCALAPPDATA%\Pxna`, outside the install directory, and uses the package id `OmniusLabs.Pxna` so that the two never coincide ([design.md §9.4](../design.md#94-windows-package), [design.md §11.1](../design.md#keep-the-windows-configuration-and-state-outside-the-install-directory)).
 If the package id were `Pxna`, an uninstall would delete the owner's ratings, tags, and settings.
-Because the owner can install elsewhere with `--installto`, the daemon finds the bundled components relative to its own executable rather than from paths written into `pxna.toml` ([design.md §11.1](../design.md#locate-bundled-components-by-the-distribution)).
+Because the owner can install elsewhere with `--installto`, the daemon finds the bundled components relative to its own executable rather than from paths written into `config.toml` ([design.md §11.1](../design.md#locate-bundled-components-by-the-distribution)).
 The tray is the main executable, so it handles the hooks, including removing its login entry on uninstall ([design.md §9.4](../design.md#94-windows-package)).

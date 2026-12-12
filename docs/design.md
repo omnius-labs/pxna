@@ -744,9 +744,9 @@ How the client reads listings and search is covered by [Client Design §3.5](./d
 
 ### 9.1 Configuration File
 
-The configuration is TOML, and the default location is `~/.config/pxna/pxna.toml`.
+The configuration is TOML, and the default location is `~/.config/pxna/config.toml`.
 It can be changed with the `PXNA_DAEMON_CONFIG_DIR` environment variable or the `--config-dir` argument.
-When `pxna.toml` is missing and the `PXNA_DAEMON_CONFIG_TEMPLATE` environment variable names a template, the daemon copies the template into the configuration directory before loading it; the image uses this to create the configuration on first start (§9.3).
+The daemon requires an existing file. The operator prepares it for a source build or container (§9.3), and the Windows tray prepares it for the desktop package (§9.4).
 
 ```toml
 [core]
@@ -776,7 +776,7 @@ While it is on, `/capabilities` reports `performanceLogging`, and the web client
 If omitted, the daemon serves the web build output its distribution bundles (§9.3), and a build from source provides only the API (§10.1).
 `[web] insecure_cookie = true` removes `Secure` and the `__Host-` prefix from the session cookie and makes the name `pxna_session`.
 Browsers reject a `Secure` cookie over `http://` from anywhere other than `localhost`, so the plaintext operation of §2 needs it.
-The daemon's default is `false`, and the image's template `packs/docker/pxna.toml.example` sets it to `true` (§11.1).
+The daemon's default is `false`, and the compose bundle's `config.toml.example` sets it to `true` (§11.1).
 `[update] check = false` turns off the check for a newer release (§9.5); the default is `true`.
 
 Libraries can be defined only here.
@@ -798,7 +798,8 @@ The authoritative keys and defaults are recorded in [Timeline Design §8](./desi
 
 The web client's display preferences are not put in the configuration file, and are saved in SQLite as values the owner changes from the web client ([Client Design §3.9](./design/client.md#39-display-preferences)).
 
-At startup it takes a process lock to prevent multiple instances.
+After validating the configuration, the daemon creates `state_dir` if needed and locks `state_dir/pxna.lock` before opening the database or starting any service.
+Two configurations can point at the same state, so the lock protects that state even when the configuration directories differ.
 
 ### 9.2 Where State Lives
 
@@ -834,21 +835,21 @@ The distribution decides where the bundled components are when the configuration
 | `windows` | `web` beside the daemon's executable | `ffmpeg\ffmpeg.exe` and `ffmpeg\ffprobe.exe` beside the daemon's executable; heif-dec is not bundled |
 | `source` | None; the daemon provides only the API | The names searched from `PATH` |
 
-The image is built for two architectures, amd64 and arm64, on Debian trixie, and contains the daemon's executable, the web build output, ffmpeg and ffprobe, libheif's heif-dec for images with alpha, the configuration template, and the script that the `init` service runs.
-What changes with a release is inside the image, so pulling a newer image is the whole update, and an operator needs only the files of the compose bundle and `.env`, without a clone of the repository (§11.1 "Keep compose.yaml to What the Host Decides").
-Each Release attaches the compose bundle, which holds `compose.yaml`, `.env.example`, `compose.override.yaml.example`, and `pxna.sh` from the repository.
+The image is built for two architectures, amd64 and arm64, on Debian trixie, and contains the daemon's executable, the web build output, ffmpeg and ffprobe, libheif's heif-dec for images with alpha, and the script that the `init` service runs.
+An operator can prepare both the host settings and the daemon configuration before starting the container, without cloning the repository (§11.1 "Keep compose.yaml to What the Host Decides").
+Each Release attaches the compose bundle, which holds `compose.yaml`, `.env.example`, `config.toml.example`, `compose.override.yaml.example`, and `pxna.sh` from the repository.
 The operator starts, updates, restarts, and stops the containers and follows the daemon's log with the subcommands of `pxna.sh` (§11.1 "Operate the Container with pxna.sh").
 
 | What is passed in from outside the container | How it is passed |
 | --- | --- |
-| Configuration directory | A bind mount of `.pxna/config` at `/config`, which `PXNA_DAEMON_CONFIG_DIR` names. On first start the daemon creates `pxna.toml` in it from the template that `PXNA_DAEMON_CONFIG_TEMPLATE` names inside the image |
+| Configuration | The operator copies `config.toml.example` to `config.toml` beside `compose.yaml`. Compose mounts the file read-only at `/config/config.toml`, with `PXNA_DAEMON_CONFIG_DIR` set to `/config` |
 | `state_dir` | A bind mount of `.pxna/state` at `/state`. It holds the locations in §9.2 together |
 | Library | A bind mount. The configuration's `path` is written as a path inside the container |
 | The listening port | Publish the port of `listen_addr`. `compose.yaml` publishes it on the address of `PXNA_BIND`, `127.0.0.1` by default (§11.1) |
 
 The image's user has UID and GID 10001, and `compose.yaml` runs the daemon as `PXNA_UID:PXNA_GID` so that it can write the owner's files.
-Before the daemon starts, the `init` service runs the image's script as root, creates the configuration directory and `state_dir`, and gives them to that user.
-The configuration directory is writable by that user for the lock and the created `pxna.toml`, and state and writable Libraries for saving.
+Before the daemon starts, the `init` service runs the image's script as root and prepares `.pxna/state` for that user.
+The daemon needs read access to the configuration and write access to the state and any writable Libraries.
 
 The `release` workflow builds and verifies the image and the Windows package, and publishes them together with the compose bundle.
 Every run of the workflow packs the compose bundle before the image's smoke tests.
@@ -875,7 +876,7 @@ The package holds the tray `pxna.exe`, the daemon `pxna-daemon.exe`, the web bui
 The daemon is the same program as in the image, and only the tray knows Windows (§11.1 "Run the Windows Daemon Under a Tray").
 The tray is the executable the installer starts and the shortcuts open.
 It starts the daemon as a child process without a console window and keeps an icon in the notification area while the user is logged in.
-Its menu opens Pxna in the browser, opens `pxna.toml` in Notepad, opens the data folder, restarts the daemon, checks for and applies an update (§9.5), turns starting at login on and off, and quits.
+Its menu opens Pxna in the browser, opens `config.toml` in Notepad, opens the data folder, restarts the daemon, checks for and applies an update (§9.5), turns starting at login on and off, and quits.
 Starting at login is a per-user registry entry that the tray adds after installation and removes on uninstall.
 A second start of the tray opens the browser and exits, so one tray holds the daemon.
 
@@ -886,8 +887,8 @@ If the daemon exits on its own, the tray shows it in its icon and a notification
 
 The configuration directory is `%LOCALAPPDATA%\Pxna`, and `state_dir` is `state` inside it; both are outside the install directory, which updates replace and an uninstall removes (§11.1 "Keep the Windows Configuration and State Outside the Install Directory").
 The tray writes the daemon's standard output and error to `logs` in the same directory, keeping the file of the previous run.
-When `pxna.toml` is missing, the tray writes one that listens on `127.0.0.1:6050` and registers the user's Pictures folder as a `readonly` Library, so the first look shows the owner's own images without editing anything.
-Libraries are defined only in `pxna.toml`, as on every distribution (§9.1); the tray opens the file and restarts the daemon, and does not change Libraries itself (§11.1 "Keep pxna.toml the Only Place to Define Libraries on Windows").
+When `config.toml` is missing, the tray writes one that listens on `127.0.0.1:6050` and registers the user's Pictures folder as a `readonly` Library, so the first look shows the owner's own images without editing anything.
+Libraries are defined only in `config.toml`, as on every distribution (§9.1); the tray opens the file and restarts the daemon, and does not change Libraries itself (§11.1 "Keep config.toml the Only Place to Define Libraries on Windows").
 Uninstalling leaves `%LOCALAPPDATA%\Pxna`, so ratings, tags, and settings survive a reinstall, and the owner deletes it by hand to remove them.
 The executables are not signed (§11.2 "Signing the Windows Executables").
 
@@ -915,7 +916,7 @@ The version is not returned before authentication, so it does not tell anyone on
 | `source` | The operator pulls the source and builds again |
 
 The tray finds updates through Velopack, which reads the release feed attached to the same GitHub Releases and skips prereleases ([Velopack's GitHub source](./knowledge/velopack-github-source.md)).
-It checks with the same timing and honors `[update] check` of the same `pxna.toml`, and when the check is off it looks only when the owner asks from its menu.
+It checks with the same timing and honors `[update] check` of the same `config.toml`, and when the check is off it looks only when the owner asks from its menu.
 When the `PXNA_TRAY_UPDATE_FEED` environment variable names a local directory, the tray reads its feed from there instead, so an update can be tried without publishing two releases.
 Velopack checks a downloaded package against the checksum in the feed, and the feed and the packages come from the same Release over HTTPS; the attestation of §9.3 is for the owner to check by hand, and the tray does not check it.
 Velopack applies a downloaded newer package when the application next starts unless told not to, so the tray turns that off, and a download that was not applied waits for the owner's choice ([Velopack's update on startup](./knowledge/velopack-apply-on-startup.md)).
@@ -1365,18 +1366,18 @@ It would give every platform the same commands, but adds an executable that ever
 #### Keep compose.yaml to What the Host Decides
 
 **Decision**
-`compose.yaml` holds only what the operator's host decides: the image tag, the user, the published address, and the mounts of the configuration directory, `state_dir`, and the Libraries.
-The configuration template and what the `init` service does are in the image, and the daemon creates `pxna.toml` from the template on first start (§9.3).
+`compose.yaml` holds only what the operator's host decides: the image tag, the user, the published address, and the mounts of the configuration file, `state_dir`, and the Libraries.
+The image provides the setup script for `init`. The compose bundle provides the configuration example alongside the example for `.env` (§9.3).
 Each Release attaches the compose bundle, built from the repository's own files.
 
 **Reason**
-`git pull` was needed because the parts that change with a release, the template and the setup steps, lived in files on the operator's host.
-Moving them into the image makes pulling the image the whole update, and leaves `compose.yaml` stable enough that an operator copies it once.
+Operators need to be able to choose Library access and other settings before the daemon first opens their files.
+The example is a starting point. Operators retain their own configuration when pulling a newer image.
 The bundle is built from the same `compose.yaml` as the repository, so there is still one compose file to keep.
 
 **Rejected alternative 1**
-Attaching the compose files to each Release while leaving them as they were.
-No clone would be needed, but every change to `compose.yaml` or the template would need another download, so we rejected it.
+Having the daemon create the configuration from a template in the image at first start.
+That made operators start the daemon with defaults before they could inspect the file and change settings such as `readonly`.
 
 **Rejected alternative 2**
 Having `pxna.sh` download the compose files of the chosen release before it starts the containers.
@@ -1387,8 +1388,8 @@ An install script run with `curl | sh`.
 It is common, but what it runs is hard to check before running it, so we rejected it.
 
 **Rejected alternative 4**
-A clone of the repository as the setup, with `start.sh` creating `config/pxna.toml` from the template, as before.
-Every change to the compose files or the template needed `git pull`, which is the gap this decision closes.
+Requiring a clone of the repository for setup.
+That would make operators download the source just to get the compose files and examples.
 
 #### Locate Bundled Components by the Distribution
 
@@ -1396,11 +1397,11 @@ Every change to the compose files or the template needed `git pull`, which is th
 When `[web] dir` or a path of `[media]` is omitted, the daemon uses the location that its distribution bundles, relative to the daemon's executable in the Windows package; a build from source bundles nothing, so it provides only the API and searches `PATH` for the executables (§9.3).
 
 **Reason**
-On Windows the configuration lives outside the install directory, and the owner can install the package elsewhere, so a path written into `pxna.toml` on first start would break when the install moves.
+On Windows the configuration lives outside the install directory, and the owner can install the package elsewhere, so a path written into `config.toml` on first start would break when the install moves.
 Leaving the bundled paths out of the configuration also lets a release move its own files without editing the configuration of every operator.
 
 **Rejected alternative 1**
-Writing absolute paths into `pxna.toml` on first start.
+Writing absolute paths into `config.toml` on first start.
 They would break when the package is installed elsewhere, so we rejected it.
 
 **Rejected alternative 2**
@@ -1469,7 +1470,7 @@ The window had to stay open while Pxna ran, and closing it stopped Pxna, so we r
 #### Keep the Windows Configuration and State Outside the Install Directory
 
 **Decision**
-The Windows package uses `%LOCALAPPDATA%\Pxna` as the configuration directory, with `state_dir`, the logs, and `pxna.toml` inside it (§9.4).
+The Windows package uses `%LOCALAPPDATA%\Pxna` as the configuration directory, with `state_dir`, the logs, and `config.toml` inside it (§9.4).
 
 **Reason**
 Velopack replaces the installed files on an update and removes the whole install directory on an uninstall ([Velopack's install directory](./knowledge/velopack-install-directory.md)), so the state has to live elsewhere to survive both.
@@ -1477,7 +1478,7 @@ The state holds SQLite and caches that are large and break when synchronized, so
 The tray opens the folder from its menu, which makes up for the folder being hard to find.
 
 **Rejected alternative 1**
-Putting `pxna.toml` in the roaming `%APPDATA%\Pxna` and only the state in `%LOCALAPPDATA%`.
+Putting `config.toml` in the roaming `%APPDATA%\Pxna` and only the state in `%LOCALAPPDATA%`.
 It follows the Windows convention, but the configuration holds paths of this machine's drives, which mean nothing on another machine, so we rejected it.
 
 **Rejected alternative 2**
@@ -1488,10 +1489,10 @@ It is easy to find, but Documents is often synchronized by OneDrive, which would
 The package folder as the configuration directory, as the zip did.
 An update replaces that folder, so we rejected it.
 
-#### Keep pxna.toml the Only Place to Define Libraries on Windows
+#### Keep config.toml the Only Place to Define Libraries on Windows
 
 **Decision**
-The Windows package defines Libraries only in `pxna.toml`, as every distribution does (§9.1).
+The Windows package defines Libraries only in `config.toml`, as every distribution does (§9.1).
 The tray opens the file in Notepad and restarts the daemon, and on first start writes one that registers the Pictures folder as a `readonly` Library (§9.4).
 
 **Reason**
@@ -1503,7 +1504,7 @@ Adding and editing Libraries from the web client.
 It is the easiest for the owner, but it gives a stolen session that reach, and on Docker it would still need a mount first, so we rejected it.
 
 **Rejected alternative 2**
-A folder picker in the tray that adds a Library to `pxna.toml`.
+A folder picker in the tray that adds a Library to `config.toml`.
 It is easy to use, but it adds GUI code that only Windows has, which editing one file in Notepad does not need, so we rejected it.
 
 #### Notify Updates Everywhere and Apply Them Only by the Owner
@@ -1581,8 +1582,9 @@ For amd64 and arm64, we build the image on a native runner each, push it by dige
 The daemon of the Windows package passes the same smoke test, except `heif-dec`, which the package does not bundle.
 The smoke test checks the health endpoint and the SPA, creates the owner and logs in, reads the media info of a short video made with the bundled ffmpeg, fetches one HLS segment of it, runs `heif-dec --version` in the image, and logs in again after a restart.
 Tags are added only to the digests that passed.
-Every run packs the compose bundle once before the smoke tests; the smoke test of the image unpacks it into an empty directory, runs the image there with `pxna.sh` as an operator does, and checks that the daemon creates `pxna.toml` from the image's template, and the publication attests and uploads that same file.
-The daemon runs as a non-root user: the image's user is UID/GID 10001, `compose.yaml` runs it as `PXNA_UID:PXNA_GID`, and the `init` service gives that user the configuration directory and the state, while the operator decides its permissions on the Libraries (§9.3).
+Every run packs the compose bundle once. The image smoke test edits a copy of the bundled example in a fresh directory and checks the Library name through the API on first start and after replacing `config.toml` and restarting.
+Publication attests and uploads the same archive.
+The daemon runs as a non-root user: the image's user is UID/GID 10001, `compose.yaml` runs it as `PXNA_UID:PXNA_GID`, and the `init` service gives that user the state, while the operator decides its permissions on the Libraries (§9.3).
 
 **Reason**
 A successful build alone cannot confirm that the executable and ffmpeg work on each architecture.
@@ -1705,16 +1707,17 @@ Every operator would need a GitHub account and a token with read access to the p
 
 **Decision**
 The compose bundle holds `pxna.sh`, a POSIX shell script with one subcommand per action of the operator (§9.3).
-`start` starts the containers, `update` pulls the image that `PXNA_VERSION` names and recreates them on it, `restart` restarts the daemon so that it reads `pxna.toml` again, `stop` removes the containers and keeps `.pxna`, and `logs` follows the daemon's log.
-In a clone, `build` builds the image from source with `compose.build.yaml` and starts it; the other subcommands run the published image, so `start` or `update` after `build` returns to it.
+`start` starts the containers, `update` pulls the image that `PXNA_VERSION` names and recreates them on it, `restart` restarts the daemon so that it reads `config.toml` again, `stop` removes the containers and keeps `.pxna`, and `logs` follows the daemon's log.
+In a clone, `build` builds the image from source with `compose.build.yaml` and starts it; `restart` keeps that image, and `start` or `update` returns to the published image.
+Before invoking Git or Compose, `start`, `update`, `restart`, and `build` require a regular `config.toml` file and print the copy command if it is missing.
 Without a subcommand, or with one it does not know, it prints its usage and runs nothing.
 
 **Reason**
 The operator should not have to remember which compose subcommands, flags, and service name do what they want, so each action is one word.
-`docker compose up -d` leaves a running container as it is while its image and the compose files are unchanged, and the daemon reads `pxna.toml` only when it starts, so applying an edit needs its own action.
+`docker compose up -d` leaves a running container as it is while its image and the compose files are unchanged, and the daemon reads `config.toml` only when it starts, so applying an edit needs its own action.
 `update` is then the one command that the notice of §9.5 names.
-The script holds no state, so the last subcommand alone tells which image runs.
-Apart from initializing the submodules for `build`, it only runs compose commands, so what changes with a release stays in the image, and the operator copies the script once with `compose.yaml`.
+The script stores no state between invocations.
+The script checks for the configuration and initializes submodules for `build`, leaving container management to Compose.
 A NAS may have no Python, so the script is POSIX shell.
 
 **Rejected alternative 1**
@@ -1764,7 +1767,7 @@ The daemon serves plain HTTP and does not terminate TLS.
 Devices on the LAN connect directly, and access from outside the LAN goes through a VPN such as Tailscale.
 `compose.yaml` publishes the listening port on the address given by the environment variable `PXNA_BIND`, which defaults to `127.0.0.1`.
 The operator who wants other devices to connect sets `PXNA_BIND`, for example to `0.0.0.0`.
-The bundled template `packs/docker/pxna.toml.example` sets `[web] insecure_cookie = true` (§9.1, §9.3), and the daemon's own default of `insecure_cookie` stays `false`.
+The bundled template `config.toml.example` sets `[web] insecure_cookie = true` (§9.1, §9.3), and the daemon's own default of `insecure_cookie` stays `false`.
 
 **Reason**
 The daemon does not need to issue or renew certificates, and the operator does not need a proxy in front of it.
@@ -2272,8 +2275,8 @@ When the Windows package is given to a Windows owner other than the author, or w
 The generated `omnius-pxna-interface` includes all paths of this contract, and CI checks that there is no diff against the regenerated result.
 
 The daemon has configuration loading, the process lock, and the startup code of the generated router.
-If you copy the template `daemon/config/pxna.toml.example` as `pxna.toml` and pass its directory to `--config-dir`, it works as far as loading the configuration and listening on `listen_addr`.
-`pxna.toml` contains actual settings, so it is not put under git management.
+If you copy the template `daemon/config/config.toml.example` as `config.toml` and pass its directory to `--config-dir`, it works as far as loading the configuration and listening on `listen_addr`.
+`config.toml` contains actual settings, so it is not put under git management.
 `get_health` returns the daemon's running state.
 The read-side `listLibraries`, `getLibrary`, `getEntryMetadata`, `listEntries`, and `readFileContent` are connected to the business logic.
 Paths that take a path call `StorageService` after checking the Library boundary, and can read inside archives too.
@@ -2298,10 +2301,10 @@ The implementation status of the storage layer, listing and search, thumbnails, 
 
 The `release` workflow packs the compose bundle, builds the image for amd64 and arm64, and packs the Windows package with `vpk`, and runs `scripts/smoke_test.py` against each, the image from that bundle with `pxna.sh`; on a pushed version tag it publishes them with the compose bundle and attests them.
 `pxna.sh` starts, updates, restarts, and stops the published image with `compose.yaml`, and `pxna.sh build` builds it from source in a clone.
-The daemon creates `.pxna/config/pxna.toml` from the image's template on first start, so the compose bundle of a Release runs the image without a clone.
+The compose bundle supplies both examples, so the operator can configure and run the image without a clone.
 `v0.1.0`, the only release, predates the compose bundle and the image's `pxna-init`, which the `init` service runs, so the steps of README need the next release.
 The Windows installer installs the tray, which starts the daemon without a console window, keeps the configuration, state, and logs in `%LOCALAPPDATA%\Pxna`, and applies an update from the tray; the package is packed as `OmniusLabs.Pxna` with `vpk`, and each Release carries the installer, the full package, and `releases.win.json`.
-Each build records its distribution, so the image and the package find their bundled web output and ffmpeg without those paths in `pxna.toml`, and a build from source serves only the API and searches `PATH`.
+Each build records its distribution, so the image and the package find their bundled web output and ffmpeg without those paths in `config.toml`, and a build from source serves only the API and searches `PATH`.
 The daemon asks GitHub for the latest release a minute after it starts and every 24 hours unless `[update] check = false`, and `GET /version` returns the result to an authenticated client, which the web client shows in its settings menu.
 §9.3 to §9.5 describe the distribution these are.
 
@@ -2359,7 +2362,7 @@ M7 and M31 are retired numbers and are not used; M34 took over the removal of M3
 | M37 | List a normal Shelf's direct children, expand any Shelf, group its conditions, replace excluded places with glob patterns, show the Shelf breadcrumb, and remove the saved name condition ([Client Design §3.6](./design/client.md#36-shelves-and-search), [Listing and Search Design §5.3](./design/listing.md#53-listing-several-locations)) | M35, M36 | Done |
 | M38 | Build, verify, and publish the image from a version tag together with the Windows zip, check both with one smoke test, attest them, and switch `compose.yaml` to the published image (§9.3) | M9, M21 | Done |
 | M39 | Bring the web client to the rules of [Web UI Design](./design/web-ui.md): targets on narrow screens, full text of truncated names, icons, reduced motion, and reordering Shelves from their context menu | None | Done |
-| M40 | Run the image without a clone: create `pxna.toml` from the template in the image, move the `init` steps into the image, mount `.pxna/config`, and attach the compose bundle to each Release (§9.3) | M38 | Done |
+| M40 | Run the image without a clone using the image's `init` script and the compose bundle attached to each Release (§9.3) | M38 | Done |
 | M41 | Record the distribution in each build, locate the bundled components by it, check for a newer release in the daemon, return it from `GET /version`, and show the notice in the web client (§9.3, §9.5) | M38, M43 | Done |
 | M42 | Replace the Windows zip with the Velopack installer: the tray that supervises the daemon, the configuration and state in `%LOCALAPPDATA%\Pxna`, updates from the tray, and the packaging, smoke test, and publication in the `release` workflow (§9.4, §9.5) | M41 | Done |
 | M43 | Replace `start.sh`, `stop.sh`, and `start-from-source.sh` with `pxna.sh`, write the smoke test and the image tags of the `release` workflow in Python with tests in `ci`, rename `packaging/` to `packs/`, and pack the compose bundle in every run so that the smoke test runs it (§9.3, §9.5) | M40 | Done |
