@@ -2,6 +2,7 @@ buildServer.json
 .playwright-cli
 /.pxna
 /.env
+/config.toml
 /compose.override.yaml
 /dist/
 .serena/

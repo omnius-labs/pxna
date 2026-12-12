@@ -1,8 +1,5 @@
-# Template configuration for the container. The image holds it as /opt/pxna/pxna.toml.example, and the daemon
-# copies it to /config/pxna.toml when that file is missing. compose.yaml mounts ./.pxna/config at /config,
-# so edit .pxna/config/pxna.toml and restart the containers to change the settings. Paths are inside the container.
-# This source file is a build input: editing it changes nothing until the image is rebuilt and a missing
-# pxna.toml is created from it.
+# Copy this file to config.toml next to compose.yaml and edit it before running ./pxna.sh start.
+# Paths are inside the container. After further edits, run ./pxna.sh restart.
 
 [core]
 listen_addr = "0.0.0.0:6050" # Inside the container. compose.yaml publishes it on ${PXNA_BIND:-127.0.0.1}:${PXNA_PORT:-6050}

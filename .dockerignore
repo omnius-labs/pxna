@@ -19,3 +19,6 @@ pxna.code-workspace
 compose.yaml
 compose.build.yaml
 compose.override.yaml*
+config.toml
+config.toml.example
+daemon/config

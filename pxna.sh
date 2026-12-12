@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs Pxna with docker compose, from the directory that holds this script and compose.yaml.
 # Run it without arguments for the list of subcommands. Settings are in .env (see .env.example), and the daemon's
-# configuration is .pxna/config/pxna.toml, which the daemon creates on first start.
+# configuration is config.toml (see config.toml.example).
 set -eu
 
 usage() {
@@ -10,8 +10,8 @@ usage: ./pxna.sh <command> [arguments for docker compose]
 
   start    Start Pxna, pulling the image that PXNA_VERSION in .env names when it is missing.
   update   Pull the image that PXNA_VERSION names and recreate Pxna on it when it changed.
-  restart  Restart Pxna so that it reads .pxna/config/pxna.toml again.
-  stop     Stop Pxna and remove its containers. .pxna, which holds the configuration and the state, is kept.
+  restart  Restart Pxna so that it reads config.toml again.
+  stop     Stop Pxna and remove its containers. Keep config.toml and .pxna/state.
   logs     Follow the log of Pxna.
   build    In a clone of the repository: build the image from source and start Pxna on it.
            start and update run the published image again.
@@ -27,6 +27,23 @@ cd "$(dirname "$0")"
 
 command="$1"
 shift
+
+case "$command" in
+    start|update|restart|build)
+        if [ ! -f config.toml ]; then
+            cat >&2 <<'EOF'
+Error: config.toml not found.
+
+Create your configuration before starting Pxna:
+
+  cp config.toml.example config.toml
+
+Edit config.toml, then run ./pxna.sh start again.
+EOF
+            exit 1
+        fi
+        ;;
+esac
 
 case "$command" in
     start)

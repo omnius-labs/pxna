@@ -54,14 +54,15 @@ Node.js is managed with [mise](https://mise.jdx.dev/). Run `mise install` in the
 The web client (`ui-web/`) is a Vite and React single-page application. The daemon serves its build output on the same port as the API.
 
 ```sh
-# Build the web client. daemon/config/pxna.toml.example points [web] dir at ui-web/dist.
+# Build the web client. daemon/config/config.toml.example points [web] dir at ui-web/dist.
 cd ui-web
 npm ci
 npm run build
 
-# Create your own configuration from the example. daemon/config/pxna.toml is not tracked by git.
+# Create your own configuration from the example. daemon/config/config.toml is not tracked by git.
 cd ../daemon
-cp config/pxna.toml.example config/pxna.toml
+# To keep an existing setup, copy config/pxna.toml instead of the example.
+cp config/config.toml.example config/config.toml
 
 # Start the daemon. It listens on 0.0.0.0:6050 and serves the web client at http://localhost:6050/.
 cargo run -p omnius-pxna-daemon -- start --config-dir ./config
@@ -126,8 +127,8 @@ The `postgres` test binary starts a container, so it needs a container runtime a
 ## Running in Docker
 
 Each release publishes the image `ghcr.io/omnius-labs/pxna` for amd64 and arm64, for Linux, NAS, and macOS with Docker Desktop.
-It also attaches the compose bundle `pxna-v<version>-compose.tar.gz`, which holds `compose.yaml`, `.env.example`, `compose.override.yaml.example`, and `pxna.sh`, so a clone of the repository is not needed.
-Unpack the bundle into an empty directory, create `.env`, then run `./pxna.sh start`. It pulls the image when it is missing and starts the container:
+It also attaches the compose bundle `pxna-v<version>-compose.tar.gz`, which holds `compose.yaml`, `.env.example`, `config.toml.example`, `compose.override.yaml.example`, and `pxna.sh`, so a clone of the repository is not needed.
+Unpack the bundle into an empty directory, prepare `.env` and `config.toml`, then run `./pxna.sh start`. It pulls the image when it is missing and starts the container:
 
 ```sh
 mkdir pxna && cd pxna
@@ -135,34 +136,50 @@ mkdir pxna && cd pxna
 gh release download -R omnius-labs/pxna -p '*-compose.tar.gz'
 tar xzf pxna-*-compose.tar.gz
 cp .env.example .env
+cp config.toml.example config.toml
 # Edit .env and set PXNA_CONTENTS_DIR to the absolute path of your library.
+# Edit config.toml. For example, set readonly = true to prevent writes to the library.
 ./pxna.sh start
 ```
 
 `pxna.sh` runs `docker compose` in its own directory, and each subcommand names an action: `start`, `update`, `restart`, `stop`, `logs` to follow the daemon's log, and `build`.
 Run it without arguments for the list. Arguments after a subcommand are passed to its `docker compose` command.
 
-On first start the daemon creates `.pxna/config/pxna.toml` from the template in the image, [packs/docker/pxna.toml.example](packs/docker/pxna.toml.example).
-The daemon reads it only when it starts, so edit it and run `./pxna.sh restart` to apply the change; `./pxna.sh start` leaves a running container as it is while its image and the compose files are unchanged.
-Library paths refer to paths inside the container.
+In a clone, use the same two copy commands before running `./pxna.sh start` or `./pxna.sh build`.
+Compose reads host settings from `.env` and mounts `config.toml` read-only at `/config/config.toml`.
+The [configuration example](config.toml.example) lists the available settings.
+Library paths in `config.toml` refer to paths inside the container.
+The daemon reads the file only at startup, so run `./pxna.sh restart` after editing it.
+Without `config.toml`, `start`, `update`, `restart`, and `build` print the copy command and stop.
+You can still use `stop` and `logs`.
+
+**Upgrading from a bundle that used `.pxna/config/pxna.toml`**
+
+Stop the old container before switching versions, since the process lock has moved.
+Replace the bundle files in the same directory, keeping `.env`, any `compose.override.yaml`, and `.pxna/state`.
+For this upgrade, copy your existing settings with `cp .pxna/config/pxna.toml config.toml` instead of copying the example.
+Review the file and run `./pxna.sh update` with a matching image version.
+There is no automatic migration.
 
 `PXNA_VERSION` in `.env` chooses the version: a release such as `1.2.3`, `1.2` to follow its patch releases, or `latest`, the last release and the default.
 Run `./pxna.sh update` to pull the image it names and recreate the container on it when the image changed.
 
 The daemon asks GitHub for the latest release of `omnius-labs/pxna` a minute after it starts and every 24 hours, and the web client then shows the new version with the step that applies it, which for the image is `./pxna.sh update`.
 The request carries the user agent `pxna` and nothing about the operator or the files, the result is held in memory only, and a failed check changes nothing else.
-Set `[update] check = false` in `pxna.toml` and run `./pxna.sh restart` to stop the check.
+Set `[update] check = false` in `config.toml` and run `./pxna.sh restart` to stop the check.
 
 Open `http://localhost:6050` and create the owner account. The image includes the SPA, ffmpeg 9, ffprobe, and libheif's heif-dec for images with alpha.
 The container listens on `127.0.0.1` only. Change the address with `PXNA_BIND` and the port with `PXNA_PORT`.
 Setting `PXNA_BIND=0.0.0.0` exposes pxna to your network. Authentication is a single owner password, so use it only on a trusted network or behind an HTTPS reverse proxy.
 The container runs as `PXNA_UID:PXNA_GID` (default `1000:1000`), so match them to the owner of the library (`id -u`, `id -g`) when you want to modify files.
-The SQLite database, uploads, and caches live in `.pxna/state`, which survives restarts. The `init` service creates `.pxna/config` and `.pxna/state` and gives them to that user on startup.
+The SQLite database, uploads, and caches live in `.pxna/state`, which survives restarts. The `init` service prepares `.pxna/state` for that user on startup.
 `PXNA_CONTENTS_DIR` is mounted at `/libraries/contents`, which backs the `contents` library.
 `TZ` (default `Asia/Tokyo`) sets the time zone used by the timeline.
-Without `compose.yaml`, the image runs as UID/GID `10001:10001` and reads its configuration from `/config`, which must be writable for the process lock and the created `pxna.toml`. The image finds its web output and ffmpeg without `[web] dir` and `[media]`, so another configuration omits them as well.
+Without `compose.yaml`, mount your own configuration at `/config/config.toml` and give UID/GID `10001:10001` read access to it and write access to the state directory.
+The daemon locks `pxna.lock` in that directory, which defaults to `/state` in the example.
+The image finds its web output and ffmpeg without `[web] dir` or `[media]`.
 
-Run `./pxna.sh stop` to stop and remove the container. `.pxna`, which holds the configuration and the state, is kept:
+Run the following command to remove the containers and keep `config.toml` and `.pxna/state`:
 
 ```sh
 ./pxna.sh stop
@@ -175,7 +192,7 @@ Run `./pxna.sh stop` to stop and remove the container. `.pxna`, which holds the 
 ```sh
 cp compose.override.yaml.example compose.override.yaml
 # Edit compose.override.yaml and mount each directory at /libraries/<id>.
-# Add a matching [[libraries]] entry with path = "/libraries/<id>" to .pxna/config/pxna.toml.
+# Add a matching [[libraries]] entry with path = "/libraries/<id>" to config.toml.
 ./pxna.sh start
 ```
 
@@ -198,9 +215,12 @@ The installer is built by the `release` workflow; until a tagged release exists,
 
 1. Run `OmniusLabs.Pxna-win-Setup.exe`. It installs into `%LOCALAPPDATA%\OmniusLabs.Pxna` and adds Start menu and desktop shortcuts to the tray.
 2. The tray starts the daemon and keeps an icon in the notification area. Open <http://127.0.0.1:6050/> and create the owner account.
-3. The first start writes `%LOCALAPPDATA%\Pxna\pxna.toml` with the Pictures folder as a `readonly` library. Edit it, then choose "Restart the daemon" in the tray.
+3. The first start writes `%LOCALAPPDATA%\Pxna\config.toml` with the Pictures folder as a `readonly` library. Edit it, then choose "Restart the daemon" in the tray.
 
-The tray menu opens Pxna in the browser, opens `pxna.toml` in Notepad, opens the data folder, restarts the daemon, checks for and applies an update, turns starting at login on and off, and quits.
+To keep an existing Windows configuration, quit the tray and copy `%LOCALAPPDATA%\Pxna\pxna.toml` to `%LOCALAPPDATA%\Pxna\config.toml` before starting the new version.
+Otherwise the tray creates the default configuration and leaves the old file untouched.
+
+The tray menu opens Pxna in the browser, opens `config.toml` in Notepad, opens the data folder, restarts the daemon, checks for and applies an update, turns starting at login on and off, and quits.
 An update downloads from the GitHub Releases and restarts the tray; ratings, tags, and settings live in `%LOCALAPPDATA%\Pxna`, which survives an update and an uninstall.
 Uninstalling removes `%LOCALAPPDATA%\OmniusLabs.Pxna` and the login entry, and leaves `%LOCALAPPDATA%\Pxna`; delete that folder by hand to remove the data.
 
@@ -208,7 +228,7 @@ The executables are not signed, so Windows SmartScreen may ask for confirmation,
 Choose "More info" and "Run anyway" only if you downloaded the installer from the official release page.
 The daemon is built with the Microsoft C++ toolchain; if Windows reports that `VCRUNTIME140.dll` or `MSVCP140.dll` is missing, install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 HEIC and AVIF images that need an alpha channel are not supported, because `heif-dec` is not bundled.
-The daemon listens on `127.0.0.1` only. To use it from another device, change `listen_addr` in `pxna.toml` to `0.0.0.0:6050` and allow the port in Windows Firewall, or use a VPN such as Tailscale.
+The daemon listens on `127.0.0.1` only. To use it from another device, change `listen_addr` in `config.toml` to `0.0.0.0:6050` and allow the port in Windows Firewall, or use a VPN such as Tailscale.
 Pxna is licensed under the GNU Affero General Public License v3.0; see [LICENSE](LICENSE), [THIRD_PARTY_NOTICES.txt](packs/windows/THIRD_PARTY_NOTICES.txt), and the ffmpeg license in the install directory's `ffmpeg` folder.
 
 ## Checking a Release

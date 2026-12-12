@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
-// The daemon's default listen address (listen_addr in daemon/config/pxna.toml.example).
+// The daemon's default listen address (listen_addr in daemon/config/config.toml.example).
 // Set PXNA_DAEMON_ORIGIN to reach another daemon.
 const daemonOrigin = process.env.PXNA_DAEMON_ORIGIN ?? "http://localhost:6050";
 

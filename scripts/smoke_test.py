@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Smoke test of a Pxna distribution, run by the release workflow against each build before it is published.
 
-    smoke_test.py docker --bundle FILE --image REF --template FILE [--work-dir DIR] [--bind ADDR] [--host HOST] [--port PORT]
+    smoke_test.py docker --bundle FILE --image REF [--work-dir DIR] [--bind ADDR] [--host HOST] [--port PORT]
     smoke_test.py windows --package DIR
 
-`docker` unpacks the compose bundle into a new directory, runs the image there with pxna.sh as an operator does,
-and checks that the daemon created pxna.toml from the template. `windows` runs the daemon of an unpacked Windows
+`docker` unpacks the compose bundle into a new directory, edits its configuration before starting the image with
+pxna.sh and checks another edit after restart. `windows` runs the daemon of an unpacked Windows
 package from its folder. Both then run the same checks against the daemon, which starts with no owner and a
 writable "contents" Library, print one "smoke:" line per passed check, print the daemon's log on a failure, and
 always stop the daemon. `docker` also removes the containers, the image tag, and the directory it created;
@@ -133,6 +133,7 @@ class Daemon:
     make_video: Callable[[], None]
     restart: Callable[[], None]
     heif_dec_version: Callable[[], None] | None
+    library_names: tuple[str, str] | None = None
 
 
 def run_checks(daemon: Daemon) -> None:
@@ -144,6 +145,13 @@ def run_checks(daemon: Daemon) -> None:
             print("--- last response ---", file=sys.stderr)
             print(client.last.body[:2000].decode(errors="replace"), file=sys.stderr, flush=True)
         raise
+
+
+def check_library_name(client: Client, name: str) -> None:
+    response = client.request("GET", f"{client.api}/libraries/{LIBRARY}")
+    if response.status != 200 or response.json().get("library", {}).get("name") != name:
+        raise SmokeFailure(f"expected the configured library name {name!r}")
+    passed(f"configured library name: {name}")
 
 
 def check_daemon(daemon: Daemon, client: Client) -> None:
@@ -159,6 +167,8 @@ def check_daemon(daemon: Daemon, client: Client) -> None:
 
     client.sign_in("setup", 201)
     passed("setup and session")
+    if daemon.library_names:
+        check_library_name(client, daemon.library_names[0])
 
     daemon.make_video()
     query = urllib.parse.urlencode({"path": f"/{VIDEO_NAME}"})
@@ -209,6 +219,8 @@ def check_daemon(daemon: Daemon, client: Client) -> None:
         raise SmokeFailure(f"after the restart, {error}") from error
     client.sign_in("auth/login", 200)
     passed("login after restart")
+    if daemon.library_names:
+        check_library_name(client, daemon.library_names[1])
 
 
 def run(args: list[str], cwd: Path | None = None, what: str | None = None, env: dict[str, str] | None = None) -> None:
@@ -253,7 +265,7 @@ def unpack_bundle(bundle: Path, directory: Path) -> None:
 
 
 @contextmanager
-def docker_daemon(args: argparse.Namespace) -> Iterator[tuple[Daemon, Path, Callable[[], None]]]:
+def docker_daemon(args: argparse.Namespace) -> Iterator[tuple[Daemon, Callable[[], None]]]:
     work_root = Path(args.work_dir).resolve() if args.work_dir else None
     if work_root is not None:
         work_root.mkdir(parents=True, exist_ok=True)
@@ -277,6 +289,24 @@ def docker_daemon(args: argparse.Namespace) -> Iterator[tuple[Daemon, Path, Call
     started = False
     try:
         unpack_bundle(Path(args.bundle), bundle_dir)
+        template = bundle_dir / "config.toml.example"
+        if not template.is_file():
+            raise SmokeFailure("the bundle has no config.toml.example")
+        config = bundle_dir / "config.toml"
+        names = ("Before first start", "After restart")
+        example = template.read_bytes()
+        first, second = (example.replace(b'name = "Contents"', f'name = "{name}"'.encode(), 1) for name in names)
+        config.write_bytes(first)
+
+        def restart() -> None:
+            if config.read_bytes() != first:
+                raise SmokeFailure("start changed config.toml")
+            # Editors often save by replacing the file, which changes the inode of the bind source.
+            replacement = config.with_suffix(".new")
+            replacement.write_bytes(second)
+            replacement.replace(config)
+            run(["./pxna.sh", "restart"], cwd=bundle_dir, what="./pxna.sh restart", env=env)
+
         run(["docker", "tag", args.image, image], what="tagging the image")
         (bundle_dir / ".env").write_text(env_file(settings))
 
@@ -297,7 +327,8 @@ def docker_daemon(args: argparse.Namespace) -> Iterator[tuple[Daemon, Path, Call
                 what="ffmpeg making the test video",
                 env=env,
             ),
-            restart=lambda: run(["./pxna.sh", "restart"], cwd=bundle_dir, what="./pxna.sh restart", env=env),
+            restart=restart,
+            library_names=names,
             heif_dec_version=lambda: run(
                 compose_exec("heif-dec", "--version"), cwd=bundle_dir, what="heif-dec --version", env=env
             ),
@@ -308,7 +339,10 @@ def docker_daemon(args: argparse.Namespace) -> Iterator[tuple[Daemon, Path, Call
         except SmokeFailure:
             logs()
             raise
-        yield daemon, bundle_dir, logs
+        yield daemon, logs
+        if config.read_bytes() != second:
+            raise SmokeFailure("restart changed config.toml")
+        passed("config.toml preserved")
     finally:
         if started:
             subprocess.run(["./pxna.sh", "stop"], cwd=bundle_dir, env=env, check=False)
@@ -317,15 +351,9 @@ def docker_daemon(args: argparse.Namespace) -> Iterator[tuple[Daemon, Path, Call
 
 
 def smoke_docker(args: argparse.Namespace) -> None:
-    with docker_daemon(args) as (daemon, bundle_dir, logs):
+    with docker_daemon(args) as (daemon, logs):
         try:
             run_checks(daemon)
-            created = bundle_dir / ".pxna" / "config" / "pxna.toml"
-            if not created.is_file():
-                raise SmokeFailure("the daemon did not create .pxna/config/pxna.toml")
-            if created.read_bytes() != Path(args.template).read_bytes():
-                raise SmokeFailure(".pxna/config/pxna.toml does not match the template")
-            passed("pxna.toml created from the image's template")
         except SmokeFailure:
             logs()
             raise
@@ -356,7 +384,7 @@ class WindowsDaemon:
 
         The daemon finds the bundled web output and ffmpeg from its distribution, so the file names neither.
         """
-        config = self.package / "pxna.toml"
+        config = self.package / "config.toml"
         if config.exists():
             return
         (self.package / "library").mkdir(exist_ok=True)
@@ -419,7 +447,6 @@ def main(argv: list[str] | None = None) -> int:
     docker = commands.add_parser("docker", help="run the image from the compose bundle with pxna.sh")
     docker.add_argument("--bundle", required=True, help="the compose bundle, pxna-<version>-compose.tar.gz")
     docker.add_argument("--image", required=True, help="the image to test, such as pxna:local or a digest reference")
-    docker.add_argument("--template", required=True, help="the template the image holds, packs/docker/pxna.toml.example")
     docker.add_argument("--work-dir", help="where to create the test directory; the default is the system's temporary directory")
     docker.add_argument("--bind", default="127.0.0.1", help="PXNA_BIND, the address the port is published on")
     docker.add_argument("--host", default="127.0.0.1", help="the host the checks connect to")

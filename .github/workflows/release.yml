@@ -29,7 +29,7 @@ jobs:
         run: |
           mkdir -p dist
           tar --owner=0 --group=0 --numeric-owner -czf "dist/pxna-$PXNA_VERSION-compose.tar.gz" \
-            compose.yaml .env.example compose.override.yaml.example pxna.sh
+            compose.yaml .env.example config.toml.example compose.override.yaml.example pxna.sh
           tar -tvzf "dist/pxna-$PXNA_VERSION-compose.tar.gz"
 
       - name: Upload the compose bundle
@@ -128,7 +128,6 @@ jobs:
           python3 scripts/smoke_test.py docker
           --bundle "$RUNNER_TEMP/bundle/pxna-$PXNA_VERSION-compose.tar.gz"
           --image "$SMOKE_IMAGE"
-          --template packs/docker/pxna.toml.example
 
       - name: Record the digest
         if: env.PUBLISH == 'true'
@@ -273,7 +272,7 @@ jobs:
             } until ($health -or (Get-Date) -gt $deadline)
             if (-not $health) { throw "the tray did not start the daemon" }
             "the daemon answers $($health.StatusCode)"
-            Get-Content (Join-Path $env:LOCALAPPDATA "Pxna\pxna.toml")
+            Get-Content (Join-Path $env:LOCALAPPDATA "Pxna\config.toml")
             Get-Process pxna, pxna-daemon | Select-Object Name, Id | Format-Table -AutoSize
 
             # Killing the daemon must leave it stopped, as the notification of §9.4 says (condition 4 of the plan, without the icon).

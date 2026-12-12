@@ -243,7 +243,7 @@ impl App {
         let login = Login::enabled();
         let mut entries: Vec<(usize, String, u32)> = vec![
             (MENU_OPEN, "Open Pxna".to_string(), MF_STRING),
-            (MENU_EDIT_CONFIG, "Edit pxna.toml".to_string(), MF_STRING),
+            (MENU_EDIT_CONFIG, "Edit config.toml".to_string(), MF_STRING),
             (MENU_OPEN_FOLDER, "Open the data folder".to_string(), MF_STRING),
             (0, String::new(), MF_SEPARATOR),
             (MENU_RESTART, "Restart the daemon".to_string(), MF_STRING),
@@ -531,7 +531,7 @@ impl Tray {
 struct Config;
 
 impl Config {
-    const FILE_NAME: &str = "pxna.toml";
+    const FILE_NAME: &str = "config.toml";
 
     fn ensure(config_dir: &Path) -> io::Result<()> {
         let path = config_dir.join(Self::FILE_NAME);
