@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::prelude::*;
 
@@ -19,7 +19,7 @@ pub(super) struct ArchiveEntry {
 }
 
 impl ArchiveEntry {
-    pub fn new(path: String, kind: FsEntryKind, size: u64, modified: Option<DateTime<Utc>>, block_id: Option<ArchiveBlockId>) -> Self {
+    pub fn new(path: String, kind: FsEntryKind, size: u64, modified: Option<Timestamp>, block_id: Option<ArchiveBlockId>) -> Self {
         let detail = match kind {
             FsEntryKind::File => FsEntryDetail::File {
                 archive: ArchiveFormat::supports_path(&path),
@@ -172,7 +172,7 @@ mod tests {
     }
 
     fn dir(path: &str) -> ArchiveEntry {
-        ArchiveEntry::new(path.to_string(), FsEntryKind::Dir, 0, Some(DateTime::UNIX_EPOCH), None)
+        ArchiveEntry::new(path.to_string(), FsEntryKind::Dir, 0, Some(Timestamp::UNIX_EPOCH), None)
     }
 
     /// A path just under `FsEntry::MAX_PATH_LENGTH` with about 2,000 segments.
@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn keeps_raw_directory_listed_after_its_descendant_test() {
         let index = ArchiveIndex::build(vec![file("a/b/c.txt"), dir("a/b")], 10).unwrap();
-        assert_eq!(index.get("a/b").unwrap().fs_entry.meta.modified, Some(DateTime::UNIX_EPOCH));
+        assert_eq!(index.get("a/b").unwrap().fs_entry.meta.modified, Some(Timestamp::UNIX_EPOCH));
         assert_eq!(index.get("a").unwrap().fs_entry.meta.modified, None);
     }
 

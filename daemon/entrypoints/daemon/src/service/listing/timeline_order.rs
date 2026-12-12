@@ -176,7 +176,7 @@ impl SnapshotTimeline {
 
 #[cfg(test)]
 mod tests {
-    use chrono::DateTime;
+    use jiff::Timestamp;
     use omnius_core_base::clock::FakeClockUtc;
     use testresult::TestResult;
 
@@ -219,7 +219,7 @@ mod tests {
     }
 
     async fn snapshot(names: &[&str]) -> Arc<ListingSnapshot> {
-        let snapshots = ListingSnapshots::new(Default::default(), Arc::new(FakeClockUtc::new(DateTime::from_timestamp(1_800_000_000, 0).unwrap())));
+        let snapshots = ListingSnapshots::new(Default::default(), Arc::new(FakeClockUtc::new(Timestamp::from_second(1_800_000_000).unwrap())));
         let key = SnapshotKey::new("lib", "/", &options(None)).unwrap();
         let entries = ListingEntries::from_entries(names.iter().map(|name| entry(name)).collect());
         snapshots.get_or_scan(key, None, move || async move { Ok(entries) }).await.unwrap()

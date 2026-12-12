@@ -22,3 +22,4 @@ During implementation, advance the state of the child and of this document, and 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
 | [operator-script](./plans/operator-script.md) | An operator runs Pxna with one script whose subcommands name the action, and each release is published only after its smoke test has run the compose bundle it attaches | Done | - |
+| [remove-testcontainers-audit-ignores](./plans/remove-testcontainers-audit-ignores.md) | The dependency audit runs with no ignores after testcontainers leaves the dependency graph the daemon workspace resolves | not started | - |

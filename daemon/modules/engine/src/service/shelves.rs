@@ -3,7 +3,6 @@ use std::{
     sync::Arc,
 };
 
-use chrono::Utc;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use omnius_core_base::{clock::Clock, tsid::TsidProvider};
@@ -17,7 +16,7 @@ use crate::prelude::*;
 /// The Scope, the Filter, and the paths of the locations are checked by the caller, which gives the paths in normal form.
 pub struct ShelfService {
     db: SqlitePool,
-    clock: Arc<dyn Clock<Utc> + Send + Sync>,
+    clock: Arc<dyn Clock + Send + Sync>,
     tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
 }
 
@@ -54,7 +53,7 @@ impl ShelfService {
     /// How many Shelves a user has at most.
     pub const MAX_SHELVES: usize = 200;
 
-    pub async fn new(db: SqlitePool, clock: Arc<dyn Clock<Utc> + Send + Sync>, tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Result<Self> {
+    pub async fn new(db: SqlitePool, clock: Arc<dyn Clock + Send + Sync>, tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Result<Self> {
         SqliteMigrator::migrate(&db, Self::migrations()).await?;
         Ok(Self { db, clock, tsid_provider })
     }
@@ -432,7 +431,7 @@ UPDATE shelves SET filter = json_remove(filter, '$.query');
         // The update comes first, so that of two first reads, the later one finds the record set.
         let mut transaction = self.db.begin().await?;
         let recorded = sqlx::query("UPDATE users SET default_shelf_created_at = ? WHERE id = ? AND default_shelf_created_at IS NULL")
-            .bind(self.clock.now())
+            .bind(self.clock.now().to_string())
             .bind(user_id)
             .execute(&mut *transaction)
             .await?

@@ -617,8 +617,8 @@ impl Inner {
         entry.meta.modified.map(|modified| SourceId::Local {
             path: entry.path.as_str().to_string(),
             len: entry.meta.len,
-            modified_secs: modified.timestamp(),
-            modified_nanos: modified.timestamp_subsec_nanos(),
+            modified_secs: modified.as_second(),
+            modified_nanos: modified.subsec_nanosecond() as u32,
         })
     }
 

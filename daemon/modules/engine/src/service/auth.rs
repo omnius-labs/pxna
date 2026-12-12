@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use jiff::SignedDuration;
 use sqlx::SqlitePool;
 
 use omnius_core_base::{clock::Clock, tsid::TsidProvider};
@@ -22,14 +22,14 @@ const PASSWORD_MAX_LENGTH: usize = 256;
 /// 初期セットアップ、ログイン、セッションの照合と失効を受け持つ。
 pub struct AuthService {
     repo: AuthRepo,
-    clock: Arc<dyn Clock<Utc> + Send + Sync>,
+    clock: Arc<dyn Clock + Send + Sync>,
     tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
     /// 存在しないユーザ名でもパスワードを照合し、応答時間からユーザ名の有無を推測されにくくする。
     dummy_password_hash: String,
 }
 
 impl AuthService {
-    pub async fn new(db: SqlitePool, clock: Arc<dyn Clock<Utc> + Send + Sync>, tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Result<Self> {
+    pub async fn new(db: SqlitePool, clock: Arc<dyn Clock + Send + Sync>, tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Result<Self> {
         let repo = AuthRepo::new(db).await?;
         let dummy_password_hash = PasswordDigest::hash(&SessionToken::generate()?).await?;
         Ok(Self {
@@ -41,8 +41,8 @@ impl AuthService {
     }
 
     /// セッションの有効期間。作成から数え、延長しない。
-    pub fn session_lifetime() -> Duration {
-        Duration::days(30)
+    pub fn session_lifetime() -> SignedDuration {
+        SignedDuration::from_hours(24 * 30)
     }
 
     pub async fn is_initialized(&self) -> Result<bool> {
@@ -100,7 +100,7 @@ impl AuthService {
 
         // 要求のたびに書き込むと、一覧のサムネイルのように要求が集中する場面で書き込みが要求の数だけ増える。
         let mut session = stored.session;
-        if session.last_seen_at.is_none_or(|last_seen_at| now - last_seen_at >= Duration::minutes(5)) {
+        if session.last_seen_at.is_none_or(|last_seen_at| now - last_seen_at >= SignedDuration::from_mins(5)) {
             self.repo.touch_session(&session.id, now).await?;
             session.last_seen_at = Some(now);
         }
@@ -148,7 +148,7 @@ impl AuthService {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone as _;
+    use jiff::Timestamp;
     use omnius_core_base::{
         clock::{ClockUtc, FakeClockUtc},
         tsid::TsidProviderImpl,
@@ -173,7 +173,7 @@ mod tests {
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
             .busy_timeout(std::time::Duration::from_secs(10));
         let db = SqlitePool::connect_with(options).await?;
-        let clock = Arc::new(FakeClockUtc::new(Utc.with_ymd_and_hms(2026, 9, 30, 0, 0, 0).single().ok_or("invalid time")?));
+        let clock = Arc::new(FakeClockUtc::new("2026-09-30T00:00:00Z".parse::<Timestamp>()?));
         let tsid_provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let service = AuthService::new(db.clone(), clock.clone(), tsid_provider).await?;
         Ok(Fixture { _dir: dir, db, clock, service })

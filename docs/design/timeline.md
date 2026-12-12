@@ -283,7 +283,7 @@ Each date rule has the following keys.
 | `library` | no | The id of the Library to apply the rule to. Omit to apply it to every Library |
 | `path` | yes | A glob matched against the Library-relative path without its leading `/`. `**` matches any number of path components |
 | `name` | yes | A regular expression partially matched against the file name including its extension. It must contain one named capture `(?P<date>...)` |
-| `format` | yes | A chrono strftime string that reads the captured text. A missing time becomes `00:00:00`, and a missing second becomes `00` |
+| `format` | yes | A strftime string that reads the captured text. A missing time becomes `00:00:00`, and a missing second becomes `00` |
 | `time_zone` | no | The IANA name of the zone the captured value is in. Omit to keep the value without a time zone, like Exif |
 
 A rule's `format` must not contain a time zone or offset; use `time_zone` instead.

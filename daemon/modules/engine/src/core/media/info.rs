@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::ImageInfo;
@@ -152,7 +152,7 @@ impl CreationTime {
 
     /// コンテナの値を先に、なければ値を持つ最初の stream の値を使う。
     /// 時刻を書かなかった file に現れる、時刻の起点ちょうどの値は、書かれていないものとみなす。
-    pub fn parse(output: &[u8]) -> Option<DateTime<Utc>> {
+    pub fn parse(output: &[u8]) -> Option<Timestamp> {
         #[derive(Deserialize)]
         struct Probe {
             format: Option<Tagged>,
@@ -177,13 +177,15 @@ impl CreationTime {
             .find_map(|value| Self::instant(&value))
     }
 
-    fn instant(value: &str) -> Option<DateTime<Utc>> {
+    fn instant(value: &str) -> Option<Timestamp> {
         let value = value.trim();
-        let time = DateTime::parse_from_rfc3339(value)
-            .map(|time| time.with_timezone(&Utc))
-            .ok()
-            .or_else(|| NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S").ok().map(|time| time.and_utc()))?;
-        (time.timestamp() != Self::QUICKTIME_EPOCH_SECS && time.timestamp() != 0).then_some(time)
+        let time = value.parse::<Timestamp>().ok().or_else(|| {
+            jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", value)
+                .ok()
+                .and_then(|time| time.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok())
+                .map(|time| time.timestamp())
+        })?;
+        (time.as_second() != Self::QUICKTIME_EPOCH_SECS && time.as_second() != 0).then_some(time)
     }
 }
 
@@ -223,12 +225,9 @@ mod tests {
     #[test]
     fn creation_time_prefers_the_container_and_ignores_epoch_values_test() {
         let both = br#"{"streams":[{"tags":{"creation_time":"2023-01-02T03:04:05.000000Z"}}],"format":{"tags":{"creation_time":"2024-05-01T12:34:56.000000Z"}}}"#;
-        assert_eq!(CreationTime::parse(both).map(|time| time.to_rfc3339()), Some("2024-05-01T12:34:56+00:00".to_string()));
+        assert_eq!(CreationTime::parse(both).map(|time| time.to_string()), Some("2024-05-01T12:34:56Z".to_string()));
         let stream_only = br#"{"streams":[{},{"tags":{"creation_time":"2023-01-02T03:04:05Z"}}],"format":{"tags":{}}}"#;
-        assert_eq!(
-            CreationTime::parse(stream_only).map(|time| time.to_rfc3339()),
-            Some("2023-01-02T03:04:05+00:00".to_string())
-        );
+        assert_eq!(CreationTime::parse(stream_only).map(|time| time.to_string()), Some("2023-01-02T03:04:05Z".to_string()));
         let epoch = br#"{"streams":[],"format":{"tags":{"creation_time":"1904-01-01T00:00:00.000000Z"}}}"#;
         assert_eq!(CreationTime::parse(epoch), None);
         let unix_epoch = br#"{"streams":[],"format":{"tags":{"creation_time":"1970-01-01T00:00:00Z"}}}"#;

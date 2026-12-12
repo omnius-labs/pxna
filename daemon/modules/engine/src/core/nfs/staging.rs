@@ -5,7 +5,7 @@ use std::{
     time::SystemTime,
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tokio::{
     fs::File as TokioFile,
     io::{AsyncWriteExt as _, BufWriter},
@@ -105,7 +105,7 @@ impl StagingFile {
         Ok(())
     }
 
-    pub async fn set_modified(&mut self, t: DateTime<Utc>) -> Result<()> {
+    pub async fn set_modified(&mut self, t: Timestamp) -> Result<()> {
         let file = self
             .file
             .as_mut()
@@ -113,7 +113,7 @@ impl StagingFile {
         file.flush().await?;
 
         let path = self.path.clone();
-        let time = SystemTime::from(t);
+        let time = SystemTime::try_from(t).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError))?;
         tokio::task::spawn_blocking(move || -> std::io::Result<()> { std::fs::File::options().write(true).open(&path)?.set_modified(time) }).await??;
 
         Ok(())

@@ -54,7 +54,16 @@ jobs:
         with:
           tool: cargo-audit@0.22.1
 
-      # testcontainers 0.28 still depends on the unmaintained astral-tokio-tar in its test-only path.
-      # chrono is unmaintained and has no patched version. Remove its ignore with docs/issues/audit-ignores-unmaintained-chrono.md.
+      # testcontainers 0.28 still reaches the unmaintained astral-tokio-tar in its test-only path,
+      # and its serde_with dependency records chrono in Cargo.lock even though no feature activates it.
+      # Remove both ignores together with the harness: docs/issues/audit-ignores-testcontainers-dependencies.md.
       - name: Audit Rust dependencies
         run: cargo audit --file daemon/Cargo.lock --deny unmaintained --deny unsound --ignore RUSTSEC-2026-0440 --ignore RUSTSEC-2026-0543
+
+      # The ignores above hide a real chrono regression; a build that activates chrono fails here instead.
+      - name: Check that no build activates chrono
+        run: |
+          if cargo tree --manifest-path daemon/Cargo.toml --target all -i chrono | grep -q '^chrono '; then
+            echo "chrono is in the built dependency graph" >&2
+            exit 1
+          fi

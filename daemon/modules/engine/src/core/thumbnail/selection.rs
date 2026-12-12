@@ -4,8 +4,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
+use jiff::{SignedDuration, Timestamp};
 use tracing::{Instrument as _, Span, field::Empty};
 
 use crate::{
@@ -21,7 +21,7 @@ const TTL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Version {
-    Local(DateTime<Utc>),
+    Local(Timestamp),
     Archive(ArchiveIdentity),
 }
 
@@ -85,7 +85,7 @@ impl RepresentativeSelection {
         Ok(entry
             .meta
             .modified
-            .filter(|modified| Utc::now().signed_duration_since(*modified) >= chrono::Duration::seconds(2))
+            .filter(|modified| Timestamp::now() - *modified >= SignedDuration::from_secs(2))
             .map(Version::Local))
     }
 
@@ -227,7 +227,7 @@ mod tests {
     fn key(name: &str) -> SelectionKey {
         SelectionKey {
             path: NestedPathBuf::from_str(name).unwrap(),
-            version: Some(Version::Local(DateTime::from_timestamp(100, 0).unwrap())),
+            version: Some(Version::Local(Timestamp::from_second(100).unwrap())),
             generation: 0,
             revision: 0,
         }

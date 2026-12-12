@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use omnius_core_base::tsid::TsidProvider;
 use omnius_pxna_engine::service::{ConflictPolicy, StagingFile};
 use omnius_pxna_interface::models;
@@ -52,7 +52,7 @@ impl UploadService {
             body.size,
             0,
             models::UploadStatus::Active,
-            Utc::now() + Duration::hours(24),
+            Timestamp::now() + SignedDuration::from_hours(24),
         );
         self.sessions.lock().insert(
             id,
@@ -128,7 +128,7 @@ impl UploadService {
         let sessions = self.sessions.lock().iter().map(|(id, session)| (id.clone(), session.clone())).collect::<Vec<_>>();
         for (id, session) in sessions {
             let mut session = session.lock().await;
-            if session.model.expires_at <= Utc::now() {
+            if session.model.expires_at <= Timestamp::now() {
                 session.staging.take();
                 session.model.status = models::UploadStatus::Expired;
                 self.sessions.lock().remove(&id);
@@ -148,7 +148,7 @@ impl UploadService {
         if session.library_id != library_id {
             return Err(Error::new(ErrorKind::NotFound).with_message("upload not found"));
         }
-        if session.model.expires_at <= Utc::now() {
+        if session.model.expires_at <= Timestamp::now() {
             session.staging.take();
             session.model.status = models::UploadStatus::Expired;
             return Err(Error::new(ErrorKind::NotFound).with_message("upload expired"));
@@ -180,7 +180,7 @@ mod tests {
         let session = state.uploads.session(&model.id)?;
         let staging_path = {
             let mut session = session.lock().await;
-            session.model.expires_at = Utc::now() - Duration::seconds(1);
+            session.model.expires_at = Timestamp::now() - SignedDuration::from_secs(1);
             session.staging.as_ref().ok_or("no staging")?.path().to_path_buf()
         };
         assert!(staging_path.exists());

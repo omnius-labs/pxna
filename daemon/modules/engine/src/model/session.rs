@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::{model::User, prelude::*};
 
@@ -32,9 +32,9 @@ pub struct Session {
     pub id: String,
     pub user_id: String,
     pub transport: SessionTransport,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub last_seen_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub last_seen_at: Option<Timestamp>,
 }
 
 /// setup とログインで作ったセッション。token の平文はこの値にだけ現れ、保存されない。

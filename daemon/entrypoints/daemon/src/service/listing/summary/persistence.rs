@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use ring::digest::{SHA256, digest};
 use sqlx::{
     Row as _, SqlitePool,
@@ -66,7 +66,7 @@ struct PersistenceState {
     file: PathBuf,
     usable: AtomicBool,
     config: ListingConfig,
-    clock: Arc<dyn Clock<Utc> + Send + Sync>,
+    clock: Arc<dyn Clock + Send + Sync>,
     epochs: Arc<SummaryEpochs>,
     gate: AsyncMutex<()>,
     #[cfg(test)]
@@ -81,16 +81,10 @@ pub(super) struct SummaryPersistence {
 
 impl SummaryPersistence {
     #[cfg(test)]
-    pub async fn open(dir: &Path, config: ListingConfig, clock: Arc<dyn Clock<Utc> + Send + Sync>, epochs: Arc<SummaryEpochs>) -> Option<Self> {
+    pub async fn open(dir: &Path, config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, epochs: Arc<SummaryEpochs>) -> Option<Self> {
         Self::open_with_budget(dir, config, clock, epochs, Arc::new(WorkBudget::default())).await
     }
-    pub async fn open_with_budget(
-        dir: &Path,
-        config: ListingConfig,
-        clock: Arc<dyn Clock<Utc> + Send + Sync>,
-        epochs: Arc<SummaryEpochs>,
-        budget: Arc<WorkBudget>,
-    ) -> Option<Self> {
+    pub async fn open_with_budget(dir: &Path, config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, epochs: Arc<SummaryEpochs>, budget: Arc<WorkBudget>) -> Option<Self> {
         let file = dir.join("summary.db");
         let pool = match PersistenceState::connect(dir, &file).await {
             Ok(pool) => pool,
@@ -157,7 +151,7 @@ impl SummaryPersistence {
         }
     }
 
-    pub async fn load(&self, key: &SummaryKey, version: &Option<String>, now: DateTime<Utc>) -> Option<SummarySnapshot> {
+    pub async fn load(&self, key: &SummaryKey, version: &Option<String>, now: Timestamp) -> Option<SummarySnapshot> {
         if version.is_none() || !self.state.usable.load(Ordering::Acquire) {
             return None;
         }
@@ -280,7 +274,7 @@ impl PersistenceState {
         serde_json::to_vec(key).ok().map(|bytes| hex::encode(digest(&SHA256, &bytes).as_ref()))
     }
 
-    async fn load(&self, key: &SummaryKey, version: &Option<String>, now: DateTime<Utc>) -> Result<Option<SummarySnapshot>> {
+    async fn load(&self, key: &SummaryKey, version: &Option<String>, now: Timestamp) -> Result<Option<SummarySnapshot>> {
         let Some(encoded_key) = Self::key(key) else {
             return Ok(None);
         };
@@ -350,7 +344,7 @@ impl PersistenceState {
         if !self.usable.load(Ordering::Acquire) || self.epochs.current(&key.library) != epoch {
             return Ok(());
         }
-        let now = self.clock.now().timestamp_millis();
+        let now = self.clock.now().as_millisecond();
         match &job {
             PendingWrite::Save { snapshot, .. } => {
                 if snapshot.version.is_none() || !snapshot.fresh(&snapshot.version, self.clock.now(), &self.config) {
@@ -441,6 +435,7 @@ impl PersistenceState {
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
     use omnius_core_base::clock::FakeClockUtc;
     use omnius_pxna_interface::models;
     use testresult::TestResult;
@@ -463,7 +458,7 @@ mod tests {
             normalized: "a".into(),
         }])
     }
-    fn snapshot(path: &str, now: DateTime<Utc>) -> Arc<SummarySnapshot> {
+    fn snapshot(path: &str, now: Timestamp) -> Arc<SummarySnapshot> {
         Arc::new(SummarySnapshot {
             schema: 1,
             id: uuid::Uuid::new_v4().to_string(),
@@ -477,7 +472,7 @@ mod tests {
     #[tokio::test]
     async fn persistence_encode_and_write_release_background_between_units_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Utc::now()));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
         let budget = Arc::new(WorkBudget::default());
         let persistence = SummaryPersistence::open_with_budget(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
             .await
@@ -500,8 +495,8 @@ mod tests {
     #[tokio::test]
     async fn restart_reuses_index_and_mutation_invalidates_disk_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Utc::now()));
-        let version = Some(super::super::SnapshotVersion::Local(Some(clock.now() - chrono::Duration::seconds(10))));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
+        let version = Some(super::super::SnapshotVersion::Local(Some(clock.now() - SignedDuration::from_secs(10))));
         let first = SummaryIndex::open(Default::default(), clock.clone(), dir.path()).await;
         let initial = first.get_or_scan(key("/"), version.clone(), || async { Ok(data("/")) }).await?;
         first.persistence.as_ref().unwrap().flush().await;
@@ -524,7 +519,7 @@ mod tests {
     #[tokio::test]
     async fn freshness_root_unknown_and_recent_versions_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Utc::now()));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
         let config = ListingConfig {
             snapshot_max_age_secs: 5,
             ..Default::default()
@@ -549,8 +544,8 @@ mod tests {
         for version in [
             None,
             Some(super::super::SnapshotVersion::Local(None)),
-            Some(super::super::SnapshotVersion::Local(Some(now - chrono::Duration::seconds(1)))),
-            Some(super::super::SnapshotVersion::Local(Some(now + chrono::Duration::seconds(1)))),
+            Some(super::super::SnapshotVersion::Local(Some(now - SignedDuration::from_secs(1)))),
+            Some(super::super::SnapshotVersion::Local(Some(now + SignedDuration::from_secs(1)))),
         ] {
             assert!(SummaryIndex::version(&version, now).is_none());
         }
@@ -562,7 +557,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let marker = dir.path().join("auth.db");
         std::fs::write(&marker, b"untouched")?;
-        let clock = Arc::new(FakeClockUtc::new(Utc::now()));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
         let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()))
             .await
             .unwrap();
@@ -605,7 +600,7 @@ mod tests {
     async fn read_only_index_is_not_trusted_after_startup_test() -> TestResult {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Utc::now()));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
         let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()))
             .await
             .unwrap();
@@ -624,7 +619,7 @@ mod tests {
     #[tokio::test]
     async fn count_and_byte_capacity_use_lru_including_empty_snapshots_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Utc::now()));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
         let config = ListingConfig {
             snapshot_capacity_entries: 2,
             ..Default::default()
@@ -683,7 +678,7 @@ mod tests {
     #[tokio::test]
     async fn reduced_capacity_is_applied_when_reopening_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Utc::now()));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
         let original = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()))
             .await
             .unwrap();
@@ -710,7 +705,7 @@ mod tests {
     #[tokio::test]
     async fn writer_has_one_running_one_queued_and_old_epochs_cannot_restore_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Utc::now()));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
         let epochs = Arc::new(SummaryEpochs::default());
         let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), epochs.clone()).await.unwrap();
         let gate = persistence.state.gate.lock().await;
@@ -733,7 +728,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_or_oversized_snapshots_do_not_enter_writer_queue_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Utc::now()));
+        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
         let config = ListingConfig {
             snapshot_capacity_entries: 1,
             ..Default::default()

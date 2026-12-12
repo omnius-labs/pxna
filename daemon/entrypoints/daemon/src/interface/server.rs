@@ -98,9 +98,9 @@ pub(crate) mod tests {
     use std::path::Path;
 
     use axum::body::Body;
-    use chrono::Utc;
     use headers::Host;
     use http::{Method, StatusCode};
+    use jiff::{SignedDuration, Timestamp};
     use omnius_pxna_engine::{
         model::{Session, SessionTransport, User, UserRole},
         service::ArchiveOptions,
@@ -143,7 +143,7 @@ pub(crate) mod tests {
 
     /// ハンドラを直接呼ぶテストが渡す、照合済みとみなしたユーザとセッション。
     pub(crate) fn claims() -> Claims {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Claims {
             user: User {
                 id: "usr_test".to_string(),
@@ -263,7 +263,7 @@ pub(crate) mod tests {
     pub(crate) async fn fixture_with_clock(
         options: ArchiveOptions,
         web_dir: Option<std::path::PathBuf>,
-        clock: Arc<dyn omnius_core_base::clock::Clock<chrono::Utc> + Send + Sync>,
+        clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>,
     ) -> TestResult<Fixture> {
         fixture_with_thumbnail(options, web_dir, clock, Default::default()).await
     }
@@ -271,7 +271,7 @@ pub(crate) mod tests {
     pub(crate) async fn fixture_with_thumbnail(
         options: ArchiveOptions,
         web_dir: Option<std::path::PathBuf>,
-        clock: Arc<dyn omnius_core_base::clock::Clock<chrono::Utc> + Send + Sync>,
+        clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>,
         thumbnail: omnius_pxna_engine::service::ThumbnailOptions,
     ) -> TestResult<Fixture> {
         fixture_with_listing(options, web_dir, clock, thumbnail, Default::default()).await
@@ -280,7 +280,7 @@ pub(crate) mod tests {
     pub(crate) async fn fixture_with_listing(
         options: ArchiveOptions,
         web_dir: Option<std::path::PathBuf>,
-        clock: Arc<dyn omnius_core_base::clock::Clock<chrono::Utc> + Send + Sync>,
+        clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>,
         thumbnail: omnius_pxna_engine::service::ThumbnailOptions,
         listing: crate::config::ListingConfig,
     ) -> TestResult<Fixture> {
@@ -507,7 +507,7 @@ pub(crate) mod tests {
             .into_iter()
             .max()
             .unwrap();
-        clock.set(chrono::DateTime::<chrono::Utc>::from(latest) + chrono::Duration::seconds(3));
+        clock.set(Timestamp::try_from(latest)? + SignedDuration::from_secs(3));
         let mut listings = Vec::new();
         for path in ["/", "/changes", "/changes/nested"] {
             let folder = state.conf.libraries[0].path.join(path.trim_start_matches('/'));
@@ -539,7 +539,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn listing_reflects_own_mutations_test() -> TestResult {
-        let clock = Arc::new(omnius_core_base::clock::FakeClockUtc::new(chrono::Utc::now() + chrono::Duration::seconds(30)));
+        let clock = Arc::new(omnius_core_base::clock::FakeClockUtc::new(Timestamp::now() + SignedDuration::from_secs(30)));
         let fixture = fixture_with_clock(ArchiveOptions::default(), None, clock.clone()).await?;
         let state = &fixture.server.state;
         let root = &state.conf.libraries[0].path;
@@ -679,7 +679,7 @@ pub(crate) mod tests {
         // 作成から 30 日を過ぎたセッションを、失効の時刻を過去へずらして再現する。
         let db = DatabaseBootstrap::connect(fixture._dir.path().join("state")).await?;
         sqlx::query("UPDATE sessions SET expires_at = ?1 WHERE transport = 'bearer'")
-            .bind(Utc::now() - chrono::Duration::seconds(1))
+            .bind((Timestamp::now() - SignedDuration::from_secs(1)).to_string())
             .execute(&db)
             .await?;
         assert_eq!(

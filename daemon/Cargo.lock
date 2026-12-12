@@ -262,7 +262,6 @@ checksum = "fb7f5f40e1eb30949a266fc900d37fd3267c7baf50c3705ac09c5d8ced5def63"
 dependencies = [
  "async-compression",
  "binrw",
- "chrono",
  "crc32fast",
  "futures-lite",
  "pin-project",
@@ -737,10 +736,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
  "serde",
- "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -3266,11 +3263,12 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
- "chrono",
  "hex",
+ "jiff 1.1.1",
  "parking_lot 0.13.0",
  "rand 0.10.4",
  "serde",
+ "serde_json",
  "tempfile",
  "testresult",
  "tokio",
@@ -3292,7 +3290,6 @@ dependencies = [
 name = "omnius-core-migration"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "omnius-core-base",
  "omnius-core-testkit",
  "serial_test",
@@ -3312,13 +3309,13 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "blake3",
- "chrono",
  "ed25519-dalek",
  "enumflags2",
  "futures-util",
  "hex",
  "hkdf",
  "hmac",
+ "jiff 1.1.1",
  "nom",
  "omnius-core-base",
  "omnius-core-rocketpack",
@@ -3338,8 +3335,8 @@ dependencies = [
 name = "omnius-core-rocketpack"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "hex",
+ "jiff 1.1.1",
  "testresult",
  "thiserror 2.0.21",
 ]
@@ -3358,7 +3355,6 @@ dependencies = [
 name = "omnius-core-yamux"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "futures",
  "omnius-core-base",
  "tokio",
@@ -3378,7 +3374,6 @@ dependencies = [
  "backtrace",
  "base64 0.22.1",
  "bytes",
- "chrono",
  "clap",
  "filetime",
  "futures",
@@ -3439,7 +3434,6 @@ dependencies = [
  "async_zip",
  "backtrace",
  "base64 0.22.1",
- "chrono",
  "ciborium",
  "crc",
  "ed25519-dalek",
@@ -3451,6 +3445,7 @@ dependencies = [
  "futures-util",
  "hex",
  "image",
+ "jiff 1.1.1",
  "kamadak-exif",
  "libwebp-sys",
  "local-ip-address",
@@ -3499,7 +3494,6 @@ dependencies = [
  "axum-extra",
  "base64 0.22.1",
  "bytes",
- "chrono",
  "frunk",
  "frunk-enum-core",
  "frunk-enum-derive",
@@ -3507,6 +3501,7 @@ dependencies = [
  "frunk_derives",
  "headers",
  "http",
+ "jiff 1.1.1",
  "lazy_static",
  "regex",
  "serde",
@@ -3814,7 +3809,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "851ca9db4932932d69f3ea811b1abe63087a0f740a47692619dd40d4899b68be"
 dependencies = [
  "bytes",
- "chrono",
  "fallible-iterator",
  "postgres-protocol",
 ]
@@ -4129,7 +4123,7 @@ version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
- "bitflags 2.10.0",
+ "bitflags",
 ]
 
 [[package]]
@@ -4841,7 +4835,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "cfg-if",
- "chrono",
  "crc",
  "crossbeam-queue",
  "either",
@@ -4917,7 +4910,6 @@ dependencies = [
  "bitflags",
  "byteorder",
  "bytes",
- "chrono",
  "crc",
  "digest 0.11.3",
  "dotenvy",
@@ -4945,7 +4937,6 @@ dependencies = [
  "base64 0.22.1",
  "bitflags",
  "byteorder",
- "chrono",
  "crc",
  "dotenvy",
  "etcetera",
@@ -4978,7 +4969,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88b6b78a34ddcb1db4046d462db8f79cee811019d7297b99fca8fac5de26672e"
 dependencies = [
  "atoi",
- "chrono",
  "flume",
  "form_urlencoded",
  "futures-channel",

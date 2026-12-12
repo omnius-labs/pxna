@@ -340,7 +340,7 @@ impl<'a> ScopeTimeline<'a> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone as _, Utc};
+    use jiff::{Timestamp, civil::date as civil_date};
     use omnius_pxna_engine::model::Rating;
     use omnius_pxna_interface::models;
     use testresult::TestResult;
@@ -358,7 +358,7 @@ mod tests {
         state: Arc<DaemonState>,
     }
 
-    async fn fixture_with(listing: ListingConfig, clock: Arc<dyn omnius_core_base::clock::Clock<Utc> + Send + Sync>) -> TestResult<Fixture> {
+    async fn fixture_with(listing: ListingConfig, clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>) -> TestResult<Fixture> {
         let dir = tempfile::tempdir()?;
         let library = |id: &str, path: std::path::PathBuf| LibraryConfig {
             id: id.to_string(),
@@ -398,11 +398,11 @@ mod tests {
     }
 
     /// Writes a file of `size` bytes whose modification time, which is its timeline date, is noon UTC on `date`, as `year-month-day`.
-    fn write(path: &std::path::Path, size: usize, date: (i32, u32, u32)) -> TestResult {
+    fn write(path: &std::path::Path, size: usize, date: (i16, i8, i8)) -> TestResult {
         std::fs::create_dir_all(path.parent().ok_or("a path under a folder")?)?;
         std::fs::write(path, vec![b'x'; size])?;
-        let time = Utc.with_ymd_and_hms(date.0, date.1, date.2, 12, 0, 0).single().ok_or("a date")?;
-        std::fs::File::options().write(true).open(path)?.set_modified(time.into())?;
+        let time = civil_date(date.0, date.1, date.2).at(12, 0, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::UTC)?.timestamp();
+        std::fs::File::options().write(true).open(path)?.set_modified(std::time::SystemTime::try_from(time)?)?;
         Ok(())
     }
 
@@ -440,7 +440,7 @@ mod tests {
         aggregated_with_clock(Arc::new(omnius_core_base::clock::ClockUtc)).await
     }
 
-    async fn aggregated_with_clock(clock: Arc<dyn omnius_core_base::clock::Clock<Utc> + Send + Sync>) -> TestResult<Fixture> {
+    async fn aggregated_with_clock(clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>) -> TestResult<Fixture> {
         let fixture = fixture_with(Default::default(), clock).await?;
         files(&fixture)?;
         aggregate(&fixture.state, "photos").await?;
@@ -785,7 +785,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_condition_orders_the_matches_of_each_start_with_the_snapshots_entries_test() -> TestResult {
-        let clock = Arc::new(omnius_core_base::clock::FakeClockUtc::new(Utc::now()));
+        let clock = Arc::new(omnius_core_base::clock::FakeClockUtc::new(Timestamp::now()));
         let fixture = aggregated_with_clock(clock.clone()).await?;
         let state = &fixture.state;
         let plain = options(true, false, None, None, &["image"])?;
