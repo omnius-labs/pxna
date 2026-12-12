@@ -3,7 +3,6 @@ buildServer.json
 /.pxna
 /.env
 /compose.override.yaml
-/config/pxna.toml
 /dist/
 .serena/
 .DS_Store

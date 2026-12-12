@@ -128,7 +128,7 @@ jobs:
           python3 scripts/smoke_test.py docker
           --bundle "$RUNNER_TEMP/bundle/pxna-$PXNA_VERSION-compose.tar.gz"
           --image "$SMOKE_IMAGE"
-          --template config/pxna.toml.example
+          --template packs/docker/pxna.toml.example
 
       - name: Record the digest
         if: env.PUBLISH == 'true'
