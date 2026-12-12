@@ -142,7 +142,7 @@ cp .env.example .env
 `pxna.sh` runs `docker compose` in its own directory, and each subcommand names an action: `start`, `update`, `restart`, `stop`, `logs` to follow the daemon's log, and `build`.
 Run it without arguments for the list. Arguments after a subcommand are passed to its `docker compose` command.
 
-On first start the daemon creates `.pxna/config/pxna.toml` from the template in the image, [config/pxna.toml.example](config/pxna.toml.example).
+On first start the daemon creates `.pxna/config/pxna.toml` from the template in the image, [packs/docker/pxna.toml.example](packs/docker/pxna.toml.example).
 The daemon reads it only when it starts, so edit it and run `./pxna.sh restart` to apply the change; `./pxna.sh start` leaves a running container as it is while its image and the compose files are unchanged.
 Library paths refer to paths inside the container.
 

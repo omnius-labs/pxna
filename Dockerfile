@@ -60,7 +60,7 @@ chown "${uid}:${gid}" /pxna /pxna/config /pxna/state
 EOF
 COPY --from=web /build/ui-web/dist/ /opt/pxna/web/
 # The daemon creates /config/pxna.toml from the template on first start, so a mounted configuration directory starts empty.
-COPY config/pxna.toml.example /opt/pxna/pxna.toml.example
+COPY packs/docker/pxna.toml.example /opt/pxna/pxna.toml.example
 ENV PXNA_DAEMON_CONFIG_DIR=/config PXNA_DAEMON_CONFIG_TEMPLATE=/opt/pxna/pxna.toml.example
 USER 10001:10001
 EXPOSE 6050

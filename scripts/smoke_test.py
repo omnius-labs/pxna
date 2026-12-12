@@ -419,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     docker = commands.add_parser("docker", help="run the image from the compose bundle with pxna.sh")
     docker.add_argument("--bundle", required=True, help="the compose bundle, pxna-<version>-compose.tar.gz")
     docker.add_argument("--image", required=True, help="the image to test, such as pxna:local or a digest reference")
-    docker.add_argument("--template", required=True, help="the template the image holds, config/pxna.toml.example")
+    docker.add_argument("--template", required=True, help="the template the image holds, packs/docker/pxna.toml.example")
     docker.add_argument("--work-dir", help="where to create the test directory; the default is the system's temporary directory")
     docker.add_argument("--bind", default="127.0.0.1", help="PXNA_BIND, the address the port is published on")
     docker.add_argument("--host", default="127.0.0.1", help="the host the checks connect to")

@@ -776,7 +776,7 @@ While it is on, `/capabilities` reports `performanceLogging`, and the web client
 If omitted, the daemon serves the web build output its distribution bundles (§9.3), and a build from source provides only the API (§10.1).
 `[web] insecure_cookie = true` removes `Secure` and the `__Host-` prefix from the session cookie and makes the name `pxna_session`.
 Browsers reject a `Secure` cookie over `http://` from anywhere other than `localhost`, so the plaintext operation of §2 needs it.
-The daemon's default is `false`, and the image's template `config/pxna.toml.example` sets it to `true` (§11.1).
+The daemon's default is `false`, and the image's template `packs/docker/pxna.toml.example` sets it to `true` (§11.1).
 `[update] check = false` turns off the check for a newer release (§9.5); the default is `true`.
 
 Libraries can be defined only here.
@@ -1764,7 +1764,7 @@ The daemon serves plain HTTP and does not terminate TLS.
 Devices on the LAN connect directly, and access from outside the LAN goes through a VPN such as Tailscale.
 `compose.yaml` publishes the listening port on the address given by the environment variable `PXNA_BIND`, which defaults to `127.0.0.1`.
 The operator who wants other devices to connect sets `PXNA_BIND`, for example to `0.0.0.0`.
-The bundled template `config/pxna.toml.example` sets `[web] insecure_cookie = true` (§9.1, §9.3), and the daemon's own default of `insecure_cookie` stays `false`.
+The bundled template `packs/docker/pxna.toml.example` sets `[web] insecure_cookie = true` (§9.1, §9.3), and the daemon's own default of `insecure_cookie` stays `false`.
 
 **Reason**
 The daemon does not need to issue or renew certificates, and the operator does not need a proxy in front of it.
