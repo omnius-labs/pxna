@@ -89,7 +89,7 @@ Queue pressure can increase write latency. Timeline additions still appear throu
 | No. | Content | Depends on | Status |
 | --- | --- | --- | --- |
 | [1](#s-1) | Record the design and acceptance plan | | done |
-| [2](#s-2) | Preserve publication outcomes | 1 | not started |
+| [2](#s-2) | Preserve publication outcomes | 1 | done |
 | [3](#s-3) | Close write bypasses | 2 | not started |
 | [4](#s-4) | Dispatch changes inline | 3 | not started |
 | [5](#s-5) | Replace the browse generation | 4 | not started |

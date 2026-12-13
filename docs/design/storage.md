@@ -924,7 +924,6 @@ When memory pressure on the daemon from the number of active archives is observe
 The local driver, archive runtime, library browser, listing snapshots, timeline scanner, and media information service all receive the same `Arc<WorkBudget>` at construction.
 `StorageService` resolves paths and delegates operations to drivers. Callers that schedule their own work receive the budget independently of the storage driver.
 `ThumbnailGenerator` receives the shared media information service and `WorkPools`.
-[`Publish`](../../daemon/modules/engine/src/core/nfs/staging.rs) reports a destination or a skip. [`StorageService::move_file`](../../daemon/modules/engine/src/service/storage.rs) propagates a source removal error without returning the destination.
 
 [core/work.rs](../../daemon/modules/engine/src/core/work.rs) defines the priority rules and [service/work.rs](../../daemon/modules/engine/src/service/work.rs) exports the scheduling types.
 The caller passes the class of a read or an external process explicitly. `ticket(class)` queues the work, `counted(kind)` attaches the kind, and `acquire()` waits for a slot.
@@ -945,6 +944,10 @@ The `FileStorage` dispatcher has been deleted, and `StorageService` is exposed f
 `StorageService` resolves `NestedPath` in order from the outside, and makes mutating operations at rank 1 or higher `ReadOnly`.
 The outermost archive checks the source's fingerprint before extract and before registering into the cache, and returns `SourceChanged` if it changed.
 `ThumbnailGenerator` reads images and videos from `StorageService` and points to entries in archives by `EntryCacheKey` ([Thumbnail Design](./thumbnail.md#83-keys)).
+
+[`StagingFile::prepare`](../../daemon/modules/engine/src/core/nfs/staging.rs) flushes the file before publication. `Publish` reports a skip or the actual name and the kind of entry replaced, if any.
+[`StorageService::try_move_file`](../../daemon/modules/engine/src/service/storage/transfer.rs) attempts a rename and returns a fallback only for a cross-device error.
+The fallback stages the copy outside the daemon's commit lock. `PreparedMove::commit` rechecks the source before publishing and returns `MoveOutcome::SourceRetained` with the destination and removal error if the source cannot be removed.
 
 Orphaned staging is reclaimed by `sweep_staging`.
 Single-file writes and Uploads call it before creating staging, and Operations call it once per destination directory.
