@@ -17,7 +17,7 @@ use crate::{
             ConflictPolicy, FileStorageDriver, FsEntryStream, FsEntrySummaryStream, LiveStagingSet, MaterializedFile, Publish, STAGING_MAX_AGE, StagingFile, StagingPublisher,
             StagingSweeper,
         },
-        work::WorkClass,
+        work::{WorkBudget, WorkClass},
     },
     perf_span,
     prelude::*,
@@ -39,20 +39,12 @@ pub struct FileStorageLocal {
 }
 
 impl FileStorageLocal {
-    pub fn new(tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Self {
-        Self::with_budget(tsid_provider, Arc::new(crate::core::work::WorkBudget::default()))
-    }
-
-    pub fn with_budget(tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>, budget: Arc<crate::core::work::WorkBudget>) -> Self {
+    pub fn new(tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>, budget: Arc<WorkBudget>) -> Self {
         Self {
             tsid_provider,
             live_staging: Arc::new(Mutex::new(Default::default())),
-            listing: Arc::new(LocalListingRuntime::with_budget(budget)),
+            listing: Arc::new(LocalListingRuntime::new(budget)),
         }
-    }
-
-    pub fn work_budget(&self) -> &Arc<crate::core::work::WorkBudget> {
-        &self.listing.budget
     }
 
     /// `dir` に残った孤児 staging を回収する。
@@ -261,7 +253,7 @@ mod tests {
 
     fn driver() -> FileStorageLocal {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        FileStorageLocal::new(tsid_provider)
+        FileStorageLocal::new(tsid_provider, Arc::new(WorkBudget::default()))
     }
 
     fn s(path: &Path) -> String {

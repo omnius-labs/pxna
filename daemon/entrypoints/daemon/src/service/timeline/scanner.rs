@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 
 use omnius_pxna_engine::{
     model::{FsEntry, FsEntryDetail, NestedPathBuf},
-    service::{ArchiveIdentity, FileStorageArchive, ImageInspector, MediaKind, MediaTools, SourceFingerprint, StorageService, WorkClass, WorkKind},
+    service::{ArchiveIdentity, FileStorageArchive, ImageInspector, MediaKind, MediaTools, SourceFingerprint, StorageService, WorkBudget, WorkClass, WorkKind},
 };
 
 use super::{DateRules, TimelineBatch, TimelineDate, TimelineFileVersion, TimelineIndex, TimelineKind, TimelineRow, TimelineZone};
@@ -28,6 +28,13 @@ const BATCH_SIZE: usize = 200;
 
 /// 同じディレクトリの local の画像と動画の日時を、同時に読む数。
 const LOCAL_READS: usize = 4;
+
+/// Shared resources used to enumerate files and read media metadata.
+pub struct ScanResources {
+    pub storage: Arc<StorageService>,
+    pub tools: MediaTools,
+    pub budget: Arc<WorkBudget>,
+}
 
 /// 集計の extraction と ffprobe の同時実行数。ブラウズの枠とは別に持つ。
 #[derive(Debug, Clone, Copy)]
@@ -124,6 +131,7 @@ struct OpenArchive {
 /// daemon 自身の変更の反映も同じ排他の中で行うので、変更の前に読んだ結果は書き込まれない。
 pub struct TimelineScanner {
     storage: Arc<StorageService>,
+    budget: Arc<WorkBudget>,
     index: Arc<TimelineIndex>,
     names: Arc<NameIndex>,
     tools: MediaTools,
@@ -138,20 +146,13 @@ pub struct TimelineScanner {
 }
 
 impl TimelineScanner {
-    pub fn new(
-        storage: Arc<StorageService>,
-        index: Arc<TimelineIndex>,
-        names: Arc<NameIndex>,
-        tools: MediaTools,
-        zone: TimelineZone,
-        rules: DateRules,
-        limits: ScanLimits,
-    ) -> Self {
+    pub fn new(resources: ScanResources, index: Arc<TimelineIndex>, names: Arc<NameIndex>, zone: TimelineZone, rules: DateRules, limits: ScanLimits) -> Self {
         Self {
-            storage,
+            storage: resources.storage,
+            budget: resources.budget,
             index,
             names,
-            tools,
+            tools: resources.tools,
             zone,
             rules,
             extractions: Arc::new(Semaphore::new(limits.extractions)),
@@ -573,8 +574,7 @@ impl TimelineScanner {
             MediaKind::Image | MediaKind::FfmpegImage | MediaKind::HeifImage => {
                 let path = file.to_path_buf();
                 let exif = self
-                    .storage
-                    .work_budget()
+                    .budget
                     .io()
                     .ticket(WorkClass::Background)
                     .counted(WorkKind::Exif)
@@ -587,15 +587,7 @@ impl TimelineScanner {
                 exif.taken_at.as_deref().and_then(TimelineDate::from_exif)
             }
             MediaKind::Video => {
-                let background = self
-                    .storage
-                    .work_budget()
-                    .io()
-                    .ticket(WorkClass::Background)
-                    .counted(WorkKind::Probe)
-                    .acquire()
-                    .await
-                    .ok()?;
+                let background = self.budget.io().ticket(WorkClass::Background).counted(WorkKind::Probe).acquire().await.ok()?;
                 let permit = self.probes.clone().acquire_owned().await.ok()?;
                 let tools = self.tools.clone();
                 let path = file.to_path_buf();
@@ -716,7 +708,7 @@ impl TimelineScanner {
 mod budget_tests {
     use super::*;
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
-    use omnius_pxna_engine::service::{ArchiveRuntime, LocalStorageDriver, MediaOptions, WorkBudget};
+    use omnius_pxna_engine::service::{ArchiveRuntime, LocalStorageDriver, MediaOptions};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
 
@@ -726,22 +718,25 @@ mod budget_tests {
         let budget = Arc::new(WorkBudget::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let storage = Arc::new(StorageService::new(
-            Arc::new(LocalStorageDriver::with_budget(tsid, budget.clone())),
-            Arc::new(ArchiveRuntime::default().with_budget(budget.clone())),
+            Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
+            Arc::new(ArchiveRuntime::new(Default::default(), budget.clone())?),
         ));
         let index = Arc::new(TimelineIndex::open(&dir.path().join("timeline")).await?);
         let scanner = TimelineScanner::new(
-            storage,
+            ScanResources {
+                storage,
+                tools: MediaTools::new(
+                    MediaOptions {
+                        // A missing executable is a deterministic failed probe after admission.
+                        ffprobe_path: dir.path().join("absent-ffprobe"),
+                        ..Default::default()
+                    },
+                    std::time::Duration::from_secs(1),
+                ),
+                budget: budget.clone(),
+            },
             index,
             Arc::new(NameIndex::disabled()),
-            MediaTools::new(
-                MediaOptions {
-                    // A missing executable is a deterministic failed probe after admission.
-                    ffprobe_path: dir.path().join("absent-ffprobe"),
-                    ..Default::default()
-                },
-                std::time::Duration::from_secs(1),
-            ),
             TimelineZone::new(Some("UTC"))?,
             DateRules::new(&[], &[])?,
             ScanLimits { extractions: 1, probes: 1 },
@@ -777,15 +772,18 @@ mod budget_tests {
         let budget = Arc::new(WorkBudget::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let storage = Arc::new(StorageService::new(
-            Arc::new(LocalStorageDriver::with_budget(tsid, budget.clone())),
-            Arc::new(ArchiveRuntime::default().with_budget(budget.clone())),
+            Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
+            Arc::new(ArchiveRuntime::new(Default::default(), budget.clone())?),
         ));
         let index = Arc::new(TimelineIndex::open(&dir.path().join("timeline")).await?);
         let scanner = TimelineScanner::new(
-            storage,
+            ScanResources {
+                storage,
+                tools: MediaTools::new(MediaOptions::default(), std::time::Duration::from_secs(1)),
+                budget: budget.clone(),
+            },
             index,
             Arc::new(NameIndex::disabled()),
-            MediaTools::new(MediaOptions::default(), std::time::Duration::from_secs(1)),
             TimelineZone::new(Some("UTC"))?,
             DateRules::new(&[], &[])?,
             ScanLimits { extractions: 1, probes: 1 },

@@ -204,7 +204,10 @@ impl SelectionState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{core::nfs::FileStorageLocal, service::ArchiveRuntime};
+    use crate::{
+        core::nfs::FileStorageLocal,
+        service::{ArchiveRuntime, WorkBudget},
+    };
     use omnius_core_base::{
         clock::ClockUtc,
         tsid::{TsidProvider, TsidProviderImpl},
@@ -213,9 +216,12 @@ mod tests {
     use std::{path::Path, str::FromStr, sync::atomic::Ordering, time::SystemTime};
     use testresult::TestResult;
 
-    fn service() -> Arc<StorageService> {
+    fn service() -> (Arc<StorageService>, Arc<WorkBudget>) {
         let ids: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(ids)), Arc::new(ArchiveRuntime::default())))
+        let budget = Arc::new(WorkBudget::default());
+        let runtime = ArchiveRuntime::new(Default::default(), budget.clone()).unwrap();
+        let fs = StorageService::new(Arc::new(FileStorageLocal::new(ids, budget.clone())), Arc::new(runtime));
+        (Arc::new(fs), budget)
     }
     fn old(path: &Path, seconds: u64) -> TestResult {
         filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(seconds as i64, 0))?;
@@ -263,7 +269,7 @@ mod tests {
     #[tokio::test]
     async fn positive_negative_natural_hidden_link_mtime_and_own_change_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let fs = service();
+        let (fs, _) = service();
         let cache = RepresentativeSelection::new(fs.clone());
         std::fs::create_dir(dir.path().join("sub"))?;
         std::fs::write(dir.path().join("sub/0.png"), b"x")?;
@@ -299,13 +305,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("a.png"), b"x")?;
         old(dir.path(), 100)?;
-        let fs = service();
+        let (fs, budget) = service();
         let cache = Arc::new(RepresentativeSelection::new(fs.clone()));
         let folder = folder(&fs, dir.path()).await?;
         // Hold every stream permit so that the scan stops after it starts and the flight stays in flight.
         let mut permits = Vec::new();
         for _ in 0..12 {
-            permits.push(fs.work_budget().streams().ticket(WorkClass::Foreground).acquire().await?);
+            permits.push(budget.streams().ticket(WorkClass::Foreground).acquire().await?);
         }
         let first = {
             let (cache, folder) = (cache.clone(), folder.clone());
@@ -345,12 +351,12 @@ mod tests {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("a.png"), b"x")?;
         old(dir.path(), 100)?;
-        let fs = service();
+        let (fs, budget) = service();
         let cache = RepresentativeSelection::new(fs.clone());
         let folder = folder(&fs, dir.path()).await?;
         let mut permits = Vec::new();
         for _ in 0..12 {
-            permits.push(fs.work_budget().streams().ticket(WorkClass::Foreground).acquire().await?);
+            permits.push(budget.streams().ticket(WorkClass::Foreground).acquire().await?);
         }
         let mut first = Box::pin(cache.select(&folder, WorkClass::Foreground));
         assert!(futures::poll!(&mut first).is_pending());
@@ -374,7 +380,7 @@ mod tests {
     #[tokio::test]
     async fn failed_scan_is_not_cached_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let fs = service();
+        let (fs, _) = service();
         let cache = RepresentativeSelection::new(fs.clone());
         #[cfg(unix)]
         let socket = std::os::unix::net::UnixListener::bind(dir.path().join("socket"))?;

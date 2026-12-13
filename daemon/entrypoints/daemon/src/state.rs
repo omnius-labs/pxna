@@ -19,7 +19,7 @@ use crate::{
         listing::{ListingSnapshots, NameIndex},
         mutation::{LibraryMutation, OperationService, UploadService},
         sockets::image::{ImageSocketLimits, ImageSockets},
-        timeline::TimelineService,
+        timeline::{ScanResources, TimelineService},
         update::UpdateService,
         video::VideoService,
     },
@@ -71,29 +71,32 @@ impl DaemonState {
         let pools = WorkPools::new(&scheduler, &conf.scheduler);
 
         // HTTP サーバを開く前に extraction cache を開き、前回の残骸を回収しておく。
-        let archive = Arc::new(
-            ArchiveRuntime::open(conf.storage.archive.clone(), &Self::archive_cache_dir(&state_dir))
-                .await?
-                .with_budget(budget.clone()),
-        );
+        let archive = Arc::new(ArchiveRuntime::open(conf.storage.archive.clone(), &Self::archive_cache_dir(&state_dir), budget.clone()).await?);
 
         let rng = ChaCha20Rng::try_from_rng(&mut rand::rngs::SysRng).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError))?;
         let tsid_provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, rng, TSID_RANDOM_BYTE_COUNT)));
-        let storage = Arc::new(StorageService::new(
-            Arc::new(LocalStorageDriver::with_budget(tsid_provider.clone(), budget.clone())),
-            archive,
-        ));
-        let snapshots = ListingSnapshots::open(conf.listing.clone(), clock.clone(), &state_dir.join("listing"), budget).await;
+        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(tsid_provider.clone(), budget.clone())), archive));
+        let snapshots = ListingSnapshots::open(conf.listing.clone(), clock.clone(), &state_dir.join("listing"), budget.clone()).await;
         let names = Arc::new(NameIndex::open(&state_dir.join("listing")).await);
-        let library = LibraryBrowser::new(&conf.libraries, storage.clone(), conf.storage.archive.max_nested_depth, snapshots.clone(), names.clone());
+        let library = LibraryBrowser::new(
+            &conf.libraries,
+            storage.clone(),
+            conf.storage.archive.max_nested_depth,
+            snapshots.clone(),
+            names.clone(),
+            budget.clone(),
+        );
         let db = DatabaseBootstrap::connect(&state_dir).await?;
         let rating_tags = Arc::new(RatingTagService::new(db.clone()).await?);
         let timeline = TimelineService::open(
             &conf.timeline,
             &conf.libraries,
-            storage.clone(),
+            ScanResources {
+                storage: storage.clone(),
+                tools: MediaTools::new(conf.media.clone(), conf.thumbnail.video_timeout),
+                budget: budget.clone(),
+            },
             names.clone(),
-            MediaTools::new(conf.media.clone(), conf.thumbnail.video_timeout),
             &Self::timeline_dir(&state_dir),
             clock.clone(),
         )
@@ -112,8 +115,8 @@ impl DaemonState {
         ));
         let operations = OperationService::new(mutation.clone(), tsid_provider.clone());
         let uploads = UploadService::new(mutation.clone(), tsid_provider.clone());
-        let media_info = Arc::new(MediaInfoService::new(conf.media.clone(), conf.thumbnail.video_timeout).with_budget(storage.work_budget().clone()));
-        let thumbnails = ThumbnailGenerator::open_with_media(
+        let media_info = Arc::new(MediaInfoService::new(conf.media.clone(), conf.thumbnail.video_timeout, budget));
+        let thumbnails = ThumbnailGenerator::open(
             storage,
             &Self::thumbnail_cache_dir(&state_dir),
             conf.thumbnail.clone(),

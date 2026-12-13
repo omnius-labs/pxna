@@ -10,7 +10,7 @@ use tokio::{io::AsyncReadExt as _, sync::Semaphore};
 use crate::{
     core::{
         nfs::{FileStorageDriver, FsEntryStream, MaterializedFile, StagingFile},
-        work::{WorkClass, WorkKind, WorkScheduler},
+        work::{WorkBudget, WorkClass, WorkKind, WorkScheduler},
     },
     prelude::*,
 };
@@ -50,7 +50,7 @@ pub(super) struct InspectedArchive {
 }
 
 impl InspectedArchive {
-    async fn inspect(path: PathBuf, name: String, options: ArchiveOptions, budget: Arc<crate::core::work::WorkBudget>, class: WorkClass) -> Result<Self> {
+    async fn inspect(path: PathBuf, name: String, options: ArchiveOptions, budget: Arc<WorkBudget>, class: WorkClass) -> Result<Self> {
         let background = budget.background(class, WorkKind::Archive).await?;
         let mut file = tokio::fs::File::open(&path).await?;
         let mut head = [0_u8; 6];
@@ -441,7 +441,7 @@ mod tests {
             MaterializedFile::borrowed(path),
             &path.to_string_lossy(),
             identity,
-            Arc::new(ArchiveRuntime::new(options)?),
+            Arc::new(ArchiveRuntime::new(options, Arc::new(WorkBudget::default()))?),
             WorkClass::Foreground,
         )
         .await
@@ -691,7 +691,7 @@ mod tests {
             source.clone(),
             &path.to_string_lossy(),
             identity(&path).await?,
-            Arc::new(ArchiveRuntime::default()),
+            Arc::new(ArchiveRuntime::new(ArchiveOptions::default(), Arc::new(WorkBudget::default()))?),
             WorkClass::Foreground,
         )
         .await?;
@@ -719,7 +719,7 @@ mod tests {
     }
 
     async fn cached_runtime(dir: &std::path::Path, options: ArchiveOptions) -> Result<Arc<ArchiveRuntime>> {
-        Ok(Arc::new(ArchiveRuntime::open(options, dir).await?))
+        Ok(Arc::new(ArchiveRuntime::open(options, dir, Arc::new(WorkBudget::default())).await?))
     }
 
     async fn open_with(path: &std::path::Path, runtime: &Arc<ArchiveRuntime>) -> Result<FileStorageArchive> {

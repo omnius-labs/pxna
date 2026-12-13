@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use omnius_core_base::clock::Clock;
 use serde::Deserialize;
 
-use omnius_pxna_engine::service::{ArchiveIdentity, MediaTools, SourceFingerprint, StorageService};
+use omnius_pxna_engine::service::{ArchiveIdentity, SourceFingerprint};
 
 use crate::{
     config::LibraryConfig,
@@ -105,9 +105,8 @@ impl TimelineService {
     pub async fn open(
         config: &TimelineConfig,
         libraries: &[LibraryConfig],
-        storage: Arc<StorageService>,
+        resources: ScanResources,
         names: Arc<NameIndex>,
-        tools: MediaTools,
         dir: &Path,
         clock: Arc<dyn Clock + Send + Sync>,
     ) -> Result<Arc<Self>> {
@@ -117,10 +116,9 @@ impl TimelineService {
         index.reset_for_date_rules(rules.fingerprint(), !config.date_rules.is_empty()).await?;
         index.rezone(&zone).await?;
         let scanner = Arc::new(TimelineScanner::new(
-            storage,
+            resources,
             index.clone(),
             names.clone(),
-            tools,
             zone,
             rules,
             ScanLimits {
@@ -413,7 +411,7 @@ mod tests {
     };
 
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
-    use omnius_pxna_engine::service::{ArchiveRuntime, LocalStorageDriver, MediaOptions};
+    use omnius_pxna_engine::service::{ArchiveRuntime, LocalStorageDriver, MediaOptions, MediaTools, StorageService, WorkBudget};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use sevenz_rust2::{ArchiveEntry as SevenZipEntry, ArchiveWriter, SourceReader};
     use testresult::TestResult;
@@ -467,7 +465,11 @@ mod tests {
         async fn service_with_names(&self, zone: &str, interval_secs: u64, date_rules: Vec<DateRuleConfig>, names: Arc<NameIndex>) -> TestResult<Arc<TimelineService>> {
             let rng = ChaCha20Rng::try_from_rng(&mut rand::rngs::SysRng)?;
             let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(omnius_core_base::clock::ClockUtc, rng, 16)));
-            let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(tsid)), Arc::new(ArchiveRuntime::default())));
+            let budget = Arc::new(WorkBudget::default());
+            let storage = Arc::new(StorageService::new(
+                Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
+                Arc::new(ArchiveRuntime::new(Default::default(), budget.clone())?),
+            ));
             let config = TimelineConfig {
                 time_zone: Some(zone.to_string()),
                 scan_interval_secs: interval_secs,
@@ -477,9 +479,12 @@ mod tests {
             Ok(TimelineService::open(
                 &config,
                 &[self.library()],
-                storage,
+                ScanResources {
+                    storage,
+                    tools: MediaTools::new(MediaOptions::default(), StdDuration::from_secs(10)),
+                    budget,
+                },
                 names,
-                MediaTools::new(MediaOptions::default(), StdDuration::from_secs(10)),
                 &self.state,
                 Arc::new(ClockUtc),
             )

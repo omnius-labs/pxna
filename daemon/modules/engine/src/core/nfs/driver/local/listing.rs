@@ -13,7 +13,7 @@ use crate::prelude::*;
 pub(super) type LocalDirectory = Arc<Mutex<std::fs::ReadDir>>;
 
 pub(super) struct LocalListingRuntime {
-    pub(super) budget: Arc<WorkBudget>,
+    budget: Arc<WorkBudget>,
     reader: Arc<dyn LocalEntryReader>,
 }
 
@@ -80,12 +80,7 @@ impl LocalListingRuntime {
     #[cfg(test)]
     const MAX_WORKERS: usize = 3;
 
-    #[cfg(test)]
-    pub fn new() -> Self {
-        Self::with_budget(Arc::new(WorkBudget::default()))
-    }
-
-    pub fn with_budget(budget: Arc<WorkBudget>) -> Self {
+    pub fn new(budget: Arc<WorkBudget>) -> Self {
         Self {
             budget,
             reader: Arc::new(MetadataReader),
@@ -292,7 +287,7 @@ mod tests {
     }
 
     fn runtime(probe: Arc<Probe>) -> Arc<LocalListingRuntime> {
-        let mut runtime = LocalListingRuntime::new();
+        let mut runtime = LocalListingRuntime::new(Arc::new(WorkBudget::default()));
         runtime.reader = probe;
         Arc::new(runtime)
     }
@@ -330,7 +325,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let budget = Arc::new(WorkBudget::default());
-        let driver = FileStorageLocal::with_budget(tsid, budget.clone());
+        let driver = FileStorageLocal::new(tsid, budget.clone());
         let held = budget.io().ticket(WorkClass::Background).counted(WorkKind::Exif).acquire().await?;
         let mut stream = driver.find_entries(dir.path().to_str().unwrap(), false, WorkClass::Background).await?;
         let item = stream.next();
@@ -418,7 +413,7 @@ mod tests {
 
     #[tokio::test]
     async fn active_scans_wait_before_preparing_more_work_test() -> TestResult {
-        let runtime = LocalListingRuntime::new();
+        let runtime = LocalListingRuntime::new(Arc::new(WorkBudget::default()));
         let mut permits = Vec::new();
         for _ in 0..LocalListingRuntime::MAX_SCANS {
             permits.push(runtime.enter(WorkClass::Foreground).await?);
@@ -462,7 +457,7 @@ mod tests {
         let _release = ReleaseOnDrop(probe.clone());
         let runtime = runtime(probe.clone());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        let mut driver = FileStorageLocal::new(tsid);
+        let mut driver = FileStorageLocal::new(tsid, runtime.budget.clone());
         driver.listing = runtime.clone();
         let mut stream = driver.find_entries(dir.path().to_str().unwrap(), false, WorkClass::Foreground).await?;
         tokio::select! {

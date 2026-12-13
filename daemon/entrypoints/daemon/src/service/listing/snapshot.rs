@@ -248,7 +248,7 @@ impl ListingSnapshots {
     }
 
     pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &std::path::Path, budget: Arc<omnius_pxna_engine::service::WorkBudget>) -> Arc<Self> {
-        let summaries = SummaryIndex::open_with_budget(config.clone(), clock.clone(), dir, budget).await;
+        let summaries = SummaryIndex::open(config.clone(), clock.clone(), dir, budget).await;
         Self::from_parts(config, clock, summaries)
     }
 
