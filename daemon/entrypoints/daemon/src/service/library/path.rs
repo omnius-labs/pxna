@@ -210,7 +210,7 @@ mod tests {
         clock::ClockUtc,
         tsid::{TsidProvider, TsidProviderImpl},
     };
-    use omnius_pxna_engine::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver};
+    use omnius_pxna_engine::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, WorkBudget};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
 
@@ -227,14 +227,18 @@ mod tests {
 
     fn resolver(max_nested_depth: usize) -> LibraryPathResolver {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
+        let budget = Arc::new(WorkBudget::default());
         let runtime = Arc::new(
-            ArchiveRuntime::new(ArchiveOptions {
-                max_nested_depth,
-                ..ArchiveOptions::default()
-            })
+            ArchiveRuntime::new(
+                ArchiveOptions {
+                    max_nested_depth,
+                    ..ArchiveOptions::default()
+                },
+                budget.clone(),
+            )
             .unwrap(),
         );
-        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(tsid_provider)), runtime));
+        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(tsid_provider, budget)), runtime));
         LibraryPathResolver::new(storage, max_nested_depth)
     }
 

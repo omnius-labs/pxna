@@ -114,7 +114,7 @@ impl LibraryBrowser {
     {
         let unknown = || models::FolderChildrenProbe::new(0, Nullable::Null);
         let deadline = Instant::now() + Duration::from_millis(50);
-        let Some(probe) = self.storage.work_budget().try_probe() else {
+        let Some(probe) = self.budget.try_probe() else {
             return unknown();
         };
         let WorkProbe { worker, stream } = probe;
@@ -146,8 +146,8 @@ mod tests {
         let budget = Arc::new(WorkBudget::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let storage = Arc::new(StorageService::new(
-            Arc::new(LocalStorageDriver::with_budget(tsid, budget.clone())),
-            Arc::new(ArchiveRuntime::default().with_budget(budget)),
+            Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
+            Arc::new(ArchiveRuntime::new(Default::default(), budget.clone()).unwrap()),
         ));
         LibraryBrowser::new(
             &[LibraryConfig {
@@ -160,6 +160,7 @@ mod tests {
             4,
             ListingSnapshots::new(Default::default(), Arc::new(ClockUtc)),
             Arc::new(NameIndex::disabled()),
+            budget,
         )
     }
     pub(super) fn aged(path: &Path) {
@@ -236,7 +237,7 @@ mod tests {
     async fn probe_timeout_keeps_worker_until_real_exit_and_cancels_next_work_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let browser = browser(dir.path());
-        let budget = browser.storage.work_budget().clone();
+        let budget = browser.budget.clone();
         let (release, wait) = std::sync::mpsc::channel();
         let (started, ready) = tokio::sync::oneshot::channel();
         let (stopped, ended) = tokio::sync::oneshot::channel();

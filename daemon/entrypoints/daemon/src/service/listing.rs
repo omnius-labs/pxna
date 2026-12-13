@@ -914,7 +914,7 @@ impl ListSort {
 pub(crate) mod tests {
     use super::*;
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
-    use omnius_pxna_engine::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, StorageService};
+    use omnius_pxna_engine::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, StorageService, WorkBudget};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use std::sync::Arc;
 
@@ -1242,8 +1242,9 @@ pub(crate) mod tests {
             max_nested_depth,
             ..ArchiveOptions::default()
         };
-        let runtime = Arc::new(ArchiveRuntime::open(options, &root.join("cache")).await?);
-        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(provider)), runtime));
+        let budget = Arc::new(WorkBudget::default());
+        let runtime = Arc::new(ArchiveRuntime::open(options, &root.join("cache"), budget.clone()).await?);
+        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(provider, budget)), runtime));
         let library_root = root.join("library");
         let mut nested =
             omnius_pxna_engine::model::NestedPathBuf::try_from(library_root.join("pack.7z").as_path()).map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
@@ -1346,8 +1347,9 @@ pub(crate) mod tests {
     async fn scan_test(root: &Path, include_hidden: bool, limit: usize) -> Result<FolderPage> {
         let rng = ChaCha20Rng::seed_from_u64(1);
         let provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, rng, 16)));
-        let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &root.join("cache")).await?);
-        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(provider)), runtime));
+        let budget = Arc::new(WorkBudget::default());
+        let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &root.join("cache"), budget.clone()).await?);
+        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(provider, budget)), runtime));
         let library_root = root.join("library");
         let nested = omnius_pxna_engine::model::NestedPathBuf::try_from(library_root.as_path()).map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
         let folder = storage.resolve_entry(&nested, WorkClass::Foreground).await?;

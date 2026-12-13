@@ -1,4 +1,3 @@
-use omnius_pxna_engine::service::WorkClass;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -11,7 +10,7 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
 use omnius_pxna_engine::{
     model::FsEntryDetail,
-    service::{NestedFsEntry, ResolvedStoragePath, StorageService},
+    service::{NestedFsEntry, ResolvedStoragePath, StorageService, WorkBudget, WorkClass},
 };
 use omnius_pxna_interface::models;
 
@@ -44,6 +43,7 @@ pub struct LibraryBrowser {
     /// 一覧で返す順序を保つため、設定に書いた順のまま持つ。
     libraries: Vec<LibraryConfig>,
     storage: Arc<StorageService>,
+    budget: Arc<WorkBudget>,
     resolver: Arc<LibraryPathResolver>,
     snapshots: Arc<ListingSnapshots>,
     details: Arc<Semaphore>,
@@ -51,7 +51,14 @@ pub struct LibraryBrowser {
 }
 
 impl LibraryBrowser {
-    pub fn new(libraries: &[LibraryConfig], storage: Arc<StorageService>, max_nested_depth: usize, snapshots: Arc<ListingSnapshots>, names: Arc<NameIndex>) -> Self {
+    pub fn new(
+        libraries: &[LibraryConfig],
+        storage: Arc<StorageService>,
+        max_nested_depth: usize,
+        snapshots: Arc<ListingSnapshots>,
+        names: Arc<NameIndex>,
+        budget: Arc<WorkBudget>,
+    ) -> Self {
         let resolver = Arc::new(LibraryPathResolver::new(storage.clone(), max_nested_depth));
         let details = Arc::new(Semaphore::new(4));
         Self {
@@ -59,6 +66,7 @@ impl LibraryBrowser {
             indexed: Arc::new(IndexedListing::new(names, resolver.clone(), details.clone())),
             resolver,
             storage,
+            budget,
             snapshots,
             details,
         }
@@ -180,7 +188,7 @@ impl LibraryBrowser {
         let version = SnapshotVersion::for_folder(&folder, &entry, false);
         let root = library.path.clone();
         let include_hidden = options.include_hidden();
-        let budget = self.storage.work_budget().clone();
+        let budget = self.budget.clone();
         self.snapshots
             .summaries()
             .get_or_scan(key, version, move || async move { SummaryData::scan(&folder, &root, include_hidden, &budget).await })

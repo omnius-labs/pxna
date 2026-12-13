@@ -429,13 +429,9 @@ impl SummaryIndex {
         Self::from_parts(config, clock, None, Arc::new(SummaryEpochs::default()))
     }
 
-    #[cfg(test)]
-    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &Path) -> Arc<Self> {
-        Self::open_with_budget(config, clock, dir, Arc::new(omnius_pxna_engine::service::WorkBudget::default())).await
-    }
-    pub async fn open_with_budget(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &Path, budget: Arc<omnius_pxna_engine::service::WorkBudget>) -> Arc<Self> {
+    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &Path, budget: Arc<WorkBudget>) -> Arc<Self> {
         let epochs = Arc::new(SummaryEpochs::default());
-        let persistence = SummaryPersistence::open_with_budget(dir, config.clone(), clock.clone(), epochs.clone(), budget).await;
+        let persistence = SummaryPersistence::open(dir, config.clone(), clock.clone(), epochs.clone(), budget).await;
         Self::from_parts(config, clock, persistence, epochs)
     }
 

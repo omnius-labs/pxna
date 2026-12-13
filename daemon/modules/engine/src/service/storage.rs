@@ -8,6 +8,7 @@ use tokio_util::bytes::Bytes;
 
 use crate::{
     core::nfs::{FileStorageDriver, FileStorageLocal, is_cross_device},
+    core::work::WorkClass,
     prelude::*,
 };
 
@@ -16,8 +17,6 @@ pub use crate::core::nfs::{
     ArchiveBlockGroup, ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CACHE_FORMAT_VERSION, ConflictPolicy, EntryCacheKey, ExtractionCache, FileStorageArchive,
     FileStorageLocal as LocalStorageDriver, MaterializedFile, OpenedFile, Publish, SourceFingerprint, StagingFile, ZipLegacyEncoding,
 };
-
-pub use crate::core::work::{WorkBudget, WorkClass, WorkKind, WorkOccupancy, WorkOptions, WorkPermit, WorkPoolLimits, WorkPools, WorkPriorityPool, WorkProbe, WorkScheduler};
 
 const COPY_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -143,9 +142,6 @@ pub struct StorageService {
 }
 
 impl StorageService {
-    pub fn work_budget(&self) -> &Arc<WorkBudget> {
-        self.local.work_budget()
-    }
     pub fn new(local: Arc<FileStorageLocal>, archive: Arc<ArchiveRuntime>) -> Self {
         Self {
             local,
@@ -407,10 +403,13 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
+    use crate::core::work::{WorkBudget, WorkKind};
 
     fn service() -> StorageService {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider)), Arc::new(ArchiveRuntime::default()))
+        let budget = Arc::new(WorkBudget::default());
+        let runtime = ArchiveRuntime::new(ArchiveOptions::default(), budget.clone()).unwrap();
+        StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget)), Arc::new(runtime))
     }
 
     fn nested(path: &Path) -> NestedPathBuf {
@@ -524,8 +523,9 @@ mod tests {
 
     async fn cached_service(cache_dir: &Path) -> TestResult<(StorageService, Arc<ArchiveRuntime>)> {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), cache_dir).await?);
-        Ok((StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider)), runtime.clone()), runtime))
+        let budget = Arc::new(WorkBudget::default());
+        let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), cache_dir, budget.clone()).await?);
+        Ok((StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget)), runtime.clone()), runtime))
     }
 
     #[tokio::test]
@@ -612,8 +612,8 @@ mod tests {
         write_7z(&archive, &[("x.txt", b"x")])?;
         let budget = Arc::new(WorkBudget::default());
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        let runtime = Arc::new(ArchiveRuntime::default().with_budget(budget.clone()));
-        let service = StorageService::new(Arc::new(FileStorageLocal::with_budget(tsid_provider, budget.clone())), runtime);
+        let runtime = Arc::new(ArchiveRuntime::new(ArchiveOptions::default(), budget.clone())?);
+        let service = StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget.clone())), runtime);
         let mut entry = nested(&archive);
         entry.push_str("x.txt")?;
         let resolved = service.resolve_entry(&entry, WorkClass::Background).await?;

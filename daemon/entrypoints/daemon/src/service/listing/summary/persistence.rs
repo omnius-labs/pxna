@@ -80,11 +80,7 @@ pub(super) struct SummaryPersistence {
 }
 
 impl SummaryPersistence {
-    #[cfg(test)]
-    pub async fn open(dir: &Path, config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, epochs: Arc<SummaryEpochs>) -> Option<Self> {
-        Self::open_with_budget(dir, config, clock, epochs, Arc::new(WorkBudget::default())).await
-    }
-    pub async fn open_with_budget(dir: &Path, config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, epochs: Arc<SummaryEpochs>, budget: Arc<WorkBudget>) -> Option<Self> {
+    pub async fn open(dir: &Path, config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, epochs: Arc<SummaryEpochs>, budget: Arc<WorkBudget>) -> Option<Self> {
         let file = dir.join("summary.db");
         let pool = match PersistenceState::connect(dir, &file).await {
             Ok(pool) => pool,
@@ -474,7 +470,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
         let budget = Arc::new(WorkBudget::default());
-        let persistence = SummaryPersistence::open_with_budget(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
+        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
             .await
             .unwrap();
         let gate = persistence.state.gate.lock().await;
@@ -496,12 +492,13 @@ mod tests {
     async fn restart_reuses_index_and_mutation_invalidates_disk_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
+        let budget = Arc::new(WorkBudget::default());
         let version = Some(super::super::SnapshotVersion::Local(Some(clock.now() - SignedDuration::from_secs(10))));
-        let first = SummaryIndex::open(Default::default(), clock.clone(), dir.path()).await;
+        let first = SummaryIndex::open(Default::default(), clock.clone(), dir.path(), budget.clone()).await;
         let initial = first.get_or_scan(key("/"), version.clone(), || async { Ok(data("/")) }).await?;
         first.persistence.as_ref().unwrap().flush().await;
         drop(first);
-        let second = SummaryIndex::open(Default::default(), clock.clone(), dir.path()).await;
+        let second = SummaryIndex::open(Default::default(), clock.clone(), dir.path(), budget.clone()).await;
         let reused = second
             .get_or_scan(key("/"), version.clone(), || async { panic!("persisted snapshot must avoid scan") })
             .await?;
@@ -509,7 +506,7 @@ mod tests {
         second.invalidate(&ListingInvalidation::for_entry("test", "/changed")?).await;
         second.persistence.as_ref().unwrap().flush().await;
         drop(second);
-        let third = SummaryIndex::open(Default::default(), clock, dir.path()).await;
+        let third = SummaryIndex::open(Default::default(), clock, dir.path(), budget).await;
         let rebuilt = third.get_or_scan(key("/"), version, || async { Ok(data("/")) }).await?;
         assert_ne!(initial.id, rebuilt.id);
         third.persistence.as_ref().unwrap().flush().await;
@@ -520,11 +517,12 @@ mod tests {
     async fn freshness_root_unknown_and_recent_versions_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
+        let budget = Arc::new(WorkBudget::default());
         let config = ListingConfig {
             snapshot_max_age_secs: 5,
             ..Default::default()
         };
-        let persistence = SummaryPersistence::open(dir.path(), config.clone(), clock.clone(), Arc::new(SummaryEpochs::default()))
+        let persistence = SummaryPersistence::open(dir.path(), config.clone(), clock.clone(), Arc::new(SummaryEpochs::default()), budget)
             .await
             .unwrap();
         let saved = snapshot("/", clock.now());
@@ -558,7 +556,8 @@ mod tests {
         let marker = dir.path().join("auth.db");
         std::fs::write(&marker, b"untouched")?;
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()))
+        let budget = Arc::new(WorkBudget::default());
+        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
             .await
             .unwrap();
         let saved = snapshot("/", clock.now());
@@ -569,26 +568,26 @@ mod tests {
         assert!(!persistence.state.usable.load(Ordering::Acquire));
         assert!(!dir.path().join("summary.db").exists());
         drop(persistence);
-        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()))
+        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
             .await
             .unwrap();
         sqlx::query("PRAGMA user_version = 999").execute(&persistence.state.pool).await?;
         persistence.state.pool.close().await;
         drop(persistence);
-        let rebuilt = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()))
+        let rebuilt = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
             .await
             .unwrap();
         assert_eq!(sqlx::query_scalar::<_, i64>("PRAGMA user_version").fetch_one(&rebuilt.state.pool).await?, 1);
         rebuilt.state.pool.close().await;
         drop(rebuilt);
         std::fs::write(dir.path().join("summary.db"), b"not a SQLite database")?;
-        let repaired = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()))
+        let repaired = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
             .await
             .unwrap();
         repaired.state.pool.close().await;
         let unavailable = dir.path().join("file-instead-of-directory");
         std::fs::write(&unavailable, b"x")?;
-        let fallback = SummaryIndex::open(Default::default(), clock, &unavailable).await;
+        let fallback = SummaryIndex::open(Default::default(), clock, &unavailable, budget).await;
         assert!(fallback.persistence.is_none());
         assert!(fallback.get_or_scan(key("/"), None, || async { Ok(data("/")) }).await.is_ok());
         assert_eq!(std::fs::read(marker)?, b"untouched");
@@ -601,7 +600,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir()?;
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()))
+        let budget = Arc::new(WorkBudget::default());
+        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
             .await
             .unwrap();
         persistence.save(snapshot("/", clock.now()), 0);
@@ -610,7 +610,7 @@ mod tests {
         drop(persistence);
         let file = dir.path().join("summary.db");
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400))?;
-        let reopened = SummaryPersistence::open(dir.path(), Default::default(), clock, Arc::new(SummaryEpochs::default())).await;
+        let reopened = SummaryPersistence::open(dir.path(), Default::default(), clock, Arc::new(SummaryEpochs::default()), budget).await;
         std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
         assert!(reopened.is_none());
         Ok(())
@@ -620,11 +620,12 @@ mod tests {
     async fn count_and_byte_capacity_use_lru_including_empty_snapshots_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
+        let budget = Arc::new(WorkBudget::default());
         let config = ListingConfig {
             snapshot_capacity_entries: 2,
             ..Default::default()
         };
-        let persistence = SummaryPersistence::open(dir.path(), config, clock.clone(), Arc::new(SummaryEpochs::default()))
+        let persistence = SummaryPersistence::open(dir.path(), config, clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
             .await
             .unwrap();
         let a = snapshot("/a", clock.now());
@@ -659,7 +660,7 @@ mod tests {
             ..Default::default()
         };
         let byte_limit = bytes_config.summary_index_capacity_bytes;
-        let by_bytes = SummaryPersistence::open(&bytes_dir, bytes_config, clock.clone(), Arc::new(SummaryEpochs::default()))
+        let by_bytes = SummaryPersistence::open(&bytes_dir, bytes_config, clock.clone(), Arc::new(SummaryEpochs::default()), budget)
             .await
             .unwrap();
         for path in ["/a", "/b", "/c"] {
@@ -679,7 +680,8 @@ mod tests {
     async fn reduced_capacity_is_applied_when_reopening_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let original = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()))
+        let budget = Arc::new(WorkBudget::default());
+        let original = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
             .await
             .unwrap();
         for path in ["/a", "/b", "/c"] {
@@ -692,7 +694,9 @@ mod tests {
             snapshot_capacity_entries: 1,
             ..Default::default()
         };
-        let reduced = SummaryPersistence::open(dir.path(), config, clock, Arc::new(SummaryEpochs::default())).await.unwrap();
+        let reduced = SummaryPersistence::open(dir.path(), config, clock, Arc::new(SummaryEpochs::default()), budget)
+            .await
+            .unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT SUM(entry_count) FROM summaries")
                 .fetch_one(&reduced.state.pool)
@@ -706,8 +710,11 @@ mod tests {
     async fn writer_has_one_running_one_queued_and_old_epochs_cannot_restore_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
+        let budget = Arc::new(WorkBudget::default());
         let epochs = Arc::new(SummaryEpochs::default());
-        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), epochs.clone()).await.unwrap();
+        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), epochs.clone(), budget)
+            .await
+            .unwrap();
         let gate = persistence.state.gate.lock().await;
         assert!(persistence.save(snapshot("/", clock.now()), 0));
         persistence.state.started.notified().await;
@@ -729,11 +736,12 @@ mod tests {
     async fn unknown_or_oversized_snapshots_do_not_enter_writer_queue_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
+        let budget = Arc::new(WorkBudget::default());
         let config = ListingConfig {
             snapshot_capacity_entries: 1,
             ..Default::default()
         };
-        let persistence = SummaryPersistence::open(dir.path(), config, clock.clone(), Arc::new(SummaryEpochs::default()))
+        let persistence = SummaryPersistence::open(dir.path(), config, clock.clone(), Arc::new(SummaryEpochs::default()), budget)
             .await
             .unwrap();
         let mut unknown = (*snapshot("/", clock.now())).clone();

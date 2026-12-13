@@ -97,23 +97,23 @@ pub struct ArchiveRuntime {
 
 impl ArchiveRuntime {
     /// 永続 extraction cache を持たず、取り出した file を lease 専用 temp として返す。
-    pub fn new(options: ArchiveOptions) -> Result<Self> {
+    pub fn new(options: ArchiveOptions, budget: Arc<WorkBudget>) -> Result<Self> {
         options.validate()?;
-        Ok(Self::build(options, None))
+        Ok(Self::build(options, None, budget))
     }
 
     /// `cache_dir` に永続 extraction cache を開く。起動時の reconciliation もここで行う。
-    pub async fn open(options: ArchiveOptions, cache_dir: &Path) -> Result<Self> {
+    pub async fn open(options: ArchiveOptions, cache_dir: &Path, budget: Arc<WorkBudget>) -> Result<Self> {
         options.validate()?;
         let cache = ExtractionCache::open(cache_dir, options.cache_capacity_bytes).await?;
-        Ok(Self::build(options, Some(cache)))
+        Ok(Self::build(options, Some(cache), budget))
     }
 
-    fn build(options: ArchiveOptions, extraction_cache: Option<ExtractionCache>) -> Self {
+    fn build(options: ArchiveOptions, extraction_cache: Option<ExtractionCache>, budget: Arc<WorkBudget>) -> Self {
         let semaphore = Arc::new(Semaphore::new(options.max_concurrent_extractions));
         let index_cache = IndexCache::new(options.index_cache_capacity_bytes);
         Self {
-            budget: Arc::new(WorkBudget::default()),
+            budget,
             options,
             semaphore,
             index_cache,
@@ -124,12 +124,7 @@ impl ArchiveRuntime {
         }
     }
 
-    pub fn with_budget(mut self, budget: Arc<WorkBudget>) -> Self {
-        self.budget = budget;
-        self
-    }
-
-    pub fn work_budget(&self) -> &Arc<WorkBudget> {
+    pub(super) fn work_budget(&self) -> &Arc<WorkBudget> {
         &self.budget
     }
 
@@ -212,12 +207,6 @@ impl std::fmt::Debug for ArchiveRuntime {
     }
 }
 
-impl Default for ArchiveRuntime {
-    fn default() -> Self {
-        Self::new(ArchiveOptions::default()).expect("default archive options are valid")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -226,7 +215,7 @@ mod tests {
 
     #[test]
     fn archive_runtime_defaults_test() {
-        let runtime = ArchiveRuntime::default();
+        let runtime = ArchiveRuntime::new(ArchiveOptions::default(), Arc::new(WorkBudget::default())).unwrap();
         assert_eq!(runtime.options.cache_capacity_bytes, 10 * GIB);
         assert_eq!(runtime.options.index_cache_capacity_bytes, 256 * MIB);
         assert_eq!(runtime.options.max_nested_depth, 4);
@@ -240,43 +229,44 @@ mod tests {
 
     #[test]
     fn archive_runtime_rejects_zero_limits_test() {
+        let budget = Arc::new(WorkBudget::default());
         let mut options = ArchiveOptions::default();
         options.cache_capacity_bytes = 0;
-        assert_eq!(ArchiveRuntime::new(options).unwrap_err().kind(), &ErrorKind::LimitExceeded);
+        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
 
         let mut options = ArchiveOptions::default();
         options.index_cache_capacity_bytes = 0;
-        assert_eq!(ArchiveRuntime::new(options).unwrap_err().kind(), &ErrorKind::LimitExceeded);
+        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
 
         let mut options = ArchiveOptions::default();
         options.max_nested_depth = 0;
-        assert_eq!(ArchiveRuntime::new(options).unwrap_err().kind(), &ErrorKind::LimitExceeded);
+        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
 
         let mut options = ArchiveOptions::default();
         options.max_entry_count = 0;
-        assert_eq!(ArchiveRuntime::new(options).unwrap_err().kind(), &ErrorKind::LimitExceeded);
+        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
 
         let mut options = ArchiveOptions::default();
         options.max_materialized_file_size = 0;
-        assert_eq!(ArchiveRuntime::new(options).unwrap_err().kind(), &ErrorKind::LimitExceeded);
+        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
 
         let mut options = ArchiveOptions::default();
         options.max_block_extract_bytes = 0;
-        assert_eq!(ArchiveRuntime::new(options).unwrap_err().kind(), &ErrorKind::LimitExceeded);
+        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
 
         let mut options = ArchiveOptions::default();
         options.extract_timeout = Duration::ZERO;
-        assert_eq!(ArchiveRuntime::new(options).unwrap_err().kind(), &ErrorKind::LimitExceeded);
+        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
 
         let mut options = ArchiveOptions::default();
         options.max_concurrent_extractions = 0;
-        assert_eq!(ArchiveRuntime::new(options).unwrap_err().kind(), &ErrorKind::LimitExceeded);
+        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
     }
 
     #[tokio::test]
     async fn background_extraction_reserves_before_resource_lock_and_keeps_real_worker_test() {
         let budget = Arc::new(WorkBudget::default());
-        let runtime = Arc::new(ArchiveRuntime::default().with_budget(budget.clone()));
+        let runtime = Arc::new(ArchiveRuntime::new(ArchiveOptions::default(), budget.clone()).unwrap());
         let held = runtime.hold_all_permits().await;
         let (started, ready) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel();
@@ -310,11 +300,14 @@ mod tests {
     #[tokio::test]
     async fn timeout_keeps_process_wide_permit_until_worker_finishes_test() {
         let runtime = Arc::new(
-            ArchiveRuntime::new(ArchiveOptions {
-                extract_timeout: Duration::from_millis(20),
-                max_concurrent_extractions: 1,
-                ..ArchiveOptions::default()
-            })
+            ArchiveRuntime::new(
+                ArchiveOptions {
+                    extract_timeout: Duration::from_millis(20),
+                    max_concurrent_extractions: 1,
+                    ..ArchiveOptions::default()
+                },
+                Arc::new(WorkBudget::default()),
+            )
             .unwrap(),
         );
         let (started, observed_start) = tokio::sync::oneshot::channel();
@@ -354,10 +347,13 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_worker_result_is_cleaned_after_it_finishes_test() {
-        let runtime = ArchiveRuntime::new(ArchiveOptions {
-            extract_timeout: Duration::from_millis(20),
-            ..ArchiveOptions::default()
-        })
+        let runtime = ArchiveRuntime::new(
+            ArchiveOptions {
+                extract_timeout: Duration::from_millis(20),
+                ..ArchiveOptions::default()
+            },
+            Arc::new(WorkBudget::default()),
+        )
         .unwrap();
         let temp = tempfile::NamedTempFile::new().unwrap();
         let path = temp.into_temp_path().keep().unwrap();
@@ -385,11 +381,14 @@ mod tests {
     #[tokio::test]
     async fn process_wide_concurrency_limit_test() {
         let runtime = Arc::new(
-            ArchiveRuntime::new(ArchiveOptions {
-                extract_timeout: Duration::from_secs(2),
-                max_concurrent_extractions: 2,
-                ..ArchiveOptions::default()
-            })
+            ArchiveRuntime::new(
+                ArchiveOptions {
+                    extract_timeout: Duration::from_secs(2),
+                    max_concurrent_extractions: 2,
+                    ..ArchiveOptions::default()
+                },
+                Arc::new(WorkBudget::default()),
+            )
             .unwrap(),
         );
         let active = Arc::new(AtomicUsize::new(0));

@@ -920,7 +920,15 @@ When memory pressure on the daemon from the number of active archives is observe
 
 ### 10.1 Current Code
 
-The priority rule is owned by [work.rs](../../daemon/modules/engine/src/core/work.rs). Work waits through a ticket: `ticket(class)` queues it, `counted(kind)` attaches the kind, and `acquire()` waits. `WorkBudget` holds the listing worker pool with 3 shared and 1 Background slot, and the stream pool with 12 shared and 4 Background slots. The class of a read or of an external process is an explicit argument, not task-local state. When the daemon is constructed, the same budget is passed to the local driver, the archive runtime, the timeline, and the browse index. Name enumeration and attribute fetching acquire slots 64 items at a time and hold them until the blocking worker actually finishes. Child probes try both slots only when neither the normal background workers nor streams have waiters.
+[DaemonState](../../daemon/entrypoints/daemon/src/state.rs) creates one `WorkScheduler` for both `WorkBudget` and `WorkPools` so that priority decisions cover I/O, CPU work, and external processes.
+The local driver, archive runtime, library browser, listing snapshots, timeline scanner, and media information service all receive the same `Arc<WorkBudget>` at construction.
+`StorageService` resolves paths and delegates operations to drivers. Callers that schedule their own work receive the budget independently of the storage driver.
+`ThumbnailGenerator` receives the shared media information service and `WorkPools`.
+
+[core/work.rs](../../daemon/modules/engine/src/core/work.rs) defines the priority rules and [service/work.rs](../../daemon/modules/engine/src/service/work.rs) exports the scheduling types.
+The caller passes the class of a read or an external process explicitly. `ticket(class)` queues the work, `counted(kind)` attaches the kind, and `acquire()` waits for a slot.
+`WorkBudget` holds the I/O pool with 3 shared slots and 1 Background slot, and the stream pool with 12 shared slots and 4 Background slots.
+Name enumeration and attribute fetching acquire slots 64 items at a time and hold them until the blocking worker actually finishes. Child probes try both slots only when neither the normal background workers nor streams have waiters.
 
 The driver contract has the shape of §5.
 `FileStorageDriver` receives a `&str` within the bound namespace in all methods, and `FsEntry.path` is a `String`.

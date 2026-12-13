@@ -19,7 +19,7 @@ use crate::{
             request::{Thumbnail, ThumbnailRequest, ThumbnailVariant},
             source_job::{Created, Outcome, SourceJobs},
         },
-        work::{WorkClass, WorkKind, WorkOptions, WorkPermit, WorkPools, WorkScheduler},
+        work::{WorkClass, WorkKind, WorkPermit, WorkPools},
     },
     perf_span,
     prelude::*,
@@ -320,13 +320,7 @@ impl SourceId {
 }
 
 impl ThumbnailGenerator {
-    pub async fn open(fs: Arc<StorageService>, cache_dir: &Path, options: ThumbnailOptions, media: MediaOptions) -> Result<Self> {
-        let media_info = Arc::new(MediaInfoService::new(media.clone(), options.video_timeout).with_budget(fs.work_budget().clone()));
-        let pools = WorkPools::new(&Arc::new(WorkScheduler::default()), &WorkOptions::default());
-        Self::open_with_media(fs, cache_dir, options, media, media_info, pools).await
-    }
-
-    pub async fn open_with_media(
+    pub async fn open(
         fs: Arc<StorageService>,
         cache_dir: &Path,
         options: ThumbnailOptions,
@@ -1090,7 +1084,7 @@ mod tests {
 
     use crate::{
         core::nfs::FileStorageLocal,
-        core::work::WorkClass,
+        core::work::{WorkBudget, WorkClass, WorkOptions, WorkScheduler},
         service::{ArchiveOptions, ArchiveRuntime, ImageExif, MediaInfo},
     };
 
@@ -1109,9 +1103,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let tsid_provider: Arc<Mutex<dyn omnius_core_base::tsid::TsidProvider + Send + Sync>> =
             Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &dir.path().join("archive-cache")).await?);
-        let fs = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider)), runtime));
-        let generator = ThumbnailGenerator::open(fs, &dir.path().join("thumbnail"), options, media).await?;
+        let scheduler = Arc::new(WorkScheduler::default());
+        let budget = Arc::new(WorkBudget::new(&scheduler));
+        let pools = WorkPools::new(&scheduler, &WorkOptions::default());
+        let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &dir.path().join("archive-cache"), budget.clone()).await?);
+        let fs = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget.clone())), runtime));
+        let media_info = Arc::new(MediaInfoService::new(media.clone(), options.video_timeout, budget));
+        let generator = ThumbnailGenerator::open(fs, &dir.path().join("thumbnail"), options, media, media_info, pools).await?;
         Ok(Fixture { dir, generator })
     }
 
@@ -1758,6 +1756,22 @@ mod tests {
             return Err("an image in an archive should give image information".into());
         };
         assert_eq!((info.width, info.height), (30, 10));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn listing_and_media_inspection_share_the_thumbnail_scheduler_test() -> TestResult {
+        let fixture = fixture(ThumbnailOptions::default()).await?;
+        let path = fixture.dir.path().join("image.png");
+        write_png(&path, 64, 48)?;
+        let inner = &fixture.generator.inner;
+        let source = inner.fs.resolve_entry(&nested(&path), WorkClass::Foreground).await?;
+        source.get_listing_entry(WorkClass::Foreground).await?;
+        inner.media_info.probe(&source, WorkClass::Foreground).await?;
+
+        // Each pool exposes the counters of the entire scheduler.
+        assert_eq!(inner.pools.cpu.counts(WorkKind::Listing), (1, 1));
+        assert_eq!(inner.pools.cpu.counts(WorkKind::Inspect), (1, 1));
         Ok(())
     }
 

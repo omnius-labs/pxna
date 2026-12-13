@@ -30,22 +30,16 @@ pub struct MediaInfoService {
 }
 
 impl MediaInfoService {
-    pub fn new(options: MediaOptions, timeout: Duration) -> Self {
+    pub fn new(options: MediaOptions, timeout: Duration, budget: Arc<WorkBudget>) -> Self {
         Self {
             tools: MediaTools::new(options, timeout),
             cache: Mutex::new(VecDeque::new()),
             permits: Arc::new(Semaphore::new(2)),
             guards: Mutex::new(HashMap::new()),
-            budget: Arc::new(WorkBudget::default()),
+            budget,
             #[cfg(test)]
             probes: std::sync::atomic::AtomicUsize::new(0),
         }
-    }
-
-    /// Runs the blocking image metadata reads under `budget`, so that they wait with the class the caller passes.
-    pub fn with_budget(mut self, budget: Arc<WorkBudget>) -> Self {
-        self.budget = budget;
-        self
     }
 
     /// 動画の情報を得る。画像のときは `UnsupportedType` にする。
