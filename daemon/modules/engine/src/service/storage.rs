@@ -16,7 +16,7 @@ use crate::{
 
 // storage の primitive は engine の公開 API に現れるため、service 層から名前を出す。
 pub use crate::core::nfs::{
-    ArchiveBlockGroup, ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CACHE_FORMAT_VERSION, ConflictPolicy, EntryCacheKey, ExtractionCache, FileStorageArchive,
+    ArchiveBlockGroup, ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CACHE_FORMAT_VERSION, ConflictPolicy, EntryCacheKey, ExtractionCache, FileIdentity, FileStorageArchive,
     FileStorageLocal as LocalStorageDriver, MaterializedFile, OpenedFile, PreparedPublication, Publish, SourceFingerprint, StagingFile, ZipLegacyEncoding,
 };
 

@@ -17,7 +17,7 @@ use crate::{
     service::{
         library::LibraryBrowser,
         listing::{ListingSnapshots, NameIndex},
-        mutation::{LibraryMutation, OperationService, UploadService},
+        mutation::{LibraryMutationService, OperationService, UploadService},
         sockets::image::{ImageSocketLimits, ImageSockets},
         timeline::{ScanResources, TimelineService},
         update::UpdateService,
@@ -35,7 +35,7 @@ pub struct DaemonState {
     pub rating_tags: Arc<RatingTagService>,
     pub shelves: Arc<ShelfService>,
     pub thumbnails: ThumbnailGenerator,
-    pub mutation: Arc<LibraryMutation>,
+    pub mutation: Arc<LibraryMutationService>,
     pub uploads: Arc<UploadService>,
     pub operations: Arc<OperationService>,
     pub media_info: Arc<MediaInfoService>,
@@ -101,10 +101,10 @@ impl DaemonState {
             clock.clone(),
         )
         .await?;
-        // The migration of the Shelves alters `users`, which `AuthService` creates, and `LibraryMutation` keeps the Shelves in step with its changes.
+        // The migration of the Shelves alters `users`, which `AuthService` creates, and `LibraryMutationService` keeps the Shelves in step with its changes.
         let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
         let shelves = Arc::new(ShelfService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?);
-        let mutation = Arc::new(LibraryMutation::new(
+        let mutation = Arc::new(LibraryMutationService::new(
             &conf.libraries,
             storage.clone(),
             conf.storage.archive.max_nested_depth,

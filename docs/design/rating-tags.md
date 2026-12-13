@@ -355,7 +355,7 @@ The engine's `RatingTagService` handles saving and reading ratings and tags.
 The tables are migrated at construction time.
 The daemon's handlers check the target (an existing file that is an image or video) and then call `RatingTagService`.
 The API is the 5 operations of reading and writing ratings, reading and writing an Entry's tags, and listing the vocabulary, plus the filtering conditions on the search API, and the contract and generated artifacts are in [openapi.yaml](../../daemon/openapi.yaml).
-`LibraryMutation` reassigns marks on moves and checks for missing paths at the end of a mutation.
+At scope completion the mutation adapter reassigns marks for confirmed moves and checks for missing paths.
 The current code keys ratings and tags by `(library_id, path)` and reassigns them after mutations; the content hash of §6 is not implemented.
 
 The web client has ratings of images and videos (display only) and attaching and detaching tags in the info panel, rate mode in the viewer, and filtering by a rating and several tags in the Shelves ([Client Design §6.1](./client.md#61-current-code)).

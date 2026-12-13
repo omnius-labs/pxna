@@ -116,7 +116,7 @@ pub(crate) mod tests {
         db::DatabaseBootstrap,
         error::ApiError,
         interface::binary_body::BinaryBody,
-        service::{listing::ListOptions, mutation::LibraryMutation},
+        service::{listing::ListOptions, mutation::LibraryMutationService},
     };
 
     /// The `EntryRef` values of `items` in `library`, each a path and whether it is named as a folder.
@@ -556,7 +556,7 @@ pub(crate) mod tests {
         let before = prime_listings(state, &clock).await?;
         state
             .mutation
-            .write("photos", "/changes/nested/written.txt", b"write", LibraryMutation::conflict(None))
+            .write("photos", "/changes/nested/written.txt", b"write", LibraryMutationService::conflict(None))
             .await?;
         let after = changed_listings(state, before).await?;
         assert!(after.last().unwrap().entries.iter().any(|entry| entry.name == "written.txt"));
@@ -568,7 +568,7 @@ pub(crate) mod tests {
                 "photos",
                 "/changes/nested/written.txt",
                 b"longer write",
-                LibraryMutation::conflict(Some(models::ConflictPolicy::Overwrite)),
+                LibraryMutationService::conflict(Some(models::ConflictPolicy::Overwrite)),
             )
             .await?;
         let after = changed_listings(state, before).await?;
@@ -872,7 +872,7 @@ pub(crate) mod tests {
 
         state
             .mutation
-            .write("photos", "/dup.png", b"second", LibraryMutation::conflict(Some(models::ConflictPolicy::Rename)))
+            .write("photos", "/dup.png", b"second", LibraryMutationService::conflict(Some(models::ConflictPolicy::Rename)))
             .await?;
         let mut found = false;
         for _ in 0..200 {

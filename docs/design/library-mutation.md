@@ -258,10 +258,13 @@ Revisit recovery if metadata transfers must survive a crash without manual repai
 
 ## 8. Current State and Remaining Work
 
-[LibraryMutation](../../daemon/entrypoints/daemon/src/service/mutation.rs) is shared by callers and invokes services directly.
-It owns the shared commit lock. Direct writes and upload commits hand publication and change recording to a task that survives a dropped request.
-[OperationService](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs) still calls storage directly. It records the actual destination of a partial move before reporting the source removal error.
-The operation scope and observer dispatch remain to be introduced.
+[LibraryMutationService](../../daemon/entrypoints/daemon/src/service/mutation/scope.rs) supervises one scope per write operation.
+[OperationService](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs) plans the walk and reports progress. The scope rechecks the selected entries and parents, commits each filesystem effect under the daemon lock and records the actual endpoints.
+[UploadService](../../daemon/entrypoints/daemon/src/service/mutation/upload.rs) can append chunks and discard staging. It hands publication to the scope.
+
+The [temporary adapter](../../daemon/entrypoints/daemon/src/service/mutation/scope/adapter.rs) collects effects until scope completion and calls the existing services after the lock is released.
+It includes overlapping views in path invalidation. Metadata moves still use the requested Library pair, and cleanup still checks for missing paths.
+Ordered observers, metadata command ordering and path-specific thumbnail invalidation remain to be introduced.
 The path-keyed implementation in [Rating and Tag Design §9.1](./rating-tags.md#91-current-code) remains the compatibility baseline for this change.
 
 The deletion events in this migration cover physical removals. When [Trash](../design.md#84-deletion) is introduced, distinguish removing an Entry from the visible tree, restoring it and emptying the Trash before mapping those operations to changes.

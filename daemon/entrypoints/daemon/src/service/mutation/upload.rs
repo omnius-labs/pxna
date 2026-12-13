@@ -2,27 +2,26 @@ use std::{collections::HashMap, sync::Arc};
 
 use jiff::{SignedDuration, Timestamp};
 use omnius_core_base::tsid::TsidProvider;
-use omnius_pxna_engine::service::{ConflictPolicy, StagingFile};
 use omnius_pxna_interface::models;
 
-use crate::{prelude::*, service::mutation::LibraryMutation};
+use super::scope::{LibraryMutationService, UploadStaging};
+use crate::prelude::*;
 
 struct UploadSession {
     library_id: String,
     model: models::Upload,
-    conflict: ConflictPolicy,
-    staging: Option<StagingFile>,
+    staging: Option<UploadStaging>,
 }
 
 /// チャンク間で同じ staging を保持し、再開位置と公開のタイミングを管理する。
 pub struct UploadService {
-    mutation: Arc<LibraryMutation>,
+    mutation: Arc<LibraryMutationService>,
     ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
     sessions: Mutex<HashMap<String, Arc<TokioMutex<UploadSession>>>>,
 }
 
 impl UploadService {
-    pub fn new(mutation: Arc<LibraryMutation>, ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Arc<Self> {
+    pub fn new(mutation: Arc<LibraryMutationService>, ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Arc<Self> {
         let service = Arc::new(Self {
             mutation,
             ids,
@@ -43,12 +42,12 @@ impl UploadService {
     }
 
     pub async fn create(&self, library_id: &str, body: &models::UploadCreateRequest) -> Result<models::Upload> {
-        let conflict = LibraryMutation::conflict(body.conflict);
+        let conflict = LibraryMutationService::conflict(body.conflict);
         let (dst, staging) = self.mutation.staging(library_id, &body.path, conflict).await?;
         let id = format!("upl_{}", self.ids.lock().create());
         let model = models::Upload::new(
             id.clone(),
-            self.mutation.relative(library_id, &dst)?,
+            dst,
             body.size,
             0,
             models::UploadStatus::Active,
@@ -59,7 +58,6 @@ impl UploadService {
             Arc::new(TokioMutex::new(UploadSession {
                 library_id: library_id.to_string(),
                 model: model.clone(),
-                conflict,
                 staging: Some(staging),
             })),
         );
@@ -89,7 +87,7 @@ impl UploadService {
             // write_all が一部だけ書いた可能性があるため、この staging へ再追記させない。
             session.staging.take();
             session.model.status = models::UploadStatus::Aborted;
-            return Err(error.into());
+            return Err(error);
         }
         session.model.committed_size += bytes.len() as u64;
         Ok(())
@@ -105,9 +103,8 @@ impl UploadService {
         let staging = session.staging.take().ok_or_else(|| Error::new(ErrorKind::AlreadyExists))?;
         // If preparation is cancelled the consumed staging file cannot be resumed.
         session.model.status = models::UploadStatus::Aborted;
-        let write = self.mutation.prepare_write(library_id, &session.model.path, staging, session.conflict).await?;
         self.mutation
-            .commit_write(library_id, write, move || {
+            .commit_write(staging, move || {
                 session.model.status = models::UploadStatus::Committed;
             })
             .await

@@ -798,7 +798,7 @@ Timeline dates are decided by the daemon's `service/timeline`.
 `TimelineScanner` scans the Library, and decides whether rereading is needed by size and modification time for local images and videos and by `ArchiveIdentity` for archives.
 For archives, `FileStorageArchive::block_groups` and `extract_group` extract each block exactly once without going through the extraction cache.
 `TimelineIndex` holds the SQLite index and the triggers that increase and decrease the per-month counts, and `TimelineService` handles periodic aggregation, manual aggregation, state, and the reflection of the daemon's own changes.
-`LibraryMutation`, at the same point as discarding listing snapshots, tells `TimelineService` the changed Entry's path via `apply_changes`.
+At scope completion, `LibraryMutationService::apply_changes` discards listing snapshots and passes the confirmed paths to `TimelineService::changed`.
 For renames and moves within the same Library, `renamed` reassigns the rows' paths.
 The timeline of a Shelf is read through `listEntries` over its Scope and Filter in timeline-date order and its months through `listEntryMonths`; `GET /timeline/status` and `POST /timeline/scans` each take a set of Libraries, and `OperationService::follow_scan` follows a requested aggregation with a `timelineScan` Operation, joining the aggregation already running for the Library.
 `TimelineIndex` holds the per-month counts per Library, month, kind, and whether the Entry is inside an archive; a migration recounts them from the rows, and triggers keep them in step with the rows, raising a count by an upsert, so an upsert that changes a row's kind or local file moves it too.

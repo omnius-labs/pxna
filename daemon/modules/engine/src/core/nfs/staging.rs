@@ -45,6 +45,36 @@ pub enum Publish {
     Skipped,
 }
 
+/// Identifies an entry across preparation and commit. Directory contents may change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileIdentity {
+    kind: std::fs::FileType,
+    // On macOS, restoring an earlier modification time can also change the birth time.
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl FileIdentity {
+    pub fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+
+        Self {
+            kind: metadata.file_type(),
+            #[cfg(not(unix))]
+            created: metadata.created().ok(),
+            #[cfg(unix)]
+            device: metadata.dev(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+        }
+    }
+}
+
 /// destination と同じ directory に作られた未公開の書き込み先。
 ///
 /// 同じ directory に置くのは、Library 内部に別 filesystem の mount があっても rename が
@@ -55,6 +85,7 @@ pub struct StagingFile {
     dir: PathBuf,
     file: Option<BufWriter<TokioFile>>,
     len: u64,
+    identity: FileIdentity,
     live: LiveStagingSet,
     published: bool,
 }
@@ -69,6 +100,14 @@ impl StagingFile {
 
         tokio::task::spawn_blocking(move || -> Result<Self> {
             let file = std::fs::File::options().write(true).create_new(true).open(&path)?;
+            let identity = match file.metadata() {
+                Ok(metadata) => FileIdentity::from_metadata(&metadata),
+                Err(error) => {
+                    drop(file);
+                    let _ = std::fs::remove_file(path);
+                    return Err(error.into());
+                }
+            };
             live.lock().insert(path.clone());
 
             Ok(Self {
@@ -77,6 +116,7 @@ impl StagingFile {
                 file: Some(BufWriter::new(TokioFile::from_std(file))),
                 len: 0,
                 live,
+                identity,
                 published: false,
             })
         })
@@ -113,9 +153,9 @@ impl StagingFile {
             .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_message("staging file is closed"))?;
         file.flush().await?;
 
-        let path = self.path.clone();
+        let handle = file.get_ref().try_clone().await?.into_std().await;
         let time = SystemTime::try_from(t).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError))?;
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> { std::fs::File::options().write(true).open(&path)?.set_modified(time) }).await??;
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> { handle.set_modified(time) }).await??;
 
         Ok(())
     }
@@ -132,8 +172,13 @@ impl StagingFile {
         }
 
         self.close().await?;
+        let metadata = tokio::fs::symlink_metadata(&self.path).await?;
+        if FileIdentity::from_metadata(&metadata) != self.identity || metadata.len() != self.len {
+            return Err(Error::new(ErrorKind::SourceChanged));
+        }
 
         Ok(PreparedPublication {
+            modified: metadata.modified()?,
             staging: self,
             dst: dst_path,
             conflict,
@@ -155,6 +200,7 @@ impl Drop for StagingFile {
         drop(self.file.take());
 
         if !self.published
+            && std::fs::symlink_metadata(&self.path).is_ok_and(|meta| FileIdentity::from_metadata(&meta) == self.identity)
             && let Err(e) = std::fs::remove_file(&self.path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
@@ -168,6 +214,7 @@ impl Drop for StagingFile {
 /// Dropping a prepared publication discards its temporary file.
 pub struct PreparedPublication {
     staging: StagingFile,
+    modified: SystemTime,
     dst: PathBuf,
     conflict: ConflictPolicy,
 }
@@ -176,6 +223,10 @@ impl PreparedPublication {
     pub async fn publish(mut self) -> Result<Publish> {
         // The blocking task owns the temporary file until the rename has finished.
         tokio::task::spawn_blocking(move || {
+            let metadata = std::fs::symlink_metadata(&self.staging.path)?;
+            if FileIdentity::from_metadata(&metadata) != self.staging.identity || metadata.len() != self.staging.len || metadata.modified()? != self.modified {
+                return Err(Error::new(ErrorKind::SourceChanged));
+            }
             let result = StagingPublisher::apply_blocking(&self.staging.path, &self.dst, self.conflict)?;
             self.staging.published = matches!(result, Publish::Published { .. });
             drop(self.staging);

@@ -2314,8 +2314,8 @@ Locally, if neither executable is present and the requirement is not specified, 
 The thumbnail output format is the `[thumbnail] format` setting (the default is WebP).
 `getMediaInfo` splits the response by `kind` for images and videos, and for images returns dimensions and shooting info.
 Display preferences can be read and written with `GET /preferences` and `PUT /preferences`, and are saved in SQLite.
-The mutating side has `LibraryMutation` as its entry point and is connected to synchronous operations, Uploads, and Operations.
-The transition to a scoped entry point depends on storage reporting publication outcomes ([Library Mutation Design §8](./design/library-mutation.md#8-current-state-and-remaining-work)).
+For direct writes, Upload publication and Operations, `LibraryMutationService` opens a `LibraryMutation` scope and supervises its completion.
+[Library Mutation Design §8](./design/library-mutation.md#8-current-state-and-remaining-work) tracks the transition from the temporary adapter to ordered observers.
 Uploads check the chunk offset and the final size, and Operations hold individual failures, skips, cancellation, and the destinations processed.
 The implementation status of the storage layer, listing and search, thumbnails, video playback, the client, the timeline, and ratings and tags is authoritative in [Storage Layer Design §10](./design/storage.md#10-current-state-and-remaining-work), [Listing and Search Design §9](./design/listing.md#9-current-state-and-remaining-work), [Thumbnail Design §11](./design/thumbnail.md#11-current-state-and-remaining-work), [Video Playback Design §8](./design/video.md#8-current-state-and-remaining-work), [Client Design §6](./design/client.md#6-current-state-and-remaining-work), [Timeline Design §10](./design/timeline.md#10-current-state-and-remaining-work), and [Rating and Tag Design §9](./design/rating-tags.md#9-current-state-and-remaining-work) respectively, and is not restated in this section.
 
