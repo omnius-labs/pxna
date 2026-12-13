@@ -149,7 +149,7 @@ Therefore, if the difference between the time the scan started and the folder's 
 If a Library is placed on an NFS mount, a change on another device may be delayed before showing up in the modification time because of the client's attribute cache ([NFS attribute cache](../knowledge/nfs-attribute-cache.md) in [knowledge.md](../knowledge.md)).
 During that time, the old listing is returned.
 
-The daemon's own mutating operations discard snapshots without waiting for the modification time.
+The [Listing observer](./library-mutation.md#42-observer-responsibilities) derives the affected paths from confirmed changes and discards snapshots without waiting for the modification time.
 Synchronous operations do so before returning the response, and Operations when they finish, discarding the snapshots whose targets are the ancestors (up to the Library root) of the changed Entry, regardless of whether they are recursive.
 Ancestors are discarded and not only the parent because, in a change that writes while creating intermediate folders, the listing of the parent of the created folder also changes.
 
@@ -449,7 +449,7 @@ The daemon's own mutating operations discard the related snapshots (§4.3).
 
 **Reason**
 A folder's modification time changes with additions, deletions, and renames of direct children, so with one stat we can check whether the listing's rows have changed.
-The daemon's own changes are reflected in the listing right after the change, regardless of the precision of the modification time.
+When the operation finishes, the next listing reflects invalidation regardless of the precision of the modification time.
 Changes that the modification time does not catch (changes to file contents, changes inside child folders) also do not remain forever in a snapshot that keeps being used, because there is an upper bound on elapsed time.
 Only a recursive listing has no means of checking changes underneath with one stat, so it is delimited by elapsed time alone.
 

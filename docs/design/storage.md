@@ -273,12 +273,11 @@ impl StagingFile {
     async fn set_modified(&mut self, t: DateTime<Utc>) -> Result<()>;
     async fn publish(self, dst: &str, conflict: ConflictPolicy) -> Result<Publish>;
 }
-
-enum Publish {
-    Published { dst: String },
-    Skipped,
-}
 ```
+
+`Publish` distinguishes a skip from a successful publication. Success reports the actual destination and whether it was vacant or which kind of entry it replaced.
+For `Overwrite`, inspect the final entry without following a link under the [daemon commit lock](./library-mutation.md#32-commit-order). Keep the atomic rename of §8.3.
+This classification is exact among cooperating daemon writes. An external writer can change the destination between inspection and rename.
 
 We chose `create_staging` as a primitive because an upload session performs the three stages of "create staging", "append", and "publish" across requests.
 An `import_file` that composes them cannot represent a session's intermediate state.
@@ -608,7 +607,8 @@ Only when the rename fails with something equivalent to `EXDEV` does it fall bac
 `StorageService` makes this decision.
 
 If the file copy fails, the source is kept.
-If deleting the source after a successful copy fails, both the source and the destination are left and an error is returned, and no rollback of the destination is done.
+If source removal fails after publication, both files remain. The move returns the removal error together with the publication outcome, including the actual destination.
+The caller can then record the destination change without transferring source metadata.
 
 Atomic move is guaranteed only when the OS rename succeeds.
 
@@ -924,6 +924,7 @@ When memory pressure on the daemon from the number of active archives is observe
 The local driver, archive runtime, library browser, listing snapshots, timeline scanner, and media information service all receive the same `Arc<WorkBudget>` at construction.
 `StorageService` resolves paths and delegates operations to drivers. Callers that schedule their own work receive the budget independently of the storage driver.
 `ThumbnailGenerator` receives the shared media information service and `WorkPools`.
+[`Publish`](../../daemon/modules/engine/src/core/nfs/staging.rs) reports a destination or a skip. [`StorageService::move_file`](../../daemon/modules/engine/src/service/storage.rs) propagates a source removal error without returning the destination.
 
 [core/work.rs](../../daemon/modules/engine/src/core/work.rs) defines the priority rules and [service/work.rs](../../daemon/modules/engine/src/service/work.rs) exports the scheduling types.
 The caller passes the class of a read or an external process explicitly. `ticket(class)` queues the work, `counted(kind)` attaches the kind, and `acquire()` waits for a slot.
