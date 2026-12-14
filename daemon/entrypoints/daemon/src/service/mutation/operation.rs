@@ -11,8 +11,8 @@ use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp};
 use omnius_core_base::tsid::TsidProvider;
 use omnius_pxna_engine::{
-    model::{FsEntryDetail, NestedPath, NestedPathBuf},
-    service::{ConflictPolicy, MoveAttempt, MoveOutcome, Publish, ResolvedStoragePath},
+    model::FsEntryDetail,
+    service::{ConflictPolicy, Publish, ResolvedStoragePath},
 };
 use omnius_pxna_interface::{models, types::Nullable};
 use tokio_util::sync::CancellationToken;
@@ -54,8 +54,6 @@ pub struct OperationService {
     ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
     operations: Mutex<HashMap<String, Arc<Mutex<OperationRecord>>>>,
     permits: Arc<tokio::sync::Semaphore>,
-    #[cfg(test)]
-    copy_prepared: tokio::sync::Notify,
 }
 
 impl OperationService {
@@ -65,8 +63,6 @@ impl OperationService {
             ids,
             operations: Mutex::new(HashMap::new()),
             permits: Arc::new(tokio::sync::Semaphore::new(4)),
-            #[cfg(test)]
-            copy_prepared: tokio::sync::Notify::new(),
         });
         let weak = Arc::downgrade(&service);
         tokio::spawn(async move {
@@ -137,24 +133,16 @@ impl OperationService {
             return Ok(self.start_transfer(transfer));
         }
         let record = self.transfer_record(&transfer);
-        // A disconnected request can stop the walk, but must not drop a rename or its bookkeeping.
-        let cancel = record.lock().cancel.clone().drop_guard();
-        let service = self.clone();
-        let result = tokio::spawn(async move {
-            if Self::begin(&record) {
-                let pair = &transfer.pairs[0];
-                match service.rename(&transfer, pair, &record).await {
-                    Ok(entries) => record.lock().model.result_entries.get_or_insert_with(Vec::new).extend(entries),
-                    Err(error) => Self::failure(&record, &pair.src, error),
-                }
+        // The Operation is listed from here, so a cancel can come in before it starts.
+        if Self::begin(&record) {
+            let pair = &transfer.pairs[0];
+            match self.rename(&transfer, pair, &record).await {
+                Ok(entries) => record.lock().model.result_entries.get_or_insert_with(Vec::new).extend(entries),
+                Err(error) => Self::failure(&record, &pair.src, error),
             }
-            service.finish(&record).await;
-            record.lock().model.clone()
-        })
-        .await
-        .map_err(LibraryMutation::task_error)?;
-        cancel.disarm();
-        Ok(result)
+        }
+        self.finish(&record).await;
+        Ok(record.lock().model.clone())
     }
 
     /// A metadata-only rename of one source within its Library. An `overwrite` onto a folder of the same name merges into it by renaming each child.
@@ -178,13 +166,21 @@ impl OperationService {
             result.truncate(1);
             return Ok(result);
         }
-        let Some((dst, published)) = self.publish_file(transfer, source.path(), &destination, &pair.src, transfer.conflict, Some(record)).await? else {
-            Self::skipped(Some(record));
-            return Ok(Vec::new());
-        };
-        self.mutation.renamed(library, &pair.src, &published).await;
-        Self::processed(Some(record));
-        Ok(vec![self.mutation.entry(library, &dst).await?])
+        match self.mutation.storage.rename(source.path(), &destination, transfer.conflict).await? {
+            Publish::Published { dst } => {
+                let dst = LibraryMutation::nested(Path::new(&dst))?;
+                let published = self.mutation.relative(library, &dst)?;
+                self.mutation.renamed(library, &pair.src, &published).await;
+                // 衝突で別名になったときは、実際の宛先も変更として知らせ、判定し直させる。
+                transfer.changes.lock().include_entry(library, &published)?;
+                Self::processed(Some(record));
+                Ok(vec![self.mutation.entry(library, &dst).await?])
+            }
+            Publish::Skipped => {
+                Self::skipped(Some(record));
+                Ok(Vec::new())
+            }
+        }
     }
 
     /// One file, or folders without `recursive`, are deleted before the response; anything else runs in the background.
@@ -359,6 +355,11 @@ impl OperationService {
                 folder,
             });
         }
+        let mut changes = ListingInvalidation::default();
+        for pair in &pairs {
+            changes.include_entry(library, &pair.src)?;
+            changes.include_entry(dst_library, &pair.dst)?;
+        }
         Ok(Transfer {
             src_library: library.to_string(),
             dst_library: dst_library.to_string(),
@@ -366,7 +367,7 @@ impl OperationService {
             moving,
             conflict,
             swept: Mutex::new(HashSet::new()),
-            changes: Arc::default(),
+            changes: Arc::new(Mutex::new(changes)),
         })
     }
 
@@ -427,6 +428,11 @@ impl OperationService {
             Self::check_cancel(progress.as_ref())?;
             // 実行中に親が差し替わっても、各エントリを置く前に再度境界を検査する。
             let dst_relative = self.mutation.relative(&transfer.dst_library, &LibraryMutation::nested(&destination)?)?;
+            {
+                let mut changes = transfer.changes.lock();
+                changes.include_entry(&transfer.src_library, &relative)?;
+                changes.include_entry(&transfer.dst_library, &dst_relative)?;
+            }
             self.mutation.destination(&transfer.dst_library, &dst_relative, false).await?;
             let entry = source.get_entry(WorkClass::Foreground).await?;
             if matches!(entry.detail, FsEntryDetail::Dir { .. }) {
@@ -438,9 +444,6 @@ impl OperationService {
                     return Ok(Vec::new());
                 };
                 let published = self.mutation.relative(&transfer.dst_library, &LibraryMutation::nested(&destination)?)?;
-                if !merged {
-                    transfer.changes.lock().include_entry(&transfer.dst_library, &published)?;
-                }
                 if transfer.moving && !merged {
                     self.mutation.folder_created(&transfer.dst_library, &published).await;
                 }
@@ -468,108 +471,59 @@ impl OperationService {
                     // skip や個別失敗で残ったソースは保持する。
                     let mut remaining = source.find_entries(false, WorkClass::Foreground).await?;
                     if remaining.next().await.is_none() {
-                        {
-                            let _guard = self.mutation.commit.lock().await;
-                            Self::check_cancel(progress.as_ref())?;
-                            self.mutation.storage.remove_dir(source.path()).await?;
-                            transfer.changes.lock().include_entry(&transfer.src_library, &relative)?;
-                        }
+                        self.mutation.storage.remove_dir(source.path()).await?;
                         self.mutation.folder_left(&transfer.src_library, &relative, &transfer.dst_library, &published).await;
                     }
                 }
                 Ok(results)
             } else if matches!(entry.detail, FsEntryDetail::File { .. }) {
                 let dst = LibraryMutation::nested(&destination)?;
-                let conflict = if transfer.conflict == ConflictPolicy::Overwrite && tokio::fs::symlink_metadata(&destination).await.is_ok_and(|meta| meta.is_dir()) {
+                if transfer.conflict == ConflictPolicy::Overwrite && tokio::fs::symlink_metadata(&destination).await.is_ok_and(|meta| meta.is_dir()) {
                     self.remove_destination(&transfer.dst_library, &destination, progress.as_ref(), &transfer.changes).await?;
-                    ConflictPolicy::Fail
-                } else {
-                    transfer.conflict
-                };
+                }
                 let parent = destination.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
                 let sweep = transfer.swept.lock().insert(parent.to_path_buf());
                 if sweep {
                     self.mutation.storage.sweep_staging(&LibraryMutation::nested(parent)?).await?;
                 }
-                let Some((dst, published)) = self.publish_file(transfer, source.path(), &dst, &relative, conflict, progress.as_ref()).await? else {
-                    Self::skipped(progress.as_ref());
-                    return Ok(Vec::new());
+                let operation = async {
+                    if transfer.moving && transfer.src_library == transfer.dst_library {
+                        self.mutation.storage.rename(source.path(), &dst, transfer.conflict).await
+                    } else if transfer.moving {
+                        self.mutation.storage.move_file(source.path(), &dst, transfer.conflict).await
+                    } else {
+                        self.mutation.storage.copy_file(source.path(), &dst, transfer.conflict).await
+                    }
                 };
-                if transfer.moving && transfer.src_library == transfer.dst_library {
-                    self.mutation.renamed(&transfer.src_library, &relative, &published).await;
-                } else if transfer.moving {
-                    self.mutation.moved_across(&transfer.src_library, &relative, &transfer.dst_library, &published).await;
+                let published = if let Some(record) = &progress {
+                    let cancel = record.lock().cancel.clone();
+                    tokio::select! { biased; result = operation => result?, _ = cancel.cancelled() => return Err(Error::new(ErrorKind::Cancelled)) }
+                } else {
+                    operation.await?
+                };
+                match published {
+                    Publish::Published { dst } => {
+                        // 同じ Library の中の移動は、公開された宛先へタイムラインの行を付け替える。別名で公開されたときも、実際の宛先を使う。
+                        let published = self.mutation.relative(&transfer.dst_library, &LibraryMutation::nested(Path::new(&dst))?)?;
+                        // 別名で公開されたときは、実際に公開した path を変更として知らせる。
+                        transfer.changes.lock().include_entry(&transfer.dst_library, &published)?;
+                        if transfer.moving && transfer.src_library == transfer.dst_library {
+                            self.mutation.renamed(&transfer.src_library, &relative, &published).await;
+                        } else if transfer.moving {
+                            self.mutation.moved_across(&transfer.src_library, &relative, &transfer.dst_library, &published).await;
+                        }
+                        Self::processed(progress.as_ref());
+                        Ok(vec![self.mutation.entry(&transfer.dst_library, &LibraryMutation::nested(Path::new(&dst))?).await?])
+                    }
+                    Publish::Skipped => {
+                        Self::skipped(progress.as_ref());
+                        Ok(Vec::new())
+                    }
                 }
-                Self::processed(progress.as_ref());
-                Ok(vec![self.mutation.entry(&transfer.dst_library, &dst).await?])
             } else {
                 Err(Error::new(ErrorKind::UnsupportedType).with_message("symbolic links cannot be traversed"))
             }
         })
-    }
-
-    /// Only preparation and waiting for admission can race cancellation.
-    async fn publish_file(
-        &self,
-        transfer: &Transfer,
-        src: &NestedPath,
-        dst: &NestedPath,
-        relative: &str,
-        conflict: ConflictPolicy,
-        progress: Option<&Arc<Mutex<OperationRecord>>>,
-    ) -> Result<Option<(NestedPathBuf, String)>> {
-        let cancel = progress.map(|record| record.lock().cancel.clone()).unwrap_or_default();
-        let storage = &self.mutation.storage;
-        let lock = &self.mutation.commit;
-        if !transfer.moving {
-            let prepared = Self::before_commit(&cancel, storage.prepare_copy(src, dst, conflict)).await??;
-            #[cfg(test)]
-            self.copy_prepared.notify_one();
-            let _guard = Self::before_commit(&cancel, lock.lock()).await?;
-            return self.record_publication(transfer, relative, MoveOutcome::Finished(prepared.publish().await?));
-        }
-
-        let guard = Self::before_commit(&cancel, lock.lock()).await?;
-        if transfer.src_library == transfer.dst_library {
-            let published = storage.rename(src, dst, conflict).await?;
-            return self.record_publication(transfer, relative, MoveOutcome::Finished(published));
-        }
-        match storage.try_move_file(src, dst, conflict).await? {
-            MoveAttempt::Finished(result) => self.record_publication(transfer, relative, MoveOutcome::Finished(result)),
-            MoveAttempt::CrossDevice(fallback) => {
-                drop(guard);
-                let prepared = Self::before_commit(&cancel, fallback.prepare()).await??;
-                let _guard = Self::before_commit(&cancel, lock.lock()).await?;
-                self.record_publication(transfer, relative, prepared.commit().await?)
-            }
-        }
-    }
-
-    async fn before_commit<T>(cancel: &CancellationToken, work: impl Future<Output = T>) -> Result<T> {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err(Error::new(ErrorKind::Cancelled)),
-            result = work => Ok(result),
-        }
-    }
-
-    fn record_publication(&self, transfer: &Transfer, relative: &str, outcome: MoveOutcome) -> Result<Option<(NestedPathBuf, String)>> {
-        let (dst, removal_error) = match outcome {
-            MoveOutcome::Finished(Publish::Skipped) => return Ok(None),
-            MoveOutcome::Finished(Publish::Published { dst, .. }) => (dst, None),
-            MoveOutcome::SourceRetained { dst, error, .. } => (dst, Some(error)),
-        };
-        let dst = LibraryMutation::nested(Path::new(&dst))?;
-        let published = self.mutation.relative(&transfer.dst_library, &dst)?;
-        let mut changes = transfer.changes.lock();
-        changes.include_entry(&transfer.dst_library, &published)?;
-        if let Some(error) = removal_error {
-            return Err(error.into());
-        }
-        if transfer.moving {
-            changes.include_entry(&transfer.src_library, relative)?;
-        }
-        Ok(Some((dst, published)))
     }
 
     /// The folder the entries go into, and whether it already existed and they are merged into it. `None` skips the folder.
@@ -599,8 +553,6 @@ impl OperationService {
                 let name = destination.file_name().and_then(|name| name.to_str()).ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
                 destination.with_file_name(format!("{name} ({index})"))
             };
-            let _guard = self.mutation.commit.lock().await;
-            Self::check_cancel(progress)?;
             match tokio::fs::create_dir(&candidate).await {
                 Ok(()) => return Ok(Some((candidate, false))),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && conflict == ConflictPolicy::Rename => {}
@@ -620,6 +572,7 @@ impl OperationService {
         Box::pin(async move {
             Self::check_cancel(progress)?;
             let relative = self.mutation.relative(library, &LibraryMutation::nested(path)?)?;
+            changes.lock().include_entry(library, &relative)?;
             let meta = tokio::fs::symlink_metadata(path).await.map_err(LibraryMutation::io_error)?;
             if meta.is_symlink() {
                 return Err(Error::new(ErrorKind::ReadOnly).with_message("cannot overwrite a symbolic link"));
@@ -629,15 +582,10 @@ impl OperationService {
                 while let Some(entry) = entries.next_entry().await.map_err(LibraryMutation::io_error)? {
                     self.remove_destination(library, &entry.path(), progress, changes).await?;
                 }
-            }
-            let _guard = self.mutation.commit.lock().await;
-            Self::check_cancel(progress)?;
-            if meta.is_dir() {
                 self.mutation.storage.remove_dir(&LibraryMutation::nested(path)?).await?;
             } else {
                 self.mutation.storage.remove_file(&LibraryMutation::nested(path)?).await?;
             }
-            changes.lock().include_entry(library, &relative)?;
             Ok(())
         })
     }
@@ -712,10 +660,6 @@ impl OperationService {
                 if failed {
                     return Ok(());
                 }
-            }
-            let _guard = self.mutation.commit.lock().await;
-            Self::check_cancel(Some(record))?;
-            if matches!(entry.detail, FsEntryDetail::Dir { .. }) {
                 self.mutation.storage.remove_dir(source.path()).await?;
             } else {
                 self.mutation.storage.remove_file(source.path()).await?;
@@ -788,9 +732,7 @@ impl OperationService {
     /// 一覧とタイムラインへ変更を反映してから、終わった状態にする。
     async fn finish(&self, record: &Arc<Mutex<OperationRecord>>) {
         let changes = record.lock().changes.lock().clone();
-        if !changes.entries().is_empty() {
-            self.mutation.apply_changes(&changes).await;
-        }
+        self.mutation.apply_changes(&changes).await;
         let mut record = record.lock();
         record.model.status = if record.cancel.is_cancelled() {
             models::OperationStatus::Cancelled
@@ -840,46 +782,6 @@ mod tests {
         })
         .await
         .map_err(|error| Error::from_error(error, ErrorKind::Timeout))?
-    }
-
-    #[tokio::test]
-    async fn mutation_publication_failed_move_records_only_actual_destination_test() -> TestResult {
-        let (_dir, state) = crate::service::mutation::tests::state().await?;
-        let root = &state.conf.libraries[0].path;
-        std::fs::write(root.join("source"), b"data")?;
-        let request = request("/source", false, serde_json::json!({"path":"/file"}), "rename")?;
-        let transfer = state.operations.prepare(&request, true).await?;
-        let skipped = state.operations.record_publication(&transfer, "/source", MoveOutcome::Finished(Publish::Skipped))?;
-        assert!(skipped.is_none());
-        assert!(transfer.changes.lock().entries().is_empty());
-        let outcome = MoveOutcome::SourceRetained {
-            dst: root.join("file (1)").to_str().unwrap().to_owned(),
-            replaced: None,
-            error: omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::IoError),
-        };
-        let error = state.operations.record_publication(&transfer, "/source", outcome).unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::IoError);
-        assert_eq!(transfer.changes.lock().entries(), HashMap::from([("test".to_string(), vec!["/file (1)".to_string()])]));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn mutation_publication_cancellation_while_waiting_for_commit_test() -> TestResult {
-        let (_dir, state) = crate::service::mutation::tests::state().await?;
-        let root = &state.conf.libraries[0].path;
-        std::fs::write(root.join("source"), b"data")?;
-        let request = request("/source", false, serde_json::json!({"path":"/target"}), "fail")?;
-        let guard = state.mutation.commit.lock().await;
-        let operation = state.operations.copy(&request).await?;
-        // The staging path appears before the blocking creation task hands the file to the copy.
-        tokio::time::timeout(std::time::Duration::from_secs(5), state.operations.copy_prepared.notified()).await?;
-        state.operations.cancel(&operation.id)?;
-        let result = completed(&state, &operation.id).await?;
-        drop(guard);
-        assert_eq!(result.status, models::OperationStatus::Cancelled);
-        assert!(!root.join("target").exists());
-        assert_eq!(std::fs::read_dir(root)?.count(), 1);
-        Ok(())
     }
 
     #[tokio::test]

@@ -273,11 +273,12 @@ impl StagingFile {
     async fn set_modified(&mut self, t: DateTime<Utc>) -> Result<()>;
     async fn publish(self, dst: &str, conflict: ConflictPolicy) -> Result<Publish>;
 }
-```
 
-`Publish` distinguishes a skip from a successful publication. Success reports the actual destination and whether it was vacant or which kind of entry it replaced.
-For `Overwrite`, inspect the final entry without following a link under the [daemon commit lock](./library-mutation.md#32-commit-order). Keep the atomic rename of §8.3.
-This classification is exact among cooperating daemon writes. An external writer can change the destination between inspection and rename.
+enum Publish {
+    Published { dst: String },
+    Skipped,
+}
+```
 
 We chose `create_staging` as a primitive because an upload session performs the three stages of "create staging", "append", and "publish" across requests.
 An `import_file` that composes them cannot represent a session's intermediate state.
@@ -607,8 +608,7 @@ Only when the rename fails with something equivalent to `EXDEV` does it fall bac
 `StorageService` makes this decision.
 
 If the file copy fails, the source is kept.
-If source removal fails after publication, both files remain. The move returns the removal error together with the publication outcome, including the actual destination.
-The caller can then record the destination change without transferring source metadata.
+If deleting the source after a successful copy fails, both the source and the destination are left and an error is returned, and no rollback of the destination is done.
 
 Atomic move is guaranteed only when the OS rename succeeds.
 
@@ -944,10 +944,6 @@ The `FileStorage` dispatcher has been deleted, and `StorageService` is exposed f
 `StorageService` resolves `NestedPath` in order from the outside, and makes mutating operations at rank 1 or higher `ReadOnly`.
 The outermost archive checks the source's fingerprint before extract and before registering into the cache, and returns `SourceChanged` if it changed.
 `ThumbnailGenerator` reads images and videos from `StorageService` and points to entries in archives by `EntryCacheKey` ([Thumbnail Design](./thumbnail.md#83-keys)).
-
-[`StagingFile::prepare`](../../daemon/modules/engine/src/core/nfs/staging.rs) flushes the file before publication. `Publish` reports a skip or the actual name and the kind of entry replaced, if any.
-[`StorageService::try_move_file`](../../daemon/modules/engine/src/service/storage/transfer.rs) attempts a rename and returns a fallback only for a cross-device error.
-The fallback stages the copy outside the daemon's commit lock. `PreparedMove::commit` rechecks the source before publishing and returns `MoveOutcome::SourceRetained` with the destination and removal error if the source cannot be removed.
 
 Orphaned staging is reclaimed by `sweep_staging`.
 Single-file writes and Uploads call it before creating staging, and Operations call it once per destination directory.

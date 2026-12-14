@@ -21,5 +21,4 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
-| [library-mutation](./plans/library-mutation.md) | Keep listings, representative thumbnails and user metadata consistent with confirmed changes, including partial failures | in progress | - |
 | [remove-testcontainers-audit-ignores](./plans/remove-testcontainers-audit-ignores.md) | The dependency audit runs with no ignores after testcontainers leaves the dependency graph the daemon workspace resolves | not started | - |
