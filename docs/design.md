@@ -98,8 +98,8 @@ The owner browses in two ways ([§11.1](#browse-through-the-tree-and-shelves)).
 The tree of Libraries and folders is authoritative and shows the files where they are.
 A Shelf cuts across it with a saved Scope of folders, a Filter, and a Shelf type, normal or timeline, so that books spread over several folders, or the unrated outputs of an image generator, open as one unit.
 Search narrows, for the moment, what the folder or the Shelf being viewed lists, and is never saved.
-The Layout, the sort, the tile size, the thumbnail shape, and how an archive opens are resolved from the display preferences, the folder settings, and the open Shelf ([§11.1](#resolve-display-settings-over-the-display-preferences-folder-settings-and-the-shelf)).
-The web client is where the owner organizes, and the iOS app is where the owner views, reads, and classifies in passing ([§11.1](#organize-on-the-web-client-and-view-on-the-phone)).
+The Layout, the sort, the tile size, and the thumbnail shape are resolved from the display preferences, the folder settings, and the open Shelf ([§11.1](#resolve-display-settings-over-the-display-preferences-folder-settings-and-the-shelf)), and an archive always opens as a folder.
+The web client and the iOS app offer the same operations, each reaching them in the way its screen is used ([§11.1](#give-the-web-client-and-the-ios-app-the-same-operations)).
 
 What supports the workflow is the implementation behind it.
 One WebSocket per tab carries thumbnails, sprite sheets, and display images, and one decode produces the variants that the listing, the shape switch, and the filmstrip need.
@@ -441,7 +441,8 @@ They are held in four tables.
 | `shelf_exclude_patterns` | Exclusion pattern of a Shelf | The Shelf, the position among its patterns, and the pattern string |
 | `folder_settings` | Folder that has settings | The user, the Library id, the Library-relative path, and the display values |
 
-The display values are the Layout, the sort, the tile size, the thumbnail shape, and how an archive opens, in the shape of the display preferences: the Layout, the tile size, and the thumbnail shape per set of the wide and narrow screens, and the sort and how an archive opens once ([Client Design §3.9](./design/client.md#39-display-preferences)).
+The display values are the Layout, the sort, the tile size, and the thumbnail shape, in the shape of the display preferences: the Layout, the tile size, and the thumbnail shape per set of the wide and narrow screens, and the sort once ([Client Design §3.9](./design/client.md#39-display-preferences)).
+Display values saved with how an archive opens, which earlier versions held, are read without it, and the next write of the Shelf or the folder stores them without it.
 Any value can be left unset, which means it is taken from the layer below.
 The Layout of a Shelf and of folder settings is the grid or the list, and a request that saves the timeline Layout in either is `InvalidInput`: a timeline Shelf lists in the timeline Layout by its Shelf type and keeps its Layout for the time its type is changed back to normal.
 A Shelf saved before the Shelf type existed takes `timeline` when the Layout of either set is the timeline, which is then left unset, and `normal` otherwise.
@@ -464,7 +465,7 @@ The default exclusion patterns are `**/@eaDir/**`, `**/._*`, `**/#recycle/**`, `
 The default Shelf the daemon creates for a user starts with these patterns. A create or replace request (`POST /shelves` or `PUT /shelves/{shelfId}`) that omits `excludePatterns` stores these six defaults, an explicit empty array stores none, and a Shelf saved before this change keeps no patterns; the web client always sends the list, including an empty one.
 The folder settings are read in full with `GET /folder-settings` when a client starts, and written one folder at a time with `PUT` and removed with `DELETE` on `/libraries/{id}/entries/folder-settings?path=`, which name the folder as a rating names its Entry ([API Design §14.1](./design/api.md#address-one-entry-under-its-library-with-the-path-in-the-query)).
 A later write replaces an earlier one without a version, as for the display preferences (§11.2 "Optimistic Locking with ETag / If-Match").
-A client resolves a folder's values itself: each unset value is taken from the nearest folder at or above it that sets it, and then from the display preferences; an open Shelf's set values win over both, and inside a Shelf only how an archive opens is taken from folder settings ([§11.1](#resolve-display-settings-over-the-display-preferences-folder-settings-and-the-shelf)).
+A client resolves a folder's values itself: each unset value is taken from the nearest folder at or above it that sets it, and then from the display preferences; an open Shelf's set values win over both, and inside a Shelf no value is taken from folder settings ([§11.1](#resolve-display-settings-over-the-display-preferences-folder-settings-and-the-shelf)).
 These requests change no Library, so they respond synchronously and follow, of the conventions of §8, only the `Origin` check of §8.5.
 
 The daemon's own changes keep both in step with the tree.
@@ -936,7 +937,7 @@ The web client does not apply updates.
 The screen structure, the behavior of tiles and the viewer, and how thumbnails are requested are authoritative in [Client Design](./design/client.md).
 The rules every screen of the web client follows, such as how selection and focus are shown and where errors appear, are authoritative in [Web UI Design](./design/web-ui.md).
 This chapter holds only the serving method, the handling of sessions, and constraints common to clients.
-The web client is where the owner organizes, and the iOS app, designed in its own repository, is where the owner views; what each does is decided in [§11.1](#organize-on-the-web-client-and-view-on-the-phone).
+The web client and the iOS app, designed in its own repository, offer the same operations, as decided in [§11.1](#give-the-web-client-and-the-ios-app-the-same-operations).
 
 ### 10.1 Web
 
@@ -1892,8 +1893,8 @@ It was the earlier form and kept one concept for both, but searching left the fo
 #### Resolve Display Settings over the Display Preferences, Folder Settings, and the Shelf
 
 **Decision**
-The Layout, the sort, the tile size, the thumbnail shape, and how an archive opens are resolved from the display preferences, then the folder settings of the nearest folder at or above that has them, then the open Shelf, the later winning.
-Inside a Shelf, folder settings apply only to how an archive opens, taken from the folder settings at or above the archive's path, because a Shelf's listing spans folders ([Client Design §5.1](./design/client.md#do-not-apply-folder-settings-inside-a-shelf-except-how-an-archive-opens)).
+The Layout, the sort, the tile size, and the thumbnail shape are resolved from the display preferences, then the folder settings of the nearest folder at or above that has them, then the open Shelf, the later winning.
+Inside a Shelf, folder settings do not apply, because a Shelf's listing spans folders ([Client Design §5.1](./design/client.md#do-not-apply-folder-settings-inside-a-shelf)).
 Folder settings are stored in the daemon's database keyed by the Library and the Library-relative path, follow the daemon's own moves and renames, and are lost when the folder is moved or renamed outside Pxna.
 Every client shares them, as it shares the display preferences.
 
@@ -1915,21 +1916,21 @@ There would be fewer concepts, but reading books while walking the tree would ne
 A settings file inside each folder.
 It would follow outside moves, but it changes the owner's tree and cannot be written where Pxna is meant to classify, so we rejected it.
 
-#### Organize on the Web Client and View on the Phone
+#### Give the Web Client and the iOS App the Same Operations
 
 **Decision**
-The web client is where the owner organizes: Entry operations, uploads, control of background work, and classifying many Entries with the keyboard.
-The iOS app is where the owner views, reads, and classifies in passing: browsing, the viewer, rating in the viewer, and creating and editing Shelves in full.
-Of Entry operations, the iOS app only deletes into the Trash.
+The web client, on wide and narrow screens alike, and the iOS app offer the same operations: browsing through the Libraries and the Shelves, search, the viewer with its modes and rate mode, ratings and tags, creating and editing Shelves, Entry operations, uploads, and downloads ([Client Design §5.1](./design/client.md#give-narrow-screens-every-operation-of-wide-screens-reached-by-touch)).
+Each reaches them in the way its screen is used: the keyboard, the pointer, and drag and drop on a wide screen, and the selection mode, the long press, and dialogs by touch.
+Both clients share the navigation of a left area or drawer with the "Library" and "Shelf" tabs, the display menu, the Settings page or screen, and the activity, so the owner learns one arrangement.
 
 **Reason**
-Classifying in bulk is fastest with a keyboard and a large screen, and classifying while looking through images is natural with a swipe.
-Moving and copying need the conflict policy and Operations (§8), which are worth building once, on the desktop.
-Shelves are edited in full on the phone too, because the owner should not have to sit down at a computer only to make one.
+The owner reaches the server from whichever device is at hand, and a file seen on the phone should be acted on there, without waiting for a computer.
+The conflict policy, Operations, and uploads (§8) are the daemon's, so a second client builds only their entrances and the activity, not the rules.
+Classifying in bulk is still fastest with a keyboard and a large screen, which the wide screen keeps.
 
 **Rejected alternative**
-Giving both clients the same features.
-Either device would be enough on its own, but every Entry operation would be built twice, so we rejected it.
+Organizing on the web client and viewing on the phone: Entry operations and uploads on the wide web client only, and the iOS app viewing, rating, and editing Shelves.
+It was the earlier form and built each Entry operation once, but the phone browser and the iOS app could not act on a file the owner was looking at, so it gave way.
 
 #### Store Shelves and Folder Settings per User in Tables of the Daemon's Database
 
@@ -1953,7 +1954,7 @@ A Shelf is created, replaced whole, deleted, and reordered through its own reque
 **Reason**
 A Shelf is edited on one screen and saved as a whole, as the display preferences are, so replacing it whole needs no rule for merging parts.
 The owner is expected to set only a few folders, so reading them all costs one small response, and resolving on the client lets a folder open with its values without a request per folder.
-Resolving value by value lets a folder set only how its archives open and keep the Layout of the shelf above it.
+Resolving value by value lets a folder set only its sort and keep the Layout of the shelf above it.
 
 **Rejected alternative 1**
 Updating parts of a Shelf in place of replacing it whole.
@@ -2056,7 +2057,7 @@ It would keep the default Shelf of an existing installation, but it guesses from
 #### Hold Folder Settings and Shelves in the Shape of the Display Preferences
 
 **Decision**
-Folder settings and Shelves hold the Layout, the tile size, and the thumbnail shape per set of the wide and narrow screens, and the sort and how an archive opens once, each of which can be unset (§6.5).
+Folder settings and Shelves hold the Layout, the tile size, and the thumbnail shape per set of the wide and narrow screens, and the sort once, each of which can be unset (§6.5).
 
 **Reason**
 The layers are resolved value by value, so each value has to have the same shape in every layer.
@@ -2387,12 +2388,14 @@ M7 and M31 are retired numbers and are not used; M34 took over the removal of M3
 | M41 | Record the distribution in each build, locate the bundled components by it, check for a newer release in the daemon, return it from `GET /version`, and show the notice in the web client (§9.3, §9.5) | M38, M43 | Done |
 | M42 | Replace the Windows zip with the Velopack installer: the tray that supervises the daemon, the configuration and state in `%LOCALAPPDATA%\Pxna`, updates from the tray, and the packaging, smoke test, and publication in the `release` workflow (§9.4, §9.5) | M41 | Done |
 | M43 | Replace `start.sh`, `stop.sh`, and `start-from-source.sh` with `pxna.sh`, write the smoke test and the image tags of the `release` workflow in Python with tests in `ci`, rename `packaging/` to `packs/`, and pack the compose bundle in every run so that the smoke test runs it (§9.3, §9.5) | M40 | Done |
+| M44 | Remove how an archive opens from the display preferences, the folder settings, and the Shelves in `openapi.yaml`, read the values stored with it without it, and remove it from the web client (C25 of [Client Design §6.2](./design/client.md#62-roadmap)) | None | Not started |
+| M45 | Give the web client the Settings page, the display menu, the activity button and sheet, and every operation on narrow screens (C24 and C26 to C28 of [Client Design §6.2](./design/client.md#62-roadmap)) | None | Not started |
 
 The first milestone is the state in which M1, M2, M4, and M6 are in place and you can browse a Library in a browser with the tree and the thumbnail grid.
 M3 is not included in this milestone, but may proceed in parallel.
 
 The item that still blocks the positioning in §2 is M32 (control of background work), then M25 (library-local trash), M26 (content hash for ratings and tags), and M33 (exporting ratings and tags), in that order of priority, which the dependencies of the table do not enforce; M15 (viewer touch operations), M19 (name index), M27 (the insides of archives in the name index), M28 (`listEntries` in every order and its months), M30 (the web client around the Shelves), M34 (the API structure), M35 (the Shelf types and the excluded places), M36 (the web client's left area and search), and M37 (the direct children, the expansion, the grouped conditions, the exclusion patterns, the breadcrumb, and the search archive choice), which came first, are done.
-The iOS app follows the Shelf type and the Shelf scope in its own repository.
+The iOS app follows the Shelf type and the Shelf scope in its own repository, and follows M44 and the arrangement of M45 there too.
 M34 also needs the iOS app to follow the replaced contract, which it does in its own repository.
 
 The breakdown of M4 is in [Thumbnail Design §11.2](./design/thumbnail.md#112-roadmap), of M5 in [Storage Layer Design §10.2](./design/storage.md#102-roadmap), of M8 in [Video Playback Design §8.2](./design/video.md#82-roadmap), of M10 in [Listing and Search Design §9.2](./design/listing.md#92-roadmap), and of M11 only V4 of [Video Playback Design §8.2](./design/video.md#82-roadmap); the thumbnail output and the display preferences API are done and have no remaining work.

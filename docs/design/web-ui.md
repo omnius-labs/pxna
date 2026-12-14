@@ -33,12 +33,11 @@ When a new screen or control is built, Client Design says what it is, and this d
 The numbers in these rules come from the success criteria of WCAG 2.2 (https://www.w3.org/TR/WCAG22/), cited where each rule is stated.
 **The web client does not claim conformance to any WCAG level.** The rules take the criteria that bear on the concerns below and leave the others, such as captions for videos, outside this document (§8.1 "Take Measures from WCAG 2.2 Without Claiming Conformance").
 
-The rules assume the premises of [design.md §2](../design.md#2-what-pxna-is): one owner, who organizes on a desktop browser and views on a phone ([Client Design §2](./client.md#2-responsibilities-and-boundaries)).
-§6.2 depends on the single owner; if Pxna gains other users, it is the first rule to revisit.
+The rules assume the premises of [design.md §2](../design.md#2-what-pxna-is): one owner, who uses Pxna from a desktop browser and from a phone, with the same operations on both ([Client Design §2](./client.md#2-responsibilities-and-boundaries)).
 
 | Matter | Authoritative source |
 | --- | --- |
-| Which operations each screen offers, and which a narrow screen leaves out | [Client Design §3](./client.md#3-screens) |
+| Which operations each screen offers, and how a narrow screen reaches them | [Client Design §3](./client.md#3-screens) |
 | The color scheme following the OS's light and dark setting | [Client Design §3.1](./client.md#31-web) |
 | The UI parts (shadcn/ui) and the icon set | [Client Design §5.1](./client.md#use-shadcnui-for-parts-such-as-menus-and-dialogs) |
 
@@ -77,6 +76,7 @@ A disabled control uses the disabled attribute, so that it is both dimmed and no
 On a wide screen, every operation can be done with the keyboard, and every operation done by dragging can also be done with a single pointer without dragging (2.5.7, https://www.w3.org/TR/WCAG22/#dragging-movements).
 Moving Entries has cut and paste, the resize handles take arrow keys, the list's column widths also have the context menu of their headings, and Shelves are reordered by "上へ移動" (Move up) and "下へ移動" (Move down) in their context menu as well as by dragging ([Client Design §3.6](./client.md#36-shelves-and-search)).
 A new operation built on dragging comes with its alternative in the same change.
+A narrow screen starts nothing by dragging: it moves Entries through the dialog that chooses a destination and reorders Shelves through their context menu ([Client Design §3.7](./client.md#37-entry-operations)).
 
 ### 4.2 Enter and Text Composition
 
@@ -102,7 +102,7 @@ This includes a reason the field's value cannot be sent: when a send button cann
 A rejection by the daemon that concerns the value, such as a name that already exists, is shown in the same place, with the dialog left open.
 
 An error that concerns no field, such as a failed request, is shown as a toast that stays until the owner closes it, and has a close button.
-Operations still running when the response arrives report their failures in the activity panel instead ([Client Design §3.7](./client.md#37-entry-operations)).
+The results of pastes, drops, uploads, and deletions, their failures included, are shown in the activity instead of toasts ([Client Design §3.7](./client.md#37-entry-operations)).
 A notice of success closes by itself after the toast library's default time.
 
 This split keeps an error where the owner can read it for as long as it matters, while a success, which needs no action, does not pile up.
@@ -111,15 +111,17 @@ This split keeps an error where the owner can read it for as long as it matters,
 
 ### 6.1 Target Sizes
 
-On a narrow screen, the targets of the main operations are at least 44 by 44 CSS px (the measure of 2.5.5, https://www.w3.org/TR/WCAG22/#target-size-enhanced): the buttons of the header and the toolbar, the viewer's buttons, and the rows of the tree and the list of Shelves in the drawer.
+On a narrow screen, the targets of the main operations are at least 44 by 44 CSS px (the measure of 2.5.5, https://www.w3.org/TR/WCAG22/#target-size-enhanced): the buttons of the header and the toolbar, the buttons of the selection bar, the viewer's buttons and rate mode's buttons, the items of menus, and the rows of the tree, the list of Shelves, the dialog that chooses a destination, and the Settings page.
 A secondary target placed among others, such as the remove button of a tag, may be smaller, but is at least 24 by 24 CSS px or keeps the spacing that 2.5.8 allows for a smaller target (https://www.w3.org/TR/WCAG22/#target-size-minimum).
 A target may extend beyond its visible shape to reach these sizes.
 
 Wide screens are used with a pointer, and their targets keep at least the 24 CSS px of 2.5.8.
 
-### 6.2 Operations Left Out
+### 6.2 Long Press
 
-A narrow screen does not explain the operations it leaves out ([Client Design §3.1](./client.md#31-web)) (§8.1 "Do Not Explain the Operations a Narrow Screen Leaves Out").
+A long press is a touch held for 500 ms without moving more than 10 CSS px, and opens the context menu that a right click opens on a wide screen ([Client Design §3.1](./client.md#31-web)).
+On tiles, list rows, tree items, and Shelf rows, the browser's own menu for links and images is turned off (`-webkit-touch-callout: none`) and text selection is not started, so that the two menus do not compete.
+A menu opened by a long press has the items of the right-click menu, with the touch entrances in place of the pointer's ([Client Design §3.1](./client.md#31-web)), so a narrow screen reaches what a wide one reaches, and nothing is left out to explain (§8.1 "Open the Context Menu by a Long Press").
 
 ## 7. Text and Motion
 
@@ -164,7 +166,7 @@ It is a secondary source whose items change between versions, so we rejected it.
 A selected tile shows a check mark in a corner and a `primary` frame, and a selected row a check mark and a background color (§3.2).
 
 **Reason**
-The web client is where the owner classifies many Entries with the keyboard ([design.md §11.1](../design.md#organize-on-the-web-client-and-view-on-the-phone)), so which Entries are selected must be seen at a glance.
+The owner classifies many Entries at once, with the keyboard on a wide screen and in the selection mode on a narrow one ([design.md §11.1](../design.md#give-the-web-client-and-the-ios-app-the-same-operations)), so which Entries are selected must be seen at a glance.
 A thumbnail covers most of a tile, so a background color alone shows only in the strip around the name.
 A check mark does not depend on color and is the mark photo apps use for the same purpose.
 
@@ -198,8 +200,8 @@ An error needs the owner to read it, and a toast that closes after a few seconds
 Keeping toasts for these errors fixes that without changing where the screens report them.
 
 **Rejected alternative 1**
-Not using toasts for errors at all: field errors below the field, failed operations in the activity panel, failed loads where the content would be.
-It makes the place of every error consistent, but changes the 26 places that show an error toast and widens the role of the activity panel, so we rejected it for now.
+Not using toasts for errors at all: field errors below the field, failed operations in the activity, failed loads where the content would be.
+It makes the place of every error consistent, but changes the 26 places that show an error toast and widens the role of the activity, so we rejected it for now.
 
 **Rejected alternative 2**
 Keeping error toasts on a longer timer, such as 10 seconds.
@@ -211,7 +213,7 @@ An error can still close before it is read, so we rejected it.
 On a narrow screen, the main targets are at least 44 by 44 CSS px, and secondary targets among others at least 24 by 24 CSS px or spaced as 2.5.8 allows (§6.1).
 
 **Reason**
-A narrow screen is where the owner views on a phone with a finger, so the frequent targets need the size a finger hits reliably.
+A narrow screen is where the owner views and acts on a phone with a finger, so the frequent targets need the size a finger hits reliably.
 Making a tag's remove button 44 CSS px would break the row of tags, and 2.5.8 accepts a smaller target with enough space around it.
 
 **Rejected alternative 1**
@@ -222,19 +224,22 @@ The present targets nearly meet it, but they are easy to miss with a finger, so 
 44 by 44 CSS px everywhere.
 Rows of small parts such as tags would not fit, so we rejected it.
 
-#### Do Not Explain the Operations a Narrow Screen Leaves Out
+#### Open the Context Menu by a Long Press
 
 **Decision**
-A narrow screen leaves out the operations that change Entries without saying where they are (§6.2).
+On a narrow screen, a long press opens the context menu of a wide screen, with the touch entrances in place of the pointer's, and the browser's own long-press menu is turned off where it would compete (§6.2).
 
 **Reason**
-Pxna has one owner, who knows that the narrow screen is for viewing ([Client Design §5.1](./client.md#the-web-client-targets-desktops-and-provides-browsing-on-narrow-screens)).
-A sentence about missing operations would take space from the content on a small screen and tell the owner nothing new.
-If Pxna gains other users, who would not know the split, this decision is reconsidered.
+A long press is the touch counterpart of a right click, which the owner knows from the phone's own apps, and keeping the items of the wide menu keeps one list of operations per Entry ([Client Design §5.1](./client.md#give-narrow-screens-every-operation-of-wide-screens-reached-by-touch)).
+500 ms is long enough not to fire while a finger rests before a scroll, and the 10 CSS px leave room for a finger's drift without taking a scroll for a press.
 
-**Rejected alternative**
-A line in the narrow settings menu or the drawer saying that operations on files are on a wide screen.
-It serves a reader who does not know the design, whom Pxna does not have, so we rejected it.
+**Rejected alternative 1**
+Leaving the operations that change Entries out of a narrow screen without saying where they are.
+It was the earlier form, for a narrow screen meant for viewing, and gave way when narrow screens got every operation.
+
+**Rejected alternative 2**
+A "…" button on every tile and row that opens the menu.
+It is easy to find, but it takes room from every thumbnail and is a small target among many, so we rejected it.
 
 #### Keep the Flipbook Under Reduced Motion
 
@@ -262,5 +267,6 @@ The names in the tree and the list of Shelves carry their full text in `title` (
 ### 9.2 Roadmap
 
 M39 of [design.md §12.2](../design.md#122-roadmap), which this document's U1 to U5 and C23 of [Client Design §6.2](./client.md#62-roadmap) made up, has no remaining work.
+The results in the activity of §5 and the long press of §6.2 come with C26 and C27 of [Client Design §6.2](./client.md#62-roadmap); until then, results that finish before the response are toasts and a narrow screen leaves out the operations that change Entries.
 
 For confirmed defects, see [issues.md](../issues.md).
