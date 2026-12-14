@@ -40,7 +40,11 @@ pub enum ConflictPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Publish {
-    Published { dst: String },
+    /// `replaced` tells whether an existing entry at `dst` was replaced. Only `Overwrite` can replace one.
+    Published {
+        dst: String,
+        replaced: bool,
+    },
     Skipped,
 }
 
@@ -175,17 +179,27 @@ impl StagingPublisher {
     fn apply_blocking(src: &Path, dst: &Path, conflict: ConflictPolicy) -> Result<Publish> {
         match conflict {
             ConflictPolicy::Fail => match rename_no_replace(src, dst)? {
-                RenameOutcome::Renamed => Ok(Publish::Published { dst: Self::to_string(dst)? }),
+                RenameOutcome::Renamed => Self::created(dst),
                 RenameOutcome::AlreadyExists => Err(Error::new(ErrorKind::AlreadyExists).with_message(format!("destination already exists: {}", dst.display()))),
             },
             ConflictPolicy::Skip => match rename_no_replace(src, dst)? {
-                RenameOutcome::Renamed => Ok(Publish::Published { dst: Self::to_string(dst)? }),
+                RenameOutcome::Renamed => Self::created(dst),
                 RenameOutcome::AlreadyExists => Ok(Publish::Skipped),
             },
             ConflictPolicy::Overwrite => {
+                // Inspect the final entry without following a link. The answer is exact only while no other writer
+                // touches `dst` before the rename, which the caller must guarantee for its own writes.
+                let replaced = match std::fs::symlink_metadata(dst) {
+                    Ok(_) => true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(e) => return Err(e.into()),
+                };
                 // 既存 destination を先に削除せず、OS の atomic replace に任せる。
                 std::fs::rename(src, dst)?;
-                Ok(Publish::Published { dst: Self::to_string(dst)? })
+                Ok(Publish::Published {
+                    dst: Self::to_string(dst)?,
+                    replaced,
+                })
             }
             ConflictPolicy::Rename => Self::publish_with_rename(src, dst),
         }
@@ -193,7 +207,7 @@ impl StagingPublisher {
 
     fn publish_with_rename(src: &Path, dst: &Path) -> Result<Publish> {
         if rename_no_replace(src, dst)? == RenameOutcome::Renamed {
-            return Ok(Publish::Published { dst: Self::to_string(dst)? });
+            return Self::created(dst);
         }
 
         let dir = dst
@@ -207,13 +221,19 @@ impl StagingPublisher {
         for n in 1..=MAX_RENAME_CANDIDATES {
             let candidate = dir.join(Self::candidate_name(name, n));
             if rename_no_replace(src, &candidate)? == RenameOutcome::Renamed {
-                return Ok(Publish::Published {
-                    dst: Self::to_string(&candidate)?,
-                });
+                return Self::created(&candidate);
             }
         }
 
         Err(Error::new(ErrorKind::LimitExceeded).with_message(format!("exhausted {MAX_RENAME_CANDIDATES} rename candidates for {}", dst.display())))
+    }
+
+    /// A publication that took a vacant name.
+    fn created(dst: &Path) -> Result<Publish> {
+        Ok(Publish::Published {
+            dst: Self::to_string(dst)?,
+            replaced: false,
+        })
     }
 
     /// `photo.jpg` から `photo (1).jpg` を作る。
@@ -301,7 +321,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_fail_test() -> TestResult {
+    async fn mutation_publication_fail_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
 
@@ -310,7 +330,8 @@ mod tests {
         assert_eq!(
             published,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string()
+                dst: dst.to_str().unwrap().to_string(),
+                replaced: false
             }
         );
         assert_eq!(tokio::fs::read(&dst).await?, b"new");
@@ -324,7 +345,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_skip_test() -> TestResult {
+    async fn mutation_publication_skip_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
 
@@ -332,7 +353,8 @@ mod tests {
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Skip).await?,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string()
+                dst: dst.to_str().unwrap().to_string(),
+                replaced: false
             }
         );
 
@@ -346,18 +368,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_overwrite_test() -> TestResult {
+    async fn mutation_publication_overwrite_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
 
         let staging = staged(dir.path(), b"new").await?;
-        staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?;
+        assert_eq!(
+            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?,
+            Publish::Published {
+                dst: dst.to_str().unwrap().to_string(),
+                replaced: false
+            },
+            "a vacant name is created even with overwrite"
+        );
 
         let staging = staged(dir.path(), b"newer").await?;
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string()
+                dst: dst.to_str().unwrap().to_string(),
+                replaced: true
             }
         );
         assert_eq!(tokio::fs::read(&dst).await?, b"newer");
@@ -366,7 +396,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_rename_test() -> TestResult {
+    async fn mutation_publication_rename_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
 
@@ -374,7 +404,8 @@ mod tests {
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string()
+                dst: dst.to_str().unwrap().to_string(),
+                replaced: false
             }
         );
 
@@ -383,7 +414,8 @@ mod tests {
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
             Publish::Published {
-                dst: expected.to_str().unwrap().to_string()
+                dst: expected.to_str().unwrap().to_string(),
+                replaced: false
             }
         );
         assert_eq!(tokio::fs::read(&dst).await?, b"a");
@@ -394,9 +426,34 @@ mod tests {
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
             Publish::Published {
-                dst: expected.to_str().unwrap().to_string()
+                dst: expected.to_str().unwrap().to_string(),
+                replaced: false
             }
         );
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mutation_publication_overwrite_replaces_a_link_itself_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("target.jpg");
+        let dst = dir.path().join("photo.jpg");
+        tokio::fs::write(&target, b"target").await?;
+        std::os::unix::fs::symlink(&target, &dst)?;
+
+        let staging = staged(dir.path(), b"new").await?;
+        assert_eq!(
+            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?,
+            Publish::Published {
+                dst: dst.to_str().unwrap().to_string(),
+                replaced: true
+            }
+        );
+        assert!(!tokio::fs::symlink_metadata(&dst).await?.is_symlink(), "the link entry itself is replaced");
+        assert_eq!(tokio::fs::read(&dst).await?, b"new");
+        assert_eq!(tokio::fs::read(&target).await?, b"target", "the link target is untouched");
 
         Ok(())
     }

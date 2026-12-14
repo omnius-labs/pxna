@@ -239,7 +239,7 @@ impl LibraryMutation {
             .publish(Self::local(&dst)?.to_str().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?, conflict)
             .await?;
         match published {
-            Publish::Published { dst } => {
+            Publish::Published { dst, .. } => {
                 // 衝突で別名になったときは、実際に公開した path も変更として知らせる。
                 invalidation.include_entry(id, &self.relative(id, &Self::nested(Path::new(&dst))?)?)?;
                 self.apply_changes(&invalidation).await;

@@ -932,7 +932,8 @@ When memory pressure on the daemon from the number of active archives is observe
 The local driver, archive runtime, library browser, listing snapshots, timeline scanner, and media information service all receive the same `Arc<WorkBudget>` at construction.
 `StorageService` resolves paths and delegates operations to drivers. Callers that schedule their own work receive the budget independently of the storage driver.
 `ThumbnailGenerator` receives the shared media information service and `WorkPools`.
-`Publish` in [staging.rs](../../daemon/modules/engine/src/core/nfs/staging.rs) reports the destination but not whether it replaced an entry. `StorageService::copy_file` and `move_file` stage and publish in one call, and `move_file` returns only the source removal error after publishing across filesystems, losing the destination.
+`Publish` in [staging.rs](../../daemon/modules/engine/src/core/nfs/staging.rs) reports the actual destination and whether `Overwrite` replaced an entry.
+`StorageService` stages a copy with `stage_copy` and a cross-filesystem move with `stage_move`, whose commit returns the publication with the result of removing the source. `copy_file` and `move_file` compose them for callers that need no separate commit, and `is_cross_device` identifies a rename that must fall back to a staged move.
 
 [core/work.rs](../../daemon/modules/engine/src/core/work.rs) defines the priority rules and [service/work.rs](../../daemon/modules/engine/src/service/work.rs) exports the scheduling types.
 The caller passes the class of a read or an external process explicitly. `ticket(class)` queues the work, `counted(kind)` attaches the kind, and `acquire()` waits for a slot.

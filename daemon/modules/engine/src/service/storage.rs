@@ -1,6 +1,8 @@
 mod probe;
+mod transfer;
 pub use probe::*;
 use std::{path::Path, pin::Pin, sync::Arc};
+pub use transfer::*;
 
 use futures::{Stream, StreamExt as _};
 use tokio::io::AsyncReadExt as _;
@@ -253,17 +255,17 @@ impl StorageService {
 
     // ---- 合成 ----
 
-    /// 1 file の copy。
+    /// Copies one file into a staging file next to `dst`, with its contents and `modified`, without publishing it.
     ///
-    /// source が local か archive かに関係なく、destination と同じ directory の staging へ
-    /// chunk copy し、内容と `modified` を設定してから publish する。
-    pub async fn copy_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
+    /// The source can be local or inside an archive. The copy can be cancelled, and dropping the staging file removes it.
+    /// The caller publishes it with `StagingFile::publish` at the driver-local path of `dst`.
+    pub async fn stage_copy(&self, src: &NestedPath, dst: &NestedPath) -> Result<StagingFile> {
         let ResolvedStoragePath {
             driver: src_driver,
             inner: src_inner,
             ..
         } = self.resolve_entry(src, WorkClass::Foreground).await?;
-        let (dst_driver, dst_inner) = self.resolve_writable(dst)?;
+        let (dst_driver, _) = self.resolve_writable(dst)?;
         let dst_dir = dst
             .parent()
             .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("destination has no parent directory: {dst}")))?;
@@ -284,34 +286,45 @@ impl StorageService {
         if let Some(modified) = modified {
             staging.set_modified(modified).await?;
         }
-
-        // 失敗、timeout、cancellation では staging が drop で削除される。
-        staging.publish(dst_inner, conflict).await
+        Ok(staging)
     }
 
-    /// 1 file の move。
-    ///
-    /// 同一 driver 内ではまず OS rename を試し、別 filesystem をまたぐ場合だけ copy 完了後に
-    /// source を削除する方式へ退避する。OS rename が成功した場合だけ atomic move を保証する。
-    pub async fn move_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
-        let (src_driver, src_inner) = self.resolve_writable(src)?;
+    /// Copies one file by `stage_copy` and publishes it at once.
+    pub async fn copy_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
         let (_, dst_inner) = self.resolve_writable(dst)?;
+        // On failure, timeout or cancellation, dropping the staging file removes it.
+        self.stage_copy(src, dst).await?.publish(dst_inner, conflict).await
+    }
 
-        match src_driver.rename(src_inner, dst_inner, conflict).await {
-            Ok(published) => Ok(published),
-            Err(e) if is_cross_device(&e) => {
-                let published = self.copy_file(src, dst, conflict).await?;
+    /// Stages the copy for a move across filesystems. Committing it publishes the destination and removes the source.
+    pub async fn stage_move(&self, src: &NestedPath, dst: &NestedPath) -> Result<PreparedMove> {
+        let (_, src_inner) = self.resolve_writable(src)?;
+        let (_, dst_inner) = self.resolve_writable(dst)?;
+        let staging = self.stage_copy(src, dst).await?;
+        Ok(PreparedMove {
+            staging,
+            src: src_inner.to_string(),
+            dst: dst_inner.to_string(),
+            driver: self.local.clone(),
+        })
+    }
 
-                // copy 成功後の source 削除に失敗した場合は両方を残して error にし、
-                // destination の rollback は行わない。
-                if matches!(published, Publish::Published { .. }) {
-                    src_driver.remove_file(src_inner).await?;
-                }
-
-                Ok(published)
-            }
+    /// Moves one file.
+    ///
+    /// It tries the OS rename first and falls back to `stage_move` and its commit only across filesystems.
+    /// The move is atomic only when the rename succeeds.
+    pub async fn move_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<MoveOutcome> {
+        match self.rename(src, dst, conflict).await {
+            Ok(publish) => Ok(MoveOutcome { publish, source_removal: Ok(()) }),
+            Err(e) if Self::is_cross_device(&e) => self.stage_move(src, dst).await?.commit(conflict).await,
             Err(e) => Err(e),
         }
+    }
+
+    /// Whether an error from `rename` means the source and destination are on different filesystems.
+    /// The caller can then stage the copy with `stage_move` without holding its own lock.
+    pub fn is_cross_device(error: &Error) -> bool {
+        is_cross_device(error)
     }
 
     // ---- 解決 ----
@@ -442,7 +455,8 @@ mod tests {
         assert_eq!(
             published,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string()
+                dst: dst.to_str().unwrap().to_string(),
+                replaced: false
             }
         );
         assert_eq!(tokio::fs::read(&dst).await?, b"hello");
@@ -468,7 +482,13 @@ mod tests {
         assert_eq!(service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Skip).await?, Publish::Skipped);
         assert_eq!(tokio::fs::read(&dst).await?, b"existing");
 
-        service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Overwrite).await?;
+        assert_eq!(
+            service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Overwrite).await?,
+            Publish::Published {
+                dst: dst.to_str().unwrap().to_string(),
+                replaced: true
+            }
+        );
         assert_eq!(tokio::fs::read(&dst).await?, b"hello");
 
         Ok(())
@@ -482,15 +502,90 @@ mod tests {
         tokio::fs::write(&src, b"hello").await?;
 
         let service = service();
-        let published = service.move_file(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await?;
+        let moved = service.move_file(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await?;
         assert_eq!(
-            published,
+            moved.publish,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string()
+                dst: dst.to_str().unwrap().to_string(),
+                replaced: false
             }
         );
+        assert!(moved.source_removal.is_ok());
         assert!(!src.exists(), "move では source を残さない");
         assert_eq!(tokio::fs::read(&dst).await?, b"hello");
+
+        Ok(())
+    }
+
+    /// A move across filesystems commits through `stage_move`. Removing the source fails here because its folder is read-only.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mutation_publication_source_removal_failure_keeps_actual_destination_test() -> TestResult {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir()?;
+        let locked = dir.path().join("locked");
+        let out = dir.path().join("out");
+        std::fs::create_dir(&locked)?;
+        std::fs::create_dir(&out)?;
+        let src = locked.join("a.txt");
+        let dst = out.join("a.txt");
+        tokio::fs::write(&src, b"source").await?;
+        tokio::fs::write(&dst, b"existing").await?;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555))?;
+
+        let service = service();
+        let prepared = service.stage_move(&nested(&src), &nested(&dst)).await;
+        let outcome = match prepared {
+            Ok(prepared) => prepared.commit(ConflictPolicy::Rename).await,
+            Err(error) => Err(error),
+        };
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))?;
+        let outcome = outcome?;
+
+        let renamed = out.join("a (1).txt");
+        assert_eq!(
+            outcome.publish,
+            Publish::Published {
+                dst: renamed.to_str().unwrap().to_string(),
+                replaced: false
+            },
+            "the actual destination after the conflict is kept"
+        );
+        assert!(outcome.source_removal.is_err());
+        assert_eq!(tokio::fs::read(&src).await?, b"source", "the source remains");
+        assert_eq!(tokio::fs::read(&renamed).await?, b"source");
+        assert_eq!(tokio::fs::read(&dst).await?, b"existing");
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_publication_move_commit_removes_source_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("a.txt");
+        let dst = dir.path().join("b.txt");
+        tokio::fs::write(&src, b"source").await?;
+        tokio::fs::write(&dst, b"existing").await?;
+
+        let service = service();
+        let outcome = service.stage_move(&nested(&src), &nested(&dst)).await?.commit(ConflictPolicy::Overwrite).await?;
+        assert_eq!(
+            outcome.publish,
+            Publish::Published {
+                dst: dst.to_str().unwrap().to_string(),
+                replaced: true
+            }
+        );
+        assert!(outcome.source_removal.is_ok());
+        assert!(!src.exists());
+        assert_eq!(tokio::fs::read(&dst).await?, b"source");
+
+        let skipped = dir.path().join("c.txt");
+        tokio::fs::write(&skipped, b"skipped").await?;
+        let outcome = service.stage_move(&nested(&skipped), &nested(&dst)).await?.commit(ConflictPolicy::Skip).await?;
+        assert_eq!(outcome.publish, Publish::Skipped);
+        assert_eq!(tokio::fs::read(&skipped).await?, b"skipped", "a skipped move keeps its source");
 
         Ok(())
     }

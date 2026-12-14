@@ -12,7 +12,7 @@ use jiff::{SignedDuration, Timestamp};
 use omnius_core_base::tsid::TsidProvider;
 use omnius_pxna_engine::{
     model::FsEntryDetail,
-    service::{ConflictPolicy, Publish, ResolvedStoragePath},
+    service::{ConflictPolicy, MoveOutcome, Publish, ResolvedStoragePath},
 };
 use omnius_pxna_interface::{models, types::Nullable};
 use tokio_util::sync::CancellationToken;
@@ -167,7 +167,7 @@ impl OperationService {
             return Ok(result);
         }
         match self.mutation.storage.rename(source.path(), &destination, transfer.conflict).await? {
-            Publish::Published { dst } => {
+            Publish::Published { dst, .. } => {
                 let dst = LibraryMutation::nested(Path::new(&dst))?;
                 let published = self.mutation.relative(library, &dst)?;
                 self.mutation.renamed(library, &pair.src, &published).await;
@@ -487,26 +487,35 @@ impl OperationService {
                     self.mutation.storage.sweep_staging(&LibraryMutation::nested(parent)?).await?;
                 }
                 let operation = async {
+                    let storage = &self.mutation.storage;
                     if transfer.moving && transfer.src_library == transfer.dst_library {
-                        self.mutation.storage.rename(source.path(), &dst, transfer.conflict).await
+                        Ok(MoveOutcome {
+                            publish: storage.rename(source.path(), &dst, transfer.conflict).await?,
+                            source_removal: Ok(()),
+                        })
                     } else if transfer.moving {
-                        self.mutation.storage.move_file(source.path(), &dst, transfer.conflict).await
+                        storage.move_file(source.path(), &dst, transfer.conflict).await
                     } else {
-                        self.mutation.storage.copy_file(source.path(), &dst, transfer.conflict).await
+                        Ok(MoveOutcome {
+                            publish: storage.copy_file(source.path(), &dst, transfer.conflict).await?,
+                            source_removal: Ok(()),
+                        })
                     }
                 };
-                let published = if let Some(record) = &progress {
+                let MoveOutcome { publish, source_removal } = if let Some(record) = &progress {
                     let cancel = record.lock().cancel.clone();
                     tokio::select! { biased; result = operation => result?, _ = cancel.cancelled() => return Err(Error::new(ErrorKind::Cancelled)) }
                 } else {
                     operation.await?
                 };
-                match published {
-                    Publish::Published { dst } => {
+                match publish {
+                    Publish::Published { dst, .. } => {
                         // 同じ Library の中の移動は、公開された宛先へタイムラインの行を付け替える。別名で公開されたときも、実際の宛先を使う。
                         let published = self.mutation.relative(&transfer.dst_library, &LibraryMutation::nested(Path::new(&dst))?)?;
                         // 別名で公開されたときは、実際に公開した path を変更として知らせる。
                         transfer.changes.lock().include_entry(&transfer.dst_library, &published)?;
+                        // The destination stays recorded when the source could not be removed, but the source keeps its metadata.
+                        source_removal?;
                         if transfer.moving && transfer.src_library == transfer.dst_library {
                             self.mutation.renamed(&transfer.src_library, &relative, &published).await;
                         } else if transfer.moving {
