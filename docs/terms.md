@@ -39,6 +39,13 @@ Design rationale, implementation status, defects, and external behavior are each
 | Trash | all | - | - | A reserved hidden folder at the root of a Library where deleted Entries are moved, so they can be restored until the owner empties it | deleted folder |
 | Shelf | all | `ShelfService`, `Shelf` | `/api/v1/shelves`, `/shelves`, `/shelves/{id}` (web URL) | A saved way to browse the tree that holds a Shelf type, its locations and exclusion patterns, a Shelf filter, and display values. It names folders and rules, never member Entries, and the daemon keeps it for every client | bookmark, album, collection |
 | Shelf type | all | `ShelfType` | `type` of a Shelf (`normal`, `timeline`), "種別" (Type) | Which of two kinds a Shelf is: a normal Shelf, which shows the folders under its locations as a tree and lists their direct children in the grid or the list, or a timeline Shelf, which lists descendants in the timeline Layout and shows its years and months | Shelf mode, Shelf Layout |
+| Commit | library-mutation | - | - | One single-entry filesystem effect that the daemon performs under its commit lock and records as at most one Library change | transaction |
+| Library change | library-mutation | `LibraryChange` | - | What one commit did to the tree, with its actual paths and the Libraries that see them | event, planned change |
+| Library change dispatcher | library-mutation | `LibraryChangeDispatcher` | - | The daemon component that owns one ordered queue per observer and reports when an operation has been applied | event bus |
+| [Library mutation](./terms/library-mutation.md#t-library-mutation) | library-mutation | `LibraryMutation` | - | The scope of one operation through which every visible write is committed and recorded | Writer |
+| Library mutation service | library-mutation | `LibraryMutationService` | - | The shared daemon service that opens a Library mutation for each operation and waits until its changes are applied | - |
+| Metadata command | library-mutation | - | - | A rating, tag, Shelf or folder setting write sent to the queue of its observer, whose result returns to the caller | - |
+| Observer | library-mutation | `LibraryChangeObserver` | - | A consumer that keeps one service's state in step with Library changes, one per queue: Listing, Thumbnail, Timeline, RatingTag and Shelf | subscriber, listener |
 | Shelf scope | listing | `ShelfScope` | `scope` of a Shelf (`locations`, `excludePatterns`) | The locations and exclusion patterns a Shelf saves; its type decides whether descendants and the insides of archives are read | - |
 | Shelf filter | listing | `ShelfFilter` | `filter` of a Shelf (`rating`, `tags`, `kinds`) | The conditions a Shelf saves: rating, tags, and kinds. It has no name condition, and a search joins its own conditions to it | - |
 | Folder settings | all | `FolderSetting` | `/api/v1/libraries/{id}/entries/folder-settings`, "このフォルダ以下に保存" (Save for this folder and below) | Display settings saved for one folder and inherited by the folders under it, applied between the display preferences and a Shelf | per-folder preferences |
@@ -126,6 +133,15 @@ Design rationale, implementation status, defects, and external behavior are each
 | Content hash | rating-tags | - | - | A full SHA3-256 of an Entry's bytes, used as the identity of ratings and tags. For an entry inside an archive, it is the hash of the extracted entry | content identity, content key |
 
 ## 3. Boundaries Between Neighboring Terms
+
+<a id="t-library-change-vs-metadata-command"></a>
+#### Library change and metadata command
+
+**Boundary**
+A Library change reports an effect that has already happened on the filesystem. A metadata command asks its observer to perform a write that can still fail.
+
+**What goes wrong if they are confused**
+Treating a command as a notification returns success before a rating is saved. Retrying a filesystem operation because applying its change failed can perform it twice.
 
 <a id="t-library-vs-entry"></a>
 #### Library and Entry

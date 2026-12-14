@@ -133,6 +133,7 @@ Even if you go back to an older daemon, these tables remain unused and are not d
 
 ### 6.2 Changes to Entries
 
+[Library Mutation Design §5](./library-mutation.md#5-metadata-commands-and-read-visibility) governs the ordering of rating and tag writes with filesystem changes.
 Ratings and tags are attached to the content, so a change to the path does not reassign them.
 The following table is the behavior after each change.
 

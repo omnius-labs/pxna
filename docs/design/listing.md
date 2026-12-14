@@ -150,7 +150,8 @@ If a Library is placed on an NFS mount, a change on another device may be delaye
 During that time, the old listing is returned.
 
 The daemon's own mutating operations discard snapshots without waiting for the modification time.
-Synchronous operations do so before returning the response, and Operations when they finish, discarding the snapshots whose targets are the ancestors (up to the Library root) of the changed Entry, regardless of whether they are recursive.
+The [Listing observer](./library-mutation.md#42-observer-responsibilities) collects the changed Entries of an operation and, when the operation completes, discards the snapshots whose targets are their ancestors (up to the Library root), regardless of whether they are recursive.
+The response of a synchronous operation and the terminal state of an Operation come after this discard ([Library Mutation Design §4.1](./library-mutation.md#41-queues-and-completion)).
 Ancestors are discarded and not only the parent because, in a change that writes while creating intermediate folders, the listing of the parent of the created folder also changes.
 
 ### 4.4 Capacity and Expiry
