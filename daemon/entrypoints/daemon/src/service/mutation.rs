@@ -3,7 +3,7 @@ use std::{io, path::Path, sync::Arc};
 
 use omnius_pxna_engine::{
     model::{FsEntryDetail, NestedPathBuf},
-    service::{ConflictPolicy, PreparedPublication, Publish, RatingTagService, ResolvedStoragePath, ShelfService, StagingFile, StorageService},
+    service::{ConflictPolicy, Publish, RatingTagService, ResolvedStoragePath, ShelfService, StagingFile, StorageService},
 };
 use omnius_pxna_interface::models;
 
@@ -27,19 +27,11 @@ pub use upload::*;
 pub struct LibraryMutation {
     libraries: Vec<LibraryConfig>,
     pub storage: Arc<StorageService>,
-    commit: Arc<TokioMutex<()>>,
     resolver: LibraryPathResolver,
     snapshots: Arc<ListingSnapshots>,
     timeline: Arc<TimelineService>,
     rating_tags: Arc<RatingTagService>,
     shelves: Arc<ShelfService>,
-}
-
-/// The owner of the final rename also owns the lock until the outcome is recorded.
-struct PreparedWrite {
-    dst: NestedPathBuf,
-    publication: PreparedPublication,
-    guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl LibraryMutation {
@@ -56,7 +48,6 @@ impl LibraryMutation {
             libraries: libraries.to_vec(),
             resolver: LibraryPathResolver::new(storage.clone(), max_depth),
             storage,
-            commit: Arc::new(TokioMutex::new(())),
             snapshots,
             timeline,
             rating_tags,
@@ -187,7 +178,6 @@ impl LibraryMutation {
                     if !create_parents {
                         return Err(Error::new(ErrorKind::NotFound).with_message("parent folder not found"));
                     }
-                    let _guard = self.commit.lock().await;
                     tokio::fs::create_dir(&path).await.map_err(Self::io_error)?;
                 }
                 Err(error) => return Err(Self::io_error(error)),
@@ -226,10 +216,7 @@ impl LibraryMutation {
     pub async fn create_folder(&self, id: &str, body: &models::CreateFolderRequest) -> Result<models::FileSystemEntry> {
         let invalidation = ListingInvalidation::for_entry(id, &body.path)?;
         let path = self.destination(id, &body.path, body.create_parents.unwrap_or(false)).await?;
-        {
-            let _guard = self.commit.lock().await;
-            self.storage.make_dir(&path).await?;
-        }
+        self.storage.make_dir(&path).await?;
         self.apply_changes(&invalidation).await;
         self.entry(id, &path).await
     }
@@ -245,49 +232,27 @@ impl LibraryMutation {
         Ok((dst, self.storage.create_staging(&parent).await?))
     }
 
-    async fn prepare_write(&self, id: &str, relative: &str, staging: StagingFile, conflict: ConflictPolicy) -> Result<PreparedWrite> {
+    pub async fn publish(&self, id: &str, relative: &str, staging: StagingFile, conflict: ConflictPolicy) -> Result<models::FileSystemEntry> {
+        let mut invalidation = ListingInvalidation::for_entry(id, relative)?;
         let dst = self.destination(id, relative, false).await?;
-        let publication = staging.prepare(dst.as_str(), conflict).await?;
-        let guard = self.commit.clone().lock_owned().await;
-        Ok(PreparedWrite { dst, publication, guard })
+        let published = staging
+            .publish(Self::local(&dst)?.to_str().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?, conflict)
+            .await?;
+        match published {
+            Publish::Published { dst } => {
+                // 衝突で別名になったときは、実際に公開した path も変更として知らせる。
+                invalidation.include_entry(id, &self.relative(id, &Self::nested(Path::new(&dst))?)?)?;
+                self.apply_changes(&invalidation).await;
+                self.entry(id, &Self::nested(Path::new(&dst))?).await
+            }
+            Publish::Skipped => self.entry(id, &dst).await,
+        }
     }
 
-    async fn publish(&self, id: &str, write: PreparedWrite) -> Result<NestedPathBuf> {
-        let PreparedWrite { dst, publication, guard } = write;
-        let Publish::Published { dst, .. } = publication.publish().await? else {
-            return Ok(dst);
-        };
-        let path = Self::nested(Path::new(&dst))?;
-        let invalidation = ListingInvalidation::for_entry(id, &self.relative(id, &path)?)?;
-        drop(guard);
-        self.apply_changes(&invalidation).await;
-        Ok(path)
-    }
-
-    pub async fn write(self: &Arc<Self>, id: &str, path: &str, bytes: &[u8], conflict: ConflictPolicy) -> Result<models::FileSystemEntry> {
+    pub async fn write(&self, id: &str, path: &str, bytes: &[u8], conflict: ConflictPolicy) -> Result<models::FileSystemEntry> {
         let (_, mut staging) = self.staging(id, path, conflict).await?;
         staging.write_all(bytes).await?;
-        let write = self.prepare_write(id, path, staging, conflict).await?;
-        self.commit_write(id, write, || {}).await
-    }
-
-    /// Once admitted, the task owns the commit guard and the upload's completion
-    /// callback. Only fetching response metadata depends on the requester.
-    async fn commit_write(self: &Arc<Self>, id: &str, write: PreparedWrite, committed: impl FnOnce() + Send + 'static) -> Result<models::FileSystemEntry> {
-        let mutation = self.clone();
-        let library = id.to_owned();
-        let dst = tokio::spawn(async move {
-            let dst = mutation.publish(&library, write).await?;
-            committed();
-            Ok::<_, Error>(dst)
-        })
-        .await
-        .map_err(Self::task_error)??;
-        self.entry(id, &dst).await
-    }
-
-    fn task_error(error: tokio::task::JoinError) -> Error {
-        Error::from_error(error, ErrorKind::TaskError)
+        self.publish(id, path, staging, conflict).await
     }
 
     pub async fn delete(&self, id: &str, path: &str, folder: bool) -> Result<()> {
@@ -299,10 +264,8 @@ impl LibraryMutation {
             if entries.next().await.is_some() {
                 return Err(Error::new(ErrorKind::InvalidInput).with_message("folder is not empty; recursive=true is required"));
             }
-            let _guard = self.commit.lock().await;
             self.storage.remove_dir(source.path()).await?;
         } else {
-            let _guard = self.commit.lock().await;
             self.storage.remove_file(source.path()).await?;
         }
         self.apply_changes(&invalidation).await;
@@ -371,58 +334,6 @@ pub(crate) mod tests {
         state::DaemonState,
     };
     use testresult::TestResult;
-
-    #[tokio::test]
-    async fn mutation_publication_concurrent_overwrites_report_one_creation_test() -> TestResult {
-        use omnius_pxna_engine::model::FsEntryKind;
-
-        let (_dir, state) = state().await?;
-        let mutation = &state.mutation;
-        let publish = async |bytes: &[u8]| -> Result<Publish> {
-            let (_, mut staging) = mutation.staging("test", "/file", ConflictPolicy::Overwrite).await?;
-            staging.write_all(bytes).await?;
-            let write = mutation.prepare_write("test", "/file", staging, ConflictPolicy::Overwrite).await?;
-            Ok(write.publication.publish().await?)
-        };
-        let (a, b) = tokio::join!(publish(b"first"), publish(b"second"));
-        let results = [a?, b?];
-        assert_eq!(results.iter().filter(|outcome| matches!(outcome, Publish::Published { replaced: None, .. })).count(), 1);
-        assert_eq!(
-            results
-                .iter()
-                .filter(|outcome| matches!(
-                    outcome,
-                    Publish::Published {
-                        replaced: Some(FsEntryKind::File),
-                        ..
-                    }
-                ))
-                .count(),
-            1
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn mutation_publication_drop_after_admission_finishes_write_test() -> TestResult {
-        let (_dir, state) = state().await?;
-        let mutation = &state.mutation;
-        let (_, mut staging) = mutation.staging("test", "/file", ConflictPolicy::Fail).await?;
-        staging.write_all(b"new").await?;
-        let write = mutation.prepare_write("test", "/file", staging, ConflictPolicy::Fail).await?;
-        let (send, received) = tokio::sync::oneshot::channel();
-        {
-            let request = mutation.commit_write("test", write, move || {
-                let _ = send.send(());
-            });
-            tokio::pin!(request);
-            assert!(futures::poll!(&mut request).is_pending());
-        }
-        tokio::time::timeout(std::time::Duration::from_secs(5), received).await??;
-        assert_eq!(std::fs::read(state.conf.libraries[0].path.join("file"))?, b"new");
-        assert!(mutation.commit.try_lock().is_ok());
-        Ok(())
-    }
 
     pub async fn state() -> TestResult<(tempfile::TempDir, Arc<DaemonState>)> {
         state_with_clock(Default::default(), Arc::new(omnius_core_base::clock::ClockUtc)).await

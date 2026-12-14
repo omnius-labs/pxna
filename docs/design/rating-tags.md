@@ -133,7 +133,7 @@ Even if you go back to an older daemon, these tables remain unused and are not d
 
 ### 6.2 Changes to Entries
 
-[Library Mutation Design §5](./library-mutation.md#5-commands-and-read-visibility) governs the ordering of rating and tag writes with filesystem changes.
+[Library Mutation Design §5](./library-mutation.md#5-metadata-commands-and-read-visibility) governs the ordering of rating and tag writes with filesystem changes.
 Ratings and tags are attached to the content, so a change to the path does not reassign them.
 The following table is the behavior after each change.
 
@@ -355,7 +355,7 @@ The engine's `RatingTagService` handles saving and reading ratings and tags.
 The tables are migrated at construction time.
 The daemon's handlers check the target (an existing file that is an image or video) and then call `RatingTagService`.
 The API is the 5 operations of reading and writing ratings, reading and writing an Entry's tags, and listing the vocabulary, plus the filtering conditions on the search API, and the contract and generated artifacts are in [openapi.yaml](../../daemon/openapi.yaml).
-`LibraryMutation` reassigns marks on moves and checks for missing paths at the end of a mutation.
+At the end of mutating operations, `LibraryMutation` calls the reassignment and deletion of ratings and tags.
 The current code keys ratings and tags by `(library_id, path)` and reassigns them after mutations; the content hash of §6 is not implemented.
 
 The web client has ratings of images and videos (display only) and attaching and detaching tags in the info panel, rate mode in the viewer, and filtering by a rating and several tags in the Shelves ([Client Design §6.1](./client.md#61-current-code)).

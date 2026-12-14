@@ -168,22 +168,18 @@ The server compares it with the key of the Entry chosen now, so a new representa
 
 ### 5.1 Invalidating a Selection
 
-A change in one folder leaves the choice in an unrelated folder valid.
-The [Thumbnail observer](./library-mutation.md#42-observer-responsibilities) matches physical `NestedPath` components and archive boundaries across Library roots.
-Invalidate the parents of changed entries on both sides of a move, and the paths and subtrees exposed by removed, replaced or moved folders and archives, including nested archives.
-Match every version of those targets. A sibling with a shared text prefix is unrelated.
-If an alias cannot be resolved reliably, widen the affected range conservatively.
+A change in one folder leaves the selection of an unrelated folder valid, so the daemon's own changes invalidate selections by path.
+The [Thumbnail observer](./library-mutation.md#42-observer-responsibilities) passes the physical targets a change affects: the parent folder of each changed endpoint, and the changed path itself with everything under it when it is a folder or an archive, including archives nested in it.
+Matching compares `NestedPath` components, so a sibling that shares a text prefix is unrelated.
 
-Evict positive and negative results and detach matching in-flight selections in one synchronized step.
-Track an active lookup before its first asynchronous version read, so invalidation during that read also prevents it from joining or publishing as a fresh lookup.
-Existing waiters may receive the old result. A later request must start or join a fresh flight.
-Check that the flight is still current and insert its result under the same synchronization used for invalidation.
-If the flight registry and selection state have separate locks, always acquire the registry before the state and release both before awaiting I/O.
-Cleanup removes a registration only if its identity still matches. A detached flight cannot evict its successor.
-Keep this bookkeeping only for active lookups and retained selections.
+A lookup registers itself for its target before it reads the target's version.
+Invalidation, under one lock, removes the held results of the matching targets, both a selected path and no candidate, unregisters their running lookups and detaches their in-flight selections.
+A detached selection can still answer the requests already waiting for it, but a new request starts a fresh selection, and an unregistered lookup does not store its result.
+A finishing selection removes only its own registration, so a detached one cannot remove its successor.
+Registrations exist only while a lookup runs, so nothing grows with the number of paths ever invalidated.
 
-If a candidate disappears or ceases to be a file, discard only that target's stale selection before retrying.
-Generated images retain their own cache keys and eviction policy.
+If the chosen candidate has disappeared or is no longer a file, only that target's selection is discarded before selecting again.
+External changes are still detected by version and expiry.
 
 ## 6. Video Frame Sequence
 
@@ -688,7 +684,7 @@ There would be one key rule, but the contents of such archives would be only ico
 The selection of representative candidates is held per folder namespace and path, and per local folder modification time or archive identity. At most 4096 targets, an expiry of 30 seconds, and discarded in order of oldest use.
 The selected path and the no-candidate case are held distinctly. Cases with an unknown version and local updates within the last 2 seconds are not reused, and concurrent selections for the same target and version are merged into one.
 Only the representative's position is held, and the target's metadata and image are checked on every request by the existing rules. If fetching the candidate gives NotFound, the selection is discarded and selected again once.
-The daemon invalidates affected selections and flights as described in §5.1. External changes are detected by version and expiry, and the limits of the existing file system attribute cache carry over.
+The daemon's own changes invalidate only the affected selections and running lookups (§5.1). External changes are detected by version and expiry, and the limits of the existing file system attribute cache carry over.
 The rule of the first image or video in natural order is maintained, and neither recursive probing of subfolders nor following symlinks is added.
 
 **Reason**
@@ -770,7 +766,7 @@ When, while browsing a folder with many animated images, it turns out that the f
 
 ### 11.1 Current Code
 
-Representative selection uses lightweight enumeration of names and kinds, and holds positive and negative results for 4096 targets and 30 seconds. Selections for the same target, version, and generation are shared by single-flight, and an unknown version and local updates within the last 2 seconds are not held. The daemon advances `StorageService`'s generation on changes. [RepresentativeSelection](../../daemon/modules/engine/src/core/thumbnail/selection.rs) also clears all selections on a candidate retry. Both mechanisms still need the targeted invalidation of §5.1. The candidate's attributes are fetched each time without following symlinks, and if it has disappeared or changed to something other than a file, it is selected again once.
+Representative selection uses lightweight enumeration of names and kinds, and holds positive and negative results for 4096 targets and 30 seconds. Selections for the same target, version, and generation are shared by single-flight, and an unknown version and local updates within the last 2 seconds are not held. The daemon's reflection of changes advances `StorageService`'s generation, and [RepresentativeSelection](../../daemon/modules/engine/src/core/thumbnail/selection.rs) holds its own revision that a candidate retry advances. Either one discards every selection and blocks the publication of every running lookup, not only the affected ones of §5.1. The candidate's attributes are fetched each time without following symlinks, and if it has disappeared or changed to something other than a file, it is selected again once.
 
 Grid and List target only the folders and archives of visible rows, and wait 200 ms from the microtask after the DOM notification. Images and videos keep the existing prefetch range. The queue holds the deadline of the same visible Entry, and cancels timers and requests when off-screen and on dispose.
 

@@ -1,15 +1,13 @@
 mod probe;
-mod transfer;
 pub use probe::*;
 use std::{path::Path, pin::Pin, sync::Arc};
-pub use transfer::*;
 
 use futures::{Stream, StreamExt as _};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::bytes::Bytes;
 
 use crate::{
-    core::nfs::{FileStorageDriver, FileStorageLocal},
+    core::nfs::{FileStorageDriver, FileStorageLocal, is_cross_device},
     core::work::WorkClass,
     prelude::*,
 };
@@ -17,7 +15,7 @@ use crate::{
 // storage の primitive は engine の公開 API に現れるため、service 層から名前を出す。
 pub use crate::core::nfs::{
     ArchiveBlockGroup, ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CACHE_FORMAT_VERSION, ConflictPolicy, EntryCacheKey, ExtractionCache, FileStorageArchive,
-    FileStorageLocal as LocalStorageDriver, MaterializedFile, OpenedFile, PreparedPublication, Publish, SourceFingerprint, StagingFile, ZipLegacyEncoding,
+    FileStorageLocal as LocalStorageDriver, MaterializedFile, OpenedFile, Publish, SourceFingerprint, StagingFile, ZipLegacyEncoding,
 };
 
 const COPY_CHUNK_BYTES: usize = 64 * 1024;
@@ -255,8 +253,11 @@ impl StorageService {
 
     // ---- 合成 ----
 
-    /// Copy and flush the bytes without making the destination visible.
-    pub async fn prepare_copy(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<PreparedPublication> {
+    /// 1 file の copy。
+    ///
+    /// source が local か archive かに関係なく、destination と同じ directory の staging へ
+    /// chunk copy し、内容と `modified` を設定してから publish する。
+    pub async fn copy_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
         let ResolvedStoragePath {
             driver: src_driver,
             inner: src_inner,
@@ -284,7 +285,33 @@ impl StorageService {
             staging.set_modified(modified).await?;
         }
 
-        staging.prepare(dst_inner, conflict).await
+        // 失敗、timeout、cancellation では staging が drop で削除される。
+        staging.publish(dst_inner, conflict).await
+    }
+
+    /// 1 file の move。
+    ///
+    /// 同一 driver 内ではまず OS rename を試し、別 filesystem をまたぐ場合だけ copy 完了後に
+    /// source を削除する方式へ退避する。OS rename が成功した場合だけ atomic move を保証する。
+    pub async fn move_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
+        let (src_driver, src_inner) = self.resolve_writable(src)?;
+        let (_, dst_inner) = self.resolve_writable(dst)?;
+
+        match src_driver.rename(src_inner, dst_inner, conflict).await {
+            Ok(published) => Ok(published),
+            Err(e) if is_cross_device(&e) => {
+                let published = self.copy_file(src, dst, conflict).await?;
+
+                // copy 成功後の source 削除に失敗した場合は両方を残して error にし、
+                // destination の rollback は行わない。
+                if matches!(published, Publish::Published { .. }) {
+                    src_driver.remove_file(src_inner).await?;
+                }
+
+                Ok(published)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     // ---- 解決 ----
@@ -378,7 +405,7 @@ mod tests {
     use super::*;
     use crate::core::work::{WorkBudget, WorkKind};
 
-    pub(super) fn service() -> StorageService {
+    fn service() -> StorageService {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let budget = Arc::new(WorkBudget::default());
         let runtime = ArchiveRuntime::new(ArchiveOptions::default(), budget.clone()).unwrap();
@@ -411,12 +438,11 @@ mod tests {
         tokio::fs::write(&src, b"hello").await?;
 
         let service = service();
-        let published = service.prepare_copy(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await?.publish().await?;
+        let published = service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await?;
         assert_eq!(
             published,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: None
+                dst: dst.to_str().unwrap().to_string()
             }
         );
         assert_eq!(tokio::fs::read(&dst).await?, b"hello");
@@ -435,38 +461,32 @@ mod tests {
 
         let service = service();
 
-        let e = service.prepare_copy(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await?.publish().await.unwrap_err();
+        let e = service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await.unwrap_err();
         assert_eq!(*e.kind(), ErrorKind::AlreadyExists);
         assert_eq!(tokio::fs::read(&dst).await?, b"existing");
 
-        assert_eq!(
-            service.prepare_copy(&nested(&src), &nested(&dst), ConflictPolicy::Skip).await?.publish().await?,
-            Publish::Skipped
-        );
+        assert_eq!(service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Skip).await?, Publish::Skipped);
         assert_eq!(tokio::fs::read(&dst).await?, b"existing");
 
-        service.prepare_copy(&nested(&src), &nested(&dst), ConflictPolicy::Overwrite).await?.publish().await?;
+        service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Overwrite).await?;
         assert_eq!(tokio::fs::read(&dst).await?, b"hello");
 
         Ok(())
     }
 
     #[tokio::test]
-    async fn mutation_publication_move_file_test() -> TestResult {
+    async fn move_file_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("a.txt");
         let dst = dir.path().join("b.txt");
         tokio::fs::write(&src, b"hello").await?;
 
         let service = service();
-        let MoveAttempt::Finished(published) = service.try_move_file(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await? else {
-            panic!("same filesystem must use rename")
-        };
+        let published = service.move_file(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await?;
         assert_eq!(
             published,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: None
+                dst: dst.to_str().unwrap().to_string()
             }
         );
         assert!(!src.exists(), "move では source を残さない");

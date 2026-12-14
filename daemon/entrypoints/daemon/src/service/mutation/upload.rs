@@ -96,21 +96,21 @@ impl UploadService {
     }
 
     pub async fn commit(&self, library_id: &str, id: &str) -> Result<models::FileSystemEntry> {
-        let mut session = self.session(id)?.lock_owned().await;
+        let session = self.session(id)?;
+        let mut session = session.lock().await;
         Self::validate(&mut session, library_id)?;
         Self::active(&session)?;
         if session.model.committed_size != session.model.size {
             return Err(Error::new(ErrorKind::InvalidInput).with_message("committedSize does not match size"));
         }
         let staging = session.staging.take().ok_or_else(|| Error::new(ErrorKind::AlreadyExists))?;
-        // If preparation is cancelled the consumed staging file cannot be resumed.
-        session.model.status = models::UploadStatus::Aborted;
-        let write = self.mutation.prepare_write(library_id, &session.model.path, staging, session.conflict).await?;
-        self.mutation
-            .commit_write(library_id, write, move || {
-                session.model.status = models::UploadStatus::Committed;
-            })
-            .await
+        let result = self.mutation.publish(library_id, &session.model.path, staging, session.conflict).await;
+        session.model.status = if result.is_ok() {
+            models::UploadStatus::Committed
+        } else {
+            models::UploadStatus::Aborted
+        };
+        result
     }
 
     pub async fn abort(&self, library_id: &str, id: &str) -> Result<()> {

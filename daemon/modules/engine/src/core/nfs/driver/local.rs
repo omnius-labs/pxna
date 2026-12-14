@@ -279,7 +279,7 @@ mod tests {
         assert_eq!(tokio::fs::read(&dst).await?, b"existing");
         assert_eq!(driver.rename(&s(&src), &s(&dst), ConflictPolicy::Skip).await?, crate::core::nfs::Publish::Skipped);
         assert_eq!(tokio::fs::read(&src).await?, b"source");
-        let crate::core::nfs::Publish::Published { dst: renamed, replaced: None } = driver.rename(&s(&src), &s(&dst), ConflictPolicy::Rename).await? else {
+        let crate::core::nfs::Publish::Published { dst: renamed } = driver.rename(&s(&src), &s(&dst), ConflictPolicy::Rename).await? else {
             panic!("rename must publish");
         };
         assert_ne!(renamed, s(&dst));

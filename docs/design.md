@@ -16,7 +16,7 @@ Definitions of words are not in this document.
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | This document                                 | Design rationale, invariants, rejected alternatives, open issues                                                                                       |
 | [Storage Layer Design](./design/storage.md)   | Driver contract, conventions for paths and entries, how archives are extracted, limits and caches, the procedure for publishing one entry              |
-| [Library Mutation Design](./design/library-mutation.md#2-responsibilities-and-boundaries) | Recording changes, ordering metadata writes, observer completion and failure handling |
+| [Library Mutation Design](./design/library-mutation.md) | Recording the daemon's own changes, delivering them to observers in order, metadata commands, completion and failure handling |
 | [Listing and Search Design](./design/listing.md) | Sorting and filtering of listings, snapshots, name search, the name index, recursion limits                                                         |
 | [Thumbnail Design](./design/thumbnail.md)     | Generating thumbnails, sprite sheets, and display images, how representative thumbnails are chosen, generation concurrency, caches                      |
 | [Video Playback Design](./design/video.md)    | Media info for images and videos, direct playback, HLS transcoded delivery and transcode sessions                                                       |
@@ -468,8 +468,7 @@ A client resolves a folder's values itself: each unset value is taken from the n
 These requests change no Library, so they respond synchronously and follow, of the conventions of §8, only the `Origin` check of §8.5.
 
 The daemon's own changes keep both in step with the tree.
-The Shelf observer follows the [order of Library changes](./design/library-mutation.md#42-observer-responsibilities).
-On a rename or move it reassigns folder settings and Shelf locations at or under the old path to the new one. On deletion it removes folder settings at or under the path and keeps Shelf locations.
+The Shelf observer applies each of the daemon's changes in the order it was committed ([Library Mutation Design §4.2](./design/library-mutation.md#42-observer-responsibilities)): a rename or move reassigns the folder settings and the Shelf locations at or under the old path to the new one, and a delete removes the folder settings at or under the path and keeps the Shelf locations.
 A move that replaces its destination first removes the folder settings at or under it, as it removes the ratings and tags there, while a Shelf location that named the destination keeps naming it.
 An exclusion pattern is not a path, so a move or a delete does not change it; a pattern prefixed with a Library name keeps naming that Library.
 A move across Libraries, of several Entries, or of a folder onto an existing folder to merge them goes entry by entry instead of renaming a folder, and each file it moves is reassigned as it moves.
@@ -744,9 +743,11 @@ How the client reads listings and search is covered by [Client Design §3.5](./d
 
 ### 8.10 Reflecting Library Changes
 
-Synchronous writes, Upload commits and Operations use the same boundary for visible filesystem changes.
-Readers can observe a running operation in part. Its terminal state accounts for changes that succeeded even if the operation failed or was cancelled.
-[Library Mutation Design](./design/library-mutation.md#4-dispatch-and-completion) specifies when the daemon can report completion and how metadata writes are ordered with changes.
+Synchronous writes, Upload commits and Operations change the tree through the same mutation scope, which records what each step actually did.
+A synchronous response and the terminal state of an Operation come after listings, thumbnails, indexes and metadata have applied those changes, including the steps that succeeded before a failure or a cancellation.
+A read during a running operation can see part of it.
+Rating, tag, Shelf and folder setting writes are ordered with these changes.
+[Library Mutation Design](./design/library-mutation.md#4-delivery-and-completion) is authoritative for the scope, the delivery order and failure handling.
 
 ## 9. Configuration and Persistence
 
@@ -966,13 +967,13 @@ The `Origin` validation in §8.5 compares `Origin` with `Host`, so if `Host` wer
 #### Keep Library Change Delivery in the Daemon
 
 **Decision**
-The daemon coordinates changes across browsing and metadata services. Storage reports the outcome of each entry operation.
+The daemon records its own changes to Library entries and delivers them to the services that depend on the tree. Storage only reports what each single-entry operation did.
 
 **Reason**
-Only the daemon knows which Libraries a move connects and when an Operation can finish. Each consumer knows which of its own results can still be reused.
+Only the daemon knows which Libraries an operation touches and when the operation can finish. Each consumer knows which of its own results stay valid.
 
 **Rejected alternatives**
-A storage-wide browse generation couples storage to a cache policy and discards unrelated selections. It cannot tell an index which paths to move.
+A storage-wide browse generation couples storage to one cache, discards unrelated selections and cannot tell an index which paths moved.
 
 #### Hide Host Paths Behind the Library Abstraction
 
@@ -2315,7 +2316,7 @@ The thumbnail output format is the `[thumbnail] format` setting (the default is 
 `getMediaInfo` splits the response by `kind` for images and videos, and for images returns dimensions and shooting info.
 Display preferences can be read and written with `GET /preferences` and `PUT /preferences`, and are saved in SQLite.
 The mutating side has `LibraryMutation` as its entry point and is connected to synchronous operations, Uploads, and Operations.
-The transition to a scoped entry point depends on storage reporting publication outcomes ([Library Mutation Design §8](./design/library-mutation.md#8-current-state-and-remaining-work)).
+How its changes reach listings, thumbnails, indexes and metadata today, and the move to a mutation scope, are in [Library Mutation Design §8](./design/library-mutation.md#8-current-state-and-remaining-work).
 Uploads check the chunk offset and the final size, and Operations hold individual failures, skips, cancellation, and the destinations processed.
 The implementation status of the storage layer, listing and search, thumbnails, video playback, the client, the timeline, and ratings and tags is authoritative in [Storage Layer Design §10](./design/storage.md#10-current-state-and-remaining-work), [Listing and Search Design §9](./design/listing.md#9-current-state-and-remaining-work), [Thumbnail Design §11](./design/thumbnail.md#11-current-state-and-remaining-work), [Video Playback Design §8](./design/video.md#8-current-state-and-remaining-work), [Client Design §6](./design/client.md#6-current-state-and-remaining-work), [Timeline Design §10](./design/timeline.md#10-current-state-and-remaining-work), and [Rating and Tag Design §9](./design/rating-tags.md#9-current-state-and-remaining-work) respectively, and is not restated in this section.
 

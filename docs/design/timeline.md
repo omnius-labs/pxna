@@ -205,12 +205,12 @@ Only a requested aggregation is followed by an Operation (§9.1).
 
 ### 6.4 The Daemon's Own Changes
 
-The [Timeline observer](./library-mutation.md#42-observer-responsibilities) receives confirmed changes in commit order. It updates the timeline and name index independently of listing snapshot invalidation.
-The response boundary below is the synchronous response or the terminal state of a background Operation.
+The [Timeline observer](./library-mutation.md#42-observer-responsibilities) receives the daemon's own changes in the order they were committed, independently of listing snapshots.
+"Before the response" below means before the synchronous response or the terminal state of the Operation ([Library Mutation Design §4.1](./library-mutation.md#41-queues-and-completion)).
 
-A deletion removes rows at and under the path in commit order, before the response. Later reconciliation checks for newer rows before removing stale data.
-For folder copies and moves from another Library, child files told as changes are examined one at a time, not hidden under the parent folder.
-Even for a file that exists, if the value the index remembers (size and modification time for images and videos, `ArchiveIdentity` for archives) differs from the current value, it is regarded as overwritten and the rows belonging to that file are deleted before the response.
+A deleted file or folder removes the rows of that path and underneath it as the change arrives, without checking whether the path exists, so a later Entry at the same path is never mistaken for the deleted one.
+For folder copies and moves from another Library, each child file arrives as its own change and is handled one at a time, not hidden under the parent folder.
+A replaced file removes the rows belonging to the replaced contents.
 Rows of the new contents are added by range aggregation.
 For renames and moves within the same Library (for folder merges and moves of multiple items, per published file), before the response, the rows remaining at the destination and underneath are deleted, and then the paths of the rows at the original location and underneath are reassigned to the destination paths.
 When a file is overwritten, the Entry rows and per-month counts belonging to the replaced destination file are also removed by this deletion.
@@ -223,7 +223,7 @@ For paths that exist, range aggregation is started in the background.
 Range aggregation re-determines the extension and hidden-item rules (§3) at the destination path.
 When `photo.jpg` is changed to `photo.txt` or `.photo.jpg`, or moved into a hidden folder, the rows that are no longer targets are deleted by the cleanup of range aggregation, and the per-month counts also decrease.
 Entries added by uploads and copies appear starting with those whose timeline dates range aggregation has finished reading.
-When a conflict results in another name, range aggregation uses the actual published path.
+When a conflict results in another name, the change carries the actually published path, so range aggregation adds the file under that name.
 
 Range aggregation obtains its turn when the running aggregation finishes reading one folder.
 A full aggregation can take hours to days, but waiting is needed only while one folder is read, so the reflection of changes does not stop in the meantime.

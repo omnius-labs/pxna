@@ -13,7 +13,6 @@ use tokio::{
 
 use crate::{
     core::nfs::rename::{RenameOutcome, rename_no_replace},
-    model::FsEntryKind,
     prelude::*,
 };
 
@@ -41,7 +40,7 @@ pub enum ConflictPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Publish {
-    Published { dst: String, replaced: Option<FsEntryKind> },
+    Published { dst: String },
     Skipped,
 }
 
@@ -120,12 +119,8 @@ impl StagingFile {
         Ok(())
     }
 
-    pub async fn publish(self, dst: &str, conflict: ConflictPolicy) -> Result<Publish> {
-        self.prepare(dst, conflict).await?.publish().await
-    }
-
-    /// Finish all buffered writes before entering the publication critical section.
-    pub async fn prepare(mut self, dst: &str, conflict: ConflictPolicy) -> Result<PreparedPublication> {
+    /// conflict policy を適用して destination へ移す唯一の経路。
+    pub async fn publish(mut self, dst: &str, conflict: ConflictPolicy) -> Result<Publish> {
         let dst_path = PathBuf::from(dst);
         if dst_path.parent() != Some(self.dir.as_path()) {
             return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("destination is outside of the staging directory: {dst}")));
@@ -133,11 +128,15 @@ impl StagingFile {
 
         self.close().await?;
 
-        Ok(PreparedPublication {
-            staging: self,
-            dst: dst_path,
-            conflict,
-        })
+        let src = self.path.clone();
+        let result = StagingPublisher::apply(src, dst_path, conflict).await?;
+
+        // rename が成功した時点で staging file は存在しない。drop による削除を止める。
+        if !matches!(result, Publish::Skipped) {
+            self.published = true;
+        }
+
+        Ok(result)
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -165,26 +164,6 @@ impl Drop for StagingFile {
     }
 }
 
-/// Dropping a prepared publication discards its temporary file.
-pub struct PreparedPublication {
-    staging: StagingFile,
-    dst: PathBuf,
-    conflict: ConflictPolicy,
-}
-
-impl PreparedPublication {
-    pub async fn publish(mut self) -> Result<Publish> {
-        // The blocking task owns the temporary file until the rename has finished.
-        tokio::task::spawn_blocking(move || {
-            let result = StagingPublisher::apply_blocking(&self.staging.path, &self.dst, self.conflict)?;
-            self.staging.published = matches!(result, Publish::Published { .. });
-            drop(self.staging);
-            Ok(result)
-        })
-        .await?
-    }
-}
-
 /// conflict policy に従って staging または同一 filesystem 内の file を公開する。
 pub struct StagingPublisher;
 
@@ -194,35 +173,27 @@ impl StagingPublisher {
     }
 
     fn apply_blocking(src: &Path, dst: &Path, conflict: ConflictPolicy) -> Result<Publish> {
-        let name = Self::to_string(dst)?;
         match conflict {
             ConflictPolicy::Fail => match rename_no_replace(src, dst)? {
-                RenameOutcome::Renamed => Ok(Publish::Published { dst: name, replaced: None }),
+                RenameOutcome::Renamed => Ok(Publish::Published { dst: Self::to_string(dst)? }),
                 RenameOutcome::AlreadyExists => Err(Error::new(ErrorKind::AlreadyExists).with_message(format!("destination already exists: {}", dst.display()))),
             },
             ConflictPolicy::Skip => match rename_no_replace(src, dst)? {
-                RenameOutcome::Renamed => Ok(Publish::Published { dst: name, replaced: None }),
+                RenameOutcome::Renamed => Ok(Publish::Published { dst: Self::to_string(dst)? }),
                 RenameOutcome::AlreadyExists => Ok(Publish::Skipped),
             },
             ConflictPolicy::Overwrite => {
-                let replaced = match std::fs::symlink_metadata(dst) {
-                    Ok(meta) if meta.is_symlink() => Some(FsEntryKind::Link),
-                    Ok(meta) if meta.is_dir() => Some(FsEntryKind::Dir),
-                    Ok(meta) if meta.is_file() => Some(FsEntryKind::File),
-                    Ok(_) => return Err(Error::new(ErrorKind::UnsupportedType).with_message("cannot replace a special entry")),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(error.into()),
-                };
+                // 既存 destination を先に削除せず、OS の atomic replace に任せる。
                 std::fs::rename(src, dst)?;
-                Ok(Publish::Published { dst: name, replaced })
+                Ok(Publish::Published { dst: Self::to_string(dst)? })
             }
-            ConflictPolicy::Rename => Self::publish_with_rename(src, dst, name),
+            ConflictPolicy::Rename => Self::publish_with_rename(src, dst),
         }
     }
 
-    fn publish_with_rename(src: &Path, dst: &Path, name: String) -> Result<Publish> {
+    fn publish_with_rename(src: &Path, dst: &Path) -> Result<Publish> {
         if rename_no_replace(src, dst)? == RenameOutcome::Renamed {
-            return Ok(Publish::Published { dst: name, replaced: None });
+            return Ok(Publish::Published { dst: Self::to_string(dst)? });
         }
 
         let dir = dst
@@ -235,9 +206,10 @@ impl StagingPublisher {
 
         for n in 1..=MAX_RENAME_CANDIDATES {
             let candidate = dir.join(Self::candidate_name(name, n));
-            let actual = Self::to_string(&candidate)?;
             if rename_no_replace(src, &candidate)? == RenameOutcome::Renamed {
-                return Ok(Publish::Published { dst: actual, replaced: None });
+                return Ok(Publish::Published {
+                    dst: Self::to_string(&candidate)?,
+                });
             }
         }
 
@@ -329,7 +301,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutation_publication_fail_test() -> TestResult {
+    async fn publish_fail_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
 
@@ -338,8 +310,7 @@ mod tests {
         assert_eq!(
             published,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: None,
+                dst: dst.to_str().unwrap().to_string()
             }
         );
         assert_eq!(tokio::fs::read(&dst).await?, b"new");
@@ -353,7 +324,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutation_publication_skip_test() -> TestResult {
+    async fn publish_skip_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
 
@@ -361,8 +332,7 @@ mod tests {
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Skip).await?,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: None,
+                dst: dst.to_str().unwrap().to_string()
             }
         );
 
@@ -376,25 +346,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutation_publication_overwrite_test() -> TestResult {
+    async fn publish_overwrite_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
 
         let staging = staged(dir.path(), b"new").await?;
-        assert_eq!(
-            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: None
-            }
-        );
+        staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?;
 
         let staging = staged(dir.path(), b"newer").await?;
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: Some(FsEntryKind::File),
+                dst: dst.to_str().unwrap().to_string()
             }
         );
         assert_eq!(tokio::fs::read(&dst).await?, b"newer");
@@ -403,7 +366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutation_publication_rename_test() -> TestResult {
+    async fn publish_rename_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
 
@@ -411,8 +374,7 @@ mod tests {
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
             Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: None,
+                dst: dst.to_str().unwrap().to_string()
             }
         );
 
@@ -421,8 +383,7 @@ mod tests {
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
             Publish::Published {
-                dst: expected.to_str().unwrap().to_string(),
-                replaced: None,
+                dst: expected.to_str().unwrap().to_string()
             }
         );
         assert_eq!(tokio::fs::read(&dst).await?, b"a");
@@ -433,52 +394,10 @@ mod tests {
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
             Publish::Published {
-                dst: expected.to_str().unwrap().to_string(),
-                replaced: None,
+                dst: expected.to_str().unwrap().to_string()
             }
         );
 
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn mutation_publication_overwrite_preserves_socket_test() -> TestResult {
-        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-
-        let dir = tempfile::tempdir()?;
-        let dst = dir.path().join("socket");
-        let _listener = std::os::unix::net::UnixListener::bind(&dst)?;
-        let original = std::fs::symlink_metadata(&dst)?;
-        let staging = staged(dir.path(), b"new").await?;
-
-        let error = staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await.unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::UnsupportedType);
-        let remaining = std::fs::symlink_metadata(&dst)?;
-        assert!(remaining.file_type().is_socket());
-        assert_eq!(remaining.ino(), original.ino());
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn mutation_publication_overwrite_reports_the_link_itself_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let original = dir.path().join("original");
-        let dst = dir.path().join("link");
-        std::fs::write(&original, b"old")?;
-        std::os::unix::fs::symlink(&original, &dst)?;
-        let staged = staged(dir.path(), b"new").await?;
-        let outcome = staged.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?;
-        assert_eq!(
-            outcome,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_owned(),
-                replaced: Some(FsEntryKind::Link)
-            }
-        );
-        assert_eq!(std::fs::read(original)?, b"old");
-        assert_eq!(std::fs::read(dst)?, b"new");
         Ok(())
     }
 

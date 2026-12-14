@@ -273,11 +273,16 @@ impl StagingFile {
     async fn set_modified(&mut self, t: DateTime<Utc>) -> Result<()>;
     async fn publish(self, dst: &str, conflict: ConflictPolicy) -> Result<Publish>;
 }
+
+enum Publish {
+    Published { dst: String, replaced: bool },
+    Skipped,
+}
 ```
 
-`Publish` distinguishes a skip from a successful publication. Success reports the actual destination and whether it was vacant or which kind of entry it replaced.
-For `Overwrite`, inspect the final entry without following a link under the [daemon commit lock](./library-mutation.md#32-commit-order). Keep the atomic rename of §8.3.
-This classification is exact among cooperating daemon writes. An external writer can change the destination between inspection and rename.
+`Published` reports the actual destination and whether an existing entry was replaced there.
+Only `Overwrite` can replace, and it decides `replaced` by inspecting the final destination entry without following a link immediately before the rename.
+The result is exact only while no other writer touches the destination between inspection and rename; the daemon guarantees this among its own writes with the [commit lock](./library-mutation.md#32-commit-order-and-the-commit-lock), and an external writer can still make it wrong.
 
 We chose `create_staging` as a primitive because an upload session performs the three stages of "create staging", "append", and "publish" across requests.
 An `import_file` that composes them cannot represent a session's intermediate state.
@@ -554,7 +559,7 @@ The archive driver's own mutations and a move that includes an archive are `Read
 | Layer | What it has |
 | --- | --- |
 | driver | Primitives for one entry: `create_staging`, `make_dir`, `remove_file`, `remove_dir`, `rename` |
-| `StorageService` | Resolving `NestedPath`, selecting a driver, a cross-driver transfer of one file, delegating the walk stream |
+| `StorageService` | Resolving `NestedPath`, selecting a driver, a cross-driver transfer of one file split into preparation and publication, delegating the walk stream |
 | The daemon's Operation layer | Walking trees, applying conflict per entry, updating progress, cancellation, collecting failed entries |
 
 Tree processing is not placed in the driver because the API's `Operation` reports per-entry progress and failures and accepts cooperative cancellation.
@@ -568,6 +573,8 @@ The semantics at the tree level (merge, kind conflicts, partial success) are aut
 ### 8.3 Publishing a File and Resolving Conflicts
 
 Regardless of whether the source is local or an archive, publishing a file chunk-copies into a `StagingFile` in the same directory as the destination, sets the contents and an optional `modified` timestamp, and then calls `publish`.
+`StorageService` returns the staged copy as a prepared publication, and the caller publishes it as a separate call.
+The copy can take long and can be cancelled, while the publication is short, so the daemon can hold its commit lock only around the publication.
 
 `publish` applies `ConflictPolicy`.
 
@@ -604,11 +611,12 @@ The file published first exists, so the four policies behave correctly as they a
 
 A move between locals first tries the OS rename.
 Only when the rename fails with something equivalent to `EXDEV` does it fall back to the method of deleting the source after the copy completes.
-`StorageService` makes this decision.
+`StorageService` makes this decision and reports a rename across filesystems as a distinct error, so that the caller can prepare the copy without holding its lock.
+The prepared move stages the copy, and committing it publishes the destination and then removes the source as one call.
 
 If the file copy fails, the source is kept.
-If source removal fails after publication, both files remain. The move returns the removal error together with the publication outcome, including the actual destination.
-The caller can then record the destination change without transferring source metadata.
+If deleting the source after a successful publication fails, both the source and the destination are left and no rollback of the destination is done.
+The commit returns the publication outcome, including the actual destination, together with the removal error, so the caller can record the destination without treating the source as moved.
 
 Atomic move is guaranteed only when the OS rename succeeds.
 
@@ -924,6 +932,7 @@ When memory pressure on the daemon from the number of active archives is observe
 The local driver, archive runtime, library browser, listing snapshots, timeline scanner, and media information service all receive the same `Arc<WorkBudget>` at construction.
 `StorageService` resolves paths and delegates operations to drivers. Callers that schedule their own work receive the budget independently of the storage driver.
 `ThumbnailGenerator` receives the shared media information service and `WorkPools`.
+`Publish` in [staging.rs](../../daemon/modules/engine/src/core/nfs/staging.rs) reports the destination but not whether it replaced an entry. `StorageService::copy_file` and `move_file` stage and publish in one call, and `move_file` returns only the source removal error after publishing across filesystems, losing the destination.
 
 [core/work.rs](../../daemon/modules/engine/src/core/work.rs) defines the priority rules and [service/work.rs](../../daemon/modules/engine/src/service/work.rs) exports the scheduling types.
 The caller passes the class of a read or an external process explicitly. `ticket(class)` queues the work, `counted(kind)` attaches the kind, and `acquire()` waits for a slot.
@@ -944,10 +953,6 @@ The `FileStorage` dispatcher has been deleted, and `StorageService` is exposed f
 `StorageService` resolves `NestedPath` in order from the outside, and makes mutating operations at rank 1 or higher `ReadOnly`.
 The outermost archive checks the source's fingerprint before extract and before registering into the cache, and returns `SourceChanged` if it changed.
 `ThumbnailGenerator` reads images and videos from `StorageService` and points to entries in archives by `EntryCacheKey` ([Thumbnail Design](./thumbnail.md#83-keys)).
-
-[`StagingFile::prepare`](../../daemon/modules/engine/src/core/nfs/staging.rs) flushes the file before publication. `Publish` reports a skip or the actual name and the kind of entry replaced, if any.
-[`StorageService::try_move_file`](../../daemon/modules/engine/src/service/storage/transfer.rs) attempts a rename and returns a fallback only for a cross-device error.
-The fallback stages the copy outside the daemon's commit lock. `PreparedMove::commit` rechecks the source before publishing and returns `MoveOutcome::SourceRetained` with the destination and removal error if the source cannot be removed.
 
 Orphaned staging is reclaimed by `sweep_staging`.
 Single-file writes and Uploads call it before creating staging, and Operations call it once per destination directory.
