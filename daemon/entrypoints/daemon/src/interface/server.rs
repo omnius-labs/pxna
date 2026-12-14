@@ -699,14 +699,8 @@ pub(crate) mod tests {
         std::fs::write(root.join("src/x.png"), b"x")?;
         std::fs::write(root.join("src/sub/y.png"), b"y")?;
         std::fs::write(root.join("dst/z.png"), b"z")?;
-        state.timeline.scan("photos")?;
-        for _ in 0..200 {
-            let status = state.timeline.status("photos").await?;
-            if !status.running && status.completed_at.is_some() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
+        // The move must start after the scan has recorded /dst/z.png, or the scan's stale read of /dst is discarded.
+        timeline_scanned(state).await?;
         let paths = || async {
             let page = state.timeline.page(&["photos".to_string()], &crate::service::timeline::TimelineAnchor::Newest, 100).await?;
             Ok::<_, Error>(page.rows.into_iter().map(|listed| listed.row.path).collect::<Vec<_>>())
@@ -831,14 +825,18 @@ pub(crate) mod tests {
     async fn timeline_scanned(state: &DaemonState) -> TestResult {
         state.names.verified().await;
         state.timeline.scan("photos")?;
-        for _ in 0..400 {
+        // Waits by elapsed time: a Windows runner scans archives far slower and rounds short sleeps up.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
             let status = state.timeline.status("photos").await?;
             if !status.running && status.completed_at.is_some() {
                 return Ok(());
             }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("timeline scan did not finish".into());
+            }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        Err("timeline scan did not finish".into())
     }
 
     #[tokio::test]

@@ -573,15 +573,20 @@ mod tests {
         wait_idle(service).await
     }
 
+    /// Waits by elapsed time, not by a count of polls: a Windows runner scans archives an order of magnitude slower than
+    /// Linux and macOS, and rounds each short sleep up to its timer resolution.
     async fn wait_idle(service: &Arc<TimelineService>) -> TestResult {
-        for _ in 0..600 {
+        let deadline = tokio::time::Instant::now() + StdDuration::from_secs(120);
+        loop {
             let status = service.status(LIBRARY).await?;
             if !status.running && status.completed_at.is_some() {
                 return Ok(());
             }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("scan did not finish".into());
+            }
             tokio::time::sleep(StdDuration::from_millis(50)).await;
         }
-        Err("scan did not finish".into())
     }
 
     async fn wait_until<F, Fut>(mut condition: F) -> TestResult
