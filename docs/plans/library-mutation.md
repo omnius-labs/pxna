@@ -86,8 +86,8 @@ Synchronous writes and Operations finish after all observers have applied them, 
 
 | No. | Content | Depends on | State |
 | --- | --- | --- | --- |
-| [1](#s-1) | Record the design and the plan | | in progress |
-| [2](#s-2) | Report publication outcomes | 1 | not started |
+| [1](#s-1) | Record the design and the plan | | done |
+| [2](#s-2) | Report publication outcomes | 1 | done |
 | [3](#s-3) | Add the dispatcher and the observers | 1 | not started |
 | [4](#s-4) | Route every visible write through the scope | 2, 3 | not started |
 | [5](#s-5) | Send metadata writes as commands | 4 | not started |

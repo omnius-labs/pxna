@@ -329,15 +329,15 @@ Decide when a hung observer is observed in operation.
 `LibraryMutation` in [service/mutation.rs](../../daemon/entrypoints/daemon/src/service/mutation.rs) is one shared object with a public storage handle.
 It creates missing parents with `tokio::fs`, and its callers in [OperationService](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs) and [UploadService](../../daemon/entrypoints/daemon/src/service/mutation/upload.rs) also call storage directly.
 After a write, the caller invokes `apply_changes`, `renamed`, `moved_across`, `folder_created` or `folder_left`, which call the listing, timeline, rating and Shelf services directly from the requested paths and advance the storage browse generation. Ratings and folder settings of missing paths are cleared by checking existence at the end.
-Metadata writes call their services directly. Storage reports a publication's destination but not whether it replaced an entry, and a failed source removal after a cross-filesystem copy loses the destination.
+Metadata writes call their services directly.
+Storage reports whether a publication replaced an entry and keeps the destination of a cross-filesystem move whose source removal failed. The walk records that destination for listing invalidation and does not move the source's metadata, but it still races the whole transfer against cancellation, so a publication can go unrecorded.
 
 The order is provisional. Only the dependencies are binding.
 
 | No. | Work | Depends on |
 | --- | --- | --- |
-| 1 | Report whether a publication created or replaced an entry, and the destination of a partial move | - |
 | 2 | Add the dispatcher and the five observers | - |
-| 3 | Route every visible write through the scope and deliver its changes | 1, 2 |
+| 3 | Route every visible write through the scope and deliver its changes | 2 |
 | 4 | Send metadata writes as commands | 3 |
 | 5 | Invalidate representative selections by path and remove the browse generation | 3 |
 
