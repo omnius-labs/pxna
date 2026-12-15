@@ -10,6 +10,7 @@ use crate::{
     error::{ApiError, ApiStatus},
     interface::{ApiServer, session::Claims},
     prelude::*,
+    service::mutation::RATING_TAG_OBSERVER,
 };
 
 #[allow(unused_variables)]
@@ -50,7 +51,16 @@ impl apis::ratings_tags::RatingsTags for ApiServer {
         let saved = async {
             let path = self.rating_target(&path_params.library_id, &query_params.path).await?;
             let rating = Self::rating_from_model(&body.rating);
-            self.state.rating_tags.set_rating(&claims.user.id, &path_params.library_id, &path, rating).await?;
+            let rating_tags = self.state.rating_tags.clone();
+            let user_id = claims.user.id.clone();
+            let library_id = path_params.library_id.clone();
+            self.state
+                .changes
+                .command(RATING_TAG_OBSERVER, async move {
+                    rating_tags.set_rating(&user_id, &library_id, &path, rating).await?;
+                    Ok(())
+                })
+                .await?;
             Ok::<_, Error>(rating)
         }
         .await;
@@ -93,7 +103,17 @@ impl apis::ratings_tags::RatingsTags for ApiServer {
         let saved = async {
             let path = self.rating_target(&path_params.library_id, &query_params.path).await?;
             let names = body.tags.iter().map(|tag| tag.0.clone()).collect::<Vec<_>>();
-            Ok::<_, Error>(self.state.rating_tags.set_entry_tags(&claims.user.id, &path_params.library_id, &path, &names).await?)
+            let rating_tags = self.state.rating_tags.clone();
+            let user_id = claims.user.id.clone();
+            let library_id = path_params.library_id.clone();
+            let tags = self
+                .state
+                .changes
+                .command(RATING_TAG_OBSERVER, async move {
+                    Ok::<_, Error>(rating_tags.set_entry_tags(&user_id, &library_id, &path, &names).await?)
+                })
+                .await?;
+            Ok::<_, Error>(tags)
         }
         .await;
         Ok(match saved {

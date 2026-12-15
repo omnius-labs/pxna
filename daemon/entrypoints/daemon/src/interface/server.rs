@@ -19,7 +19,7 @@ use crate::{
 };
 
 pub struct ApiServer {
-    pub(super) state: Arc<DaemonState>,
+    pub(crate) state: Arc<DaemonState>,
 }
 
 #[async_trait]

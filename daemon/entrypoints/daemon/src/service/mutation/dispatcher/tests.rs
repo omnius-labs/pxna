@@ -153,6 +153,34 @@ async fn mutation_lifecycle_applies_changes_in_commit_order_and_completes_once_t
 }
 
 #[tokio::test]
+async fn mutation_order_a_command_runs_after_earlier_changes_and_returns_its_own_error_test() -> TestResult {
+    let mut harness = Harness::new();
+    harness.observe("only", |probe| probe);
+    let operation = harness.dispatcher.open().await?;
+    harness.commit(operation.id(), "/before").await?;
+
+    let events = harness.events.clone();
+    let command = harness.dispatcher.command("only", async move {
+        events.send("command ran".to_string()).ok();
+        Err::<(), _>(Error::new(ErrorKind::InvalidInput).with_message("the command refused the write"))
+    });
+    let error = tokio::time::timeout(Duration::from_secs(10), command)
+        .await?
+        .expect_err("the command's own error returns to its caller");
+    assert_eq!(*error.kind(), ErrorKind::InvalidInput);
+    operation.finish().await?;
+
+    assert_eq!(harness.event().await?, "only change /before");
+    assert_eq!(harness.event().await?, "command ran");
+    assert_eq!(
+        harness.event().await?,
+        "only complete /before",
+        "the worker keeps handling later messages after a command returns an error"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn mutation_lifecycle_completes_an_operation_whose_caller_is_dropped_test() -> TestResult {
     let mut harness = Harness::new();
     harness.observe("only", |probe| probe);
@@ -272,7 +300,30 @@ async fn mutation_lifecycle_a_failed_worker_wakes_waiters_and_rejects_writes_tes
     );
     assert!(harness.dispatcher.open().await.is_err(), "new operations are rejected");
     assert!(harness.dispatcher.reserve().await.is_err(), "new commits are rejected");
+    assert!(
+        harness.dispatcher.command("steady", async { Ok::<(), Error>(()) }).await.is_err(),
+        "new commands are rejected"
+    );
     drop(bystander);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mutation_lifecycle_a_failure_wakes_a_command_waiting_on_another_full_queue_test() -> TestResult {
+    let harness = Harness::new();
+    let gate = Arc::new(Semaphore::new(0));
+    harness.observe("broken", Probe::panicking);
+    harness.observe("slow", |probe| probe.stalled(&gate));
+
+    let operation = harness.dispatcher.open().await?;
+    let failing = harness.dispatcher.reserve().await?;
+    let _blocked = harness.fill_until_blocked(operation.id()).await?;
+    let mut command = Box::pin(harness.dispatcher.command("slow", async { Ok::<(), Error>(()) }));
+    assert!(poll!(command.as_mut()).is_pending(), "the command waits for room in the full queue");
+    failing.send(operation.id(), Harness::created("/boom"));
+
+    let result = tokio::time::timeout(Duration::from_secs(10), command).await?;
+    assert!(result.is_err(), "a command waiting for room stops waiting once another worker has failed");
     Ok(())
 }
 
@@ -324,7 +375,7 @@ async fn mutation_lifecycle_cancelling_a_reservation_releases_the_slots_it_took_
 
     let operation = harness.dispatcher.open().await?;
     let blocked = harness.fill_until_blocked(operation.id()).await?;
-    let first = harness.dispatcher.queues.read()[0].clone();
+    let first = harness.dispatcher.queues.read()[0].1.clone();
     assert_eq!(
         first.max_capacity() - first.capacity(),
         2,

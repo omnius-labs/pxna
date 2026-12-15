@@ -14,6 +14,7 @@ use crate::{
     service::{
         library::LibraryRelativePath,
         listing::{ListOptions, MAX_LOCATIONS, Scope},
+        mutation::SHELF_OBSERVER,
     },
 };
 
@@ -25,7 +26,15 @@ impl apis::shelves::Shelves for ApiServer {
     async fn list_shelves(&self, method: &Method, host: &Host, cookies: &CookieJar, claims: &Self::Claims) -> std::result::Result<apis::shelves::ListShelvesResponse, ()> {
         let locations = self.default_shelf_locations().await;
         let listed = async {
-            let shelves = self.state.shelves.list(&claims.user.id, &locations).await?;
+            if !locations.is_empty() && self.state.shelves.needs_default_shelf(&claims.user.id).await? {
+                let shelves = self.state.shelves.clone();
+                let user_id = claims.user.id.clone();
+                self.state
+                    .changes
+                    .command(SHELF_OBSERVER, async move { Ok::<_, Error>(shelves.create_default(&user_id, &locations).await?) })
+                    .await?;
+            }
+            let shelves = self.state.shelves.list(&claims.user.id).await?;
             let default_id = self.state.shelves.default_shelf_id(&claims.user.id).await?;
             Ok::<_, Error>(ShelfModel::list_to_model(shelves, default_id))
         }
@@ -46,7 +55,14 @@ impl apis::shelves::Shelves for ApiServer {
     ) -> std::result::Result<apis::shelves::CreateShelfResponse, ()> {
         let created = async {
             let input = ShelfModel::input_from_model(body, &self.state.conf.libraries)?;
-            Ok::<_, Error>(self.state.shelves.create(&claims.user.id, &input).await?)
+            let shelves = self.state.shelves.clone();
+            let user_id = claims.user.id.clone();
+            let shelf = self
+                .state
+                .changes
+                .command(SHELF_OBSERVER, async move { Ok::<_, Error>(shelves.create(&user_id, &input).await?) })
+                .await?;
+            Ok::<_, Error>(shelf)
         }
         .await;
         Ok(match created {
@@ -66,7 +82,15 @@ impl apis::shelves::Shelves for ApiServer {
     ) -> std::result::Result<apis::shelves::ReplaceShelfResponse, ()> {
         let replaced = async {
             let input = ShelfModel::input_from_model(body, &self.state.conf.libraries)?;
-            Ok::<_, Error>(self.state.shelves.replace(&claims.user.id, &path_params.shelf_id, &input).await?)
+            let shelves = self.state.shelves.clone();
+            let user_id = claims.user.id.clone();
+            let shelf_id = path_params.shelf_id.clone();
+            let shelf = self
+                .state
+                .changes
+                .command(SHELF_OBSERVER, async move { Ok::<_, Error>(shelves.replace(&user_id, &shelf_id, &input).await?) })
+                .await?;
+            Ok::<_, Error>(shelf)
         }
         .await;
         Ok(match replaced {
@@ -83,9 +107,20 @@ impl apis::shelves::Shelves for ApiServer {
         claims: &Self::Claims,
         path_params: &models::DeleteShelfPathParams,
     ) -> std::result::Result<apis::shelves::DeleteShelfResponse, ()> {
-        Ok(match self.state.shelves.delete(&claims.user.id, &path_params.shelf_id).await {
+        let shelves = self.state.shelves.clone();
+        let user_id = claims.user.id.clone();
+        let shelf_id = path_params.shelf_id.clone();
+        let deleted = self
+            .state
+            .changes
+            .command(SHELF_OBSERVER, async move {
+                shelves.delete(&user_id, &shelf_id).await?;
+                Ok(())
+            })
+            .await;
+        Ok(match deleted {
             Ok(()) => apis::shelves::DeleteShelfResponse::Status204_TheShelfWasDeleted,
-            Err(error) => ApiError::from(Error::from(error)).into(),
+            Err(error) => ApiError::from(error).into(),
         })
     }
 
@@ -98,7 +133,14 @@ impl apis::shelves::Shelves for ApiServer {
         body: &models::ShelfOrder,
     ) -> std::result::Result<apis::shelves::ReorderShelvesResponse, ()> {
         let reordered = async {
-            let shelves = self.state.shelves.reorder(&claims.user.id, &body.ids).await?;
+            let service = self.state.shelves.clone();
+            let user_id = claims.user.id.clone();
+            let ids = body.ids.clone();
+            let shelves = self
+                .state
+                .changes
+                .command(SHELF_OBSERVER, async move { Ok::<_, Error>(service.reorder(&user_id, &ids).await?) })
+                .await?;
             let default_id = self.state.shelves.default_shelf_id(&claims.user.id).await?;
             Ok::<_, Error>(ShelfModel::list_to_model(shelves, default_id))
         }
@@ -141,7 +183,16 @@ impl apis::shelves::Shelves for ApiServer {
                 path: ShelfModel::normal_path(&path_params.library_id, &query_params.path)?,
                 display: ShelfModel::display_from_model(&body.display),
             };
-            self.state.shelves.put_folder_setting(&claims.user.id, &setting).await?;
+            let shelves = self.state.shelves.clone();
+            let user_id = claims.user.id.clone();
+            let setting = self
+                .state
+                .changes
+                .command(SHELF_OBSERVER, async move {
+                    shelves.put_folder_setting(&user_id, &setting).await?;
+                    Ok::<_, Error>(setting)
+                })
+                .await?;
             Ok::<_, Error>(setting)
         }
         .await;
@@ -162,7 +213,17 @@ impl apis::shelves::Shelves for ApiServer {
     ) -> std::result::Result<apis::shelves::DeleteFolderSettingResponse, ()> {
         let deleted = async {
             let path = ShelfModel::normal_path(&path_params.library_id, &query_params.path)?;
-            Ok::<_, Error>(self.state.shelves.delete_folder_setting(&claims.user.id, &path_params.library_id, &path).await?)
+            let shelves = self.state.shelves.clone();
+            let user_id = claims.user.id.clone();
+            let library_id = path_params.library_id.clone();
+            self.state
+                .changes
+                .command(SHELF_OBSERVER, async move {
+                    shelves.delete_folder_setting(&user_id, &library_id, &path).await?;
+                    Ok(())
+                })
+                .await?;
+            Ok::<_, Error>(())
         }
         .await;
         Ok(match deleted {

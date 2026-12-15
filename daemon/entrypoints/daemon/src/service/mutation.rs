@@ -7,6 +7,8 @@ mod dispatcher;
 mod observed;
 mod observer;
 mod operation;
+#[cfg(test)]
+mod order;
 mod scope;
 mod upload;
 

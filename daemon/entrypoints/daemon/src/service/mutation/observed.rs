@@ -102,7 +102,7 @@ impl World {
         let mut places = self
             .state
             .shelves
-            .list(USER, &[])
+            .list(USER)
             .await?
             .into_iter()
             .flat_map(|shelf| shelf.scope.locations)

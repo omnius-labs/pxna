@@ -290,7 +290,7 @@ async fn mutation_observers_shelf_carries_folder_settings_and_keeps_locations_te
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        locations(fixture.shelves.list(USER, &[]).await?),
+        locations(fixture.shelves.list(USER).await?),
         ["/dir2", "/sub/dir"],
         "a location that named the destination keeps naming it, and a source view that is not carried is forgotten like a deletion, which keeps locations"
     );
@@ -302,7 +302,7 @@ async fn mutation_observers_shelf_carries_folder_settings_and_keeps_locations_te
         "a deletion clears the settings of every view"
     );
     assert_eq!(
-        locations(fixture.shelves.list(USER, &[]).await?),
+        locations(fixture.shelves.list(USER).await?),
         ["/dir2", "/sub/dir"],
         "a deletion leaves the Shelf locations in place"
     );
