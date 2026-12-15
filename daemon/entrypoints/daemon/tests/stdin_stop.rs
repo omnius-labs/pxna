@@ -23,6 +23,17 @@ impl Probe {
         Ok(())
     }
 
+    /// Launches the binary once and waits for it to exit.
+    ///
+    /// The first launch of a binary that cargo has just replaced is slow on macOS, about ten seconds for this debug build, and the
+    /// time passes before any daemon code runs. Spending it here keeps it out of the start window of the test, which is meant for the
+    /// daemon's own start.
+    fn warm_up() -> TestResult {
+        let output = Command::new(env!("CARGO_BIN_EXE_omnius-pxna-daemon")).arg("--help").output()?;
+        assert!(output.status.success(), "the daemon did not print its help: {}", String::from_utf8_lossy(&output.stderr));
+        Ok(())
+    }
+
     /// A port that nothing listens on now, which the daemon takes when it starts.
     fn free_port() -> TestResult<u16> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -32,6 +43,7 @@ impl Probe {
 
 #[test]
 fn exits_when_the_standard_input_closes_test() -> TestResult {
+    Probe::warm_up()?;
     let dir = tempfile::tempdir()?;
     let config_dir = dir.path().join("config");
     std::fs::create_dir_all(&config_dir)?;
