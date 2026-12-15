@@ -86,6 +86,8 @@ heif_dec_path = "{}"
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Shown with `-- --nocapture` and on failure, so that a slow start can be told from one that never came.
+    eprintln!("the daemon listened after {:?}", started.elapsed());
 
     assert!(dir.path().join("state/pxna.lock").is_file());
     assert!(!config_dir.join("pxna.lock").exists());
