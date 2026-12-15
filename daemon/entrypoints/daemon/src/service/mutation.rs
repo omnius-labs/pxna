@@ -17,9 +17,18 @@ use crate::{
     },
 };
 
+// Nothing sends changes until the write paths go through the mutation scope. Unlike `allow`, `expect` reports itself once nothing in the module is dead any more, which is the cue to remove it.
+#[cfg_attr(not(test), expect(dead_code, reason = "no write path sends changes yet"))]
+mod change;
+#[cfg_attr(not(test), expect(dead_code, reason = "no write path sends changes yet"))]
+mod dispatcher;
+mod observer;
 mod operation;
 mod upload;
 
+pub use change::*;
+pub use dispatcher::*;
+pub use observer::*;
 pub use operation::*;
 pub use upload::*;
 

@@ -17,7 +17,9 @@ use crate::{
     service::{
         library::LibraryBrowser,
         listing::{ListingSnapshots, NameIndex},
-        mutation::{LibraryMutation, OperationService, UploadService},
+        mutation::{
+            LibraryChangeDispatcher, LibraryMutation, ListingObserver, OperationService, RatingTagObserver, ShelfObserver, ThumbnailObserver, TimelineObserver, UploadService,
+        },
         sockets::image::{ImageSocketLimits, ImageSockets},
         timeline::{ScanResources, TimelineService},
         update::UpdateService,
@@ -36,6 +38,8 @@ pub struct DaemonState {
     pub shelves: Arc<ShelfService>,
     pub thumbnails: ThumbnailGenerator,
     pub mutation: Arc<LibraryMutation>,
+    /// Delivers the daemon's own Library changes to the services that depend on the tree.
+    pub changes: Arc<LibraryChangeDispatcher>,
     pub uploads: Arc<UploadService>,
     pub operations: Arc<OperationService>,
     pub media_info: Arc<MediaInfoService>,
@@ -104,6 +108,13 @@ impl DaemonState {
         // The migration of the Shelves alters `users`, which `AuthService` creates, and `LibraryMutation` keeps the Shelves in step with its changes.
         let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
         let shelves = Arc::new(ShelfService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?);
+        // The order of the observers is the fixed order in which every commit reserves its queue slots.
+        let changes = Arc::new(LibraryChangeDispatcher::new());
+        changes.observe("listing", ListingObserver::new(snapshots.clone()));
+        changes.observe("thumbnail", ThumbnailObserver::new(storage.clone()));
+        changes.observe("timeline", TimelineObserver::new(timeline.clone()));
+        changes.observe("rating_tag", RatingTagObserver::new(rating_tags.clone()));
+        changes.observe("shelf", ShelfObserver::new(shelves.clone()));
         let mutation = Arc::new(LibraryMutation::new(
             &conf.libraries,
             storage.clone(),
@@ -148,6 +159,7 @@ impl DaemonState {
             shelves,
             thumbnails,
             mutation,
+            changes,
             uploads,
             operations,
             media_info,
