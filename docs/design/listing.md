@@ -1084,7 +1084,7 @@ Sorting and name matching, the per-level walk that does not descend into hidden 
 A listing with `query` uses the same snapshots.
 
 The `[listing]` configuration, checking freshness by the target's version and elapsed time, sharing the scan among concurrent requests, stopping the scan when all requests have disconnected, and discarding by capacity and expiry work according to the rules of §4 through §7.
-`LibraryBrowser` reads snapshots, and `LibraryMutation` and `OperationService` discard ancestors' snapshots after the daemon's own changes.
+`LibraryBrowser` reads snapshots, and the Listing observer discards the snapshots of the ancestors of the daemon's own changes when the operation completes.
 
 The merge of whole Libraries in [search.rs](../../daemon/entrypoints/daemon/src/service/listing/search.rs), which the search API answered through, is kept only for the tests of the name index; `listEntries` merges its locations the same way (§5.3), and accepts rating and tag conditions in the Filter.
 

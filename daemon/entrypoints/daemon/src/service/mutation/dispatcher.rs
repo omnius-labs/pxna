@@ -239,7 +239,13 @@ pub struct OperationHandle(Arc<OperationInner>);
 /// What a commit holds so that the operation it belongs to cannot complete before the commit ends.
 #[derive(Clone)]
 pub struct SharedOperation {
-    _operation: Arc<OperationInner>,
+    operation: Arc<OperationInner>,
+}
+
+impl SharedOperation {
+    pub fn id(&self) -> OperationId {
+        self.operation.id
+    }
 }
 
 struct OperationInner {
@@ -251,13 +257,14 @@ struct OperationInner {
 }
 
 impl OperationHandle {
+    #[cfg(test)]
     pub fn id(&self) -> OperationId {
         self.0.id
     }
 
     /// A handle for a commit that outlives the caller's wait.
     pub fn share(&self) -> SharedOperation {
-        SharedOperation { _operation: self.0.clone() }
+        SharedOperation { operation: self.0.clone() }
     }
 
     /// Completes the operation and waits until every observer has applied it.

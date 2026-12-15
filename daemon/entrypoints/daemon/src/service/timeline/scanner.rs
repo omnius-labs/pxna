@@ -637,6 +637,7 @@ impl TimelineScanner {
         })
     }
 
+    #[cfg(test)]
     /// 索引が覚えているファイルの値が、今のファイルと違うか。上書きされたファイルの行を、応答の前に消すかを決める。
     /// 索引に行のないファイルと、名前の変更で付け替えた行（値は同じ）は、違わないものとして扱う。
     pub async fn is_replaced(&self, library: &LibraryConfig, relative: &str) -> Result<bool> {

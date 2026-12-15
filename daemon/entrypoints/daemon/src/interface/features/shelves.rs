@@ -493,6 +493,58 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_copy_over_an_archive_or_a_file_clears_the_folder_settings_at_its_path_test() -> TestResult {
+        let client = Client::new().await?;
+        let state = &client.fixture.server.state;
+        let root = state.conf.libraries[0].path.clone();
+        std::fs::create_dir_all(root.join("photos/dir"))?;
+        std::fs::write(root.join("photos/dir/in.txt"), b"in")?;
+        std::fs::write(root.join("photos/target.txt"), b"old")?;
+        std::fs::write(root.join("photos/keep.txt"), b"keep")?;
+        for path in ["/photos/a.7z", "/photos/target.txt", "/photos/keep.txt"] {
+            let response = client
+                .send(
+                    Method::PUT,
+                    &setting_uri("photos", path),
+                    Some(json!({"display": {"wide": {"view": "list", "tileSize": 1}}})),
+                )
+                .await?;
+            assert_eq!(response.status, StatusCode::OK, "{path}: {}", response.body);
+        }
+        let paths = |settings: &Value| {
+            settings
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|setting| setting["path"].as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&client.folder_settings().await?).len(), 3);
+
+        // A file copied over an archive, and a folder copied over a file, each replace what stood at their destination.
+        for (source, folder, destination) in [("/photos/notes.txt", false, "/photos/a.7z"), ("/photos/dir", true, "/photos/target.txt")] {
+            let body = json!({
+                "sources": [{"libraryId": "photos", "path": source, "view": if folder { "folder" } else { "file" }}],
+                "destination": {"libraryId": "photos", "path": destination},
+                "conflict": "overwrite",
+            });
+            let started = client.send(Method::POST, "/entries/copy", Some(body)).await?;
+            assert!(started.status.is_success(), "{}", started.body);
+            let id = started.body["operation"]["id"].as_str().ok_or("the operation has no id")?.to_string();
+            assert_eq!(wait_operation(state, &id).await?.status, models::OperationStatus::Succeeded);
+        }
+
+        assert_eq!(std::fs::read(root.join("photos/a.7z"))?, b"plain", "the archive was replaced by the file");
+        assert_eq!(std::fs::read(root.join("photos/target.txt/in.txt"))?, b"in", "the file was replaced by the folder");
+        assert_eq!(
+            paths(&client.folder_settings().await?),
+            ["/photos/keep.txt"],
+            "only the settings of paths that nothing replaced are left"
+        );
+        Ok(())
+    }
+
     fn shelf(name: &str) -> Value {
         json!({"name": name, "type": "normal", "scope": {"locations": [{"libraryId": "photos", "path": "/photos"}], "excludePatterns": []}})
     }

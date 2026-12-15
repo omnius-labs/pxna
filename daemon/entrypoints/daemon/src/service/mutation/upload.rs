@@ -5,7 +5,7 @@ use omnius_core_base::tsid::TsidProvider;
 use omnius_pxna_engine::service::{ConflictPolicy, StagingFile};
 use omnius_pxna_interface::models;
 
-use crate::{prelude::*, service::mutation::LibraryMutation};
+use crate::{prelude::*, service::mutation::LibraryMutationService};
 
 struct UploadSession {
     library_id: String,
@@ -16,13 +16,13 @@ struct UploadSession {
 
 /// チャンク間で同じ staging を保持し、再開位置と公開のタイミングを管理する。
 pub struct UploadService {
-    mutation: Arc<LibraryMutation>,
+    mutation: LibraryMutationService,
     ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
     sessions: Mutex<HashMap<String, Arc<TokioMutex<UploadSession>>>>,
 }
 
 impl UploadService {
-    pub fn new(mutation: Arc<LibraryMutation>, ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Arc<Self> {
+    pub fn new(mutation: LibraryMutationService, ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Arc<Self> {
         let service = Arc::new(Self {
             mutation,
             ids,
@@ -43,7 +43,7 @@ impl UploadService {
     }
 
     pub async fn create(&self, library_id: &str, body: &models::UploadCreateRequest) -> Result<models::Upload> {
-        let conflict = LibraryMutation::conflict(body.conflict);
+        let conflict = LibraryMutationService::conflict(body.conflict);
         let (dst, staging) = self.mutation.staging(library_id, &body.path, conflict).await?;
         let id = format!("upl_{}", self.ids.lock().create());
         let model = models::Upload::new(

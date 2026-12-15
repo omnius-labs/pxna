@@ -488,8 +488,13 @@ mod tests {
         write(&root, "visible.png", b"1")?;
         write(&root, "other.png", b"2")?;
         aggregate(&state).await?;
-        std::fs::rename(root.join("visible.png"), root.join(".visible.png"))?;
-        state.mutation.renamed(LIBRARY, "/visible.png", "/.visible.png").await;
+        let (from, to) = (root.join("visible.png"), root.join(".visible.png"));
+        state
+            .mutation
+            .execute(&tokio_util::sync::CancellationToken::new(), |scope| async move {
+                scope.rename(LIBRARY, &from, LIBRARY, &to, omnius_pxna_engine::service::ConflictPolicy::Fail, false).await
+            })
+            .await?;
         let listing = find(&state, "png").await?;
         assert!(listing.indexed);
         assert_eq!(paths(&listing), set(&["/other.png"]));

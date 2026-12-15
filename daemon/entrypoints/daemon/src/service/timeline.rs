@@ -290,45 +290,31 @@ impl TimelineService {
 
     // ---- daemon 自身の変更 ----
 
-    /// 変更した Entry の Library 相対パスを受け取る。もう存在しない path の行を消し、存在する path の範囲の集計を背景で始める。
-    ///
-    /// 行を消し終えてから戻るので、呼び出し側が応答を返した時点で、消えた Entry はページに現れない。
+    /// Applies a set of changed paths the way the Timeline observer applies the changes that produce them, for the tests of this service:
+    /// the rows of a path that no longer exists, or of a file whose contents changed, are removed, and the paths that exist are aggregated again.
+    #[cfg(test)]
     pub async fn changed(self: &Arc<Self>, changes: &HashMap<String, Vec<String>>) {
         for (library_id, paths) in changes {
             let Ok(library) = self.library(library_id).cloned() else {
                 continue;
             };
-            // 消えた path と、上書きされたファイルの行は、応答の前に消す。親フォルダの陰になる子も、1 つずつ調べる。
             let mut existing = Vec::new();
-            let mut stale = Vec::new();
-            let mut gone = Vec::new();
             let mut sorted = paths.clone();
             sorted.sort();
             sorted.dedup();
             for path in sorted {
-                let present = tokio::fs::symlink_metadata(Self::local(&library, &path)).await.is_ok();
-                // 上書きされて中身が変わったファイルの行は消す。新しい中身の行は、範囲の集計が足す。
-                if !present || self.scanner.is_replaced(&library, &path).await.unwrap_or(false) {
-                    stale.push(path.clone());
-                }
-                if present {
-                    existing.push(path);
-                } else {
-                    gone.push(path);
-                }
-            }
-            if !stale.is_empty() {
-                let lock = self.scanner.lock(&library.id);
-                let _guard = lock.lock().await;
-                for path in &stale {
-                    if let Err(error) = self.index.remove(&library.id, path).await {
+                if tokio::fs::symlink_metadata(Self::local(&library, &path)).await.is_err() {
+                    if let Err(error) = self.removed(library_id, &path).await {
                         warn!(library = %library.id, path, ?error, "timeline: cannot remove changed entries");
                     }
+                    continue;
                 }
-                // The name index holds every Entry, not only the images and videos, so only what has gone leaves it here.
-                for path in &gone {
-                    self.names.remove(&library.id, path).await;
+                if self.scanner.is_replaced(&library, &path).await.unwrap_or(false)
+                    && let Err(error) = self.replaced(library_id, &path).await
+                {
+                    warn!(library = %library.id, path, ?error, "timeline: cannot remove changed entries");
                 }
+                existing.push(path);
             }
             self.reconcile(&library.id, &existing);
         }
