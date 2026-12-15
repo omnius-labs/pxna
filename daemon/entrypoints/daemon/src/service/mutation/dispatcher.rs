@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     future::Future,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -40,23 +41,30 @@ pub trait LibraryChangeObserver: Send + 'static {
     fn on_complete(&mut self, state: Self::State) -> impl Future<Output = ()> + Send;
 }
 
+/// Work sent as a metadata command, which runs on the owning observer's worker and reports its result through a channel.
+type Command = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
 enum Message {
     Change { operation: OperationId, change: Arc<LibraryChange> },
     Complete { operation: OperationId, applied: Option<oneshot::Sender<()>> },
+    Command(Command),
 }
 
 /// Owns one ordered queue and one worker per observer, and reports when an operation has been applied by all of them.
 pub struct LibraryChangeDispatcher {
-    /// In the fixed order in which every commit reserves its slots.
-    queues: RwLock<Vec<mpsc::Sender<Message>>>,
-    #[cfg(test)]
-    names: Mutex<Vec<&'static str>>,
+    /// In the fixed order in which every commit reserves its slots. Each queue keeps the name that addresses it.
+    queues: RwLock<Vec<(&'static str, mpsc::Sender<Message>)>>,
     operations: Arc<Semaphore>,
     next_operation: AtomicU64,
     health: Arc<Health>,
     /// Becomes `true` when a worker fails, so that an operation waiting to be applied stops waiting.
     failure: watch::Sender<bool>,
     supervisors: Mutex<Vec<JoinHandle<()>>>,
+    /// Lets a test pause individual workers before they handle a message.
+    #[cfg(test)]
+    stalls: Mutex<HashMap<&'static str, Arc<Mutex<Option<Arc<ObserverStall>>>>>>,
+    #[cfg(test)]
+    command_progress: watch::Sender<usize>,
 }
 
 #[derive(Default)]
@@ -69,20 +77,30 @@ impl LibraryChangeDispatcher {
     pub fn new() -> Self {
         Self {
             queues: RwLock::new(Vec::new()),
-            #[cfg(test)]
-            names: Mutex::new(Vec::new()),
             operations: Arc::new(Semaphore::new(MAX_OPEN_OPERATIONS)),
             next_operation: AtomicU64::new(0),
             health: Arc::default(),
             failure: watch::channel(false).0,
             supervisors: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            stalls: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            command_progress: watch::channel(0).0,
         }
     }
 
     /// Starts the worker of `observer` and appends its queue to the fixed order.
     pub fn observe<O: LibraryChangeObserver>(self: &Arc<Self>, name: &'static str, observer: O) {
         let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
-        let worker = tokio::spawn(Self::run(observer, receiver));
+        let pause = WorkerPause {
+            #[cfg(test)]
+            slot: {
+                let slot = Arc::new(Mutex::new(None::<Arc<ObserverStall>>));
+                self.stalls.lock().insert(name, slot.clone());
+                slot
+            },
+        };
+        let worker = tokio::spawn(Self::run(observer, receiver, pause));
         let dispatcher = Arc::downgrade(self);
         let supervisor = tokio::spawn(async move {
             let result = worker.await;
@@ -96,21 +114,26 @@ impl LibraryChangeDispatcher {
             error!(observer = name, ?result, "library change observer stopped; writes are refused until restart");
             dispatcher.fail();
         });
-        self.queues.write().push(sender);
-        #[cfg(test)]
-        self.names.lock().push(name);
+        self.queues.write().push((name, sender));
         self.supervisors.lock().push(supervisor);
     }
 
     /// The observers in the fixed order in which commits reserve their slots.
     #[cfg(test)]
     pub fn observers(&self) -> Vec<&'static str> {
-        self.names.lock().clone()
+        self.queues.read().iter().map(|(name, _)| *name).collect()
     }
 
-    async fn run<O: LibraryChangeObserver>(mut observer: O, mut receiver: mpsc::Receiver<Message>) {
+    async fn run<O: LibraryChangeObserver>(mut observer: O, mut receiver: mpsc::Receiver<Message>, _pause: WorkerPause) {
         let mut states = HashMap::<OperationId, O::State>::new();
         while let Some(message) = receiver.recv().await {
+            #[cfg(test)]
+            let stall = _pause.slot.lock().clone();
+            #[cfg(test)]
+            if let Some(stall) = stall {
+                stall.reached.notify_one();
+                let _ = stall.release.acquire().await.expect("the stall stays open").forget();
+            }
             match message {
                 Message::Change { operation, change } => {
                     let state = states.entry(operation).or_default();
@@ -122,6 +145,7 @@ impl LibraryChangeDispatcher {
                         _ = applied.send(());
                     }
                 }
+                Message::Command(command) => command.await,
             }
         }
     }
@@ -157,6 +181,52 @@ impl LibraryChangeDispatcher {
         self.until_failed(async { Ok(ChangeSlots(self.reserve_all().await?)) }).await
     }
 
+    /// Sends a metadata command to the queue of `observer` and returns its result.
+    ///
+    /// The command runs after every message already queued for that observer, in the worker of its queue, and does not take the commit lock.
+    /// Its own error returns to the caller. Waiting for room in the queue, and waiting for the command to finish, end when a worker fails.
+    /// A shutdown that starts while the command waits for room refuses it; a command already queued is drained before shutdown returns.
+    pub async fn command<T, Fut>(&self, observer: &'static str, work: Fut) -> Result<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        self.check()?;
+        let queue = self.queue(observer)?;
+        let (sender, receiver) = oneshot::channel();
+        let command: Command = Box::pin(async move {
+            let result = work.await;
+            let _ = sender.send(result);
+        });
+        self.until_failed(async move {
+            let permit = queue.reserve_owned().await.map_err(|_| Self::stopped())?;
+            self.check()?;
+            permit.send(Message::Command(command));
+            #[cfg(test)]
+            self.command_progress.send_modify(|queued| *queued += 1);
+            Ok(())
+        })
+        .await?;
+        let mut failure = self.failure.subscribe();
+        tokio::select! {
+            biased;
+            result = receiver => match result {
+                Ok(result) => result,
+                Err(_) => Err(Self::stopped()),
+            },
+            _ = failure.wait_for(|failed| *failed) => Err(Self::stopped()),
+        }
+    }
+
+    fn queue(&self, observer: &'static str) -> Result<mpsc::Sender<Message>> {
+        self.queues
+            .read()
+            .iter()
+            .find(|(name, _)| *name == observer)
+            .map(|(_, queue)| queue.clone())
+            .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_message(format!("library observer is not registered: {observer}")))
+    }
+
     /// Runs `work` unless a worker fails first. Dropping `work` releases what it had reserved.
     async fn until_failed<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         let mut failure = self.failure.subscribe();
@@ -170,7 +240,7 @@ impl LibraryChangeDispatcher {
     async fn reserve_all(&self) -> Result<Vec<mpsc::OwnedPermit<Message>>> {
         let queues = self.queues.read().clone();
         let mut slots = Vec::with_capacity(queues.len());
-        for queue in queues {
+        for (_, queue) in queues {
             slots.push(queue.reserve_owned().await.map_err(|_| Self::stopped())?);
         }
         self.check()?;
@@ -306,6 +376,61 @@ impl Drop for OperationInner {
                 applied: applied.next(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+impl LibraryChangeDispatcher {
+    /// Pauses the worker named `observer` before it handles a message, until the returned stall is released.
+    pub fn stall_observer(&self, observer: &'static str) -> Arc<ObserverStall> {
+        let slot = self
+            .stalls
+            .lock()
+            .get(observer)
+            .cloned()
+            .unwrap_or_else(|| panic!("the observer is not registered: {observer}"));
+        let stall = Arc::new(ObserverStall {
+            reached: tokio::sync::Notify::new(),
+            release: Semaphore::new(0),
+        });
+        *slot.lock() = Some(stall.clone());
+        stall
+    }
+
+    /// How many metadata commands have been sent to observer queues so far.
+    pub fn queued_command_count(&self) -> usize {
+        *self.command_progress.borrow()
+    }
+
+    /// Waits until at least `count` metadata commands have been sent to observer queues.
+    pub async fn wait_for_queued_commands(&self, count: usize) {
+        let mut progress = self.command_progress.subscribe();
+        let _ = progress.wait_for(|queued| *queued >= count).await;
+    }
+}
+
+/// The test pause state a worker checks before handling a message.
+struct WorkerPause {
+    #[cfg(test)]
+    slot: Arc<Mutex<Option<Arc<ObserverStall>>>>,
+}
+
+/// A paused observer worker, released for good by [`ObserverStall::release`].
+#[cfg(test)]
+pub struct ObserverStall {
+    reached: tokio::sync::Notify,
+    release: Semaphore,
+}
+
+#[cfg(test)]
+impl ObserverStall {
+    /// Waits until the worker has received a message while paused, so that earlier messages have already been queued.
+    pub async fn wait_reached(&self) {
+        self.reached.notified().await;
+    }
+
+    pub fn release(&self) {
+        self.release.add_permits(Semaphore::MAX_PERMITS / 2);
     }
 }
 

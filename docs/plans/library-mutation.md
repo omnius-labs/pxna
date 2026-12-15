@@ -90,7 +90,7 @@ Synchronous writes and Operations finish after all observers have applied them, 
 | [2](#s-2) | Report publication outcomes | 1 | done |
 | [3](#s-3) | Add the dispatcher and the observers | 1 | done |
 | [4](#s-4) | Route every visible write through the scope | 2, 3 | done |
-| [5](#s-5) | Send metadata writes as commands | 4 | not started |
+| [5](#s-5) | Send metadata writes as commands | 4 | done |
 | [6](#s-6) | Invalidate representative selections by path | 4 | not started |
 
 <a id="s-1"></a>

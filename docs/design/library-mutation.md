@@ -331,13 +331,13 @@ Decide when a hung observer is observed in operation.
 Each commit reserves its slots, runs in a task of its own under the lock and sends one change; a synchronous response and the terminal state of an Operation come after the observers have applied the operation.
 [LibraryChangeDispatcher](../../daemon/entrypoints/daemon/src/service/mutation/dispatcher.rs) and the five observers under [mutation/observer](../../daemon/entrypoints/daemon/src/service/mutation/observer) run as designed in §4, and daemon shutdown drains them.
 
-Ratings, tags, Shelves and folder settings are still written by their handlers calling the services directly, and the Thumbnail observer still advances the storage browse generation, which discards every selection.
+Rating and tag writes, Shelf and folder setting writes and the lazy creation of the default Shelf are sent as metadata commands to their observer queues and return the observer's result, while reads use their databases and snapshots directly.
+The Thumbnail observer still advances the storage browse generation, which discards every selection.
 
 The order is provisional. Only the dependencies are binding.
 
 | No. | Work | Depends on |
 | --- | --- | --- |
-| 4 | Send metadata writes as commands | - |
-| 5 | Invalidate representative selections by path and remove the browse generation | - |
+| 6 | Invalidate representative selections by path and remove the browse generation | - |
 
 See [issues.md](../issues.md) for confirmed defects.

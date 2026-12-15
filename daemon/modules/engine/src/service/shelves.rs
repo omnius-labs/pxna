@@ -161,11 +161,7 @@ UPDATE shelves SET filter = json_remove(filter, '$.query');
     }
 
     /// The user's Shelves in their order.
-    ///
-    /// The first call that gives `default_locations` for a user creates the default Shelf over them and records it on the user, so it is not created again.
-    /// With no location, nothing is created or recorded.
-    pub async fn list(&self, user_id: &str, default_locations: &[ShelfLocation]) -> Result<Vec<Shelf>> {
-        self.create_default(user_id, default_locations).await?;
+    pub async fn list(&self, user_id: &str) -> Result<Vec<Shelf>> {
         let mut transaction = self.db.begin().await?;
         let shelves = Self::read(&mut transaction, user_id).await?;
         transaction.commit().await?;
@@ -416,16 +412,21 @@ UPDATE shelves SET filter = json_remove(filter, '$.query');
         Ok(())
     }
 
-    async fn create_default(&self, user_id: &str, locations: &[ShelfLocation]) -> Result<()> {
-        if locations.is_empty() {
-            return Ok(());
-        }
-        // Every read passes here, so a user who has the record does not take the write lock.
-        let pending = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND default_shelf_created_at IS NULL)")
-            .bind(user_id)
-            .fetch_one(&self.db)
-            .await?;
-        if !pending {
+    /// Whether the user's default Shelf has not been recorded as created yet.
+    pub async fn needs_default_shelf(&self, user_id: &str) -> Result<bool> {
+        Ok(
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND default_shelf_created_at IS NULL)")
+                .bind(user_id)
+                .fetch_one(&self.db)
+                .await?,
+        )
+    }
+
+    /// Creates the user's default Shelf over `locations` and records it on the user, on the first call that gives a location for them.
+    ///
+    /// Later calls do nothing. With no location, nothing is created or recorded.
+    pub async fn create_default(&self, user_id: &str, locations: &[ShelfLocation]) -> Result<()> {
+        if locations.is_empty() || !self.needs_default_shelf(user_id).await? {
             return Ok(());
         }
 
@@ -647,7 +648,8 @@ mod tests {
         let Fixture { _dir, service, owner } = fixture().await?;
         let locations = [location("photos", "/"), location("videos", "/")];
 
-        let shelves = service.list(&owner, &locations).await?;
+        service.create_default(&owner, &locations).await?;
+        let shelves = service.list(&owner).await?;
         assert_eq!(names(&shelves), ["Timeline"]);
         let default = &shelves[0];
         assert!(default.id.starts_with("shf_"));
@@ -662,9 +664,11 @@ mod tests {
         assert_eq!(default.filter.kinds, Some(vec!["image".to_string(), "video".to_string()]));
         assert_eq!(default.display, DisplayValues::default(), "the timeline Layout is the type's, not a display value");
 
-        assert_eq!(service.list(&owner, &[location("other", "/")]).await?, shelves, "a later read changes nothing");
+        service.create_default(&owner, &[location("other", "/")]).await?;
+        assert_eq!(service.list(&owner).await?, shelves, "a later call changes nothing");
         service.delete(&owner, &default.id).await?;
-        assert!(service.list(&owner, &locations).await?.is_empty(), "a deleted default Shelf is not created again");
+        service.create_default(&owner, &locations).await?;
+        assert!(service.list(&owner).await?.is_empty(), "a deleted default Shelf is not created again");
         Ok(())
     }
 
@@ -672,7 +676,8 @@ mod tests {
     async fn the_default_shelf_is_named_by_its_id_while_it_exists_test() -> TestResult {
         let Fixture { _dir, service, owner } = fixture().await?;
         assert_eq!(service.default_shelf_id(&owner).await?, None, "nothing is named before the first read");
-        let shelves = service.list(&owner, &[location("photos", "/")]).await?;
+        service.create_default(&owner, &[location("photos", "/")]).await?;
+        let shelves = service.list(&owner).await?;
         let default = shelves[0].id.clone();
         assert_eq!(service.default_shelf_id(&owner).await?.as_deref(), Some(default.as_str()));
 
@@ -687,7 +692,8 @@ mod tests {
 
         service.delete(&owner, &default).await?;
         assert_eq!(service.default_shelf_id(&owner).await?, None, "a deleted default Shelf is named by nothing");
-        assert_eq!(names(&service.list(&owner, &[location("photos", "/")]).await?), ["Other"], "and is not created again");
+        service.create_default(&owner, &[location("photos", "/")]).await?;
+        assert_eq!(names(&service.list(&owner).await?), ["Other"], "and is not created again");
         Ok(())
     }
 
@@ -708,7 +714,8 @@ mod tests {
             .await?;
 
         let service = ShelfService::new(db, clock, tsid_provider).await?;
-        let shelves = service.list(&owner, &[location("photos", "/")]).await?;
+        service.create_default(&owner, &[location("photos", "/")]).await?;
+        let shelves = service.list(&owner).await?;
         assert_eq!(names(&shelves), ["Timeline"]);
         assert_eq!(service.default_shelf_id(&owner).await?.as_deref(), Some(shelves[0].id.as_str()));
         Ok(())
@@ -751,8 +758,11 @@ mod tests {
     #[tokio::test]
     async fn a_read_with_no_location_leaves_the_default_shelf_to_a_later_read_test() -> TestResult {
         let Fixture { _dir, service, owner } = fixture().await?;
-        assert!(service.list(&owner, &[]).await?.is_empty());
-        assert_eq!(names(&service.list(&owner, &[location("photos", "/")]).await?), ["Timeline"]);
+        assert!(service.list(&owner).await?.is_empty());
+        service.create_default(&owner, &[]).await?;
+        assert!(service.list(&owner).await?.is_empty());
+        service.create_default(&owner, &[location("photos", "/")]).await?;
+        assert_eq!(names(&service.list(&owner).await?), ["Timeline"]);
         Ok(())
     }
 
@@ -761,15 +771,16 @@ mod tests {
         for _ in 0..10 {
             let Fixture { _dir, service, owner } = fixture().await?;
             let service = Arc::new(service);
-            let reads = (0..4)
+            let calls = (0..4)
                 .map(|_| {
                     let (service, owner) = (service.clone(), owner.clone());
-                    tokio::spawn(async move { service.list(&owner, &[location("photos", "/")]).await })
+                    tokio::spawn(async move { service.create_default(&owner, &[location("photos", "/")]).await })
                 })
                 .collect::<Vec<_>>();
-            for read in reads {
-                assert_eq!(names(&read.await??), ["Timeline"]);
+            for call in calls {
+                call.await??;
             }
+            assert_eq!(names(&service.list(&owner).await?), ["Timeline"]);
         }
         Ok(())
     }
@@ -804,7 +815,7 @@ mod tests {
         assert_eq!((&created.scope, &created.filter, &created.display), (&first.scope, &first.filter, &first.display));
         assert_eq!(created.shelf_type, ShelfType::Timeline);
         let second = service.create("u1", &input("Second", &[location("photos", "/")])).await?;
-        assert_eq!(service.list("u1", &[]).await?, vec![created.clone(), second.clone()]);
+        assert_eq!(service.list("u1").await?, vec![created.clone(), second.clone()]);
 
         let replaced = service.replace("u1", &created.id, &input("Renamed", &[location("videos", "/b")])).await?;
         assert_eq!(replaced.id, created.id);
@@ -814,16 +825,16 @@ mod tests {
             (ShelfType::Normal, 0),
             "the type and the exclusion patterns are replaced too"
         );
-        assert_eq!(service.list("u1", &[]).await?, vec![replaced, second.clone()], "the position is kept");
+        assert_eq!(service.list("u1").await?, vec![replaced, second.clone()], "the position is kept");
 
         service.delete("u1", &created.id).await?;
-        assert_eq!(service.list("u1", &[]).await?, vec![second]);
+        assert_eq!(service.list("u1").await?, vec![second]);
         let locations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_locations").fetch_one(&service.db).await?;
         assert_eq!(locations, 1, "a deleted Shelf's locations are gone");
         let patterns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_exclude_patterns").fetch_one(&service.db).await?;
         assert_eq!(patterns, 0, "a deleted Shelf's exclusion patterns are gone");
         let third = service.create("u1", &input("Third", &[location("photos", "/")])).await?;
-        assert_eq!(service.list("u1", &[]).await?.last(), Some(&third));
+        assert_eq!(service.list("u1").await?.last(), Some(&third));
         Ok(())
     }
 
@@ -838,9 +849,9 @@ mod tests {
 
         let reordered = service.reorder("u1", &[ids[2].clone(), ids[0].clone(), ids[1].clone()]).await?;
         assert_eq!(names(&reordered), ["c", "a", "b"]);
-        assert_eq!(service.list("u1", &[]).await?, reordered);
+        assert_eq!(service.list("u1").await?, reordered);
         service.create("u1", &input("d", &[location("photos", "/")])).await?;
-        assert_eq!(names(&service.list("u1", &[]).await?), ["c", "a", "b", "d"]);
+        assert_eq!(names(&service.list("u1").await?), ["c", "a", "b", "d"]);
 
         let missing = vec![ids[0].clone(), ids[1].clone(), ids[2].clone()];
         let twice = vec![ids[0].clone(), ids[0].clone(), ids[1].clone(), ids[2].clone()];
@@ -850,7 +861,7 @@ mod tests {
             let error = service.reorder("u1", &order).await.unwrap_err();
             assert_eq!(*error.kind(), ErrorKind::InvalidInput, "{order:?}");
         }
-        assert_eq!(names(&service.list("u1", &[]).await?), ["c", "a", "b", "d"], "a refused order changes nothing");
+        assert_eq!(names(&service.list("u1").await?), ["c", "a", "b", "d"], "a refused order changes nothing");
         assert!(service.reorder("u3", &[]).await?.is_empty(), "a user with no Shelf names none");
         Ok(())
     }
@@ -885,7 +896,7 @@ mod tests {
                 "{invalid:?}"
             );
         }
-        assert_eq!(service.list("u1", &[]).await?, vec![saved]);
+        assert_eq!(service.list("u1").await?, vec![saved]);
         Ok(())
     }
 
@@ -899,10 +910,12 @@ mod tests {
         assert_eq!(*service.create(&owner, &value).await.unwrap_err().kind(), ErrorKind::InvalidInput);
         service.create("u2", &value).await?;
 
-        let shelves = service.list(&owner, &[location("photos", "/")]).await?;
+        service.create_default(&owner, &[location("photos", "/")]).await?;
+        let shelves = service.list(&owner).await?;
         assert_eq!(shelves.len(), ShelfService::MAX_SHELVES, "the default Shelf does not exceed the limit");
         service.delete(&owner, &shelves[0].id).await?;
-        let shelves = service.list(&owner, &[location("photos", "/")]).await?;
+        service.create_default(&owner, &[location("photos", "/")]).await?;
+        let shelves = service.list(&owner).await?;
         assert_eq!(shelves.last().map(|shelf| shelf.name.as_str()), Some("Timeline"), "it is created once there is room");
         Ok(())
     }
@@ -938,7 +951,7 @@ mod tests {
     }
 
     async fn locations_of(service: &ShelfService, user_id: &str) -> TestResult<Vec<(String, String)>> {
-        let shelves = service.list(user_id, &[]).await?;
+        let shelves = service.list(user_id).await?;
         Ok(shelves
             .into_iter()
             .flat_map(|shelf| shelf.scope.locations)
@@ -1082,7 +1095,7 @@ mod tests {
         let Fixture { _dir, service, .. } = fixture().await?;
         let value = input("mine", &[location("photos", "/")]);
         let mine = service.create("u1", &value).await?;
-        assert!(service.list("u2", &[]).await?.is_empty());
+        assert!(service.list("u2").await?.is_empty());
         for (user, id) in [("u2", mine.id.as_str()), ("u1", "shf_unknown")] {
             assert_eq!(
                 *service.replace(user, id, &input("theirs", &[location("videos", "/")])).await.unwrap_err().kind(),
@@ -1090,12 +1103,12 @@ mod tests {
             );
             assert_eq!(*service.delete(user, id).await.unwrap_err().kind(), ErrorKind::NotFound);
         }
-        assert_eq!(service.list("u1", &[]).await?, vec![mine]);
+        assert_eq!(service.list("u1").await?, vec![mine]);
         Ok(())
     }
 
     async fn patterns_of(service: &ShelfService, user_id: &str) -> TestResult<Vec<String>> {
-        let shelves = service.list(user_id, &[]).await?;
+        let shelves = service.list(user_id).await?;
         Ok(shelves.into_iter().flat_map(|shelf| shelf.scope.exclude_patterns).collect())
     }
 
@@ -1107,18 +1120,18 @@ mod tests {
         value.scope.exclude_patterns = vec!["**/b/**".to_string(), "**/a/**".to_string(), "**/b/**".to_string()];
         let created = service.create("u1", &value).await?;
         assert_eq!(created.shelf_type, ShelfType::Timeline);
-        let listed = service.list("u1", &[]).await?;
+        let listed = service.list("u1").await?;
         assert_eq!(listed[0].shelf_type, ShelfType::Timeline);
         assert_eq!(
             listed[0].scope.exclude_patterns, value.scope.exclude_patterns,
             "a pattern given twice is kept, in the order given"
         );
-        assert!(service.list("u2", &[]).await?.is_empty());
+        assert!(service.list("u2").await?.is_empty());
 
         value.scope.exclude_patterns = Vec::new();
         value.shelf_type = ShelfType::Normal;
         service.replace("u1", &created.id, &value).await?;
-        let listed = service.list("u1", &[]).await?;
+        let listed = service.list("u1").await?;
         assert_eq!((listed[0].shelf_type, listed[0].scope.exclude_patterns.len()), (ShelfType::Normal, 0));
         Ok(())
     }
@@ -1139,7 +1152,7 @@ mod tests {
             }
             assert_eq!(*service.create("u1", &value).await.unwrap_err().kind(), ErrorKind::InvalidInput);
         }
-        assert!(service.list("u1", &[]).await?.is_empty());
+        assert!(service.list("u1").await?.is_empty());
         Ok(())
     }
 
@@ -1181,7 +1194,7 @@ mod tests {
             .await?;
 
         let service = ShelfService::new(db, clock, tsid_provider).await?;
-        let shelves = service.list(&owner, &[]).await?;
+        let shelves = service.list(&owner).await?;
         assert_eq!(shelves.len(), 1);
         assert!(shelves[0].scope.exclude_patterns.is_empty(), "the earlier excluded place is dropped");
         assert_eq!(shelves[0].filter.rating.as_deref(), Some("good"), "the other conditions are kept");
@@ -1221,7 +1234,7 @@ mod tests {
         }
 
         let service = ShelfService::new(db, clock, tsid_provider).await?;
-        let shelves = service.list(&owner, &[]).await?;
+        let shelves = service.list(&owner).await?;
         let found = shelves
             .iter()
             .map(|shelf| {

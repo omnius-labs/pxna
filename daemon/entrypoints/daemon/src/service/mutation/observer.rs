@@ -12,6 +12,11 @@ pub use shelf::ShelfObserver;
 pub use thumbnail::ThumbnailObserver;
 pub use timeline::TimelineObserver;
 
+/// The queue name of the RatingTag observer, to which rating and tag commands are sent.
+pub const RATING_TAG_OBSERVER: &str = "rating_tag";
+/// The queue name of the Shelf observer, to which Shelf and folder setting commands are sent.
+pub const SHELF_OBSERVER: &str = "shelf";
+
 use crate::prelude::*;
 
 /// How an observer applies a metadata write that failed.

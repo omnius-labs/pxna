@@ -18,8 +18,8 @@ use crate::{
         library::LibraryBrowser,
         listing::{ListingSnapshots, NameIndex},
         mutation::{
-            LibraryChangeDispatcher, LibraryMutationService, ListingObserver, OperationService, RatingTagObserver, ShelfObserver, ThumbnailObserver, TimelineObserver,
-            UploadService,
+            LibraryChangeDispatcher, LibraryMutationService, ListingObserver, OperationService, RATING_TAG_OBSERVER, RatingTagObserver, SHELF_OBSERVER, ShelfObserver,
+            ThumbnailObserver, TimelineObserver, UploadService,
         },
         sockets::image::{ImageSocketLimits, ImageSockets},
         timeline::{ScanResources, TimelineService},
@@ -114,8 +114,8 @@ impl DaemonState {
         changes.observe("listing", ListingObserver::new(snapshots.clone()));
         changes.observe("thumbnail", ThumbnailObserver::new(storage.clone()));
         changes.observe("timeline", TimelineObserver::new(timeline.clone()));
-        changes.observe("rating_tag", RatingTagObserver::new(rating_tags.clone()));
-        changes.observe("shelf", ShelfObserver::new(shelves.clone()));
+        changes.observe(RATING_TAG_OBSERVER, RatingTagObserver::new(rating_tags.clone()));
+        changes.observe(SHELF_OBSERVER, ShelfObserver::new(shelves.clone()));
         let mutation = LibraryMutationService::new(&conf.libraries, storage.clone(), conf.storage.archive.max_nested_depth, changes.clone());
         let operations = OperationService::new(mutation.clone(), tsid_provider.clone());
         let uploads = UploadService::new(mutation.clone(), tsid_provider.clone());

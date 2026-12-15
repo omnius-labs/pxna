@@ -1,7 +1,7 @@
 mod binary_body;
 mod features;
 mod middleware;
-mod server;
+pub(crate) mod server;
 mod session;
 mod web;
 
