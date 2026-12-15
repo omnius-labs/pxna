@@ -116,7 +116,7 @@ pub(crate) mod tests {
         db::DatabaseBootstrap,
         error::ApiError,
         interface::binary_body::BinaryBody,
-        service::{listing::ListOptions, mutation::LibraryMutation},
+        service::{listing::ListOptions, mutation::LibraryMutationService},
     };
 
     /// The `EntryRef` values of `items` in `library`, each a path and whether it is named as a folder.
@@ -556,7 +556,7 @@ pub(crate) mod tests {
         let before = prime_listings(state, &clock).await?;
         state
             .mutation
-            .write("photos", "/changes/nested/written.txt", b"write", LibraryMutation::conflict(None))
+            .write("photos", "/changes/nested/written.txt", b"write", LibraryMutationService::conflict(None))
             .await?;
         let after = changed_listings(state, before).await?;
         assert!(after.last().unwrap().entries.iter().any(|entry| entry.name == "written.txt"));
@@ -568,7 +568,7 @@ pub(crate) mod tests {
                 "photos",
                 "/changes/nested/written.txt",
                 b"longer write",
-                LibraryMutation::conflict(Some(models::ConflictPolicy::Overwrite)),
+                LibraryMutationService::conflict(Some(models::ConflictPolicy::Overwrite)),
             )
             .await?;
         let after = changed_listings(state, before).await?;
@@ -585,7 +585,10 @@ pub(crate) mod tests {
         assert!(after.last().unwrap().entries.iter().any(|entry| entry.name == "upload.txt"));
 
         let before = prime_listings(state, &clock).await?;
-        state.mutation.delete("photos", "/changes/nested/upload.txt", false).await?;
+        state
+            .operations
+            .delete_entries(&deletion("photos", &[("/changes/nested/upload.txt", false)], false)?)
+            .await?;
         let after = changed_listings(state, before).await?;
         assert!(!after.last().unwrap().entries.iter().any(|entry| entry.name == "upload.txt"));
 
@@ -783,8 +786,14 @@ pub(crate) mod tests {
         std::fs::write(root.join("folder/Old Name.txt"), b"x")?;
         timeline_scanned(state).await?;
 
-        std::fs::rename(root.join("folder/Old Name.txt"), root.join("folder/New Name.txt"))?;
-        state.mutation.renamed("photos", "/folder/Old Name.txt", "/folder/New Name.txt").await;
+        // The rename goes through the scope, which tells the name index before the operation completes.
+        let (from, to) = (root.join("folder/Old Name.txt"), root.join("folder/New Name.txt"));
+        state
+            .mutation
+            .execute(&tokio_util::sync::CancellationToken::new(), |scope| async move {
+                scope.rename("photos", &from, "photos", &to, omnius_pxna_engine::service::ConflictPolicy::Fail, false).await
+            })
+            .await?;
         let held = names_held(state).await;
         assert!(
             held.contains(&"/folder/New Name.txt:1".to_string()) && !held.contains(&"/folder/Old Name.txt:1".to_string()),
@@ -804,11 +813,14 @@ pub(crate) mod tests {
         assert!(names_held(state).await.contains(&"/leaving/inner/a.txt:1".to_string()));
 
         // A move to another Library copies the tree there and removes the source, which reports the source path as changed.
-        std::fs::remove_dir_all(root.join("leaving"))?;
+        let leaving = root.join("leaving");
         state
             .mutation
-            .apply_changes(&crate::service::listing::ListingInvalidation::for_entry("photos", "/leaving")?)
-            .await;
+            .execute(
+                &tokio_util::sync::CancellationToken::new(),
+                |scope| async move { scope.remove_tree("photos", &leaving).await },
+            )
+            .await?;
         let held = names_held(state).await;
         assert!(!held.iter().any(|entry| entry.starts_with("/leaving")), "{held:?}");
         Ok(())
@@ -870,7 +882,7 @@ pub(crate) mod tests {
 
         state
             .mutation
-            .write("photos", "/dup.png", b"second", LibraryMutation::conflict(Some(models::ConflictPolicy::Rename)))
+            .write("photos", "/dup.png", b"second", LibraryMutationService::conflict(Some(models::ConflictPolicy::Rename)))
             .await?;
         let mut found = false;
         for _ in 0..200 {

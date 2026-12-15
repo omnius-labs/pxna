@@ -23,7 +23,7 @@ use tracing::{Instrument as _, field::Empty};
 
 use crate::{
     prelude::*,
-    service::{library::LibraryRelativePath, mutation::LibraryMutation},
+    service::{library::LibraryRelativePath, mutation::LibraryMutationService},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -192,7 +192,7 @@ impl Drop for SegmentReader {
 
 /// 1 本の再生につき ffmpeg を 1 つ保持し、シークと終了で資源を回収する。
 pub struct VideoService {
-    mutation: Arc<LibraryMutation>,
+    mutation: LibraryMutationService,
     media: Arc<MediaInfoService>,
     ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
     options: VideoOptions,
@@ -207,7 +207,7 @@ pub struct VideoService {
 
 impl VideoService {
     pub async fn open(
-        mutation: Arc<LibraryMutation>,
+        mutation: LibraryMutationService,
         media: Arc<MediaInfoService>,
         ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
         root: &Path,

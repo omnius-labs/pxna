@@ -45,15 +45,15 @@ A rating or setting saved right after a delete and recreation at the same path s
 
 ## 3. Current State
 
-[DaemonState](../../daemon/entrypoints/daemon/src/state.rs#L107) shares one [LibraryMutation](../../daemon/entrypoints/daemon/src/service/mutation.rs#L27) with a public storage handle between [OperationService](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L52) and [UploadService](../../daemon/entrypoints/daemon/src/service/mutation/upload.rs#L18).
-[Parents are created](../../daemon/entrypoints/daemon/src/service/mutation.rs#L181) and [rename candidates for folders are taken](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L556) with `tokio::fs`, and the walk calls storage directly to [rename](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L169), [transfer files](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L489), [remove a conflicting tree](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L565) and [delete trees](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L635).
-[A file transfer races cancellation](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L500), so a cancelled publication can go unrecorded.
+[DaemonState](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/state.rs#L107) shares one [LibraryMutation](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation.rs#L27) with a public storage handle between [OperationService](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/operation.rs#L52) and [UploadService](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/upload.rs#L18).
+[Parents are created](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation.rs#L181) and [rename candidates for folders are taken](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/operation.rs#L556) with `tokio::fs`, and the walk calls storage directly to [rename](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/operation.rs#L169), [transfer files](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/operation.rs#L489), [remove a conflicting tree](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/operation.rs#L565) and [delete trees](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/operation.rs#L635).
+[A file transfer races cancellation](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/operation.rs#L500), so a cancelled publication can go unrecorded.
 
-The walk collects requested paths in a `ListingInvalidation` and [finishes](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L733) with [apply_changes](../../daemon/entrypoints/daemon/src/service/mutation.rs#L61), which advances the [storage browse generation](../../daemon/modules/engine/src/service/storage.rs#L154), discards snapshots, tells the timeline and [clears marks of paths found missing](../../daemon/entrypoints/daemon/src/service/mutation.rs#L73).
-[Moves are reassigned](../../daemon/entrypoints/daemon/src/service/mutation.rs#L97) during the walk from the requested Library pair only.
-[Publish](../../daemon/modules/engine/src/core/nfs/staging.rs#L42) has no replacement flag, and [move_file](../../daemon/modules/engine/src/service/storage.rs#L296) returns only the source removal error after publishing across filesystems.
-[RepresentativeSelection](../../daemon/modules/engine/src/core/thumbnail/selection.rs#L98) keys selections by the global generation and its own revision, and [a candidate retry](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L457) clears all of them.
-[Rating writes](../../daemon/entrypoints/daemon/src/interface/features/rating_tags.rs#L53), [Shelf writes](../../daemon/entrypoints/daemon/src/interface/features/shelves.rs#L49) and [the lazy default Shelf](../../daemon/modules/engine/src/service/shelves.rs#L167) call their services directly.
+The walk collects requested paths in a `ListingInvalidation` and [finishes](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/operation.rs#L733) with [apply_changes](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation.rs#L61), which advances the [storage browse generation](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/service/storage.rs#L154), discards snapshots, tells the timeline and [clears marks of paths found missing](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation.rs#L73).
+[Moves are reassigned](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation.rs#L97) during the walk from the requested Library pair only.
+[Publish](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/core/nfs/staging.rs#L42) has no replacement flag, and [move_file](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/service/storage.rs#L296) returns only the source removal error after publishing across filesystems.
+[RepresentativeSelection](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/core/thumbnail/selection.rs#L98) keys selections by the global generation and its own revision, and [a candidate retry](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/core/thumbnail/generator.rs#L457) clears all of them.
+[Rating writes](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/interface/features/rating_tags.rs#L53), [Shelf writes](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/interface/features/shelves.rs#L49) and [the lazy default Shelf](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/service/shelves.rs#L167) call their services directly.
 
 Requested paths and a global counter cannot say which entry changed, keep a partial result, or order a delete before a later write at the same path.
 
@@ -89,7 +89,7 @@ Synchronous writes and Operations finish after all observers have applied them, 
 | [1](#s-1) | Record the design and the plan | | done |
 | [2](#s-2) | Report publication outcomes | 1 | done |
 | [3](#s-3) | Add the dispatcher and the observers | 1 | done |
-| [4](#s-4) | Route every visible write through the scope | 2, 3 | not started |
+| [4](#s-4) | Route every visible write through the scope | 2, 3 | done |
 | [5](#s-5) | Send metadata writes as commands | 4 | not started |
 | [6](#s-6) | Invalidate representative selections by path | 4 | not started |
 
@@ -109,7 +109,7 @@ The documents are reachable from `design.md`, `terms.md` and `plans.md`, all lin
 ### Step 2. Report publication outcomes
 
 **Locations to change**
-[Publish](../../daemon/modules/engine/src/core/nfs/staging.rs#L42) and [its policies](../../daemon/modules/engine/src/core/nfs/staging.rs#L175), [copy_file and move_file](../../daemon/modules/engine/src/service/storage.rs#L260) and their callers in [operation.rs](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L489) and [mutation.rs](../../daemon/entrypoints/daemon/src/service/mutation.rs#L235).
+[Publish](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/core/nfs/staging.rs#L42) and [its policies](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/core/nfs/staging.rs#L175), [copy_file and move_file](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/service/storage.rs#L260) and their callers in [operation.rs](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/operation.rs#L489) and [mutation.rs](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation.rs#L235).
 
 **What to do**
 Add `replaced` to `Publish::Published`, set by inspecting the final destination without following a link before an overwrite.
@@ -124,7 +124,7 @@ Report a rename across filesystems as a distinct error. Callers keep their curre
 
 **Locations to change**
 New `daemon/entrypoints/daemon/src/service/mutation/change.rs` for `LibraryChange` and the Library view mapping, `.../mutation/dispatcher.rs` for `LibraryChangeDispatcher`, and one module per observer under `.../mutation/observer/`.
-The observers call [snapshot invalidation](../../daemon/entrypoints/daemon/src/service/listing/snapshot.rs#L234), [the timeline](../../daemon/entrypoints/daemon/src/service/timeline.rs#L296), [rating moves and removal](../../daemon/modules/engine/src/service/rating_tags.rs#L255) and [Shelf moves and removal](../../daemon/modules/engine/src/service/shelves.rs#L336). Construct the dispatcher in [DaemonState](../../daemon/entrypoints/daemon/src/state.rs#L107) and join it in [shutdown](../../daemon/entrypoints/daemon/src/executor.rs#L102).
+The observers call [snapshot invalidation](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/listing/snapshot.rs#L234), [the timeline](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/timeline.rs#L296), [rating moves and removal](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/service/rating_tags.rs#L255) and [Shelf moves and removal](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/service/shelves.rs#L336). Construct the dispatcher in [DaemonState](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/state.rs#L107) and join it in [shutdown](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/executor.rs#L102).
 
 **What to do**
 Implement the queues, slot reservation, completion with acknowledgement, the drop-safe completion slot, worker failure and draining.
@@ -138,7 +138,7 @@ Until Step 6 the Thumbnail observer advances the browse generation. Nothing send
 ### Step 4. Route every visible write through the scope
 
 **Locations to change**
-[mutation.rs](../../daemon/entrypoints/daemon/src/service/mutation.rs#L27), [operation.rs](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L52), [upload.rs](../../daemon/entrypoints/daemon/src/service/mutation/upload.rs#L107), the entry handlers that call them, and [state construction](../../daemon/entrypoints/daemon/src/state.rs#L107).
+[mutation.rs](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation.rs#L27), [operation.rs](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/operation.rs#L52), [upload.rs](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/service/mutation/upload.rs#L107), the entry handlers that call them, and [state construction](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/state.rs#L107).
 
 **What to do**
 Add `LibraryMutationService::execute` and the `LibraryMutation` scope in `service/mutation/scope.rs` and its submodules, with the commit primitives, the commit lock, the spawned commit task and the limit on open scopes, and make storage private to the service. `mutation.rs` keeps only module declarations and re-exports. Upload staging and sweeps go through the service without recording.
@@ -148,13 +148,13 @@ Delete `apply_changes`, `forget_missing`, `renamed`, `moved_across`, `folder_cre
 **Completion criterion**
 `mutation_scope` tests pass, existing operation and route tests pass unchanged, and the second search of §6 criterion 7 finds no write outside the scope.
 `mutation_observers` tests cover parent creation, copy, merge, whole-tree rename and partial cross-Library moves through the scope, with the expected settings, locations and marks in equal, nested and read-only nested Libraries.
-A route test shows that a copy replacing an archive clears its folder settings, and [the issue](../issues/copy-keeps-replaced-folder-settings.md) and its row in [issues.md](../issues.md) are deleted.
+A route test shows that a copy replacing an archive clears its folder settings, and the defect that recorded the gap and its row in [issues.md](../issues.md) are deleted.
 
 <a id="s-5"></a>
 ### Step 5. Send metadata writes as commands
 
 **Locations to change**
-[Rating and tag handlers](../../daemon/entrypoints/daemon/src/interface/features/rating_tags.rs#L53), [Shelf and folder setting handlers](../../daemon/entrypoints/daemon/src/interface/features/shelves.rs#L28) and [the default Shelf creation](../../daemon/modules/engine/src/service/shelves.rs#L167), with the RatingTag and Shelf observers.
+[Rating and tag handlers](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/interface/features/rating_tags.rs#L53), [Shelf and folder setting handlers](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/entrypoints/daemon/src/interface/features/shelves.rs#L28) and [the default Shelf creation](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/service/shelves.rs#L167), with the RatingTag and Shelf observers.
 
 **What to do**
 Send each write to its observer's queue after the existing validation and return the observer's result. Create the default Shelf through the same queue when a list needs it.
@@ -166,7 +166,7 @@ Send each write to its observer's queue after the existing validation and return
 ### Step 6. Invalidate representative selections by path
 
 **Locations to change**
-[RepresentativeSelection](../../daemon/modules/engine/src/core/thumbnail/selection.rs#L51), [the candidate retry](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L457), [the browse generation](../../daemon/modules/engine/src/service/storage.rs#L138) and the Thumbnail observer.
+[RepresentativeSelection](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/core/thumbnail/selection.rs#L51), [the candidate retry](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/core/thumbnail/generator.rs#L457), [the browse generation](https://github.com/omnius-labs/pxna/blob/9d83d6d69fb1a5ec6c8191dcd3d7926959c4453f/daemon/modules/engine/src/service/storage.rs#L138) and the Thumbnail observer.
 
 **What to do**
 Register running lookups per target, and invalidate held results, registrations and in-flight selections by path under one lock. Narrow the candidate retry to its target.
@@ -189,4 +189,4 @@ Interleavings are controlled with barriers and injected failures, not with sleep
 | 5 | `cargo nextest run --all-features selection_invalidation` | After a change, an unrelated folder hits without a scan and a prefix sibling stays held. A lookup paused before its version read or its store does not publish, and a finishing detached flight leaves its successor registered. |
 | 6 | `cargo nextest run --all-features mutation_lifecycle` | A full queue blocks a commit before the lock and releases it when drained. With as many scopes open as the limit allows and every observer stalled, each scope can still reserve a commit slot, and one more scope waits to open. A panicking worker wakes waiters with an error, rejects new scopes and commands, and leaves reads working. Shutdown drains pending messages or reports the deadline. |
 | 7 | `cargo make lint && cargo make test`, then `rg -n -e 'browse_generation' -e 'invalidate_browse_caches' -g '*.rs' .` | Both Cargo tasks succeed. The search prints nothing and exits with status 1. |
-| 7 | `rg -n -e 'storage\.' -e 'tokio::fs::create_dir' -e 'tokio::fs::remove_' -e 'tokio::fs::rename' -e 'tokio::fs::write' -g '!scope.rs' -g '!scope/**' entrypoints/daemon/src/service/mutation.rs entrypoints/daemon/src/service/mutation entrypoints/daemon/src/interface/features` | Prints nothing and exits with status 1. Test fixtures write with `std::fs` and do not match. |
+| 7 | `rg -n -e 'storage\.(make_dir\|remove_file\|remove_dir\|rename\|copy_file\|move_file\|stage_copy\|stage_move\|create_staging\|sweep_staging)' -e 'tokio::fs::(create_dir\|remove_\|rename\|write\|copy)' -g '!**/scope.rs' -g '!**/scope/**' entrypoints/daemon/src/service/mutation.rs entrypoints/daemon/src/service/mutation entrypoints/daemon/src/interface/features` | Prints nothing and exits with status 1. Test fixtures write with `std::fs` and do not match. |

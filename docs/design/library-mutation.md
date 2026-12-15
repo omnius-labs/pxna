@@ -326,20 +326,18 @@ Decide when a hung observer is observed in operation.
 
 ## 8. Current State and Remaining Work
 
-`LibraryMutation` in [service/mutation.rs](../../daemon/entrypoints/daemon/src/service/mutation.rs) is one shared object with a public storage handle.
-It creates missing parents with `tokio::fs`, and its callers in [OperationService](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs) and [UploadService](../../daemon/entrypoints/daemon/src/service/mutation/upload.rs) also call storage directly.
-After a write, the caller invokes `apply_changes`, `renamed`, `moved_across`, `folder_created` or `folder_left`, which call the listing, timeline, rating and Shelf services directly from the requested paths and advance the storage browse generation. Ratings and folder settings of missing paths are cleared by checking existence at the end.
-Metadata writes call their services directly.
-Storage reports whether a publication replaced an entry and keeps the destination of a cross-filesystem move whose source removal failed. The walk records that destination for listing invalidation and does not move the source's metadata, but it still races the whole transfer against cancellation, so a publication can go unrecorded.
+[LibraryMutationService](../../daemon/entrypoints/daemon/src/service/mutation/scope.rs) holds the storage handle that writes use, the commit lock and the dispatcher, and every visible write goes through the [LibraryMutation](../../daemon/entrypoints/daemon/src/service/mutation/scope.rs) that its `execute` opens.
+[OperationService](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs) walks the trees and calls the scope for each commit, [UploadService](../../daemon/entrypoints/daemon/src/service/mutation/upload.rs) publishes through it, and the synchronous writes of the entry handlers do too.
+Each commit reserves its slots, runs in a task of its own under the lock and sends one change; a synchronous response and the terminal state of an Operation come after the observers have applied the operation.
+[LibraryChangeDispatcher](../../daemon/entrypoints/daemon/src/service/mutation/dispatcher.rs) and the five observers under [mutation/observer](../../daemon/entrypoints/daemon/src/service/mutation/observer) run as designed in §4, and daemon shutdown drains them.
 
-[LibraryChangeDispatcher](../../daemon/entrypoints/daemon/src/service/mutation/dispatcher.rs) and the five observers under [mutation/observer](../../daemon/entrypoints/daemon/src/service/mutation/observer) run as designed in §4 and are built by [DaemonState](../../daemon/entrypoints/daemon/src/state.rs), and daemon shutdown drains them. No write sends a change to them yet, and the Thumbnail observer still advances the storage browse generation, which discards every selection.
+Ratings, tags, Shelves and folder settings are still written by their handlers calling the services directly, and the Thumbnail observer still advances the storage browse generation, which discards every selection.
 
 The order is provisional. Only the dependencies are binding.
 
 | No. | Work | Depends on |
 | --- | --- | --- |
-| 3 | Route every visible write through the scope and deliver its changes | - |
-| 4 | Send metadata writes as commands | 3 |
-| 5 | Invalidate representative selections by path and remove the browse generation | 3 |
+| 4 | Send metadata writes as commands | - |
+| 5 | Invalidate representative selections by path and remove the browse generation | - |
 
 See [issues.md](../issues.md) for confirmed defects.

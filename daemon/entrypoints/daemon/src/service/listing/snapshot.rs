@@ -37,6 +37,7 @@ pub struct ListingInvalidation {
 }
 
 impl ListingInvalidation {
+    #[cfg(test)]
     pub fn for_entry(library: &str, path: &str) -> Result<Self> {
         let mut invalidation = Self::default();
         invalidation.include_entry(library, path)?;

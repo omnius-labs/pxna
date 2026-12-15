@@ -17,7 +17,7 @@ use crate::{
     service::{
         library::ReadRange,
         listing::{ListOptions, MarkSelection, Scope, ScopeEntry, ScopeListing, ScopeLocation, SummaryOptions},
-        mutation::LibraryMutation,
+        mutation::LibraryMutationService,
         timeline::{ScopeTimeline, ScopeTimelinePage, TimelineAnchor, TimelineCursor, TimelineIndex},
     },
 };
@@ -103,7 +103,12 @@ impl apis::entries::Entries for ApiServer {
             match self
                 .state
                 .mutation
-                .write(&path_params.library_id, &query_params.path, body, LibraryMutation::write_conflict(query_params.conflict))
+                .write(
+                    &path_params.library_id,
+                    &query_params.path,
+                    body,
+                    LibraryMutationService::write_conflict(query_params.conflict),
+                )
                 .await
             {
                 Ok(file) => apis::entries::WriteFileContentResponse::Status201_FileWritten(models::EntryResponse::new(file)),

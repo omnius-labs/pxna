@@ -86,7 +86,7 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
-    use crate::{interface::server::tests::*, prelude::*, service::mutation::LibraryMutation};
+    use crate::{interface::server::tests::*, prelude::*, service::mutation::LibraryMutationService};
 
     #[tokio::test]
     async fn operation_overwrite_merge_skip_and_recursive_delete_test() -> TestResult {
@@ -170,12 +170,12 @@ mod tests {
         std::fs::write(root.join("links/good.txt"), b"good")?;
         std::os::unix::fs::symlink(&state.conf.libraries[1].path, root.join("outside"))?;
         assert_eq!(
-            state.mutation.destination("photos", "/../changed.txt", false).await.err().map(|error| error.kind().clone()),
+            state.mutation.destination("photos", "/../changed.txt").await.err().map(|error| error.kind().clone()),
             Some(ErrorKind::InvalidInput)
         );
         state
             .mutation
-            .write("photos", "/outside/changed.txt", b"owner link", LibraryMutation::conflict(None))
+            .write("photos", "/outside/changed.txt", b"owner link", LibraryMutationService::conflict(None))
             .await?;
         assert_eq!(std::fs::read(state.conf.libraries[1].path.join("changed.txt"))?, b"owner link");
         let direct = transfer(

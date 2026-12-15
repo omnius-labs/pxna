@@ -18,7 +18,8 @@ use crate::{
         library::LibraryBrowser,
         listing::{ListingSnapshots, NameIndex},
         mutation::{
-            LibraryChangeDispatcher, LibraryMutation, ListingObserver, OperationService, RatingTagObserver, ShelfObserver, ThumbnailObserver, TimelineObserver, UploadService,
+            LibraryChangeDispatcher, LibraryMutationService, ListingObserver, OperationService, RatingTagObserver, ShelfObserver, ThumbnailObserver, TimelineObserver,
+            UploadService,
         },
         sockets::image::{ImageSocketLimits, ImageSockets},
         timeline::{ScanResources, TimelineService},
@@ -37,7 +38,7 @@ pub struct DaemonState {
     pub rating_tags: Arc<RatingTagService>,
     pub shelves: Arc<ShelfService>,
     pub thumbnails: ThumbnailGenerator,
-    pub mutation: Arc<LibraryMutation>,
+    pub mutation: LibraryMutationService,
     /// Delivers the daemon's own Library changes to the services that depend on the tree.
     pub changes: Arc<LibraryChangeDispatcher>,
     pub uploads: Arc<UploadService>,
@@ -115,15 +116,7 @@ impl DaemonState {
         changes.observe("timeline", TimelineObserver::new(timeline.clone()));
         changes.observe("rating_tag", RatingTagObserver::new(rating_tags.clone()));
         changes.observe("shelf", ShelfObserver::new(shelves.clone()));
-        let mutation = Arc::new(LibraryMutation::new(
-            &conf.libraries,
-            storage.clone(),
-            conf.storage.archive.max_nested_depth,
-            snapshots,
-            timeline.clone(),
-            rating_tags.clone(),
-            shelves.clone(),
-        ));
+        let mutation = LibraryMutationService::new(&conf.libraries, storage.clone(), conf.storage.archive.max_nested_depth, changes.clone());
         let operations = OperationService::new(mutation.clone(), tsid_provider.clone());
         let uploads = UploadService::new(mutation.clone(), tsid_provider.clone());
         let media_info = Arc::new(MediaInfoService::new(conf.media.clone(), conf.thumbnail.video_timeout, budget));

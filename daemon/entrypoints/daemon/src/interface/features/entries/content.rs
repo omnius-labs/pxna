@@ -26,7 +26,7 @@ use crate::{
     error::ApiError,
     interface::{binary_body::BinaryBody, session::SessionAuth},
     prelude::*,
-    service::{library::ReadRange, mutation::LibraryMutation},
+    service::{library::ReadRange, mutation::LibraryMutationService},
     state::DaemonState,
 };
 
@@ -119,7 +119,7 @@ impl FileContentRoute {
             let bytes = BinaryBody::read(request, ErrorKind::PayloadTooLarge, "use an upload session for files larger than 32 MiB").await?;
             state
                 .mutation
-                .write(&library_id, &params.path, &bytes, LibraryMutation::write_conflict(params.conflict))
+                .write(&library_id, &params.path, &bytes, LibraryMutationService::write_conflict(params.conflict))
                 .await
         }
         .await;
