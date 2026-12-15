@@ -127,7 +127,7 @@ RatingTag and Shelf keep separate rows per Library and apply a move as follows.
 
 1. The requested pair, from the source Library and path the caller named to the destination it named, carries its marks and settings even across Libraries.
 2. Every other Library that sees both endpoints moves its own rows within itself.
-3. A Library that sees only the source forgets the source rows. A Library that sees only the destination does nothing more for that move.
+3. A Library that sees only the source treats the move as a deletion there: it forgets marks and folder settings and keeps Shelf locations. A Library that sees only the destination does nothing more for that move.
 
 A deletion clears marks and folder settings in every view and leaves Shelf locations in place.
 For example, deleting `sub/x.jpg` through a Library rooted at `data` also clears the marks of `x.jpg` in a Library rooted at `data/sub`.
@@ -191,8 +191,8 @@ There is no snapshot across observers and no rollback of a partly successful wal
 
 A filesystem result and the health of derived state are separate.
 
-- An observer that fails to apply a change handles it itself and moves on. Caches discard more broadly, Timeline schedules aggregation of the affected range, and RatingTag and Shelf retry only a write that the database reports as not committed, a bounded number of times. What remains is logged with the operation, observer and path. The filesystem result is unchanged.
-- A worker that panics or exits closes the dispatcher. New scopes and commands fail at once, while reads stay available. Messages still in any queue are dropped with their reply channels, so every waiter wakes with an error instead of waiting forever. A commit already running finishes its effect, and the operation reports that its changes may not have been applied. Restarting the daemon resumes writes.
+- An observer that fails to apply a change handles it itself and moves on. Caches discard more broadly, Timeline schedules aggregation of the affected range, and RatingTag and Shelf repeat a write a bounded number of times only when running it again has the same result, as for forgetting rows. A move clears its destination before it carries the rows, so repeating it after a commit that took effect would clear them; it runs once. What remains is logged with the affected path and error. The filesystem result is unchanged.
+- A worker that panics or exits closes the dispatcher. New scopes and commands fail at once, while reads stay available. A failure signal wakes every waiter with an error, whether it waits for a place, for room in a queue or for an operation to be applied, so none waits forever. A commit already running finishes its effect, and the operation reports that its changes may not have been applied. Restarting the daemon resumes writes.
 - On graceful shutdown the dispatcher stops accepting new scopes and commands, lets running scopes send their completion, and the workers drain their queues before they are joined within the shutdown deadline. Work that does not finish in time is reported.
 
 Delivery ends with the process. Neither a crash nor a forced stop is replayed after restart.
@@ -332,12 +332,13 @@ After a write, the caller invokes `apply_changes`, `renamed`, `moved_across`, `f
 Metadata writes call their services directly.
 Storage reports whether a publication replaced an entry and keeps the destination of a cross-filesystem move whose source removal failed. The walk records that destination for listing invalidation and does not move the source's metadata, but it still races the whole transfer against cancellation, so a publication can go unrecorded.
 
+[LibraryChangeDispatcher](../../daemon/entrypoints/daemon/src/service/mutation/dispatcher.rs) and the five observers under [mutation/observer](../../daemon/entrypoints/daemon/src/service/mutation/observer) run as designed in §4 and are built by [DaemonState](../../daemon/entrypoints/daemon/src/state.rs), and daemon shutdown drains them. No write sends a change to them yet, and the Thumbnail observer still advances the storage browse generation, which discards every selection.
+
 The order is provisional. Only the dependencies are binding.
 
 | No. | Work | Depends on |
 | --- | --- | --- |
-| 2 | Add the dispatcher and the five observers | - |
-| 3 | Route every visible write through the scope and deliver its changes | 2 |
+| 3 | Route every visible write through the scope and deliver its changes | - |
 | 4 | Send metadata writes as commands | 3 |
 | 5 | Invalidate representative selections by path and remove the browse generation | 3 |
 

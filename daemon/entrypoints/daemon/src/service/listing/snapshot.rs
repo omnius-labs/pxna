@@ -32,6 +32,8 @@ type ScanFuture = BoxFuture<'static, std::result::Result<Arc<ListingSnapshot>, A
 pub struct ListingInvalidation {
     ancestors: HashMap<String, HashSet<String>>,
     entries: HashMap<String, HashSet<String>>,
+    /// Libraries whose every listing is affected, because a change covered their root.
+    whole: HashSet<String>,
 }
 
 impl ListingInvalidation {
@@ -51,13 +53,19 @@ impl ListingInvalidation {
         Ok(())
     }
 
+    /// Affects every listing of `library`, for a change that covered its root.
+    pub fn include_library(&mut self, library: &str) {
+        self.whole.insert(library.to_string());
+        self.entries.entry(library.to_string()).or_default().insert("/".to_string());
+    }
+
     /// 変更した Entry の Library 相対パスを Library ごとに返す。
     pub fn entries(&self) -> HashMap<String, Vec<String>> {
         self.entries.iter().map(|(library, paths)| (library.clone(), paths.iter().cloned().collect())).collect()
     }
 
     pub fn affects(&self, library: &str, path: &str) -> bool {
-        self.ancestors.get(library).is_some_and(|paths| paths.contains(path))
+        self.whole.contains(library) || self.ancestors.get(library).is_some_and(|paths| paths.contains(path))
     }
 
     fn matches(&self, key: &SnapshotKey) -> bool {
@@ -610,6 +618,53 @@ mod tests {
         assert!(invalidated.iter().all(|key| !store.cached.contains_key(key)));
         assert_eq!(store.cached[&key("/a-other")].snapshot.id, sibling.id);
         assert_eq!(store.cached[&other_key].snapshot.id, other.id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_observers_listing_discards_the_snapshots_of_every_view_when_an_operation_completes_test() -> testresult::TestResult {
+        use crate::service::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver as _, LibraryView, ListingObserver};
+
+        let snapshots = ListingSnapshots::new(Default::default(), clock());
+        let mut discarded = Vec::new();
+        for (library, path) in [("data", "/sub"), ("same", "/sub"), ("sub", "/"), ("data", "/")] {
+            let key = SnapshotKey::new(library, path, &options(0))?;
+            snapshots.get_or_scan(key.clone(), None, || async { Ok(entries(1)) }).await?;
+            discarded.push(key);
+        }
+        let unrelated = SnapshotKey::new("other", "/", &options(0))?;
+        let sibling = SnapshotKey::new("data", "/sub-other", &options(0))?;
+        for key in [&unrelated, &sibling] {
+            snapshots.get_or_scan(key.clone(), None, || async { Ok(entries(1)) }).await?;
+        }
+
+        let view = |library: &str, path: &str| LibraryView {
+            library: library.to_string(),
+            path: path.to_string(),
+        };
+        let deleted = LibraryChange::FileDeleted(ChangeEndpoint {
+            path: std::path::PathBuf::from("/srv/data/sub/a.jpg"),
+            views: vec![view("data", "/sub/a.jpg"), view("same", "/sub/a.jpg"), view("sub", "/a.jpg")],
+        });
+        let mut observer = ListingObserver::new(snapshots.clone());
+        let mut state = ListingInvalidation::default();
+
+        observer.on_change(&mut state, &deleted).await;
+        assert!(
+            discarded.iter().all(|key| snapshots.store.lock().cached.contains_key(key)),
+            "nothing is discarded before the operation completes"
+        );
+
+        observer.on_complete(state).await;
+        let store = snapshots.store.lock();
+        assert!(
+            discarded.iter().all(|key| !store.cached.contains_key(key)),
+            "every view and ancestor of the change is discarded"
+        );
+        assert!(
+            store.cached.contains_key(&unrelated) && store.cached.contains_key(&sibling),
+            "an unrelated Library and a prefix sibling stay"
+        );
         Ok(())
     }
 

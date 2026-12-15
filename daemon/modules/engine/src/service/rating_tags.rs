@@ -295,15 +295,16 @@ CREATE INDEX entry_tags_tag ON entry_tags (tag_id);
     }
 
     /// 存在しなくなった Entry の評価とタグを消す。`path` がフォルダか archive のときは配下の行も消す。語彙は残す。
+    /// `/` forgets every Entry of the Library, for a change that removed its root.
     pub async fn forget(&self, library_id: &str, path: &str) -> Result<()> {
         let _write = self.consistency.write().await;
         let mut transaction = self.db.begin().await?;
-        sqlx::query("DELETE FROM entry_ratings WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
+        sqlx::query("DELETE FROM entry_ratings WHERE library_id = ?1 AND (?2 = '/' OR path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
             .bind(library_id)
             .bind(path)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query("DELETE FROM entry_tags WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
+        sqlx::query("DELETE FROM entry_tags WHERE library_id = ?1 AND (?2 = '/' OR path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
             .bind(library_id)
             .bind(path)
             .execute(&mut *transaction)

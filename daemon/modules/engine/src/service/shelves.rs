@@ -406,8 +406,9 @@ UPDATE shelves SET filter = json_remove(filter, '$.query');
     }
 
     /// Removes the folder settings of every user at or under `path`. The Shelf locations and exclusion patterns are kept: a location names nothing until something is there again, and a pattern matches nothing.
+    /// `/` removes every folder setting of the Library, for a change that removed its root.
     pub async fn forget(&self, library_id: &str, path: &str) -> Result<()> {
-        sqlx::query("DELETE FROM folder_settings WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
+        sqlx::query("DELETE FROM folder_settings WHERE library_id = ?1 AND (?2 = '/' OR path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
             .bind(library_id)
             .bind(path)
             .execute(&self.db)

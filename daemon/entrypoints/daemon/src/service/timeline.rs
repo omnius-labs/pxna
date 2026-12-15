@@ -330,20 +330,46 @@ impl TimelineService {
                     self.names.remove(&library.id, path).await;
                 }
             }
-            // 範囲の集計は、ほかの path の配下にある path をまとめて、外側の path だけで行う。
-            let existing = Self::outermost(&existing);
-            if existing.is_empty() {
-                continue;
-            }
-            let service = self.clone();
-            tokio::spawn(async move {
-                for path in existing {
-                    if let Err(error) = service.scoped_scan(&library, &path).await {
-                        warn!(library = %library.id, path, ?error, "timeline: cannot scan changed entries");
-                    }
-                }
-            });
+            self.reconcile(&library.id, &existing);
         }
+    }
+
+    /// Removes the rows of the Entry at `path` and everything under it, from the timeline and the name index, as a deletion arrives.
+    /// It does not check whether the path exists, so a later Entry at the same path is never taken for the deleted one.
+    pub async fn removed(&self, library_id: &str, path: &str) -> Result<()> {
+        let library = self.library(library_id)?;
+        let lock = self.scanner.lock(&library.id);
+        let _guard = lock.lock().await;
+        self.index.remove(&library.id, path).await?;
+        self.names.remove(&library.id, path).await;
+        Ok(())
+    }
+
+    /// Removes the timeline rows of the contents a published file replaced. The name stays in the name index, and range aggregation adds the new contents.
+    pub async fn replaced(&self, library_id: &str, path: &str) -> Result<()> {
+        let library = self.library(library_id)?;
+        let lock = self.scanner.lock(&library.id);
+        let _guard = lock.lock().await;
+        self.index.remove(&library.id, path).await
+    }
+
+    /// Starts range aggregation in the background for paths that exist after a change. A path under another one is covered by the outer one.
+    pub fn reconcile(self: &Arc<Self>, library_id: &str, paths: &[String]) {
+        let Ok(library) = self.library(library_id).cloned() else {
+            return;
+        };
+        let paths = Self::outermost(paths);
+        if paths.is_empty() {
+            return;
+        }
+        let service = self.clone();
+        tokio::spawn(async move {
+            for path in paths {
+                if let Err(error) = service.scoped_scan(&library, &path).await {
+                    warn!(library = %library.id, path, ?error, "timeline: cannot scan changed entries");
+                }
+            }
+        });
     }
 
     /// 同じ Library の中の名前の変更と移動を、行の付け替えで反映する。並びの日時は読み直さない。
@@ -419,6 +445,7 @@ mod tests {
     use super::*;
 
     const LIBRARY: &str = "lib";
+    const NESTED: &str = "sub";
 
     struct Fixture {
         _dir: tempfile::TempDir,
@@ -462,7 +489,28 @@ mod tests {
             self.service_with_names(zone, interval_secs, date_rules, self.names().await).await
         }
 
+        /// A Library rooted at the folder `sub` of the first one, so one file is seen by both.
+        fn nested_library(&self) -> LibraryConfig {
+            LibraryConfig {
+                id: NESTED.to_string(),
+                name: "Sub".to_string(),
+                path: self.root.join("sub"),
+                readonly: false,
+            }
+        }
+
         async fn service_with_names(&self, zone: &str, interval_secs: u64, date_rules: Vec<DateRuleConfig>, names: Arc<NameIndex>) -> TestResult<Arc<TimelineService>> {
+            self.service_with_libraries(zone, interval_secs, date_rules, names, &[self.library()]).await
+        }
+
+        async fn service_with_libraries(
+            &self,
+            zone: &str,
+            interval_secs: u64,
+            date_rules: Vec<DateRuleConfig>,
+            names: Arc<NameIndex>,
+            libraries: &[LibraryConfig],
+        ) -> TestResult<Arc<TimelineService>> {
             let rng = ChaCha20Rng::try_from_rng(&mut rand::rngs::SysRng)?;
             let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(omnius_core_base::clock::ClockUtc, rng, 16)));
             let budget = Arc::new(WorkBudget::default());
@@ -478,7 +526,7 @@ mod tests {
             };
             Ok(TimelineService::open(
                 &config,
-                &[self.library()],
+                libraries,
                 ScanResources {
                     storage,
                     tools: MediaTools::new(MediaOptions::default(), StdDuration::from_secs(10)),
@@ -570,15 +618,15 @@ mod tests {
 
     async fn wait_scan(service: &Arc<TimelineService>) -> TestResult {
         service.scan(LIBRARY)?;
-        wait_idle(service).await
+        wait_idle(service, LIBRARY).await
     }
 
     /// Waits by elapsed time, not by a count of polls: a Windows runner scans archives an order of magnitude slower than
     /// Linux and macOS, and rounds each short sleep up to its timer resolution.
-    async fn wait_idle(service: &Arc<TimelineService>) -> TestResult {
+    async fn wait_idle(service: &Arc<TimelineService>, library: &str) -> TestResult {
         let deadline = tokio::time::Instant::now() + StdDuration::from_secs(120);
         loop {
-            let status = service.status(LIBRARY).await?;
+            let status = service.status(library).await?;
             if !status.running && status.completed_at.is_some() {
                 return Ok(());
             }
@@ -994,7 +1042,7 @@ mod tests {
         std::fs::write(fixture.path("a.png"), plain_png())?;
         let service = fixture.service("UTC", 0).await?;
         service.start();
-        wait_idle(&service).await?;
+        wait_idle(&service, LIBRARY).await?;
         assert_eq!(paths(&service).await?, ["/a.png"], "索引が空の Library は間隔が 0 でも集計する");
         drop(service);
 
@@ -1401,7 +1449,7 @@ mod tests {
         service.scanner.take_archive_reads();
         service.scan(LIBRARY)?;
         wait_until(|| async { Ok(fresh.is_usable(LIBRARY).await) }).await?;
-        wait_idle(&service).await?;
+        wait_idle(&service, LIBRARY).await?;
 
         assert_eq!(service.scanner.take_archive_reads(), (0, ARCHIVE_FILES), "every archive is read for the name index alone");
         assert_eq!(fresh.held(LIBRARY).await, archive_library_names());
@@ -1602,5 +1650,104 @@ mod tests {
             "creation_time も更新日時も、設定のタイムゾーンの日時に直す"
         );
         Ok(())
+    }
+
+    async fn rows_of(service: &Arc<TimelineService>, library: &str) -> TestResult<Vec<String>> {
+        let page = service.page(&[library.to_string()], &TimelineAnchor::Newest, 100).await?;
+        let mut paths = page.rows.iter().map(|listed| listed.row.path.clone()).collect::<Vec<_>>();
+        paths.sort();
+        Ok(paths)
+    }
+
+    fn at(path: PathBuf, views: &[(&str, &str)]) -> crate::service::mutation::ChangeEndpoint {
+        crate::service::mutation::ChangeEndpoint {
+            path,
+            views: views
+                .iter()
+                .map(|(library, path)| crate::service::mutation::LibraryView {
+                    library: library.to_string(),
+                    path: path.to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Two Libraries, one rooted at the folder `sub` of the other, with the image `sub/a.png` seen by both.
+    async fn nested_fixture() -> TestResult<(Fixture, Arc<TimelineService>, Arc<NameIndex>)> {
+        let fixture = Fixture::new()?;
+        std::fs::create_dir(fixture.path("sub"))?;
+        std::fs::write(fixture.path("sub/a.png"), plain_png())?;
+        std::fs::write(fixture.path("b.png"), plain_png())?;
+        set_modified(&fixture.path("sub/a.png"), T_2024_01_02)?;
+        set_modified(&fixture.path("b.png"), T_2025_01_02)?;
+        let names = fixture.names().await;
+        let service = fixture
+            .service_with_libraries("UTC", 0, Vec::new(), names.clone(), &[fixture.library(), fixture.nested_library()])
+            .await?;
+        for library in [LIBRARY, NESTED] {
+            service.scan(library)?;
+            wait_idle(&service, library).await?;
+        }
+        assert_eq!(rows_of(&service, LIBRARY).await?, ["/b.png", "/sub/a.png"]);
+        assert_eq!(rows_of(&service, NESTED).await?, ["/a.png"]);
+        assert!(names.held(LIBRARY).await.contains(&"/sub/a.png:3".to_string()));
+        assert!(names.held(NESTED).await.contains(&"/a.png:3".to_string()));
+        Ok((fixture, service, names))
+    }
+
+    #[tokio::test]
+    async fn mutation_observers_timeline_removes_rows_of_every_view_when_a_deletion_arrives_test() -> TestResult {
+        use crate::service::mutation::{LibraryChange, LibraryChangeObserver as _, TimelineObserver};
+
+        let (fixture, service, names) = nested_fixture().await?;
+        let mut observer = TimelineObserver::new(service.clone());
+        let mut state = Default::default();
+        let endpoint = at(fixture.path("sub/a.png"), &[(NESTED, "/a.png"), (LIBRARY, "/sub/a.png")]);
+
+        // A later write put a file at the same path again. The deletion still removes the rows of the file it deleted.
+        observer.on_change(&mut state, &LibraryChange::FileDeleted(endpoint.clone())).await;
+        assert_eq!(rows_of(&service, LIBRARY).await?, ["/b.png"]);
+        assert_eq!(rows_of(&service, NESTED).await?, Vec::<String>::new());
+        assert!(
+            !names.held(LIBRARY).await.contains(&"/sub/a.png:3".to_string()),
+            "the name index of the outer Library drops the name"
+        );
+        assert!(!names.held(NESTED).await.contains(&"/a.png:3".to_string()), "and so does the one of the nested Library");
+        assert!(names.held(LIBRARY).await.contains(&"/b.png:3".to_string()), "an unrelated name stays");
+
+        // The new file is added by range aggregation once the operation completes.
+        observer.on_change(&mut state, &LibraryChange::FileCreated(endpoint)).await;
+        observer.on_complete(state).await;
+        wait_until(|| async { Ok(rows_of(&service, NESTED).await? == ["/a.png"] && rows_of(&service, LIBRARY).await? == ["/b.png", "/sub/a.png"]) }).await?;
+        wait_until(|| async { Ok(names.held(NESTED).await.contains(&"/a.png:3".to_string())) }).await
+    }
+
+    #[tokio::test]
+    async fn mutation_observers_timeline_rekeys_a_move_across_a_root_boundary_test() -> TestResult {
+        use crate::service::mutation::{LibraryChange, LibraryChangeObserver as _, TimelineObserver};
+
+        let (fixture, service, names) = nested_fixture().await?;
+        std::fs::rename(fixture.path("sub/a.png"), fixture.path("c.png"))?;
+        let mut observer = TimelineObserver::new(service.clone());
+        let mut state = Default::default();
+        let change = LibraryChange::Moved {
+            from: at(fixture.path("sub/a.png"), &[(LIBRARY, "/sub/a.png"), (NESTED, "/a.png")]),
+            to: at(fixture.path("c.png"), &[(LIBRARY, "/c.png")]),
+            folder: false,
+            replaced: false,
+        };
+
+        observer.on_change(&mut state, &change).await;
+        assert_eq!(
+            rows_of(&service, NESTED).await?,
+            Vec::<String>::new(),
+            "a Library that no longer sees the file loses its rows"
+        );
+        assert_eq!(rows_of(&service, LIBRARY).await?, ["/b.png", "/c.png"], "a Library that sees both ends rekeys its rows");
+        let held = names.held(LIBRARY).await;
+        assert!(held.contains(&"/c.png:3".to_string()) && !held.contains(&"/sub/a.png:3".to_string()), "and its names");
+        assert!(!names.held(NESTED).await.contains(&"/a.png:3".to_string()), "while the nested Library loses the name");
+        observer.on_complete(state).await;
+        wait_until(|| async { Ok(rows_of(&service, LIBRARY).await? == ["/b.png", "/c.png"]) }).await
     }
 }

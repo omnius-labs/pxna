@@ -88,7 +88,7 @@ Synchronous writes and Operations finish after all observers have applied them, 
 | --- | --- | --- | --- |
 | [1](#s-1) | Record the design and the plan | | done |
 | [2](#s-2) | Report publication outcomes | 1 | done |
-| [3](#s-3) | Add the dispatcher and the observers | 1 | not started |
+| [3](#s-3) | Add the dispatcher and the observers | 1 | done |
 | [4](#s-4) | Route every visible write through the scope | 2, 3 | not started |
 | [5](#s-5) | Send metadata writes as commands | 4 | not started |
 | [6](#s-6) | Invalidate representative selections by path | 4 | not started |
@@ -132,7 +132,7 @@ Implement each observer's handling of §4.2 of the design, including the view ru
 Until Step 6 the Thumbnail observer advances the browse generation. Nothing sends changes yet, so existing behavior is unchanged.
 
 **Completion criterion**
-`mutation_observers` tests feed changes to the dispatcher directly and show the expected listings, both indexes, marks and settings under equal and nested roots, and `mutation_lifecycle` tests pass with a stalled observer, a panicking worker and a shutdown.
+`mutation_observers` tests feed changes to each observer, and through the dispatcher that `DaemonState` builds, and show the expected listings, both indexes, marks and settings under equal and nested roots, and `mutation_lifecycle` tests pass with a stalled observer, a panicking worker and a shutdown.
 
 <a id="s-4"></a>
 ### Step 4. Route every visible write through the scope
@@ -147,6 +147,7 @@ Delete `apply_changes`, `forget_missing`, `renamed`, `moved_across`, `folder_cre
 
 **Completion criterion**
 `mutation_scope` tests pass, existing operation and route tests pass unchanged, and the second search of §6 criterion 7 finds no write outside the scope.
+`mutation_observers` tests cover parent creation, copy, merge, whole-tree rename and partial cross-Library moves through the scope, with the expected settings, locations and marks in equal, nested and read-only nested Libraries.
 A route test shows that a copy replacing an archive clears its folder settings, and [the issue](../issues/copy-keeps-replaced-folder-settings.md) and its row in [issues.md](../issues.md) are deleted.
 
 <a id="s-5"></a>
