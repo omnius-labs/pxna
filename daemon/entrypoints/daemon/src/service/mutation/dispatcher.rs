@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     future::Future,
+    panic::AssertUnwindSafe,
     pin::Pin,
     sync::{
         Arc,
@@ -9,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use futures::FutureExt;
 use parking_lot::RwLock;
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch},
@@ -60,11 +62,6 @@ pub struct LibraryChangeDispatcher {
     /// Becomes `true` when a worker fails, so that an operation waiting to be applied stops waiting.
     failure: watch::Sender<bool>,
     supervisors: Mutex<Vec<JoinHandle<()>>>,
-    /// Lets a test pause individual workers before they handle a message.
-    #[cfg(test)]
-    stalls: Mutex<HashMap<&'static str, Arc<Mutex<Option<Arc<ObserverStall>>>>>>,
-    #[cfg(test)]
-    command_progress: watch::Sender<usize>,
 }
 
 #[derive(Default)]
@@ -82,25 +79,13 @@ impl LibraryChangeDispatcher {
             health: Arc::default(),
             failure: watch::channel(false).0,
             supervisors: Mutex::new(Vec::new()),
-            #[cfg(test)]
-            stalls: Mutex::new(HashMap::new()),
-            #[cfg(test)]
-            command_progress: watch::channel(0).0,
         }
     }
 
     /// Starts the worker of `observer` and appends its queue to the fixed order.
     pub fn observe<O: LibraryChangeObserver>(self: &Arc<Self>, name: &'static str, observer: O) {
         let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
-        let pause = WorkerPause {
-            #[cfg(test)]
-            slot: {
-                let slot = Arc::new(Mutex::new(None::<Arc<ObserverStall>>));
-                self.stalls.lock().insert(name, slot.clone());
-                slot
-            },
-        };
-        let worker = tokio::spawn(Self::run(observer, receiver, pause));
+        let worker = tokio::spawn(Self::run(observer, receiver));
         let dispatcher = Arc::downgrade(self);
         let supervisor = tokio::spawn(async move {
             let result = worker.await;
@@ -124,16 +109,9 @@ impl LibraryChangeDispatcher {
         self.queues.read().iter().map(|(name, _)| *name).collect()
     }
 
-    async fn run<O: LibraryChangeObserver>(mut observer: O, mut receiver: mpsc::Receiver<Message>, _pause: WorkerPause) {
+    async fn run<O: LibraryChangeObserver>(mut observer: O, mut receiver: mpsc::Receiver<Message>) {
         let mut states = HashMap::<OperationId, O::State>::new();
         while let Some(message) = receiver.recv().await {
-            #[cfg(test)]
-            let stall = _pause.slot.lock().clone();
-            #[cfg(test)]
-            if let Some(stall) = stall {
-                stall.reached.notify_one();
-                let _ = stall.release.acquire().await.expect("the stall stays open").forget();
-            }
             match message {
                 Message::Change { operation, change } => {
                     let state = states.entry(operation).or_default();
@@ -195,15 +173,20 @@ impl LibraryChangeDispatcher {
         let queue = self.queue(observer)?;
         let (sender, receiver) = oneshot::channel();
         let command: Command = Box::pin(async move {
-            let result = work.await;
+            // A command that panics fails its own request. It must not stop the worker, which every later write of the observer depends on.
+            let result = match AssertUnwindSafe(work).catch_unwind().await {
+                Ok(result) => result,
+                Err(_) => {
+                    error!(observer, "a metadata command panicked");
+                    Err(Error::new(ErrorKind::UnexpectedError).with_message("the metadata command panicked"))
+                }
+            };
             let _ = sender.send(result);
         });
         self.until_failed(async move {
             let permit = queue.reserve_owned().await.map_err(|_| Self::stopped())?;
             self.check()?;
             permit.send(Message::Command(command));
-            #[cfg(test)]
-            self.command_progress.send_modify(|queued| *queued += 1);
             Ok(())
         })
         .await?;
@@ -381,56 +364,10 @@ impl Drop for OperationInner {
 
 #[cfg(test)]
 impl LibraryChangeDispatcher {
-    /// Pauses the worker named `observer` before it handles a message, until the returned stall is released.
-    pub fn stall_observer(&self, observer: &'static str) -> Arc<ObserverStall> {
-        let slot = self
-            .stalls
-            .lock()
-            .get(observer)
-            .cloned()
-            .unwrap_or_else(|| panic!("the observer is not registered: {observer}"));
-        let stall = Arc::new(ObserverStall {
-            reached: tokio::sync::Notify::new(),
-            release: Semaphore::new(0),
-        });
-        *slot.lock() = Some(stall.clone());
-        stall
-    }
-
-    /// How many metadata commands have been sent to observer queues so far.
-    pub fn queued_command_count(&self) -> usize {
-        *self.command_progress.borrow()
-    }
-
-    /// Waits until at least `count` metadata commands have been sent to observer queues.
-    pub async fn wait_for_queued_commands(&self, count: usize) {
-        let mut progress = self.command_progress.subscribe();
-        let _ = progress.wait_for(|queued| *queued >= count).await;
-    }
-}
-
-/// The test pause state a worker checks before handling a message.
-struct WorkerPause {
-    #[cfg(test)]
-    slot: Arc<Mutex<Option<Arc<ObserverStall>>>>,
-}
-
-/// A paused observer worker, released for good by [`ObserverStall::release`].
-#[cfg(test)]
-pub struct ObserverStall {
-    reached: tokio::sync::Notify,
-    release: Semaphore,
-}
-
-#[cfg(test)]
-impl ObserverStall {
-    /// Waits until the worker has received a message while paused, so that earlier messages have already been queued.
-    pub async fn wait_reached(&self) {
-        self.reached.notified().await;
-    }
-
-    pub fn release(&self) {
-        self.release.add_permits(Semaphore::MAX_PERMITS / 2);
+    /// The slots of `observer`'s queue that are taken, by queued messages and by reservations that have not sent yet.
+    pub fn taken_slots(&self, observer: &'static str) -> usize {
+        let queue = self.queue(observer).expect("the observer is registered");
+        queue.max_capacity() - queue.capacity()
     }
 }
 

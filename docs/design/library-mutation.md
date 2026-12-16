@@ -180,6 +180,9 @@ The handler validates the target first, then sends the command to the owning que
 Commands do not take the commit lock.
 Every commit queues its change before it returns, so a command issued after a caller has seen a change, or after another request that depends on it, is queued after that change.
 The command's error is returned to its caller, unlike an observer's failure to apply a change.
+A command that panics fails its own request and does not stop the worker.
+The target is validated before the command is queued, so a delete committed in between can still be followed by the write; the row it leaves belongs to a path that does not exist, and a file later created there takes it over.
+When a worker fails, a command that is already queued on a healthy queue may have run although its caller receives the failure, because every waiter ends at the failure signal and writes are refused until restart.
 
 Reads use their databases and snapshots directly and never wait on a queue.
 During an operation a read can see part of it, and different observers can have reached different points, much as a read-committed transaction sees each commit separately.

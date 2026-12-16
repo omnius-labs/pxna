@@ -103,6 +103,12 @@ impl LibraryMutationService {
         }
     }
 
+    /// Returns once no commit holds the lock, so that the change of every effect that has happened is in the observer queues.
+    #[cfg(test)]
+    pub async fn wait_for_commits(&self) {
+        drop(self.shared.commit_lock.lock().await);
+    }
+
     // ---- reads ----
 
     pub fn library(&self, id: &str, writable: bool) -> Result<&LibraryConfig> {

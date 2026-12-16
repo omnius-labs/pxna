@@ -181,6 +181,58 @@ async fn mutation_order_a_command_runs_after_earlier_changes_and_returns_its_own
 }
 
 #[tokio::test]
+async fn mutation_order_a_panicking_command_fails_its_caller_and_keeps_the_worker_test() -> TestResult {
+    let mut harness = Harness::new();
+    harness.observe("only", |probe| probe);
+
+    let error = harness
+        .dispatcher
+        .command::<(), _>("only", async { panic!("the command is told to fail") })
+        .await
+        .expect_err("the panic fails the command's caller");
+    assert_eq!(*error.kind(), ErrorKind::UnexpectedError);
+
+    let operation = harness.dispatcher.open().await?;
+    harness.commit(operation.id(), "/after").await?;
+    operation.finish().await?;
+    assert_eq!(harness.event().await?, "only change /after", "the worker handles what comes after the panic");
+    harness.dispatcher.command("only", async { Ok::<_, Error>(()) }).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn mutation_order_shutdown_runs_an_accepted_command_and_refuses_a_new_one_test() -> TestResult {
+    let harness = Harness::new();
+    let gate = Arc::new(Semaphore::new(0));
+    harness.observe("slow", |probe| probe.stalled(&gate));
+    let operation = harness.dispatcher.open().await?;
+    harness.commit(operation.id(), "/held").await?;
+
+    let ran = Arc::new(AtomicBool::new(false));
+    let flag = ran.clone();
+    let mut accepted = Box::pin(harness.dispatcher.command("slow", async move {
+        flag.store(true, Ordering::SeqCst);
+        Ok::<_, Error>(())
+    }));
+    assert!(poll!(accepted.as_mut()).is_pending(), "the command waits behind the stalled change");
+    drop(operation);
+
+    let dispatcher = harness.dispatcher.clone();
+    let mut shutdown = pin!(dispatcher.shutdown(Duration::from_secs(10)));
+    assert!(poll!(shutdown.as_mut()).is_pending(), "the worker has not drained its queue");
+    assert!(
+        harness.dispatcher.command("slow", async { Ok::<_, Error>(()) }).await.is_err(),
+        "a command is refused once shutdown began"
+    );
+
+    Harness::open_gate(&gate);
+    shutdown.await?;
+    accepted.await?;
+    assert!(ran.load(Ordering::SeqCst), "the accepted command has run");
+    Ok(())
+}
+
+#[tokio::test]
 async fn mutation_lifecycle_completes_an_operation_whose_caller_is_dropped_test() -> TestResult {
     let mut harness = Harness::new();
     harness.observe("only", |probe| probe);
