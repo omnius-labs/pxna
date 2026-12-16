@@ -134,6 +134,12 @@ where
         shared.await.map_err(|error| Self::clone_error(&error))
     }
 
+    /// 条件に合う key の登録を外す。処理は止めず、外した後に来た要求は新しい処理を始める。
+    /// 外された処理が終わっても、後から登録された同じ key の処理は残る。
+    pub fn forget(&self, matches: impl Fn(&K) -> bool) {
+        self.flights.lock().retain(|key, _| !matches(key));
+    }
+
     /// 実行中の flight の数。完了した flight が残らないことを、テストが確かめるために使う。
     #[cfg(test)]
     pub(crate) fn in_flight(&self) -> usize {
@@ -190,6 +196,51 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_flight_leaves_its_successor_registered_when_it_ends_test() {
+        let flights = Arc::new(SingleFlight::<u32, u32>::new());
+        let (release_first, first_gate) = tokio::sync::oneshot::channel::<()>();
+        let (release_second, second_gate) = tokio::sync::oneshot::channel::<()>();
+        let first = {
+            let flights = flights.clone();
+            tokio::spawn(async move {
+                flights
+                    .run(1, async move {
+                        first_gate.await.ok();
+                        Ok(1)
+                    })
+                    .await
+            })
+        };
+        while flights.in_flight() == 0 {
+            tokio::task::yield_now().await;
+        }
+
+        flights.forget(|key| *key == 1);
+        assert_eq!(flights.in_flight(), 0, "the registration is gone while its work still runs");
+        let second = {
+            let flights = flights.clone();
+            tokio::spawn(async move {
+                flights
+                    .run(1, async move {
+                        second_gate.await.ok();
+                        Ok(2)
+                    })
+                    .await
+            })
+        };
+        while flights.in_flight() == 0 {
+            tokio::task::yield_now().await;
+        }
+
+        release_first.send(()).ok();
+        assert_eq!(*first.await.unwrap().unwrap(), 1);
+        assert_eq!(flights.in_flight(), 1, "the flight that ended does not remove the one registered after it");
+        release_second.send(()).ok();
+        assert_eq!(*second.await.unwrap().unwrap(), 2);
+        assert_eq!(flights.in_flight(), 0);
     }
 
     #[tokio::test]

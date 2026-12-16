@@ -335,12 +335,8 @@ Each commit reserves its slots, runs in a task of its own under the lock and sen
 [LibraryChangeDispatcher](../../daemon/entrypoints/daemon/src/service/mutation/dispatcher.rs) and the five observers under [mutation/observer](../../daemon/entrypoints/daemon/src/service/mutation/observer) run as designed in §4, and daemon shutdown drains them.
 
 Rating and tag writes, Shelf and folder setting writes and the lazy creation of the default Shelf are sent as metadata commands to their observer queues and return the observer's result, while reads use their databases and snapshots directly.
-The Thumbnail observer still advances the storage browse generation, which discards every selection.
+The Thumbnail observer invalidates representative selections by the paths of each change, as in [Thumbnail Design §5.1](./thumbnail.md#51-invalidating-a-selection), and storage keeps no browse generation.
 
-The order is provisional. Only the dependencies are binding.
-
-| No. | Work | Depends on |
-| --- | --- | --- |
-| 6 | Invalidate representative selections by path and remove the browse generation | - |
+No work remains in the plan.
 
 See [issues.md](../issues.md) for confirmed defects.

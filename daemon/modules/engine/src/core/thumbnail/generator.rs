@@ -340,7 +340,7 @@ impl ThumbnailGenerator {
 
         Ok(Self {
             inner: Arc::new(Inner {
-                selection: super::selection::RepresentativeSelection::new(fs.clone()),
+                selection: super::selection::RepresentativeSelection::new(),
                 fs,
                 cache,
                 tools: MediaTools::new(media, options.video_timeout),
@@ -381,6 +381,11 @@ impl ThumbnailGenerator {
     pub async fn current_key(&self, resolved: ResolvedStoragePath, request: &ThumbnailRequest) -> Result<Option<String>> {
         let located = self.inner.locate(resolved, request).await?;
         Ok(located.requested_key.map(|key| key.hex().to_string()))
+    }
+
+    /// Forgets the representatives that a change at the physical `path` can have changed, so that no folder keeps a selection that the change made wrong.
+    pub fn forget_selections(&self, path: &Path) {
+        self.inner.selection.changed(path);
     }
 
     /// `generate_resolved` の本体。結果の分かった field を、外側の `thumbnail_generate` の span に記録する。
@@ -454,12 +459,12 @@ impl Inner {
                     match target.get_listing_entry(READ_CLASS).await {
                         Ok(entry) if matches!(entry.detail, FsEntryDetail::File { .. }) => Ok(entry),
                         Ok(_) => {
-                            inner.selection.invalidate();
+                            inner.selection.forget_target(&folder.path().to_nested_path_buf());
                             target = inner.selection.select(&folder, READ_CLASS).await?;
                             target.get_listing_entry(READ_CLASS).await
                         }
                         Err(error) if error.kind() == &ErrorKind::NotFound => {
-                            inner.selection.invalidate();
+                            inner.selection.forget_target(&folder.path().to_nested_path_buf());
                             target = inner.selection.select(&folder, READ_CLASS).await?;
                             target.get_listing_entry(READ_CLASS).await
                         }

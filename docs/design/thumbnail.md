@@ -172,7 +172,7 @@ A change in one folder leaves the selection of an unrelated folder valid, so the
 The [Thumbnail observer](./library-mutation.md#42-observer-responsibilities) passes the physical targets a change affects: the parent folder of each changed endpoint, and the changed path itself with everything under it when it is a folder or an archive, including archives nested in it.
 Matching compares `NestedPath` components, so a sibling that shares a text prefix is unrelated.
 
-A lookup registers itself for its target before it reads the target's version.
+A lookup registers itself for its target when its scan starts, so every lookup that can have read a folder before a change is registered when the change arrives; one that has not started yet reads the folder after the change.
 Invalidation, under one lock, removes the held results of the matching targets, both a selected path and no candidate, unregisters their running lookups and detaches their in-flight selections.
 A detached selection can still answer the requests already waiting for it, but a new request starts a fresh selection, and an unregistered lookup does not store its result.
 A finishing selection removes only its own registration, so a detached one cannot remove its successor.

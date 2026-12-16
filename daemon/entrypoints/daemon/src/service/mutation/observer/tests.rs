@@ -6,7 +6,7 @@ use omnius_core_base::{
 };
 use omnius_pxna_engine::{
     model::{DisplayValueSet, DisplayValues, FolderSetting, Rating, ShelfFilter, ShelfInput, ShelfLocation, ShelfScope, ShelfType},
-    service::{ArchiveRuntime, AuthService, LocalStorageDriver, RatingTagService, ShelfService, StorageService, WorkBudget},
+    service::{AuthService, RatingTagService, ShelfService},
 };
 use rand::{SeedableRng as _, rngs::ChaCha20Rng};
 use testresult::TestResult;
@@ -396,19 +396,51 @@ async fn mutation_observers_listing_invalidates_every_view_and_ancestor_test() -
 }
 
 #[tokio::test]
-async fn mutation_observers_thumbnail_discards_selections_until_they_are_invalidated_by_path_test() -> TestResult {
-    let budget = Arc::new(WorkBudget::default());
-    let tsid: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-    let storage = Arc::new(StorageService::new(
-        Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
-        Arc::new(ArchiveRuntime::new(Default::default(), budget)?),
-    ));
-    let mut observer = ThumbnailObserver::new(storage.clone());
-    let before = storage.browse_generation();
+async fn mutation_observers_thumbnail_forgets_the_representative_a_change_touched_and_keeps_the_others_test() -> TestResult {
+    use omnius_pxna_engine::{
+        model::{ImageAnchorPositionType, ImageFormatType, ImageResizeType, NestedPathBuf},
+        service::{ThumbnailRequest, ThumbnailVariant, WorkClass},
+    };
 
-    observer.on_change(&mut (), &LibraryChange::FileDeleted(Views::new().at("data", "/srv/data/a.jpg"))).await;
+    let (_dir, state) = crate::service::mutation::tests::state().await?;
+    let root = state.conf.libraries[0].path.clone();
+    let write = |folder: &Path, name: &str| -> TestResult {
+        let mut output = Vec::new();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255])).write_to(&mut std::io::Cursor::new(&mut output), image::ImageFormat::Png)?;
+        std::fs::create_dir_all(folder)?;
+        std::fs::write(folder.join(name), output)?;
+        // The folder keeps the modification time it had, so that only the change itself can tell the selection apart.
+        filetime::set_file_mtime(folder, filetime::FileTime::from_unix_time(100, 0))?;
+        Ok(())
+    };
+    let request = ThumbnailRequest {
+        variant: ThumbnailVariant::Thumbnail,
+        width: Some(8),
+        height: Some(8),
+        format: ImageFormatType::Png,
+        resize: ImageResizeType::Crop,
+        anchor: ImageAnchorPositionType::Center,
+        class: WorkClass::Foreground,
+    };
+    let key = |folder: &Path| {
+        let (state, request, path) = (state.clone(), request.clone(), NestedPathBuf::try_from(folder).expect("a local path"));
+        async move { state.thumbnails.generate(&path, &request).await.map(|thumbnail| thumbnail.key) }
+    };
+    let (changed, other) = (root.join("changed"), root.join("other"));
+    write(&changed, "b.png")?;
+    write(&other, "b.png")?;
+    let (changed_before, other_before) = (key(&changed).await?, key(&other).await?);
 
-    assert!(storage.browse_generation() > before);
+    // `a.png` is the representative once the folder is selected again, while the folders look unchanged to anything that compares their times.
+    write(&changed, "a.png")?;
+    write(&other, "a.png")?;
+    assert_eq!(key(&changed).await?, changed_before, "a held selection is not replaced until the observer is told");
+    let mut observer = ThumbnailObserver::new(state.thumbnails.clone());
+    let created = LibraryRoots::new(&state.conf.libraries).endpoint("test", &changed.join("a.png"))?;
+    observer.on_change(&mut (), &LibraryChange::FileCreated(created)).await;
+
+    assert_ne!(key(&changed).await?, changed_before, "the folder that holds the new file selects again");
+    assert_eq!(key(&other).await?, other_before, "a folder the change did not touch keeps its held selection");
     Ok(())
 }
 
