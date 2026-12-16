@@ -494,12 +494,12 @@ The timeline's status API returns the progress of every aggregation, whoever sta
 The Operation cannot cancel the aggregation it follows.
 
 **Reason**
-Operations exist to list the progress of work the user started in the activity panel, and a requested aggregation is such work; following it with an Operation removes a lifecycle of its own ([API Design §14.1](./api.md#make-a-timeline-scan-an-operation)).
-Aggregation also runs periodically, so if every aggregation were an Operation, the daily aggregation would line up in the activity panel.
+Operations exist to list the progress of work the user started in the activity, and a requested aggregation is such work; following it with an Operation removes a lifecycle of its own ([API Design §14.1](./api.md#make-a-timeline-scan-an-operation)).
+Aggregation also runs periodically, so if every aggregation were an Operation, the daily aggregation would line up in the activity.
 
 **Rejected alternative 1**
 A method that makes every aggregation an Operation.
-For the reason above the activity panel would be filled with aggregation, so we rejected it.
+For the reason above the activity would be filled with aggregation, so we rejected it.
 
 **Rejected alternative 2**
 A method that keeps aggregation out of Operations and returns only the status, the earlier decision.

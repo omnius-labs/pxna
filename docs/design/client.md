@@ -13,7 +13,7 @@ Note that the web client's interface is shown in English or Japanese (§3.11). W
 
 | Document | What it covers |
 | --- | --- |
-| This document | Screen structure, behavior of tiles and the viewer, how listings and thumbnails are requested, the Shelf screen and search, folder settings, the screens for Entry operations, display preferences, reasons for adoption, deferred items |
+| This document | Screen structure, behavior of tiles and the viewer, how listings and thumbnails are requested, the Shelf screen and search, folder settings, the screens for Entry operations, display preferences, the Settings page, reasons for adoption, deferred items |
 | [design.md](../design.md) | Pxna's overall scope, how the web client is served, carrying sessions, conventions for mutating APIs, constraints common to clients |
 | [Web UI Design](./web-ui.md) | The rules every screen of the web client follows: how state is shown, keyboard and text input, errors and notifications, targets on narrow screens, truncated text, and motion |
 | [Listing and Search Design](./listing.md) | How the server sorts, filters, and cuts listings from snapshots |
@@ -40,9 +40,9 @@ The client's role is to let the user view contents as a lineup of thumbnails whi
 It lets the user see at a glance what is in a folder without opening files one by one.
 When an image or video is opened, it is displayed or played in the viewer.
 The user also browses through the Shelves, which cut across the tree ([design.md §11.1](../design.md#browse-through-the-tree-and-shelves)).
-The web client is where the owner organizes: it creates folders, renames, deletes, moves, copies, uploads, and downloads, and classifies many Entries with the keyboard, while the iOS app is where the owner views ([design.md §11.1](../design.md#organize-on-the-web-client-and-view-on-the-phone)).
+The web client and the iOS app offer the same operations: browsing, the Shelves and search, the viewer, ratings and tags, creating folders, renaming, deleting, moving, copying, uploading, and downloading ([design.md §11.1](../design.md#give-the-web-client-and-the-ios-app-the-same-operations)).
 
-The web client mainly targets desktop browsers, and on narrow screens (phone browsers) it provides browsing, the Shelves and search, and the viewer, and does not show Entry operations.
+The web client offers every operation on narrow screens (phone browsers) as well as on desktop browsers: a wide screen reaches them with the pointer and the keyboard, and a narrow screen by touch, through the selection mode, the long press, and dialogs (§3.1, §3.7).
 
 The boundaries with other concerns are as follows.
 
@@ -73,7 +73,7 @@ On a wide screen, one screen is divided into the following regions.
 
 ```text
 +----------------------------------------------------------------------+
-| Toolbar (breadcrumb, search, operations, settings)                   |
+| Toolbar (breadcrumb, search, operations, display menu, activity)     |
 +------------------+---------------------------------+-----------------+
 | [Library|Shelf]  | Search bar (while open)         | Info panel      |
 |------------------|---------------------------------|  thumbnail      |
@@ -86,8 +86,10 @@ On a wide screen, one screen is divided into the following regions.
 |==================|                                 |                 |
 | Conditions panel |                                 |                 |
 | (Shelf tab only) |                                 |                 |
+|------------------|                                 |                 |
+| Settings         |                                 |                 |
 +------------------+---------------------------------+-----------------+
-| Status bar (count, selected count and total size)        [Activity]  |
+| Status bar (count, selected count and total size)                    |
 +----------------------------------------------------------------------+
 ```
 
@@ -102,14 +104,15 @@ The breadcrumb at the left of the toolbar follows the logo directly, without res
 In folder view it lists the path below the Library and shows nothing at the Library root, because the tree already shows which Library is open.
 On a wide screen, in a Shelf it shows the Shelf, the start that contains the open node, and the path from that start; each item leads to that place, and a Shelf with no open node shows only its name (§3.6). The narrow header keeps the Shelf's name in place of the breadcrumb.
 The info panel can be collapsed, and while collapsed the listing extends to the right edge.
-The activity panel is shown overlaid at the bottom right, and when collapsed becomes a button at the edge of the status bar (§3.7).
+The toolbar ends with the display menu (§3.9) and, while the activity has an item, the activity button, which opens the activity sheet (§3.7).
+The bottom of the left area holds the "設定" (Settings) row, which opens the Settings page (§3.12) whichever tab is selected.
 
 The direct children of the folder selected in the tree are laid out in the listing as tiles or list rows.
 The tree represents the Library's hierarchy, and lays out folders and archives with the same treatment.
 An archive can be entered like a folder, so it is not distinguished even on the tree.
 
-Double-clicking a listing tile moves into a folder, moves into an archive or opens it in the viewer by how archives open (§3.9), and opens an image or video in the viewer. A single click selects.
-While the mouse is over a video tile, flipbook playback is performed (§3.3).
+Double-clicking a listing tile moves into a folder or an archive, and opens an image or video in the viewer. A single click selects.
+While the mouse is over a video tile, flipbook playback is performed (§3.3). A touch screen does not play it, since it has no hover and a long press opens the context menu.
 
 At the top level of the tree, the Libraries that `GET /libraries` returns are listed.
 The current position is represented by a URL of `/browse/{libraryId}/{Library-relative path}`, and the Entry open in the viewer is put in the `view` query as a path relative to the current folder. For a direct child Entry, it is its name.
@@ -118,10 +121,12 @@ A path the router does not know opens `/`.
 Library-relative paths are percent-encoded per segment, and positions inside archives are also put in with the paths joined as they are ([design.md §11.1](../design.md#represent-paths-inside-archives-by-joining-paths)).
 At `/`, the client opens the folder last opened in folder view, by redirecting with `replace` to that folder's `/browse/...` URL. The last folder is saved per device in the browser's `localStorage` under `pxna.lastFolder` as the Library id and the Library-relative path, on every folder view, without the viewer's `view` or `reveal`. When nothing is saved, or the saved Library no longer exists, it opens the root of the first Library that `GET /libraries` returns. When `GET /libraries/{libraryId}/entries/metadata?view=folder` answers `404` for the saved path other than `/`, it opens that Library's root; any other failure keeps the saved path and leaves the retry to folder view. When there is no Library, or the list cannot be read, `/` shows only the Libraries in the tree and nothing in the listing.
 
-On a narrow screen, the left area is folded into a drawer that holds the same tabs, tree, list of Shelves, and conditions panel, and the info panel and the activity panel are not shown. Switching a tab in the drawer keeps it open on the other tab, because the owner is looking for a place there, while choosing a folder or a Shelf closes it.
-Tapping a tile or list row once moves into a folder, moves into an archive or opens it in the viewer by how archives open, and opens an image or video in the viewer. A tap with Ctrl, ⌘, or Shift selects as on a wide screen, and a double tap does not open again.
-The context menu, toolbar operations that change Entries, drag and drop, and uploads are not shown, and the screen does not say where they are ([Web UI Design §6.2](./web-ui.md#62-operations-left-out)).
-Tile size, the thumbnail shape, and sorting operations are shown even on narrow screens.
+On a narrow screen, the left area is folded into a drawer, opened with the header's drawer button, that holds the same tabs, tree, list of Shelves, conditions panel, and Settings row, and the info panel becomes the info sheet (§3.8). Switching a tab in the drawer keeps it open on the other tab, because the owner is looking for a place there, while choosing a folder or a Shelf closes it.
+The header holds the drawer button, the name of the place, the search button, the display menu, the "選択" (Select) button, and the activity button while the activity has an item.
+Tapping a tile or list row once moves into a folder or an archive and opens an image or video in the viewer. A tap with Ctrl, ⌘, or Shift selects as on a wide screen, and a double tap does not open again.
+"選択" enters the selection mode, in which a tap toggles the selection of a tile or row instead of opening it, and a bar at the bottom shows the count, the total size, and the operations on the selection; "完了" (Done) leaves the mode and clears the selection.
+A long press on a tile, a list row, a tree item, or a Shelf's row opens the context menu that a right click opens on a wide screen, for that Entry or Shelf alone, and a long press on empty space in the listing opens the menu of the current folder ([Web UI Design §6.2](./web-ui.md#62-long-press)).
+The narrow menus differ from the wide ones only where the touch entrances replace the pointer's: "移動…" (Move…) and "コピー…" (Copy…) on the sources take the place of cut, copy, and paste, whose destination the dialog chooses, an Entry's menu adds "情報" (Info), which opens the info sheet, and the current folder's menu adds "アップロード" (Upload), which the wide toolbar holds (§3.7, §3.8).
 Search is opened with the header's search button, which shows the field for name terms in a row below the header (§3.6).
 
 When opened without a session, the initial setup screen is shown if the owner is not registered, or the login screen if registered, and once done it returns to the URL that was about to be opened.
@@ -150,19 +155,19 @@ On a wide screen, the minimum length of a tile's side is 96, 128, 176, 240, and 
 On a narrow screen, the levels are treated as numbers of columns (6, 5, 4, 3, 2 columns), and the tile's side is decided from the screen width.
 Phone screen widths differ by model, so with a fixed size the number of columns and the right-edge margin would vary by model.
 The thumbnails of a tile are requested at the smallest size step that covers the tile, and one generation also warms the smaller steps in both shapes ([Thumbnail Design §3](./thumbnail.md#3-determining-the-target)), so switching the shape or opening the viewer finds them in the cache.
-The tile size is switched with the slider in the settings menu (§3.9), and on a wide screen also with Ctrl or ⌘ plus the wheel, and with the `+` and `-` keys.
+The tile size is switched with the display menu (§3.9), and on a wide screen also with Ctrl or ⌘ plus the wheel, and with the `+` and `-` keys.
 
 The listing can be switched between grid and list.
 A list is a sequence of rows with columns for a small thumbnail, name, modification date, size, and kind, and can be sorted by the column headings.
 Pressing a heading sorts ascending by that key, and pressing the current key reverses the direction.
-A narrow screen's list uses rows with a small thumbnail and two lines of text. The name goes on the upper line and the modification date and size on the lower, and column headings are not shown. Sorting is chosen in the settings menu.
+A narrow screen's list uses rows with a small thumbnail and two lines of text. The name goes on the upper line and the modification date and size on the lower, and column headings are not shown. Sorting is chosen in the display menu.
 While a normal Shelf's row lists locations in several Libraries, or a Shelf's search reads descendants, a "場所" (Location) column is added to a wide screen's list, and on a narrow screen's list the location is shown at the start of the second line (§3.6). The "場所" column does not sort.
 On a wide screen, each column but the thumbnail's keeps a width of its own, and the space left over stays empty on the right, so the modification date stays next to the names however wide the listing is. A handle on the right edge of each heading changes the column's width by dragging or with the left and right arrow keys, and a double click on it returns the column to its initial width. The heading's context menu does the same without dragging: "幅を広げる" (Widen) and "幅を狭める" (Narrow) change the width by 40 px, and "初期幅に戻す" (Reset width) returns it to its initial width. The widths are saved per device in `localStorage` under `pxna.listColumns`, as an object from column to CSS px, and are shared by every list. When the listing is narrower than the columns, the name and the "場所" columns shrink first, down to nothing if need be, as the name column did before. The other columns keep their widths, so when their total is wider than the listing, as with both side panels open on the narrowest wide screen, the rows scroll sideways while the headings stay in place. The handle and the menu of a shrunk column start from the width it shows, which the handle tells assistive technology as its value. Narrowing stops at the column's minimum and does nothing to a column that shows no more than it, and widening a shrunk column, which has no room to grow, keeps its saved width, so "幅を広げる" is disabled for it.
 A normal Shelf's direct listing in one Library, and the listing of a Shelf node, show no location, because the tree and the breadcrumb already name the place.
-A list has no tiles, so the tile size operations (the menu slider, wheel, and keys) are not shown. The thumbnail shape is applied to the rows' small thumbnails.
+A list has no tiles, so the tile size operations (the menu's levels, wheel, and keys) are not shown. The thumbnail shape is applied to the rows' small thumbnails.
 When switching between grid and list, as when moving between folders, the selection is cleared and the display returns to starting from the top of the listing.
 The default sort order is the natural order of names, with folder-like Entries placed first.
-Sorting can be chosen in the settings menu, and the grid and list use the same order.
+Sorting can be chosen in the display menu, and the grid and list use the same order.
 Separating and sorting are left to the server (`foldersFirst`, `sort`, `order`).
 The web client's tree has the server narrow to only folder-like Entries (`foldersOnly`) and lists them.
 
@@ -183,12 +188,7 @@ Therefore, this request is returned from the cache and playback locations immedi
 
 ### 3.4 Viewer
 
-An archive opens in the viewer or as a folder by how archives open, resolved from its own folder settings, then those above it, then the display preferences, or in a Shelf from the Shelf first (§3.9).
-Opening it in the viewer moves to folder view of the archive and opens the viewer at the first image or video of the archive's listing of direct children, found by listing only the images and videos among them in the archive's sort, so the viewer moves through the images and videos of that listing without entering its folders or nested archives, closing it leaves the archive's listing, and the browser's back operation returns to where the archive was opened.
-When the archive's direct children have no image or video, or they cannot be read, the viewer does not open and the archive's listing is shown.
-"フォルダとして開く" (Open as folder) in the context menu of an archive that opens in the viewer moves to folder view of the archive without the viewer.
-The tree always opens an archive as a folder, because it is the way through folders; on a narrow screen, which has no context menu, it is the way to open such an archive as a folder.
-It is the viewer of this section as it is, without a reading direction or two-page spreads.
+An archive always opens as a folder, from the tree, a listing, and a search alike, and the viewer opens from its images and videos as from a folder's; reading an archive as a book waits for a reader (§5.2 "Reading an Archive as a Book").
 
 The image viewer first shows the server's display image, and if conditions allow, fetches the original image from the content API and swaps it in once it has been decoded.
 When to fetch the original image is chosen in the display preferences.
@@ -229,7 +229,7 @@ When the destination is already known from back and forth movement, the filmstri
 Opening the viewer pushes onto the URL history, and moving back and forth and closing do not.
 The browser's back operation also closes the viewer, and even when a URL is opened directly with the viewer open, the same image appears. In folder view and in a Shelf outside the timeline Layout, the position of that Entry is found by asking the server with `locate` (§3.5), so an Entry on any page can be opened.
 
-The wide-screen viewer has three display modes, chosen with a switch of three choices in the header: "標準" (Standard), "横連続" (Gallery), and "1 枚" (Focus). Standard is the viewer as described in the rest of this section. Narrow screens show no switch and always use standard mode.
+The viewer has three display modes, chosen with a switch of three choices in the header, on a narrow screen in the "その他" (More) menu: "標準" (Standard), "横連続" (Gallery), and "1 枚" (Focus). Standard is the viewer as described in the rest of this section.
 The mode is saved per device in the browser's `localStorage` under `pxna.viewerMode` each time it is changed, and is restored the next time the viewer opens. When nothing is saved, or the value cannot be read, the viewer opens in standard mode.
 
 Focus mode shows the same single image or video as standard mode with wider margins around it, and shows a position meter in place of the filmstrip. Zoom, the swap to the original image, the slideshow, rate mode, and video playback work as in standard mode.
@@ -242,10 +242,12 @@ Only a window of 250 positions on each side of the viewed place is laid out. It 
 The wheel and the arrow keys scroll horizontally and move to the previous or next image or video respectively. When scrolling stops for 150 ms, the viewable item nearest the center becomes the open Entry, and the URL's `view` is replaced without pushing onto history. If the center is at an unread position, this waits until its page arrives.
 Clicking an item brings it to the center and opens it, and double-clicking opens it in focus mode. A video shows its thumbnail with a mark, and flipbook playback runs while the mouse is over it (§3.3), so scrolling does not start a transcode.
 Gallery mode has no zoom, slideshow, or rate mode. Switching to it stops a running slideshow and rate mode, and pressing `r` moves to focus mode and enters rate mode. Download, delete, full-screen display, and the close operations stay as in standard mode.
+On a narrow screen, gallery mode lays out the items vertically instead, each as wide as the display area and as tall as its aspect ratio makes it, and a vertical swipe scrolls it; the item nearest the center becomes the open Entry as the wheel's scrolling does, a tap opens the item in focus mode, and the position meter runs along the right edge.
 
-The position meter is a row of up to 48 thin bars at the bottom edge, which represent proportions of the current listing rather than one Entry each. The timeline Layout has no overall count, so it represents the range read. The bars grow near the open Entry's position, and clicking a bar moves to the image or video nearest that position, reading pages outward from it on both sides. At equal distances, the one after the position wins. Tab stops only at the open position's bar.
+The position meter is a row of up to 48 thin bars at the bottom edge, or a column of them along the right edge in the vertical gallery of a narrow screen, which represent proportions of the current listing rather than one Entry each. The timeline Layout has no overall count, so it represents the range read. The bars grow near the open Entry's position, and clicking a bar moves to the image or video nearest that position, reading pages outward from it on both sides. At equal distances, the one after the position wins. Tab stops only at the open position's bar.
 
-The filmstrip is at the bottom edge of the wide-screen viewer in standard mode.
+The filmstrip is at the bottom edge of the viewer in standard mode.
+On a narrow screen, the side of a position is 40 CSS px whatever the filmstrip size, so that the strip takes little of the image's height, and a horizontal swipe on it scrolls it.
 The filmstrip assigns the same width to every Entry of the current listing (including a Shelf's), and lays them out horizontally in the same order as the listing.
 The side of one position is chosen from 5 levels by the display preferences' filmstrip size: 40, 48, 56, 72, and 96 CSS px, and the section is 8 CSS px taller than the side. The default is level 3 (56 CSS px).
 Changing the level measures the positions again and scrolls until the open Entry is at the center again.
@@ -257,10 +259,10 @@ When the open image changes, it scrolls until that position comes to the center.
 Thumbnails use the crop shape and are wanted under the same rules as the listing (§4), at the side times the pixel density, so changing the level changes the requested size.
 Tab stops only at the open position, and distant positions are moved to by clicking.
 
-The viewer has its own settings panel, a popover opened from a gear button in the header and drawn inside the outer frame element of `Modal`.
+The viewer has its own settings panel, a popover opened from a button with the sliders icon in the header and drawn inside the outer frame element of `Modal`.
 It holds the settings that only the viewer uses: the filmstrip size, in wide-screen standard mode only, and the swapping to the original image, for images outside gallery mode only.
-The gear is shown only when the panel would have a control: in wide-screen standard mode for an image or a video, in focus mode and on a narrow screen for an image. A video in focus mode or on a narrow screen, and every Entry in gallery mode, have neither setting, so they have no gear.
-On a narrow screen the gear is next to the "その他" (More) menu, and on a wide screen it is with the other header buttons.
+The button is shown only when the panel would have a control: in wide-screen standard mode for an image or a video, in focus mode and on a narrow screen for an image. A video in focus mode or on a narrow screen, and every Entry in gallery mode, have neither setting, so they have no button.
+On a narrow screen the button is next to the "その他" (More) menu, and on a wide screen it is with the other header buttons.
 While the panel is open, the viewer's moving back and forth and closing with Esc are not accepted, so Esc closes only the panel and the slider's arrow keys change only the slider. The panel's Tab is left to the popover's own focus scope, and `Modal` does not move the focus ([Radix's nested layers](../knowledge/radix-nested-layer-events.md)).
 
 The image viewer has a slideshow and full-screen display through the Fullscreen API.
@@ -268,23 +270,24 @@ The slideshow advances to the next image 5 seconds after the display image appea
 When moving back or forth midway, the 5 seconds are counted again from the image moved to.
 Even for an image whose display image could not be read, it advances to the next once 5 seconds have passed since the failure was known.
 The slideshow's automatic movement stops at videos as well as images. When it arrives at a video it starts playback automatically, does not advance in 5 seconds, and advances to the next after playing to the end. When it becomes known that playback is impossible, such as when the video's information cannot be read, it advances without stopping. It stops after the last video finishes playing. A slideshow can be started only from an image, and even while it is at a video, the operation to stop the slideshow is shown.
-The wide-screen image and video viewer has rate mode, used to record ratings.
+The image and video viewer has rate mode, used to record ratings.
 It is entered with the header button or `r`, and exited by pressing again. While in it, ← records bad and moves to the next Entry, → records good and moves to the next Entry, and ↓ records unrated (`none`) and moves to the next Entry. Rating and moving are done in one key operation, and it moves without waiting for the record to complete.
 ↑ undoes the last of these operations: it returns to the Entry that was rated and writes back the rating it had before. Undo goes back one operation at a time, newest first, and the history is kept only while the viewer is open. The rating before an operation is taken from the cache, or read from the server before the record is sent. If that read fails, the record is still sent, and undoing that operation fails with a toast. Records to the same Entry are sent in order, so an undo does not overtake the record it undoes.
 During rate mode, four buttons laid out in a cross like the arrow keys are shown at the bottom right of the display area, and do the same as the keys. For a video they are raised above the player's controls.
 The next Entry stops at videos as well as images. At the last Entry it does not move and only records the rating.
 The open Entry's rating is shown beside the name. For an Entry that is not rated, a guide to the keys is shown. A saved rating is also shown when reopened.
 It is not used at the same time as the slideshow, and starting one stops the other. When saving a rating fails, a toast notifies.
-While a confirmation dialog and the "その他" (More) menu are open, key operations are not accepted. Rate mode is not shown on narrow screens.
+While a confirmation dialog and the "その他" (More) menu are open, key operations are not accepted.
+On a narrow screen, rate mode is entered and left from the "その他" (More) menu and is operated with the four buttons, which are large enough for a thumb ([Web UI Design §6.1](./web-ui.md#61-target-sizes)).
 Full-screen display targets the whole viewer, and in browsers that cannot use the Fullscreen API, the entrance is not shown.
 Esc during full-screen display ends only the full-screen display, and does not close the viewer.
 Closing the viewer also ends full-screen display.
 On narrow screens, these two are placed in the "その他" (More) menu.
 
-On a wide screen, downloading and deleting the open image can also be done from the viewer's buttons (§3.7).
+Downloading and deleting the open image can also be done from the viewer's buttons, which a narrow screen puts in the "その他" (More) menu (§3.7).
+The viewer's "情報" (Info) button opens the info sheet of the open Entry over the viewer on every screen width (§3.8).
 Delete goes through the same confirmation dialog as the listing before being sent, and the slideshow is stopped at the moment the dialog is shown.
-The result of deletion is notified by a toast over the viewer. The result of a deletion that closes the viewer is shown in a toast outside the viewer so that it remains visible after closing.
-If the screen switches to narrow while a dialog is shown, the confirmation is canceled.
+The result of deletion is shown in the activity (§3.7), which stays after the viewer closes.
 The viewer is modal, so the key operations of §3.7 do not work inside the viewer.
 While a confirmation dialog, the "その他" (More) menu, and the viewer settings panel are open, moving back and forth and the key operation of closing the viewer with Esc are also not accepted.
 After deletion completes, it moves to the next image, or the previous image if there is no next, or closes the viewer if neither exists.
@@ -343,7 +346,7 @@ The row of every Shelf expands under it, whether or not it is open: a timeline S
 A Shelf that is not open shows its tree or months for looking and moving: pressing a node opens that Shelf at the node, and pressing a month opens it at that month. Its context menu, drag and drop, and the operations that change Entries are shown only for the open Shelf.
 Pressing a normal Shelf's row lists the direct children of every location, and pressing a timeline Shelf's row lists its timeline. Pressing a normal Shelf node lists the direct children of that node: the node is the only location, and the exclusion patterns and the Shelf filter are the Shelf's. A search in a Shelf reads descendants and, in a normal Shelf, takes whether it reads the insides of archives from the search bar.
 The node is put in `node` as the Library id followed by the Library-relative path with the leading `/` removed, and opening one pushes onto history. A node that no longer names a folder or archive is listed as a missing location.
-In a normal Shelf, opening a folder in the listing, or an archive that opens as a folder, moves to it as a Shelf node.
+In a normal Shelf, opening a folder or an archive in the listing moves to it as a Shelf node.
 
 The conditions panel lines up, from the top, three groups.
 The first is "種別" (Type), which holds "通常" (Normal) and "タイムライン" (Timeline).
@@ -355,7 +358,7 @@ The locations are a list whose items have × and whose "追加…" (Add…) open
 The exclusion patterns are a list of glob strings, each with × and an editor, and a field adds one. They are matched as [Listing and Search Design §5.3](./listing.md#53-listing-several-locations) describes, without regard to case, against Library-relative paths; a pattern whose first segment is a Library name applies only to that Library, and one starting with `**/` applies to every Library even when a folder has the same name as a Library. A new Shelf starts with the six default patterns of [design.md §6.5](../design.md#65-shelves-and-folder-settings), and a Shelf saved before this change has no patterns.
 A timeline Shelf offers only images and videos among the kinds, so choosing "タイムライン" keeps only those of the chosen kinds, or names both when none of them is chosen. Changing the type also removes from the URL what the chosen type does not use: choosing "タイムライン" removes `node`, and choosing "通常" removes `month` and keeps `node`. When it removes one, it keeps the search and removes `view` too.
 The panel is separated from the list of Shelves by a handle that changes its height, by dragging or with the up and down arrow keys, and folds into its heading. Its height and whether it is folded are saved per device in `localStorage`, as the widths are (§3.1).
-The Layout, the sort, the tile size, the thumbnail shape, and how an archive opens are in the settings menu (§3.9).
+The Layout, the sort, the tile size, and the thumbnail shape are in the display menu (§3.9).
 
 "Shelf に追加…" (Add to Shelf…) in the context menu of a folder or archive, in the Library tree or the listing, adds it as a location of a Shelf chosen from a list, whose last item, "新しい Shelf…" (New Shelf…), creates a Shelf with that location.
 
@@ -394,10 +397,10 @@ In a Shelf, `/` focuses the field for name terms of the bar, opening it if it is
 While a normal Shelf's row has locations in several Libraries, or a Shelf's search reads descendants, each Entry's parent folder is shown below the tile's name, in the "場所" (Location) column of a wide screen's list, and at the start of the second line of a narrow screen's list.
 A normal Shelf's direct listing in one Library and the listing of a Shelf node show no location, because the tree and the breadcrumb already name the place.
 When the listing has one location, as folder view, a Shelf node, and a normal Shelf of one location have, it is a path relative to the location, and an Entry directly under the location is shown as "."; otherwise it is the Library name followed by the Library-relative path of the parent folder.
-Opening a folder from a search in folder view moves to it in folder view. Opening an archive follows how archives open (§3.9), as in folder view (§3.4).
+Opening a folder from a search in folder view moves to it in folder view. Opening an archive moves into it, as in folder view (§3.4).
 Opening an image or video opens a viewer that moves back and forth among the Entries of the listing.
 
-On a wide screen, delete, download, cut, copy, rename, and "Show in folder" can be done in a Shelf. Changeability is decided per Entry from the `readonly` of its Library and of the Entry, and an operation is not offered when any selected Entry cannot be changed (§3.7). A selection spanning Libraries is deleted with one request per Library, and cut and copy keep the Entries grouped by Library.
+Delete, download, move, copy, rename, and "Show in folder" can be done in a Shelf, on a wide screen with cut and copy and on a narrow one with "移動…" and "コピー…" (§3.7). Changeability is decided per Entry from the `readonly` of its Library and of the Entry, and an operation is not offered when any selected Entry cannot be changed (§3.7). A selection spanning Libraries is deleted with one request per Library, and cut and copy keep the Entries grouped by Library.
 While a normal Shelf's node is open, that node is the current folder: new folder, paste, and upload go into it as in folder view. Dropping Entries on a node of a normal Shelf's tree or on a folder tile moves or copies them into it as in folder view (§3.7). An Entry put there that the Shelf's conditions do not keep is not listed.
 The Shelf's row and a timeline Shelf have no current folder, so new folder, paste, and upload are not shown there.
 The context menu of a node in a normal Shelf's tree offers what the menu of a Library tree folder offers, with "Show in folder": new folder, paste, "このフォルダ内を検索", "Shelf に追加…", and, except at a Library's root, rename and delete. "Show in folder" on a node opens its parent folder in folder view and selects the node, or opens the Library's root for a node that is the root. A location of the tree is judged by its Library for the whole tree under it, and by its own folder and its kind for its row: a location in a read-only Library or in a read-only folder refuses drops and shows the four items that change a folder disabled (Rename and Delete are not in the menu at a Library's root), and a location that is an archive refuses drops and shows "New folder" and "Paste" disabled, as the Library tree's menu does for an archive, while its rename and delete act on the archive file.
@@ -409,7 +412,7 @@ The info panel shows the Library name in addition to the Library-relative path.
 "Show in folder" opens the selected Entry's parent folder in folder view, selects that Entry, and scrolls to the display position; for an Entry inside an archive, it opens the folder inside that archive.
 When the web client finishes changing Entries, the Shelves that list a changed Library and their trees are reread.
 
-On narrow screens, the conditions panel is at the bottom of the left drawer, below the list of Shelves, and the button that creates a Shelf is with the Shelves in the drawer. The header's search button shows the field for name terms in a row below the header, and the other conditions of the search are in a sheet opened from that row, whose button shows the number of the other conditions that narrow the listing: the rating, each tag word, the kinds together, and "サブフォルダを含めない" while the search has a name term, a rating, a tag, or a kind, since alone it lists the folder as it is; "アーカイブの中も探す" widens the listing and is not counted. Renaming, deleting, and reordering Shelves, "Shelf に追加…", and the operations that put Entries in a node are done from context menus and by dragging, which a narrow screen does not offer, as with Entry operations (§3.1). The exclusion patterns are edited in the panel, and a normal Shelf's search offers "アーカイブの中も探す" in its search conditions.
+On narrow screens, the conditions panel is at the bottom of the left drawer, below the list of Shelves, and the button that creates a Shelf is with the Shelves in the drawer. The header's search button shows the field for name terms in a row below the header, and the other conditions of the search are in a sheet opened from that row, whose button shows the number of the other conditions that narrow the listing: the rating, each tag word, the kinds together, and "サブフォルダを含めない" while the search has a name term, a rating, a tag, or a kind, since alone it lists the folder as it is; "アーカイブの中も探す" widens the listing and is not counted. Renaming, deleting, and reordering Shelves, "Shelf に追加…", and putting Entries in a node are done from the context menus that a long press opens; a narrow screen does not drag, so it reorders Shelves with "上へ移動" (Move up) and "下へ移動" (Move down), and puts Entries in an open node with "移動…" and "コピー…", whose dialog starts at that node (§3.1, §3.7). The exclusion patterns are edited in the panel, and a normal Shelf's search offers "アーカイブの中も探す" in its search conditions.
 When any condition of a Shelf or a search changes, the selection is cleared. This is so that Entries that became invisible do not remain in the status bar's count and total size.
 Opening a Shelf pushes onto history, so the browser's back operation can return to the screen before it.
 
@@ -428,8 +431,9 @@ Reload and the browser's back operation can return to the same Shelf, Shelf node
 
 ### 3.7 Entry Operations
 
-Entry operations are done only on wide screens. When the screen switches to narrow, name dialogs and delete confirmations not yet sent are canceled. Requests already sent continue.
-The entrances to operations are the context menu of tiles, list rows, tree items, and empty space in the listing, the toolbar, and key operations.
+Entry operations are done on every screen width: a wide screen reaches them with the pointer and the keyboard, and a narrow screen by touch, through the selection mode and its bar, the long press, and the dialogs below (§3.1).
+A dialog or a confirmation stays open when the screen width changes, and requests already sent continue.
+The entrances to operations are the context menu of tiles, list rows, tree items, and empty space in the listing, the toolbar, and key operations, and on a narrow screen the bar of the selection mode, with the context menu opened by a long press.
 In `readonly` Libraries and inside archives, changing operations are made unselectable in the menu and toolbar ([design.md §8.6](../design.md#86-archives-and-readonly)).
 Whether something can be changed is judged from the logical OR of the Library's `readonly` and the target Entry's `metadata.readonly`. For the destination of a new folder, it uses the metadata of the current folder read with `view=folder`. While the metadata is being fetched and on failure, creating at the destination is made unselectable. If the server returns 403 for reasons such as the fetched value being stale, a toast notifies.
 
@@ -459,14 +463,18 @@ Cut and copy remember the selected Entries' Library and path in a clipboard insi
 The OS clipboard is not used.
 Paste targets the current folder or the folder that was right-clicked.
 Cut cannot be chosen for a selection that includes read-only items. Copy can be chosen even for read-only ones.
-Cut Entries are shown faintly until the paste request is accepted, and assistive technology is told that they are cut ([Web UI Design §3.4](./web-ui.md#34-other-states)). A selection of files and folders is one request, so an accepted request removes all of its items from the clipboard, and a request rejected immediately keeps them all. A paste that finished before the response is notified with a toast, and its failures and skips with it; failures after acceptance, skips, and cancellations of a running Operation are notified in the activity panel, and the items to retry are chosen again.
+Cut Entries are shown faintly until the paste request is accepted, and assistive technology is told that they are cut ([Web UI Design §3.4](./web-ui.md#34-other-states)). A selection of files and folders is one request, so an accepted request removes all of its items from the clipboard, and a request rejected immediately keeps them all. The result of a paste, its failures, skips, and cancellations included, is shown in the activity whether it finished before the response or ran as an Operation, and the items to retry are chosen again.
 Pasting across Libraries is also possible, and the move in that case runs in the background ([design.md §8.2](../design.md#82-determining-sync-and-async)).
 
 Dragging selected Entries and dropping them on a tree folder or a folder tile moves them, and dropping while holding ⌥ (Alt) copies them.
 Archives and `readonly` Libraries do not become drop targets. A drag that includes read-only items allows only copying with ⌥ (Alt) pressed. A drag is of one Library's Entries and drops on a folder of that Library; in a Shelf too, a selection spanning Libraries does not start a drag (§3.6).
 During a drag, the listing scrolls at its top and bottom edges, and staying for 1 second over a closed folder in the tree opens that folder. The tree holds names only, so the details of the folder under the pointer are asked for during a drag, and the drop is refused until they say that it can be changed.
 
-Uploads are done by dropping files or folders from the OS onto the listing or a folder tile, or from the toolbar's file or folder selection.
+A narrow screen moves and copies through "移動…" (Move…) and "コピー…" (Copy…) in the context menu and the selection bar, which open a dialog for choosing the destination, and offers neither the clipboard nor drag and drop.
+The dialog walks the Libraries and their folders as the tree does, starting at the folder that holds the first source, and "ここに移動" (Move here) or "ここにコピー" (Copy here) sends the request to the folder it shows, after the same check of names as a paste.
+It does not offer as the destination an archive, a `readonly` Library, a source, or a folder under a source that is moved; the same part chooses locations in the conditions panel (§3.6).
+
+Uploads are done by dropping files or folders from the OS onto the listing or a folder tile, or from the toolbar's file or folder selection; a narrow screen has "アップロード" (Upload) in the menu of the current folder, which picks files with the browser's file selection.
 Files of 32 MiB or less use a one-shot write, and larger files use an upload session sending 16 MiB at a time ([design.md §8.7](../design.md#87-uploads)).
 For a folder, the folder is first created at the destination, and then the files inside are sent.
 At most 2 files are sent at the same time.
@@ -484,13 +492,14 @@ When the copy destination includes the source itself, only "両方残す" and "�
 If there are no conflicts, it is sent with the default `fail`.
 A conflict that arose between the check and the send is reported as a failure by `fail`.
 
-The result of an operation is notified by a toast when it finished before the response, as a creation or a terminal Operation did, and shown in the activity panel for Operations still running and for uploads.
-The activity panel lists running and finished Operations and uploads, and shows each one's progress, the cancel operation, the skipped count, and the failed Entries and their reasons.
+The result of a paste, a drop, an upload, and a deletion is shown in the activity, whether it finished before the response or continues as an Operation, and is never notified by a toast; a name dialog keeps its own errors, and other notices stay toasts (§5.1 "Report the Results of Operations and Uploads Only in the Activity").
+The activity button at the end of the toolbar is shown while the activity has an item. It shows the number of unread items, turns while an item runs, and is marked in `destructive` while a finished item has failures; pressing it opens the activity sheet, from the right edge on a wide screen and from the bottom on a narrow one.
+The activity sheet lists running and finished Operations and uploads, and the results of pastes, drops, and deletions that finished before the response or were rejected. A running item shows its progress and the cancel operation, and a finished one, whether an Operation, an upload, or a result of a request, shows the skipped count and the failed Entries and their reasons.
 The state of running Operations is requested every second to advance it.
-When an asynchronous operation locations, the activity panel is opened.
-Items in the activity panel have a read state. When a collapsed panel is opened from the status bar button, the items lined up at that time become read and are shown faintly. The number in the button's parentheses counts only unread items, and is not shown when it is 0. Finished items can be removed from the list with the item's ×. Operations and uploads in progress are not made faint even when read, and cannot be removed until they finish. Read state and removal are kept only while the page is open, and on reload, the Operations reread from the server line up anew.
+Starting an operation does not open the sheet, so the listing stays in view; the button appears or changes instead.
+Items in the activity have a read state. When the sheet is opened, the items lined up at that time become read and are shown faintly. The number on the button counts only unread items, and is not shown when it is 0. Finished items can be removed from the list with the item's ×. Operations and uploads in progress are not made faint even when read, and cannot be removed until they finish. Read state and removal are kept only while the page is open, and on reload, the Operations reread from the server line up anew.
 
-After reload, Operations are reread with `GET /operations` and returned to the activity panel.
+After reload, Operations are reread with `GET /operations` and returned to the activity.
 Uploads cannot continue sending after a reload, because the browser holds the files being sent.
 For that reason, if the page is about to be closed during an upload, the browser's confirmation is shown.
 
@@ -525,6 +534,10 @@ Each time a word is attached or detached, the Entry's whole tags are saved, and 
 Ratings and tags too are requested, like media info, only when the selection has not changed for 200 ms.
 The rules for words and storage are authoritative in [Rating and Tag Design](./rating-tags.md).
 
+The info sheet shows the same contents for one Entry where the info panel is not in view: on a narrow screen, opened with "情報" (Info) in the context menu, and on every screen width, opened with the viewer's "情報" button for the open Entry (§3.4).
+It rises from the bottom on a narrow screen and from the right edge over the viewer on a wide one, and it requests the larger thumbnail, media info, the rating, and the tags when it opens, since the Entry does not change while it is open.
+On a narrow screen in the selection mode, the selection bar shows the count and the total size that the info panel shows for several Entries.
+
 ### 3.9 Display Preferences
 
 Display preferences are saved on the server.
@@ -536,12 +549,12 @@ When they could not be read, it runs with the defaults and notifies by a toast.
 Even if the display preferences cannot be read, browsing is not stopped.
 The shape and ranges of the set of values are defined by `openapi.yaml` and validated by the server.
 A `PUT` that contains an out-of-range value is rejected with 400, and the saved values do not change.
-How an archive opens is optional, and a set saved before it existed is read with the default, opening as a folder. `filmstripSize` is required. A set saved before it existed cannot be read, so `GET /preferences` fails with `SerdeError`, the web client runs with the defaults, and the next `PUT` saves the new shape. Deleting only the saved preferences row also resets it; the state directory holds users and ratings and is not deleted.
+A set saved with how an archive opens, which earlier versions held, is read without it, and the next `PUT` saves the set without it. `filmstripSize` is required. A set saved before it existed cannot be read, so `GET /preferences` fails with `SerdeError`, the web client runs with the defaults, and the next `PUT` saves the new shape. Deleting only the saved preferences row also resets it; the state directory holds users and ratings and is not deleted.
 The ranges and the values of the enums are written in the contract, so the generated router rejects when it reads the body, a value out of range with 400 and an unknown value of an enum with 422 ([design.md §4.4](../design.md#44-error-model-and-http-mapping)). The body of these rejections is a `Problem` whose `code` is `InvalidRequest`, and the web client judges the rejection from the status code alone.
 
 The display preferences have two sets: for wide screens and for narrow screens.
 The web client decides which set to use by the screen width (768 CSS px), and switches sets when the width changes.
-Only sorting and how an archive opens do not depend on the screen width, so each is held once outside the sets.
+Only sorting does not depend on the screen width, so it is held once outside the sets.
 
 | Value | Per set | Default (wide / narrow) |
 | --- | --- | --- |
@@ -551,13 +564,13 @@ Only sorting and how an archive opens do not depend on the screen width, so each
 | Swapping to the original image (automatic, only on zoom) | Yes | Automatic / Only on zoom |
 | Filmstrip size (5 levels) | Yes | 3 (56 CSS px) / 3 (saved, not used) |
 | Sorting (key and direction) | No | Name ascending |
-| How an archive opens (as a folder, in the viewer from its first page) | No | As a folder |
 
 The key and direction of sorting are the same as the values the listing API's `sort` and `order` take.
-The values are changed in two places: the listing's values in the settings menu, a popover opened from the gear button at the right end of the toolbar, and the viewer's values in the viewer's settings panel (§3.4).
-The menu shows the Layout, tile size, thumbnail shape of the set currently in use, sorting, and how an archive opens, each under a heading, and directly changes those values.
+The values are changed in two places: the listing's values in the display menu, a drop-down menu opened from the button with the sliders icon in the toolbar, and the viewer's values in the viewer's settings panel (§3.4).
+The display menu lists the Layout, sorting, the tile size as its five levels, and the thumbnail shape, in that order, the Layout, the tile size, and the shape being those of the set currently in use, each as a group of choices, and choosing one changes the value at once; in folder view, the folder settings' switch and "リセット" (Reset) come last.
+The menu holds only these values; the language and the update notice are on the Settings page (§3.12).
 The viewer's panel shows the filmstrip size and the swapping to the original image of the set currently in use.
-The narrow set has a filmstrip size because the shape of a set is one, but the narrow screen has no filmstrip, so the value is saved and neither used nor edited.
+The narrow set has a filmstrip size because the shape of a set is one, but the narrow screen's filmstrip has a fixed side (§3.4), so the value is saved and neither used nor edited.
 The other set is changed from a screen of that width. The menu does not show which set it changes.
 The menu shows only the choices of values that are in effect at that point.
 When the Layout is the list, the tile size choice is not shown.
@@ -573,16 +586,15 @@ The display preferences also hold `timelineLibraries`, outside the sets, which i
 
 Folder settings hold the same values for a folder and the folders under it, in the same shape, with any value left unset ([design.md §6.5](../design.md#65-shelves-and-folder-settings)).
 They are read at startup together with the display preferences, and read again when the web client finishes changing Entries, since the daemon carries them with renames and moves. When they cannot be read, it runs without them and notifies by a toast; until they are read, the menu shows neither the switch nor "リセット" and sends its changes to the display preferences, because a write replaces a folder's whole settings and would drop values the client has not read.
-In folder view, the settings menu has "このフォルダ以下に保存" (Save for this folder and below). It starts on in a folder that has its own settings and off in one that has none, and is decided again when the current folder changes.
+In folder view, the display menu has "このフォルダ以下に保存" (Save for this folder and below). It starts on in a folder that has its own settings and off in one that has none, and is decided again when the current folder changes.
 While it is on, a change in the menu saves only that value in the current folder's settings, a per-set value in the set in use, and leaves the folder's other values as they are; turning it on saves nothing by itself.
 While it is off, the changes go to the display preferences, and a value that the current folder or a folder above sets is shown, since it is in effect, but cannot be changed: the menu names that folder beside it, and turning the switch on lets the value be saved for the current folder.
 The list's column headers and the tile size shortcuts follow the same rule: while the switch is off, they do not change a sort or a tile size that a folder sets, and the headers name that folder.
 While it is on, a value the current folder takes from a folder above is named the same way.
 "リセット" (Reset) is shown when the current folder has settings, removes them, and turns the switch off; when the removal fails, the settings stay and a toast notifies.
 Writing a folder's settings is sent, as the whole of that folder's settings, when operations have stopped for 500 ms, and a failure returns the folder's values to the saved ones and notifies by a toast, as for the display preferences.
-The menu also has how an archive opens, which in folder view goes where the switch sends the other values, and in a Shelf is the Shelf's value, with no choice selected while the Shelf leaves it to the folder settings and the display preferences.
 A folder's values are resolved value by value: from its own settings, then the nearest folder above it that sets the value, then the display preferences.
-In a Shelf, the Layout, the sort, the tile size, and the thumbnail shape are resolved from the display preferences and the Shelf, without folder settings, and how an archive opens from the Shelf, then the folder settings at or above the archive's path, then the display preferences.
+In a Shelf, the Layout, the sort, the tile size, and the thumbnail shape are resolved from the display preferences and the Shelf, without folder settings.
 The menu's changes in a Shelf become its changes to save (§3.6). A search changes none of these values.
 
 ### 3.10 Timeline Layout
@@ -603,7 +615,7 @@ On a narrow screen, the same rows are in the left drawer's Shelf tab.
 The listing is a grid, and the order is fixed to newest first.
 Every time the day changes, a heading with the date and day of the week (2025年5月3日（土）, Saturday, May 3, 2025) is inserted and the row is broken.
 Tile size and thumbnail shape follow the same layers as other Layouts (§3.9).
-The settings menu does not show sorting.
+The display menu does not show sorting.
 
 The timeline Layout does not reserve the overall height in advance.
 If the visible rows and the rows in the margin of one screen above and below have not yet been read, the continuation in that direction is read 200 items at a time.
@@ -631,13 +643,32 @@ That tile becomes an icon showing the kind, the same as files whose thumbnail ca
 
 The web client is shown in English or Japanese. English is the default and the base of the translations.
 When the user has not chosen a language, it follows the browser's language list in order and uses the first language it supports, or English if none matches.
-The settings menu offers Auto, English, and 日本語. The choice is saved per device in the browser's `localStorage` under `pxna.language`, and Auto removes it.
+The "一般" (General) section of the Settings page offers Auto, English, and 日本語 (§3.12). The choice is saved per device in the browser's `localStorage` under `pxna.language`, and Auto removes it.
 The choice is read before the first render, so the screen does not flash in another language, and it also applies to the login and setup screens, which are shown before the server's display preferences are available.
 Strings live in [en.ts](../../ui-web/src/i18n/locales/en.ts) and [ja.ts](../../ui-web/src/i18n/locales/ja.ts). The type checker requires `ja.ts` to have the same keys as `en.ts`, and a test requires the same placeholders.
 Counts use plural keys: English has `_one` and `_other`, and Japanese has only `_other`. Dates and the names of months follow the language.
 Strings are read with `t` at render time, so changing the language rebuilds the whole screen. Open menus and other transient state are lost, and server state stays in the `QueryClient`.
 The `detail` of an API error is English text for logs. The client shows a translation chosen by the error's `code` and falls back to `detail` only when the response has no `code`.
 The daemon and the API are not translated.
+
+### 3.12 Settings
+
+The Settings page at `/settings` holds what is not the appearance of a listing or the viewer, and is opened from the "設定" (Settings) row at the bottom of the left area, or of the drawer on a narrow screen.
+The row has the gear icon, which nothing else uses, so that the icon names only this page; the display menu and the viewer's panel use the sliders icon (§3.9, §3.4).
+The page takes the place of the left area and the listing below the toolbar, and the toolbar's back button, like the browser's back operation, returns to the URL the page was opened from.
+
+The page has four sections, each a group of rows with a heading, the layout the iOS app's Settings screen uses.
+
+| Section | Rows |
+| --- | --- |
+| "アカウント" (Account) | The signed-in user, and "ログアウト" (Log out) |
+| "キャッシュ" (Cache) | For thumbnails and sprite sheets and for display images, the budget of the image cache, chosen from 128 MiB, 256 MiB, 512 MiB, 1 GiB, and 2 GiB, and the space it takes now |
+| "一般" (General) | The language (§3.11) |
+| "バージョン情報" (About) | The versions of the web client and the daemon, and, when `GET /version` knows a newer release, its notice with a link to the release ([design.md §9.5](../design.md#95-updates)) |
+
+The budgets start at the defaults of §5.1 "Keep Received Images in IndexedDB and Revalidate Them" and are saved per device in `localStorage` under `pxna.imageCacheBudgets`, since the cache is the browser's; a smaller budget drops the least recently used images beyond it at once.
+While a newer release is known, the Settings row carries a dot, so that the notice is seen without opening the page.
+The page shows no display preference, which the display menu and the viewer's panel change where their effect is seen.
 
 ## 4. Thumbnail Requests
 
@@ -702,22 +733,24 @@ Management is easy, but as a screen for viewing images and videos the thumbnails
 A method leaning toward a photo app, with minimal UI parts and the tree placed in a collapsible sidebar.
 It suits viewing, but management operations come second and a Library with a deep hierarchy is hard to walk, so we rejected it.
 
-#### The Web Client Targets Desktops and Provides Browsing on Narrow Screens
+#### Give Narrow Screens Every Operation of Wide Screens, Reached by Touch
 
 **Decision**
-The web client is made for desktop browsers, and on narrow screens provides browsing, search, and the viewer, and does not show Entry operations (§3.1).
+A narrow screen offers every operation a wide screen offers: Entry operations, uploads, the info of an Entry, and the viewer's modes, filmstrip, and rate mode (§3.1, §3.4, §3.7, §3.8).
+It reaches them by touch, with the selection mode, the long press, the dialog that chooses a destination, and the info sheet, where a wide screen uses multiple selection with the pointer, drag and drop, the clipboard, and keys.
+Flipbook playback is the exception, because a touch screen has no hover and the long press opens the context menu (§3.3).
 
 **Reason**
-The Library can be viewed from a phone browser.
-Entry operations presuppose multiple selection, drag and drop, the context menu, and key operations, so a separate touch operation system need not be built.
+The owner opens Pxna from a phone browser as well as from the iOS app, and the iOS app gets every operation too ([design.md §11.1](../design.md#give-the-web-client-and-the-ios-app-the-same-operations)), so a phone browser that only browsed was the one place where a file seen could not be acted on.
+The operations stay the same; only their entrances change with the width, so the rules of §3.7, the requests, and the activity are shared.
 
 **Rejected alternative 1**
-A method that targets only desktops.
-One layout would suffice, but there would be no way to view the Library from a phone, so we rejected it.
+Browsing, search, and the viewer only, without Entry operations, on a narrow screen.
+It was the earlier form and avoided a second way of operating, but it left the phone browser behind the iOS app, so it gave way.
 
 **Rejected alternative 2**
-A method that treats desktop and phone equally and makes the phone web client the main phone client.
-It would make the phone web client a full client, but long-press menus, swipe operations, and consideration for transfer volume would have to be built on all screens, so we rejected it.
+A method that targets only desktops.
+One layout would suffice, but there would be no way to view the Library from a phone, so we rejected it.
 
 #### Show Archives in the Tree Too
 
@@ -748,17 +781,18 @@ It is the simplest, but the edges of portrait and landscape images are cut and t
 #### Choose the Tile Size from 5 Levels
 
 **Decision**
-The size of tiles is chosen from the 5 levels of tile size, and switched with the slider, the wheel, and key operations (§3.2).
+The size of tiles is chosen from the 5 levels of tile size, and switched with the display menu's five choices, the wheel, and key operations (§3.2).
 On a wide screen, the level's value is the minimum length of a tile's side, and columns are widened to fill the listing's width.
 
 **Reason**
-Thumbnails need to be requested again only when the level is changed, and requests do not go out in succession while the slider is being moved.
+Thumbnails need to be requested again only when the level is changed, and a change of level is one choice, so requests do not go out in succession.
 Five levels can cover from a small display for surveying the listing to a large display for comparing images one by one.
 If columns are widened to fill the listing's width, no imbalance of margin remains between tiles and at the right edge regardless of the listing's width.
 
 **Rejected alternative 1**
 A method with a slider that changes the size continuously.
 The operation is smooth, but a device to thin out requests while it is being moved would be needed, so we rejected it.
+A slider over the five levels was the form of the settings menu, and gave way to choices when the menu became a drop-down of choices (§3.9).
 
 **Rejected alternative 2**
 A method with three levels: small, medium, and large.
@@ -834,13 +868,12 @@ It needs no request, but an Entry added or removed before it changes the positio
 #### Make Name Input a Modal Dialog and Show the Target's Path
 
 **Decision**
-New folder and rename enter the name in the same modal dialog. The dialog shows the target's Library-relative path. When the screen switches to narrow, unsent dialogs and delete confirmations are canceled (§3.7).
+New folder and rename enter the name in the same modal dialog, on every screen width. The dialog shows the target's Library-relative path (§3.7).
 
 **Reason**
 The selection remains even when scrolled, and the listing is virtualized. With in-place editing, one needed to scroll to find a target outside the rendering range, and for a new folder to add a provisional tile outside the order.
 With a dialog, it can be opened regardless of whether the target is rendered, and the implementation of listing virtualization and of editing can be kept separate.
 Wherever it is opened from, in the listing or the tree, the same input and rules apply, and since the dialog can show the target's path, mix-ups are prevented.
-Leaving input and confirmation on a narrow screen cannot keep the per-screen-width operations contract of browsing only, so they are canceled on switching.
 
 **Rejected alternative 1**
 A method that keeps in-place editing (the previous method).
@@ -912,19 +945,24 @@ It would be convenient if the user is later allowed to choose light and dark, bu
 #### Do Move and Copy with the Clipboard and Drag and Drop
 
 **Decision**
-Move and copy are done with cut, copy, and paste using a clipboard inside the web client, and with drag and drop to the tree or folder tiles (§3.7).
+On a wide screen, move and copy are done with cut, copy, and paste using a clipboard inside the web client, and with drag and drop to the tree or folder tiles; on a narrow screen, with a dialog that chooses the destination (§3.7).
 
 **Reason**
-They can be used with the same operations as Finder or Explorer, and if the destination folder is visible on screen, one drop suffices.
+On a wide screen they can be used with the same operations as Finder or Explorer, and if the destination folder is visible on screen, one drop suffices.
 For a distant folder, cut, then open that folder and paste.
+A narrow screen has no room to show what the clipboard holds while the owner walks to the destination, and a drag has to start from a long press that already opens the context menu, so a dialog finishes the move without leaving the place, as the Files app of iOS does; its tree is the part the conditions panel already uses for locations.
 
 **Rejected alternative 1**
 A method with only cut, copy, and paste.
 It avoids handling drag in the virtualized listing and tree (auto-scroll at the edges, auto-expansion of the tree), but even a move to a visible folder would need three operations, so we rejected it.
 
 **Rejected alternative 2**
-A method that opens a dialog for choosing the destination with "Move" and "Copy".
-It completes without moving to another screen, but another tree would have to be built inside the dialog, so we rejected it.
+The dialog for choosing the destination on wide screens too.
+It would give one way on every width, but on a wide screen the destination is usually in the tree beside the listing, where a drop is one operation, so we rejected it.
+
+**Rejected alternative 3**
+The clipboard on narrow screens too.
+The way would match the wide screen, but the owner would carry a hidden state across screens, which would need a banner of its own, so we rejected it.
 
 #### Check Name Conflicts Before Sending and Ask Only Once
 
@@ -946,10 +984,10 @@ The implementation is simple, but one more operation would be added even when th
 #### Keep Each Request's Result in Mixed Moves and Copies
 
 **Decision**
-A selection mixing files and folders is one request. A terminal Operation in the response is kept as the result and a running one is handed to the activity panel. Cut removes the items when the request is accepted and keeps them all when it is rejected immediately. If another cut or copy is performed during the operation, that new content is not changed by the response of the earlier request.
+A selection mixing files and folders is one request. A terminal Operation in the response is kept as the result and a running one is handed to the activity. Cut removes the items when the request is accepted and keeps them all when it is rejected immediately. If another cut or copy is performed during the operation, that new content is not changed by the response of the earlier request.
 
 **Reason**
-The API's endpoints are split by kind, and a mixed selection cannot be sent in a single request. Even if partially successful, the user needs to be able to confirm the remaining failures and the accepted operations. Keeping accepted items allows resending, and emptying the whole would require reselecting the items rejected immediately. Individual failures after acceptance are checked in the activity panel, and the items to retry are chosen again.
+The API's endpoints are split by kind, and a mixed selection cannot be sent in a single request. Even if partially successful, the user needs to be able to confirm the remaining failures and the accepted operations. Keeping accepted items allows resending, and emptying the whole would require reselecting the items rejected immediately. Individual failures after acceptance are checked in the activity, and the items to retry are chosen again.
 
 **Rejected alternative**
 A method that waits for the Operation's completion and restores the items not moved. It would need additional processing to reconcile partial failures inside folders with the top-level sources, so we rejected it.
@@ -974,7 +1012,7 @@ Even if a folder is renamed, files underneath should not be sent into a folder o
 #### Keep Each Request's Result in Mixed Deletions
 
 **Decision**
-Deleting files and folders is one request per Library, and even if one Library's request fails, the others' Operations are kept. For a deletion that finished before the response, the listing is reread; a failed request or a terminal Operation with failures is notified by a toast, and the Operation is handed to the activity panel.
+Deleting files and folders is one request per Library, and even if one Library's request fails, the others' Operations are kept. For a deletion that finished before the response, the listing is reread; the result of every request, a failed request or a terminal Operation with failures included, is shown in the activity.
 
 **Reason**
 There is no mechanism to cancel two requests together. Reporting only the failure of one would leave the user unable to confirm the progress or result of the other.
@@ -999,15 +1037,17 @@ The implementation is small, but in folders containing videos, only the videos w
 A method that advances videos to the next in 5 seconds too.
 They could not be seen to the end, which does not suit the slideshow's purpose, so we rejected it.
 
-#### Gather Display Preferences into a Settings Menu and a Viewer Panel
+#### Gather Display Preferences into a Display Menu and a Viewer Panel
 
 **Decision**
-The Layout, tile size, thumbnail shape, sorting, and how an archive opens are placed in a single settings menu opened from the toolbar's gear button, on both wide and narrow screens. The menu changes only the set currently in use (§3.9).
-The settings that only the viewer uses, the filmstrip size and the swapping to the original image, are placed in the viewer's settings panel (§3.4), not in the settings menu.
+The Layout, sorting, the tile size, and the thumbnail shape are placed in a single display menu, a drop-down menu opened from the toolbar's button with the sliders icon, on both wide and narrow screens. The menu changes only the set currently in use (§3.9).
+Settings that are not about the appearance, such as the language and the update notice, are on the Settings page instead (§3.12).
+The settings that only the viewer uses, the filmstrip size and the swapping to the original image, are placed in the viewer's settings panel (§3.4), not in the display menu.
 
 **Reason**
 When display settings line up on the toolbar, they compete for width with the breadcrumb, the search button, and the operations. Display settings are not changed often, so folding them into a menu is not a problem.
 Wide and narrow screens use the same part, so implementations per screen width need not be separated.
+A gear promises settings of any kind, and the popover behind it had come to hold the language and the update notice beside the appearance, in sliders, switches, and selects of different shapes; a menu of choices with the sliders icon holds only the appearance, so the icon and the contents say the same.
 A separate view menu and settings screen showed the same values in two places, and the user had to know which entrance held which value.
 The swapping to the original image and the filmstrip size only matter while the viewer is open, and the viewer is modal, so the listing's menu cannot be reached from it. Placing them in the viewer lets the user see the effect of a change while changing it.
 Each value still has one entrance.
@@ -1019,6 +1059,10 @@ Operation would take one step, but the bar gets crowded and the parts are kept i
 **Rejected alternative 2**
 A method that keeps, next to the menu, a settings screen that shows the wide and narrow sets side by side (the previous method).
 The other set could be changed from any device, but the menu and the screen overlapped in most values, so we rejected it.
+
+**Rejected alternative 3**
+The popover behind the gear with all its controls, under the sliders icon.
+It was the form before the display menu and needed the least change, but the language and the update notice would stay among the appearance, so it gave way.
 
 #### Change the Width of the Tree and Info Panel by Dragging, and Save It per Device
 
@@ -1072,7 +1116,7 @@ It would need internationalization on the Rust side for messages that are mostly
 #### Activity Becomes Read When Opened, and Finished Items Can Be Removed
 
 **Decision**
-When the panel is opened, the items lined up at that time become read and are shown faintly, and only the number of unread ones is shown in the status bar's button. Finished items can be removed with ×, and items in progress remain until they finish (§3.7).
+When the sheet is opened, the items lined up at that time become read and are shown faintly, and only the number of unread ones is shown on the activity button. Finished items can be removed with ×, and items in progress remain until they finish (§3.7).
 
 **Reason**
 If finished items stay lined up, they cannot be told apart from new results and the number on the button does not decrease.
@@ -1082,14 +1126,15 @@ If items in progress could be removed, the cancel operation would be lost.
 A method that removes them automatically after a fixed time.
 They would vanish before being read, so we rejected it.
 
-#### Show the Progress of Asynchronous Operations and Uploads in the Activity Panel
+#### Show the Progress of Operations and Uploads in a Sheet Opened from the Toolbar
 
 **Decision**
-Operations that become Operations and uploads are lined up in the collapsible activity panel at the bottom right, showing progress, cancellation, and failed Entries (§3.7).
+Operations, uploads, and the results of pastes, drops, and deletions that finished before the response or were rejected are lined up in the activity sheet, running items with their progress and cancellation and finished ones with their failed Entries (§3.7), and the sheet is opened from the activity button at the end of the toolbar, which is shown while the activity has an item and marks unread, running, and failed items (§3.7).
 
 **Reason**
 The progress of large copies and uploads is visible, and they can be canceled midway.
 Even after a reload, the state can be restored from the Operations remaining on the server.
+A button in the toolbar is in the same place on every screen width, while a narrow screen has no status bar for a button and no room for an overlaid panel, and the sheet covers the listing only while the owner looks at it.
 
 **Rejected alternative 1**
 A method that only notifies start, completion, and failure by toasts.
@@ -1098,6 +1143,81 @@ It is enough for small operations, but the progress of large copies and uploads 
 **Rejected alternative 2**
 A method that shows the number running in the status bar and opens details on click.
 It does not occupy the screen, but with the number alone one cannot know which operation has progressed how far and which Entries failed until opening it, so we rejected it.
+
+**Rejected alternative 3**
+A collapsible panel overlaid at the bottom right, collapsed into a button at the edge of the status bar.
+It was the earlier form and kept progress in sight, but it covered the corner of the listing while open and had no place on a narrow screen, so it gave way.
+
+#### Report the Results of Operations and Uploads Only in the Activity
+
+**Decision**
+The results of pastes, drops, uploads, and deletions, whether they finished before the response or ran as Operations, are shown only in the activity, and their start, completion, and failure are not notified by toasts. Other notices, such as a failed save of the display preferences or of a Shelf, stay toasts ([Web UI Design §5](./web-ui.md#5-errors-and-notifications)).
+
+**Reason**
+A result told in a toast and kept in the activity is told twice, and toasts of a long run of operations piled up over the listing.
+The activity keeps a result, with its failed Entries, until the owner has read it, and the button's mark says that there is something to read.
+Notices that are not results of operations have no list to stay in, and a toast is where the owner sees them without looking for them.
+
+**Rejected alternative 1**
+No toasts at all, with each notice shown where its operation was made.
+Every notice would have a fixed place, but a failed save in the conditions panel would be hidden in the closed drawer of a narrow screen, so we rejected it.
+
+**Rejected alternative 2**
+A toast for a result that finished before the response, and the activity for the rest.
+It was the earlier form and told quick results at once, but whether a result was a toast or an item depended on timing the owner cannot see, so it gave way.
+
+#### Put the Settings That Are Not Display on a Settings Page Opened from the Bottom of the Left Area
+
+**Decision**
+The Settings page holds the account, the image cache, the language, and the versions with the update notice, in sections of rows, and is opened from the "設定" (Settings) row with the gear icon at the bottom of the left area or the drawer (§3.12).
+The toolbar has no user menu; logging out is on the page.
+
+**Reason**
+These settings are changed rarely and are not about what is on screen, so they need no place in the toolbar, and a row at the bottom of the left area is in the same place on every screen width and in both tabs.
+Sections of rows with their values beside their names, as the iOS app's Settings screen has, read at a glance and grow by a row.
+With the gear naming only this page, the owner knows where each kind of setting is from its icon alone.
+
+**Rejected alternative 1**
+A user menu at the right of the toolbar that holds "設定" and "ログアウト".
+The left area would hold only places, but the toolbar would get one more button, so we rejected it.
+
+**Rejected alternative 2**
+A third tab beside "Library" and "Shelf".
+The tabs change the listing with the left area ([Switch Between the Libraries and the Shelves with Tabs in the Left Area](#switch-between-the-libraries-and-the-shelves-with-tabs-in-the-left-area)), and Settings has no listing, so we rejected it.
+
+**Rejected alternative 3**
+The language and the update notice in the display menu, as the settings menu held them.
+It was the earlier form and needed no page, but it mixed settings that are not about the appearance into the appearance, so it gave way.
+
+#### Select by Touch in a Selection Mode, and Open an Entry's Menu by a Long Press
+
+**Decision**
+On a narrow screen, "選択" (Select) in the header enters the selection mode, in which taps toggle the selection and a bar at the bottom holds the operations on the selection, and a long press opens the context menu of one Entry (§3.1, §3.7).
+
+**Reason**
+A tap opens an Entry, so selecting needs a mode in which a tap means something else, and the button names the mode before it is entered, as the Photos and Files apps of iOS do.
+A long press is the touch counterpart of a right click, so the context menu of a wide screen serves one Entry without entering the mode.
+
+**Rejected alternative 1**
+A long press that selects the Entry and enters the selection mode.
+It needs no button, but acting on one Entry would go through the mode and a bar, so we rejected it.
+
+**Rejected alternative 2**
+The long-press menu only, without multiple selection.
+It is the simplest, but many photos could not be moved or deleted together, so we rejected it.
+
+#### Show an Entry's Details in an Info Sheet Where the Info Panel Is Not in View
+
+**Decision**
+The info sheet shows the contents of the info panel for one Entry: on a narrow screen from the context menu, and on every screen width from the viewer's "情報" (Info) button (§3.4, §3.8).
+
+**Reason**
+A narrow screen has no room for the panel beside the listing, and the panel is hidden behind the viewer on a wide screen, so details would otherwise be out of reach exactly where an Entry is looked at.
+One part serves both places, with the requests of the panel made once when the sheet opens, since its Entry does not change while it is open.
+
+**Rejected alternative**
+Showing details only in the info panel of a wide screen.
+It was the earlier form, deferred until the panel had been used, but it left the narrow screen and the viewer without details, so it gave way.
 
 #### Save Display Preferences on the Server and Hold Two Sets by Screen Width
 
@@ -1159,26 +1279,30 @@ Behavior would be the same regardless of format, but the display image never bec
 A method that switches to the original image with a viewer button.
 The user could decide the transfer volume, but an operation would be needed every time a photo is flipped, so we rejected it.
 
-#### Give the Wide-Screen Viewer Three Display Modes
+#### Give the Viewer Three Display Modes
 
 **Decision**
-The wide-screen viewer switches between standard, gallery, and focus modes with a switch of three choices in its header, and the mode is saved per device (§3.4). The listing's grid keeps its square tiles.
+The viewer switches between standard, gallery, and focus modes with a switch of three choices in its header, in the "その他" (More) menu on a narrow screen, and the mode is saved per device (§3.4). The listing's grid keeps its square tiles. On a narrow screen, gallery mode scrolls vertically.
 
 **Reason**
 Opening a file is already where the user chooses to look at contents instead of managing them, so the presentation that shows works large belongs in the viewer, and the listing's management skeleton stays intact. Every entrance shares the viewer, so folder view and every Shelf get the modes without separate work.
 The header stays visible in every mode, so the way back and the current mode are always on screen, at the cost of some margin.
 The mode follows how a device is used and carries no meaning for the Library, as with the info panel's open/closed state, so saving it per device needs no change to the daemon or the API.
-Narrow screens have no filmstrip or rate mode, and the touch layout of the modes is a separate design, so the modes wait for it.
+A phone held upright has height to spare and a swipe scrolls vertically, so the narrow gallery stacks the items full width, which shows them larger than the grid of the listing.
 
 **Rejected alternative 1**
+The modes on wide screens only.
+It was the earlier form and waited for a touch layout, but it gave way when narrow screens got every operation of wide ones ([Give Narrow Screens Every Operation of Wide Screens, Reached by Touch](#give-narrow-screens-every-operation-of-wide-screens-reached-by-touch)).
+
+**Rejected alternative 2**
 A presentation mode of the listing that hides the tree, the info panel, and the status bar.
 It needs no viewer change, but tiles stay square and the management skeleton has to be restored for every operation, so we rejected it.
 
-**Rejected alternative 2**
+**Rejected alternative 3**
 Entering a gallery with a button and `g`, with a small toggle at the bottom right and no header.
 It gives the most margin, but the way back is hidden and there are two levels of switching, so we rejected it.
 
-**Rejected alternative 3**
+**Rejected alternative 4**
 Choosing the display mode in the viewer settings panel.
 It adds no buttons, but it takes too many operations to compare modes while viewing, so we rejected it.
 
@@ -1233,7 +1357,7 @@ Letting each part open its own socket. The parts would keep their own state, but
 #### Keep Received Images in IndexedDB and Revalidate Them
 
 **Decision**
-The socket client keeps received images in IndexedDB with their `ETag`, with separate budgets for thumbnails and sprite sheets (256 MiB) and display images (512 MiB), drops the least recently used beyond the budget, revalidates each kept image when it is wanted, and deletes the cache on logout (§4).
+The socket client keeps received images in IndexedDB with their `ETag`, with separate budgets for thumbnails and sprite sheets (256 MiB by default) and display images (512 MiB by default), which the Settings page changes per device (§3.12), drops the least recently used beyond the budget, revalidates each kept image when it is wanted, and deletes the cache on logout (§4).
 
 **Reason**
 The browser's HTTP cache does not keep what a WebSocket carries. Without a cache of its own, every reload and every new tab would transfer every image again. IndexedDB holds blobs with the fields needed to find and evict them, which the Cache API, keyed by request, does not.
@@ -1351,14 +1475,14 @@ By using the browser's modal mechanism and handling the focus cycle and restorat
 #### Draw the Viewer's Confirmation Dialogs, Menus, and Toasts Inside the Outer Frame Element
 
 **Decision**
-The viewer's confirmation dialogs, menus, and result toasts are drawn inside the outer frame element within the modal `dialog`.
+The viewer's confirmation dialogs, menus, info sheet, and toasts are drawn inside the outer frame element within the modal `dialog`.
 The target of full-screen display is also made that outer frame element.
 For the viewer's result toasts, a dedicated `Toaster` is placed inside the outer frame element.
 
 **Reason**
 While the browser's modal is open, elements drawn outside the `dialog` end up behind it and cannot be operated.
 The `dialog` element itself cannot be made full screen, but an element that is its descendant can, and elements drawn inside it are also visible and operable in full screen ([Measurements of Chromium](../knowledge/chromium-modal-dialog-fullscreen.md)).
-If aligned to the outer frame element, the header, filmstrip, confirmation dialogs, menus, and toasts are seen in the same place in both modal and full screen.
+If aligned to the outer frame element, the header, filmstrip, confirmation dialogs, menus, info sheet, and toasts are seen in the same place in both modal and full screen.
 In the confirmation dialogs and menus inside the outer frame, the Esc `keydown` reaches the viewer even after Radix handles it, and a Tab reaches the `Modal` cycle, so the viewer does not handle a `keydown` that has already been handled, and `Modal` does not handle a Tab inside ([Measurements of Radix](../knowledge/radix-nested-layer-events.md)).
 
 **Rejected alternative 1**
@@ -1581,23 +1705,32 @@ It is the purest form, but an owner would have to build a timeline before seeing
 Keeping the timeline's Libraries in the display preferences as the chosen ones.
 It saved the choice without a URL, but it gave way when the timeline became a Shelf, whose locations hold the choice.
 
-#### Decide How an Archive Opens by Settings, Not by Layout
+#### Open an Archive as a Folder, and Keep Layouts Apart from Opening
 
 **Decision**
 The Layouts are the grid, the list, and the timeline.
 Whether a listing shows folders and archives as tiles or a flat set of files follows the Scope's choice of descendants.
-Whether opening an archive shows its pages as a folder or opens the viewer at its first page is a display setting, resolved over the display preferences, the folder settings, and the Shelf ([design.md §11.1](../design.md#resolve-display-settings-over-the-display-preferences-folder-settings-and-the-shelf)).
-An archive that opens in the viewer can still be entered as a folder with "フォルダとして開く" (Open as folder) in its context menu (§3.4).
+Opening an archive always shows its contents as a folder, and no setting opens it in the viewer (§3.4).
 
 **Reason**
-What is listed, how it is arranged, and how an opened Entry behaves are then three settings that do not overlap.
-A shelf of books is a Scope of several folders in the grid with archives opening in the viewer, and larger covers come from the tile size and shape the grid already has.
+What is listed and how it is arranged are then two settings that do not overlap, and what opening does is fixed.
+Opening the viewer at an archive's first page saved one tap over opening the archive and its first image, but it needed a setting resolved over three layers, "フォルダとして開く" (Open as folder) to undo it, and a separate path in both clients that pushed the archive's listing under the viewer; that cost more than the tap.
+Reading an archive as a book is a reader's work, which waits for its own design (§5.2 "Reading an Archive as a Book").
+A shelf of books is a Scope of several folders in the grid, and larger covers come from the tile size and shape the grid already has.
 
 **Rejected alternative 1**
-A bookshelf Layout that shows covers and opens archives in the viewer.
-It is easy to explain, but it would overlap the setting of how an archive opens and need a rule for which wins, so we rejected it.
+How an archive opens as a display setting, resolved over the display preferences, the folder settings, and the Shelf, opening the viewer at the first page.
+It was the earlier form and opened a shelf of books in the viewer from any client, but it gave way for the cost above.
 
 **Rejected alternative 2**
+"ビューアで開く" (Open in viewer) in the context menu of an archive, without a setting.
+It would keep one tap for a reader, but most of the separate path would stay for it, so we rejected it.
+
+**Rejected alternative 3**
+A bookshelf Layout that shows covers and opens archives in the viewer.
+It is easy to explain, but it would mix how Entries are arranged with what opening does, so we rejected it.
+
+**Rejected alternative 4**
 Separate Layouts for a grid of folders and a flat grid.
 They would repeat the Scope's choice of descendants and allow contradictory pairs, so we rejected it.
 
@@ -1692,7 +1825,7 @@ It was the earlier form and sat with the listing it narrows, but it took height 
 
 **Rejected alternative 2**
 A panel below the tree in the Library tab too, which shows the folder settings.
-The bottom of the left area would always hold the settings of what is listed, but the folder settings would move out of the settings menu, where they are changed with the values they save ([Save Folder Settings from the Settings Menu](#save-folder-settings-from-the-settings-menu)), so we rejected it.
+The bottom of the left area would always hold the settings of what is listed, but the folder settings would move out of the display menu, where they are changed with the values they save ([Save Folder Settings from the Display Menu](#save-folder-settings-from-the-display-menu)), so we rejected it.
 
 **Rejected alternative 3**
 Putting the conditions in the left area in place of the tree, as search mode did.
@@ -1786,14 +1919,13 @@ A URL would show exactly what was seen, but it would disagree with the Shelf as 
 Replacing the old URLs of search and the timeline, `/search`, `/search/{libraryId}`, `/timeline`, and `/timeline/{libraryId}`, with the listings they showed.
 It was the earlier form and kept old bookmarks working, but each old form needed a translation and tests of its own, and a search over several locations has no present form to go to, so it gave way.
 
-#### Do Not Apply Folder Settings Inside a Shelf, Except How an Archive Opens
+#### Do Not Apply Folder Settings Inside a Shelf
 
 **Decision**
-In a Shelf, the Layout, the sort, the tile size, and the thumbnail shape are resolved from the display preferences and the Shelf, without folder settings; how an archive opens is resolved from the Shelf, then the folder settings at or above the archive's path, then the display preferences (§3.9).
+In a Shelf, the Layout, the sort, the tile size, and the thumbnail shape are resolved from the display preferences and the Shelf, without folder settings (§3.9).
 
 **Reason**
 A Shelf's listing spans folders, so no one folder's Layout, sort, or tile size could apply to it.
-How an archive opens belongs to the archive, and a book opened from a Shelf should open as it does in its folder in the tree.
 
 **Rejected alternative**
 Applying the folder settings of the Shelf's location.
@@ -1808,12 +1940,12 @@ Folder view and folder settings offer the grid and the list only (§3.6, §3.9, 
 
 **Reason**
 The two kinds of Shelves are browsed in different ways, by date and by folder, and the left area shows each one's own navigation, so which kind a Shelf is belongs to the Shelf rather than to a display value.
-Saving the type keeps the left area from changing when a value of the settings menu changes.
+Saving the type keeps the left area from changing when a value of the display menu changes.
 The timeline order lists images and videos only ([Listing and Search Design §4.6](./listing.md#46-pages-in-timeline-date-order)), and folder view lists the direct children of every kind.
 
 **Rejected alternative 1**
 Taking the kind of a Shelf from its Layout, the timeline Layout being offered in a Shelf of images and videos.
-It was the earlier form and stored nothing new, but choosing another Layout in the settings menu would swap the tree under the Shelf for its months, so it gave way.
+It was the earlier form and stored nothing new, but choosing another Layout in the display menu would swap the tree under the Shelf for its months, so it gave way.
 
 **Rejected alternative 2**
 A Shelf type fixed when the Shelf is created.
@@ -1839,10 +1971,10 @@ It would leave the left area as it is, but the months would be hidden while scro
 Replacing the tree with the years and months, as the timeline did.
 It was the earlier form, but it gave way when the left area came to hold the navigation.
 
-#### Save Folder Settings from the Settings Menu
+#### Save Folder Settings from the Display Menu
 
 **Decision**
-In folder view, the settings menu has "このフォルダ以下に保存" (Save for this folder and below); while it is on, the menu's changes are saved as the current folder's settings, the menu names the folder a value is taken from, and "リセット" (Reset) removes the current folder's settings (§3.9).
+In folder view, the display menu has "このフォルダ以下に保存" (Save for this folder and below); while it is on, the menu's changes are saved as the current folder's settings, the menu names the folder a value is taken from, and "リセット" (Reset) removes the current folder's settings (§3.9).
 The switch starts on exactly in a folder that has its own settings, a change saves only the changed value, and while the switch is off a value that a folder sets cannot be changed from the menu, the list's column headers, or the tile size shortcuts.
 
 **Reason**
@@ -2007,29 +2139,16 @@ We do not know how much demand there is for taking things out together to local.
 **Conditions for deciding**
 When situations of taking multiple files or folders out to local arise repeatedly in actual use.
 
-#### Whether to Show an Entry's Details from the Viewer
-
-**Current state**
-The info panel is placed to the right of the listing (§3.8) and is not visible while the viewer is open.
-The viewer has no button that shows an Entry's details.
-
-**Why not decide now**
-If details were shown in the viewer, the same contents would be shown under the same request rules as the info panel (§3.8).
-Until the info panel is used on real screens, we cannot judge whether overlaying that part on the viewer is enough.
-
-**Conditions for deciding**
-When the info panel has been used on real screens and one can judge whether overlaying the same part on the viewer is enough.
-
 #### Reading an Archive as a Book
 
 **Current state**
-An archive opened in the viewer is shown with the viewer of §3.4, one Entry at a time in the order of the archive's listing.
+An archive opens as a folder, and its images and videos are viewed with the viewer of §3.4, one Entry at a time in the order of the archive's listing.
 There is no reading direction, no two-page spread, and no way to resume at the page last read.
 
 **Why not decide now**
 How a book is read depends on the book: right-to-left or left-to-right, single pages or spreads, and a cover that stands alone; whether these come from the archive, from the folder settings, or from the owner each time is not chosen.
 Resuming needs a reading position per archive, and whether it is stored by the daemon like folder settings, so that the phone and the desktop share it, or per device, is open, as is how a position survives an outside rename of the archive.
-The iOS app reads books too ([design.md §11.1](../design.md#organize-on-the-web-client-and-view-on-the-phone)), so the reader should be designed once for both clients.
+The iOS app reads books too ([design.md §11.1](../design.md#give-the-web-client-and-the-ios-app-the-same-operations)), so the reader should be designed once for both clients.
 
 **Conditions for deciding**
 When the Shelves are built and reading books in the viewer of §3.4 is the main use that falls short, or before either client builds a reader.
@@ -2100,8 +2219,13 @@ Only the dependencies must be respected.
 | --- | --- | --- |
 | C11 | Discard the states of folder and archive tiles and want them again when the listing is reread after the daemon's own change (§4) | None |
 | C14 | Open the trash of a Library, restore a chosen Entry, and empty the trash, and change the delete confirmation to say that targets move to the trash | M25 of [design.md §12.2](../design.md#122-roadmap) |
+| C24 | Put the "設定" row at the bottom of the left area and the drawer, build the Settings page with its four sections and the budgets of the image cache, replace the settings menu with the display menu, move the language and the update notice to the page, remove the user menu, and change the viewer's settings button to the sliders icon (§3.9, §3.12) | None |
+| C25 | Remove how archives open: the choice in the display menu, its resolution, the push of an archive's listing under the viewer, and "フォルダとして開く" (§3.4, §3.9) | M44 of [design.md §12.2](../design.md#122-roadmap) |
+| C26 | Replace the activity panel and its status bar button with the activity button and sheet, and show the results of pastes, drops, uploads, and deletions only in the activity (§3.7) | None |
+| C27 | Give narrow screens the selection mode and its bar, the long-press menu, the dialog that chooses a destination, uploads, and the info sheet, and add the viewer's "情報" button (§3.1, §3.7, §3.8); delete on a narrow screen waits for C14 | C24, C26 |
+| C28 | Give the narrow viewer the three modes with the vertical gallery, the filmstrip, rate mode with its buttons, and download and delete in the "その他" menu (§3.4) | C27 |
 
-C11 corresponds to part of M20, and C14 to M25 of [design.md §12.2](../design.md#122-roadmap).
+C11 corresponds to part of M20, C14 to M25, C24 and C26 to C28 to M45, and C25 to M44 of [design.md §12.2](../design.md#122-roadmap).
 M13, which corresponds to C8b, M14, which corresponds to C9a and C9b, M15, which corresponds to C10, M17, which corresponds to the timeline screen, M19, which corresponds to C12, M24, which corresponds to C13, M30, which corresponds to C15 to C18, and C19 to C22, which make up M36, are complete; M37, which makes up the direct children, the expansion, the grouped conditions, the exclusion patterns, the breadcrumb, and the search archive choice, is complete too, and so is C23, part of M39, which added "上へ移動" and "下へ移動" to a Shelf's context menu.
 
 For confirmed defects, see [issues.md](../issues.md).

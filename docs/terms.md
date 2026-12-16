@@ -88,7 +88,11 @@ Design rationale, implementation status, defects, and external behavior are each
 | [Location](./terms/listing.md#t-location) | listing | `ScopeLocation`, `ShelfLocation`, `TimelineLocation` | `locations` of `scope` (an object of a Library id and a Library-relative path) | One pair of a Library and a Library-relative path in a Scope, from which a listing reads | start, root, source folder |
 | Missing location | listing | - | `missingLocations` of `warnings` | A location whose folder or Library no longer exists, or that names a file that is neither a folder nor an archive, which `listEntries` skips and names in its response | missing start, broken location |
 | Filter | listing | - | `filter` (`query`, `rating`, `tags`, `kinds`) in the request of `listEntries` | The conditions by which a listing keeps Entries: name, rating, tags, and kind | criteria |
-| Activity panel | client | - | - | A list, overlaid at the bottom right of the web client, of the progress and results of Operations and uploads | transfer panel |
+| Activity | client | - | "アクティビティ" (Activity) | The list of the progress and results of Operations and uploads, and of pastes, drops, and deletions that finished before the response or were rejected, shown in the activity sheet that the toolbar's activity button opens | activity panel, transfer panel |
+| Display menu | client | - | the toolbar's button with the sliders icon | The drop-down menu that changes the Layout, the sort, the tile size, and the thumbnail shape of the listing, and where folder settings are saved | settings menu, view menu |
+| Settings page | client | - | `/settings`, "設定" (Settings) | The web page, opened from the bottom of the left area, that holds the account, the image cache, the language, and the versions, and no display preference | preferences page |
+| Selection mode | client | - | "選択" (Select) | The state of a narrow screen in which a tap toggles the selection of an Entry instead of opening it, with a bar of the operations on the selection | edit mode |
+| Info sheet | client | - | "情報" (Info) | The sheet that shows the info panel's contents for one Entry, on a narrow screen and over the viewer | details popup |
 | Info panel | client | - | `pxna.infoPanelOpen` (a `localStorage` key) | The web display, placed to the right of a listing, of the details and media info of the selected Entry | inspector |
 | Narrow screen | client | - | - | A web screen whose width is under 768 CSS px | mobile layout |
 | Wide screen | client | - | - | A web screen whose width is 768 CSS px or more | desktop layout |
@@ -99,16 +103,16 @@ Design rationale, implementation status, defects, and external behavior are each
 | Slideshow | client | - | - | A display, inside the viewer, that automatically advances the open Entry at a fixed interval | autoplay |
 | Rate mode | client | - | the viewer's "Rate mode" button, `r` | A state inside the viewer where ← records bad and moves to the next Entry, → records good and moves to the next Entry, ↓ records unrated and moves to the next Entry, and ↑ undoes the last of these | triage mode |
 | [Viewer](./terms/client.md#t-viewer) | client | `Viewer` | `view` | The web screen that displays and plays images and videos in full screen. What it offers around them depends on its display mode | image display mode, slideshow mode |
-| Filmstrip | client | - | `filmstripSize` | A display, placed at the bottom edge of the viewer in standard mode on a wide screen, that lays out the Entries of the current listing horizontally in the same order as the listing. Its item side is chosen from 5 levels | - |
-| Display mode | client | - | `pxna.viewerMode` (a `localStorage` key), "Standard", "Gallery", "Focus" | The way the wide-screen viewer presents Entries, chosen from standard mode, gallery mode, and focus mode | viewer layout |
-| Gallery mode | client | - | `gallery` | The viewer's display mode that lays out images and videos horizontally with their own aspect ratios | strip mode |
+| Filmstrip | client | - | `filmstripSize` | A display, placed at the bottom edge of the viewer in standard mode, that lays out the Entries of the current listing horizontally in the same order as the listing. Its item side is chosen from 5 levels on a wide screen and fixed on a narrow one | - |
+| Display mode | client | - | `pxna.viewerMode` (a `localStorage` key), "Standard", "Gallery", "Focus" | The way the viewer presents Entries, chosen from standard mode, gallery mode, and focus mode | viewer layout |
+| Gallery mode | client | - | `gallery` | The viewer's display mode that lays out images and videos in one line with their own aspect ratios, horizontally on a wide screen and vertically on a narrow one | strip mode |
 | Focus mode | client | - | `focus` | The viewer's display mode that shows one image or video with wide margins and a position meter | margin mode |
-| Position meter | client | `PositionMeter` | - | A row of thin bars at the bottom edge of the viewer in gallery and focus modes, which shows the open Entry's proportional position and moves on a click | scrubber |
+| Position meter | client | `PositionMeter` | - | A row of thin bars at the bottom edge of the viewer in gallery and focus modes, or a column along the right edge in the vertical gallery of a narrow screen, which shows the open Entry's proportional position and moves on a click | scrubber |
 | Folder view | client | - | `/browse/{libraryId}/…` | The web screen that lists the direct children of the folder selected in the Library tab's tree, or what a search keeps under it | dir mode |
 | Shelf node | client | - | `node` (a query of `/shelves/{id}`) | A folder or archive in the tree under a normal Shelf, which the Shelf lists from with its own conditions when it is opened | Shelf folder, sub-Shelf |
 | Conditions panel | client | - | - | The panel below the list of Shelves in the left area that shows and edits the open Shelf's type, Scope, and Filter | conditions bar |
 | Search | client | - | "検索" (Search), the queries `q`, `rating`, `tag`, `kind`, `flat=1`, `archives=1` | A narrowing, for the moment, of what the open folder, Shelf, or Shelf node lists, carried in the query of its URL and never saved | Unsaved Shelf, temporary Shelf |
-| Display preferences | client | `Preferences` | `/preferences`, `archiveOpen` | The set of values for the web client's appearance and behavior that the owner chooses and saves on the server | settings |
+| Display preferences | client | `Preferences` | `/preferences` | The set of values for the web client's appearance and behavior that the owner chooses and saves on the server | settings |
 | Layout | client | - | `layout` of the display values with `grid`, `list`, and, for a timeline Shelf, `timeline` | How a listing arranges its Entries: as a grid, a list, or the timeline | view, listing display |
 | Image socket client | client | `ImageSocketClient` | - | The web client's one holder per tab of the image wants of every part, which merges them into items, keeps received images in IndexedDB, and talks to the image socket | thumbnail queue |
 | Size steps | thumbnail | - | `[thumbnail] sizes`, `display_sizes` | The fixed set of values to which the server rounds up the width and height of thumbnails and display images | - |
@@ -309,14 +313,23 @@ A search is the web client's narrowing of the open folder, Shelf, or Shelf node 
 **What goes wrong if they are confused**
 If a search is read as the Shelf's Filter, typing a term looks like editing the Shelf, and leaving the Shelf would either ask to discard a search or save it into the Shelf.
 
+<a id="t-display-menu-vs-settings-page"></a>
+#### Display menu and Settings page
+
+**Boundary**
+The display menu changes how the listing looks, and only that; the Settings page holds what is not the appearance of a listing or the viewer, such as the account, the image cache, the language, and the versions.
+
+**What goes wrong if they are confused**
+A value that changes the listing would be set on a page away from the listing, where its effect cannot be seen, or the language and the update notice would return among the appearance, which the display menu was made to keep apart.
+
 <a id="t-layout-vs-display-mode"></a>
 #### Layout and Display mode
 
 **Boundary**
-A Layout is how a listing arranges its Entries (grid, list, or timeline), and a display mode is how the wide-screen viewer presents the open Entry (standard, gallery, or focus).
+A Layout is how a listing arranges its Entries (grid, list, or timeline), and a display mode is how the viewer presents the open Entry (standard, gallery, or focus).
 
 **What goes wrong if they are confused**
-If they are treated as one setting, choosing the timeline would change the viewer, or gallery mode would be offered as a way to list a folder, and the settings menu and the viewer's switch would compete for the same value.
+If they are treated as one setting, choosing the timeline would change the viewer, or gallery mode would be offered as a way to list a folder, and the display menu and the viewer's switch would compete for the same value.
 
 <a id="t-scope-vs-term-scope"></a>
 #### Scope and the Scope column
