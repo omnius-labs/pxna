@@ -23,4 +23,4 @@ It is not exposed in the API.
 
 **Names by layer**
 The engine uses `NestedPath` and `NestedPathBuf`.
-The API represents paths inside archives as a concatenation of Library-relative paths (`RelativePath`), and the daemon layer resolves the boundaries and turns them into a `NestedPath`.
+The API represents paths inside archives as a concatenation of Library-relative paths (`RelativePath`), and the engine's Library service resolves the boundaries and turns them into a `NestedPath`.

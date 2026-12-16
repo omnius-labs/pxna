@@ -20,6 +20,7 @@ Design rationale, implementation status, defects, and external behavior are each
 | Term | Scope | Identifier | External representation | Refers to | Aliases not used |
 | --- | --- | --- | --- | --- | --- |
 | ConflictPolicy | all | `ConflictPolicy` | `conflict` | How to handle an existing entry at the destination (fail, skip, overwrite, rename) | - |
+| Engine service | all | `omnius_pxna_engine::service` | - | A feature entry point that enforces the same rules for every caller | - |
 | [Entry](#t-entry) | all | `FsEntry` | `FileSystemEntry` | Collective name for a file, folder, or symbolic link in a Library | file |
 | [EntryRef](#t-entry-ref) | all | `EntryRef` | `libraryId`, `path`, `view` | A Library id, a Library-relative path, and the View that chooses between an archive file and its root | entry address |
 | View | all | - | `view` | Which face of a path a request means: `file` or `folder`. For an archive, `file` is the archive file and `folder` is its root | archive mode |
@@ -27,11 +28,13 @@ Design rationale, implementation status, defects, and external behavior are each
 | [Library](#t-library) | all | `LibraryConfig` | `libraryId` | One directory the daemon exposes | root |
 | [Library-relative path](#t-library-relative-path) | all | `LibraryRelativePath` | `RelativePath` | A path with which a client points at a location, treating the Library root as `/` | - |
 | Operation | all | `Operation` | `operation` | The progress state of a mutating operation whose duration is proportional to the content size | job |
+| Repository | all | `repo` | - | A feature's private adapter for storing and retrieving its data | - |
 | Rotation | all | `rotation` | `rotation` | For images in formats read with ffmpeg, the counterclockwise angle by which the stored image is rotated for display. Internally one of 0, 90, 180, or 270 degrees; returned as an image field of the media info, separately from width and height, only when it is not 0 | - |
 | Session | all | `Session` | `AuthSession` | The server-side authentication state created by login or initial setup and referenced by a cookie or a bearer token | login state |
 | Session token | all | `SessionToken` | `accessToken`, `__Host-pxna_session` | The unguessable random string a client sends to refer to its session | access token |
 | Thumbnail | all | `ThumbnailGenerator` | `thumbnail`, `variant=thumbnail` | A reduced image generated from an Entry for a tile in a listing. For a video, it is made from the first frame | preview |
 | [Timeline](#t-timeline) | all | `TimelineService` | `timeline` (a Layout and a Shelf type), "Timeline" (the default Shelf) | The Layout of a timeline Shelf, which shows the images and videos of a Scope through a Filter in one sequence in descending order of timeline date without folder hierarchy | flat view, chronological view |
+| Use case | all | `usecase` | - | A daemon workflow that coordinates services or tracks an Operation across requests | application service |
 | Upload | all | `Upload` | `upload` | A server-side session for sending a large file in parts | transfer |
 | Owner | all | `UserRole::Owner` | `owner` | Pxna's only user, registered once by initial setup | administrator |
 | Natural order | all | - | - | A name ordering that compares runs of digits as numbers and everything else without distinguishing case | - |
@@ -39,11 +42,11 @@ Design rationale, implementation status, defects, and external behavior are each
 | Trash | all | - | - | A reserved hidden folder at the root of a Library where deleted Entries are moved, so they can be restored until the owner empties it | deleted folder |
 | Shelf | all | `ShelfService`, `Shelf` | `/api/v1/shelves`, `/shelves`, `/shelves/{id}` (web URL) | A saved way to browse the tree that holds a Shelf type, its locations and exclusion patterns, a Shelf filter, and display values. It names folders and rules, never member Entries, and the daemon keeps it for every client | bookmark, album, collection |
 | Shelf type | all | `ShelfType` | `type` of a Shelf (`normal`, `timeline`), "種別" (Type) | Which of two kinds a Shelf is: a normal Shelf, which shows the folders under its locations as a tree and lists their direct children in the grid or the list, or a timeline Shelf, which lists descendants in the timeline Layout and shows its years and months | Shelf mode, Shelf Layout |
-| Commit | library-mutation | - | - | One single-entry filesystem effect that the daemon performs under its commit lock and records as at most one Library change | transaction |
+| Commit | library-mutation | - | - | A filesystem effect on one entry that the engine performs under its commit lock and records as at most one Library change | transaction |
 | Library change | library-mutation | `LibraryChange` | - | What one commit did to the tree, with its actual paths and the Libraries that see them | event, planned change |
-| Library change dispatcher | library-mutation | `LibraryChangeDispatcher` | - | The daemon component that owns one ordered queue per observer and reports when an operation has been applied | event bus |
+| Library change dispatcher | library-mutation | `LibraryChangeDispatcher` | - | The component that owns one ordered queue per observer and reports when an operation has been applied | event bus |
 | [Library mutation](./terms/library-mutation.md#t-library-mutation) | library-mutation | `LibraryMutation` | - | The scope of one operation through which every visible write is committed and recorded | Writer |
-| Library mutation service | library-mutation | `LibraryMutationService` | - | The shared daemon service that opens a Library mutation for each operation and waits until its changes are applied | - |
+| Library mutation service | library-mutation | `LibraryMutationService` | - | The shared service that opens a Library mutation for each operation and waits until its changes are applied | - |
 | Metadata command | library-mutation | - | - | A rating, tag, Shelf or folder setting write sent to the queue of its observer, whose result returns to the caller | - |
 | Observer | library-mutation | `LibraryChangeObserver` | - | A consumer that keeps one service's state in step with Library changes, one per queue: Listing, Thumbnail, Timeline, RatingTag and Shelf | subscriber, listener |
 | Shelf scope | listing | `ShelfScope` | `scope` of a Shelf (`locations`, `excludePatterns`) | The locations and exclusion patterns a Shelf saves; its type decides whether descendants and the insides of archives are read | - |
@@ -134,6 +137,15 @@ Design rationale, implementation status, defects, and external behavior are each
 
 ## 3. Boundaries Between Neighboring Terms
 
+<a id="t-use-case-vs-engine-service"></a>
+#### Use case and engine service
+
+**Boundary**
+The use case keeps the Operation ID and progress available between requests. The engine service walks the tree and reports each outcome, even when the caller requests no Operation ID.
+
+**What goes wrong if they are confused**
+Putting the walk in a use case forces a second caller to reproduce conflict handling, partial results and cancellation points.
+
 <a id="t-library-change-vs-metadata-command"></a>
 #### Library change and metadata command
 
@@ -165,7 +177,7 @@ If Archive becomes an independent kind, download, copy, delete, and filtering by
 #### Library-relative path and NestedPath
 
 **Boundary**
-A Library-relative path is the path relative to the Library root that a client sends and receives. A NestedPath is the sequence of the host's absolute path and paths inside archives after the daemon layer has resolved the Library boundary and archive boundaries.
+A Library-relative path is the path relative to the Library root that a client sends and receives. A NestedPath is the sequence of the host's absolute path and paths inside archives after the Library service has resolved the Library boundary and archive boundaries.
 
 **What goes wrong if they are confused**
 If a NestedPath is built directly from client input, the checks of the Library boundary and archive boundaries are skipped. If a NestedPath is put in a response as is, the host's absolute path leaks.

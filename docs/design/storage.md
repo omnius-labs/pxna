@@ -74,7 +74,7 @@ This document covers only how to safely place one entry, and does not have tree 
 | [daemon/modules/engine/src/service/storage.rs](../../daemon/modules/engine/src/service/storage.rs) | `omnius-pxna-engine` | Resolving `NestedPath`, selecting a driver, moving between nested archives, cross-driver transfer |
 | [daemon/modules/engine/src/core/nfs](../../daemon/modules/engine/src/core/nfs) | `omnius-pxna-engine` | The driver contract, local/archive drivers, materialization, caches |
 | [daemon/modules/engine/src/model/nested_path.rs](../../daemon/modules/engine/src/model/nested_path.rs) | `omnius-pxna-engine` | The nested path representation used only by the service layer |
-| [daemon/entrypoints/daemon/src/config.rs](../../daemon/entrypoints/daemon/src/config.rs) | `omnius-pxna-daemon` | Loading the `[storage.archive]` configuration and resolving relative Library paths |
+| [daemon/entrypoints/daemon/src/config.rs](../../daemon/entrypoints/daemon/src/config.rs) | `omnius-pxna-daemon` | Loading the `[storage.archive]` configuration and supplying Library roots to the engine |
 
 ### 3.2 Flow When Reading
 
@@ -123,7 +123,7 @@ Each stage's identity is derived from the parent's identity, not from the physic
 
 The outermost path entering `StorageService` is a UTF-8 absolute path.
 A relative `libraries[].path` is resolved by the config layer against the config directory.
-By the time the daemon layer passes it here, the Library boundary check and the archive boundary search are done ([design.md §4.3](../design.md#43-resolving-library-and-archive-boundaries)).
+By the time the engine's Library service passes it to storage, the Library boundary check and the archive boundary search are done ([design.md §4.3](../design.md#43-resolving-library-and-archive-boundaries)).
 
 `canonicalize` is not required.
 A copy destination whose source does not yet exist is handled with the same representation.
@@ -193,7 +193,7 @@ A broken local symlink is also not silently excluded from the listing.
 The archive index is built without extracting entry contents, so even if it recognizes a symlink by mode or reparse flag, the target is `None`.
 No extraction path is provided just to obtain an archive symlink's target.
 
-Drivers do not know Libraries, so interpreting this string as a Library-relative path and deciding whether to expose it to the API is up to the daemon layer ([design.md §11.1](../design.md#limit-the-library-boundary-check-to-client-input)).
+The engine's Library service interprets this string relative to a Library and determines which paths it can expose to callers ([design.md §11.1](../design.md#limit-the-library-boundary-check-to-client-input)).
 
 Local sockets, devices, FIFOs, and the like are also `UnsupportedType`.
 In listings and copies they are not silently excluded, and the operation fails on that entry.
@@ -288,7 +288,7 @@ We chose `create_staging` as a primitive because an upload session performs the 
 An `import_file` that composes them cannot represent a session's intermediate state.
 
 Directory creation with `create_parents`, recursive deletion, and tree copy are not given to the driver.
-Operations that need progress and cancellation are handled by the Operation layer (§8.2).
+The engine's Library service reports progress and checks cancellation between entries (§8.2).
 
 Random writes at a given offset are not provided.
 A one-shot PUT writes the whole body to staging, and an upload session enforces `offset == committedSize` and always appends, so no path exists that overwrites the middle of an existing file.
@@ -560,12 +560,12 @@ The archive driver's own mutations and a move that includes an archive are `Read
 | --- | --- |
 | driver | Primitives for one entry: `create_staging`, `make_dir`, `remove_file`, `remove_dir`, `rename` |
 | `StorageService` | Resolving `NestedPath`, selecting a driver, a cross-driver transfer of one file split into preparation and publication, delegating the walk stream |
-| The daemon's Operation layer | Walking trees, applying conflict per entry, updating progress, cancellation, collecting failed entries |
+| Engine Library service | Walking trees, applying policy per entry, reporting progress and failures, checking cancellation |
+| Daemon use case | Tracking an Operation by ID and forwarding cancellation |
 
-Tree processing is not placed in the driver because the API's `Operation` reports per-entry progress and failures and accepts cooperative cancellation.
-These cannot be extracted from a form that processes the whole tree in a single call.
+Walking above the driver gives the engine a cancellation point between entries and lets it report partial progress even when the caller has no Operation ID.
 
-Only conflict resolution is kept on the driver side.
+The driver resolves a name collision at publication time under the policy chosen by the walk.
 `Rename` needs exclusive creation to secure a candidate, and "check existence and then create" at a higher level would be a TOCTOU.
 
 The semantics at the tree level (merge, kind conflicts, partial success) are authoritative in [design.md §8.3](../design.md#83-conflict-policy).
