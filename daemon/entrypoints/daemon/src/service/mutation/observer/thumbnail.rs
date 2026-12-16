@@ -1,27 +1,37 @@
-use std::sync::Arc;
+use omnius_pxna_engine::service::ThumbnailGenerator;
 
-use omnius_pxna_engine::service::StorageService;
+use crate::service::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver};
 
-use crate::service::mutation::{LibraryChange, LibraryChangeObserver};
-
-/// Keeps representative selections from outliving a change.
-///
-/// For now it advances the storage-wide browse generation, which discards every selection.
+/// Keeps representative selections from outliving a change, by the paths the change touched.
 pub struct ThumbnailObserver {
-    storage: Arc<StorageService>,
+    thumbnails: ThumbnailGenerator,
 }
 
 impl ThumbnailObserver {
-    pub fn new(storage: Arc<StorageService>) -> Self {
-        Self { storage }
+    pub fn new(thumbnails: ThumbnailGenerator) -> Self {
+        Self { thumbnails }
+    }
+
+    fn forget(&self, endpoint: &ChangeEndpoint) {
+        self.thumbnails.forget_selections(&endpoint.path);
     }
 }
 
 impl LibraryChangeObserver for ThumbnailObserver {
     type State = ();
 
-    async fn on_change(&mut self, _state: &mut Self::State, _change: &LibraryChange) {
-        self.storage.invalidate_browse_caches();
+    async fn on_change(&mut self, _state: &mut Self::State, change: &LibraryChange) {
+        match change {
+            LibraryChange::FileCreated(at)
+            | LibraryChange::FileModified(at)
+            | LibraryChange::FileDeleted(at)
+            | LibraryChange::FolderCreated(at)
+            | LibraryChange::FolderDeleted(at) => self.forget(at),
+            LibraryChange::Moved { from, to, .. } | LibraryChange::FolderMoved { from, to, .. } => {
+                self.forget(from);
+                self.forget(to);
+            }
+        }
     }
 
     async fn on_complete(&mut self, _state: Self::State) {}

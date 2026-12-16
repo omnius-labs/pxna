@@ -140,25 +140,11 @@ pub type NestedFsEntryStream = Pin<Box<dyn Stream<Item = Result<NestedFsEntry>> 
 pub struct StorageService {
     local: Arc<FileStorageLocal>,
     archive: Arc<ArchiveRuntime>,
-    browse_generation: std::sync::atomic::AtomicU64,
 }
 
 impl StorageService {
     pub fn new(local: Arc<FileStorageLocal>, archive: Arc<ArchiveRuntime>) -> Self {
-        Self {
-            local,
-            archive,
-            browse_generation: std::sync::atomic::AtomicU64::new(0),
-        }
-    }
-
-    /// 自分の変更が、古い代表選択を再公開しないための世代。
-    pub fn browse_generation(&self) -> u64 {
-        self.browse_generation.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    pub fn invalidate_browse_caches(&self) {
-        self.browse_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self { local, archive }
     }
 
     // ---- 読み取り ----

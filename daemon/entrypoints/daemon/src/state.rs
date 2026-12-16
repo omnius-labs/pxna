@@ -111,17 +111,9 @@ impl DaemonState {
         let shelves = Arc::new(ShelfService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?);
         // The order of the observers is the fixed order in which every commit reserves its queue slots.
         let changes = Arc::new(LibraryChangeDispatcher::new());
-        changes.observe("listing", ListingObserver::new(snapshots.clone()));
-        changes.observe("thumbnail", ThumbnailObserver::new(storage.clone()));
-        changes.observe("timeline", TimelineObserver::new(timeline.clone()));
-        changes.observe(RATING_TAG_OBSERVER, RatingTagObserver::new(rating_tags.clone()));
-        changes.observe(SHELF_OBSERVER, ShelfObserver::new(shelves.clone()));
-        let mutation = LibraryMutationService::new(&conf.libraries, storage.clone(), conf.storage.archive.max_nested_depth, changes.clone());
-        let operations = OperationService::new(mutation.clone(), tsid_provider.clone());
-        let uploads = UploadService::new(mutation.clone(), tsid_provider.clone());
         let media_info = Arc::new(MediaInfoService::new(conf.media.clone(), conf.thumbnail.video_timeout, budget));
         let thumbnails = ThumbnailGenerator::open(
-            storage,
+            storage.clone(),
             &Self::thumbnail_cache_dir(&state_dir),
             conf.thumbnail.clone(),
             conf.media.clone(),
@@ -129,6 +121,14 @@ impl DaemonState {
             pools.clone(),
         )
         .await?;
+        changes.observe("listing", ListingObserver::new(snapshots.clone()));
+        changes.observe("thumbnail", ThumbnailObserver::new(thumbnails.clone()));
+        changes.observe("timeline", TimelineObserver::new(timeline.clone()));
+        changes.observe(RATING_TAG_OBSERVER, RatingTagObserver::new(rating_tags.clone()));
+        changes.observe(SHELF_OBSERVER, ShelfObserver::new(shelves.clone()));
+        let mutation = LibraryMutationService::new(&conf.libraries, storage.clone(), conf.storage.archive.max_nested_depth, changes.clone());
+        let operations = OperationService::new(mutation.clone(), tsid_provider.clone());
+        let uploads = UploadService::new(mutation.clone(), tsid_provider.clone());
         let videos = VideoService::open(
             mutation.clone(),
             media_info.clone(),
