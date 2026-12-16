@@ -12,7 +12,7 @@ use tokio::{
 };
 
 use crate::{
-    interface::server::tests::{HttpResponse, bearer, credentials, fixture, router, send},
+    interface::test_support::{HttpResponse, bearer, credentials, fixture, router, send},
     service::mutation::{LibraryChangeDispatcher, RATING_TAG_OBSERVER, SHELF_OBSERVER},
 };
 
@@ -118,7 +118,7 @@ impl Pending {
 #[tokio::test]
 async fn mutation_order_metadata_written_after_a_blocked_delete_survives_and_reads_answer_test() -> TestResult {
     let fixture = fixture(ArchiveOptions::default()).await?;
-    let state = fixture.server.state.clone();
+    let state = fixture.state();
     let session = Session::start(router(&fixture)).await?;
     let victim = state.conf.libraries[0].path.join("photos/victim.png");
     std::fs::write(&victim, b"old")?;
@@ -204,7 +204,7 @@ async fn mutation_order_metadata_written_after_a_blocked_delete_survives_and_rea
 #[tokio::test]
 async fn mutation_order_the_first_shelf_list_creates_the_default_shelf_through_the_shelf_queue_test() -> TestResult {
     let fixture = fixture(ArchiveOptions::default()).await?;
-    let state = fixture.server.state.clone();
+    let state = fixture.state();
     let session = Session::start(router(&fixture)).await?;
     let block = Blocker::start(&state.changes, SHELF_OBSERVER).await?;
     let baseline = state.changes.taken_slots(SHELF_OBSERVER);

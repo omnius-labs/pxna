@@ -3,8 +3,6 @@ pub mod entries;
 pub mod libraries;
 pub mod media;
 pub mod meta;
-#[cfg(test)]
-mod metadata_order;
 pub mod operations;
 pub mod performance;
 pub mod preferences;
