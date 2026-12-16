@@ -21,5 +21,7 @@ During implementation, advance the state of the child and of this document, and 
 
 | Plan | Purpose | State | Predecessor |
 | --- | --- | --- | --- |
+| [daemon-architecture](./plans/daemon-architecture.md) | Keep generated models inside the interface and track Operations without HTTP | not started | - |
+| [engine-library-services](./plans/engine-library-services.md) | Run Library features and maintain derived state without a daemon | not started | [daemon-architecture](./plans/daemon-architecture.md) |
 | [library-mutation](./plans/library-mutation.md) | Listings, thumbnails, indexes and user metadata follow what the daemon's writes actually changed, even after a partial failure | in progress | - |
 | [remove-testcontainers-audit-ignores](./plans/remove-testcontainers-audit-ignores.md) | The dependency audit runs with no ignores after testcontainers leaves the dependency graph the daemon workspace resolves | not started | - |

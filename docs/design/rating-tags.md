@@ -33,13 +33,16 @@ Ratings and tags are the user's own data, for sorting out and keeping the images
 Unlike attributes of the Entry itself such as the timeline date or size, they cannot be obtained by reading the Entry, and do not exist until the user gives them.
 For that reason, ratings and tags are written neither to files nor to Libraries, and the daemon holds them in `sqlite.db` (§6).
 
+The engine checks targets and value rules and orders each write with Library changes under [Library Mutation Design §5](./library-mutation.md#5-metadata-commands-and-read-visibility).
+The service owns normalization and retry decisions. Its private repository stores the rows and replaces a tag set atomically under the [feature persistence rules](../design.md#engine-services-and-persistence).
+
 This document covers determining the targets that can be rated and tagged, value rules, storage, and the conventions of the read and write API.
 The boundaries with other concerns are as follows.
 
 | Matter | Authoritative source |
 | --- | --- |
 | The table of extensions used to determine images and videos | [Thumbnail Design §3](./thumbnail.md#3-determining-the-target) |
-| Resolving Library-relative paths, and paths inside archives | [Storage Layer Design](./storage.md) |
+| Resolving Library-relative paths and archive boundaries | [design.md §4.3](../design.md#43-resolving-library-and-archive-boundaries) |
 | Authentication of sessions and users | [design.md §7](../design.md#7-authentication-and-sessions) |
 | Where state lives, and the impact when it is lost | [design.md §9.2](../design.md#92-where-state-lives) |
 | Key operations of rate mode, and tag operations in the info panel | [Client Design §3.4](./client.md#34-viewer), [§3.8](./client.md#38-info-panel) |
@@ -353,7 +356,7 @@ After the content hash identity of §6.1 and the library-local Trash are built, 
 
 The engine's `RatingTagService` handles saving and reading ratings and tags.
 The tables are migrated at construction time.
-The daemon's handlers check the target (an existing file that is an image or video) and then call `RatingTagService`.
+The daemon's handlers still check that the file exists and is an image or video. They submit writes through the dispatcher. SQL still lives in [RatingTagService](../../daemon/modules/engine/src/service/rating_tags.rs).
 The API is the 5 operations of reading and writing ratings, reading and writing an Entry's tags, and listing the vocabulary, plus the filtering conditions on the search API, and the contract and generated artifacts are in [openapi.yaml](../../daemon/openapi.yaml).
 The RatingTag observer reassigns and deletes ratings and tags as the daemon's changes arrive.
 The current code keys ratings and tags by `(library_id, path)` and reassigns them after mutations; the content hash of §6 is not implemented.

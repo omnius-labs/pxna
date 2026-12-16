@@ -30,20 +30,24 @@ If you want to know what works now, read §8 first.
 ## 2. Responsibilities and Boundaries
 
 A single request can create parents, publish some entries and fail on others.
-The services that derive state from the tree need to know exactly which of those effects happened, so every visible filesystem change made by the daemon passes through one scope that records it.
+The services that derive state from the tree need to know exactly which of those effects happened, so every visible Library write passes through the engine's mutation scope.
+The [daemon use case](../design.md#interface-and-use-cases) can track an Operation without participating in change delivery.
 
 | Owner | Responsibility |
 | --- | --- |
 | `LibraryMutationService` | Holds the Library configuration, the storage handle, the commit lock and the dispatcher. `execute` opens one `LibraryMutation`, runs the caller's closure with it and waits for the observers to finish that operation. |
 | `LibraryMutation` | Checks Library membership, writability, root protection and archive boundaries. Commits single-entry effects and records each as a Library change. |
-| `OperationService` | Walks trees, chooses conflict handling per entry, and tracks progress, skips, individual failures and cancellation. It writes only through the scope. |
+| Engine Library service | Walks trees through the scope, applies conflict policy per entry, checks cancellation and reports progress, skips and failures. |
+| Daemon Operation use case | Assigns the ID, starts the work, records progress and results, and forwards cancellation. It publishes a terminal result only after the engine returns. |
 | `UploadService` | Manages sessions, offsets and staging files. It publishes a finished file through the scope. |
 | `StorageService` | Resolves paths and drivers, stages bytes and performs single-entry operations. It reports what each operation did and knows nothing of Libraries, observers or caches. |
 | `LibraryChangeDispatcher` | Owns one queue and one worker per observer, delivers changes and commands in queue order, and reports completion and worker failure. |
 | Observers | Listing, Thumbnail, Timeline, RatingTag and Shelf. Each derives its own state from changes and owns its own recovery. |
 
 Only `LibraryMutationService` holds the storage handle used for writes.
-A closure passed to `execute` receives the scope, which offers the write primitives of §3.1 and read access for walking; it has no way to write around the recording.
+The engine lends the scope to the walk inside `execute`. The walk cannot return it, clone an owning handle or move it into a detached task.
+Only the private commit task can hold the operation open after the walk ends (§3.2).
+Otherwise a result holding the scope would prevent the very completion that `execute` awaits before returning that result.
 Staging writes, sweeps of orphaned staging files and discarded uploads are not visible changes and are not recorded. A listing that includes hidden files can still show a temporary name.
 
 ## 3. Recording Changes
@@ -74,7 +78,7 @@ Keeping the physical path lets an observer match its caches even after the sourc
 
 ### 3.2 Commit order and the commit lock
 
-Two Libraries can expose the same directory, so one daemon-wide commit lock orders all commits.
+Two Libraries can expose the same directory, so every service handle in a daemon shares the same engine and commit lock.
 Under the lock, the scope inspects what it needs, performs the effect and sends the change to every observer queue.
 Because the lock is held until the change is queued, queue order equals commit order.
 
@@ -137,6 +141,8 @@ When a removed or moved subtree contains a configured root, that Library's whole
 
 ### 4.1 Queues and completion
 
+Engine construction rejects duplicate queue names, registers each observer once and freezes the set before accepting the first operation.
+Opening an operation and reserving slots for its later commits must see the same queues. A late subscriber would receive changes without a completion slot.
 Each observer has one bounded FIFO and one worker, shared by all operations.
 Observers run concurrently with each other, while each processes its own queue strictly in order.
 A message is a change, the completion of an operation, or a metadata command of §5.
@@ -176,18 +182,20 @@ A metadata write can race a filesystem change at the same path.
 For example, a delete is followed by a new file at the same path and a rating on it; applying the delete's cleanup after the rating would remove the new rating.
 Rating and tag writes therefore go to the RatingTag queue, and Shelf writes, folder setting writes and the lazy creation of the default Shelf go to the Shelf queue, as metadata commands.
 
-The handler validates the target first, then sends the command to the owning queue and awaits its result.
+The public engine operation validates its input, submits the write to its own queue and awaits the result.
+The interface and use cases have access only to feature methods. The queue selector, command future and direct database writers stay private.
+An observer applies its own changes through the feature's internal implementation. Calling the public queued method from that worker would make it wait on itself.
 Commands do not take the commit lock.
-Every commit queues its change before it returns, so a command issued after a caller has seen a change, or after another request that depends on it, is queued after that change.
+A commit queues its change before returning. A command submitted after the commit returns follows that change, even if cleanup is still pending.
 The command's error is returned to its caller, unlike an observer's failure to apply a change.
 A command that panics fails its own request and does not stop the worker.
-The target is validated before the command is queued, so a delete committed in between can still be followed by the write; the row it leaves belongs to a path that does not exist, and a file later created there takes it over.
+Queue order does not cover the interval between validation and submission (see [§7.2](#target-changes-between-validation-and-submission)).
 When a worker fails, a command that is already queued on a healthy queue may have run although its caller receives the failure, because every waiter ends at the failure signal and writes are refused until restart.
 
 Reads use their databases and snapshots directly and never wait on a queue.
 During an operation a read can see part of it, and different observers can have reached different points, much as a read-committed transaction sees each commit separately.
 After a command returns, a fresh read sees its write unless a later write replaced it.
-After `execute` returns, a fresh read sees the operation's effects as applied by every observer, except for range aggregation that is still running.
+After successful completion, a fresh read sees the updates each observer applied. Aggregation can still be running and §6 describes how failed updates are handled.
 There is no snapshot across observers and no rollback of a partly successful walk.
 
 ## 6. Failure and Shutdown
@@ -229,7 +237,7 @@ Committing a whole tree replacement as one unit needs a capacity that no bounded
 #### Serialize daemon writes by path inspection, not identity checks
 
 **Decision**
-One daemon-wide lock orders commits, and the scope inspects paths under it. It does not record or compare file identities between preparation and commit.
+One lock shared by all Libraries in the engine orders commits, and the scope inspects paths under it. It does not record or compare file identities between preparation and commit.
 
 **Reason**
 Every daemon write takes the lock, so inspection under the lock is exact among daemon writes. External writers are outside the guarantee and are handled by freshness rules, so identity checks would add cost without closing that gap.
@@ -265,7 +273,7 @@ Running the whole operation in a supervised task changes how every synchronous w
 Rating, tag, Shelf and folder setting writes are metadata commands sent to the owning queue without the commit lock.
 
 **Reason**
-Queue order is the only order an observer sees, so putting commands in the same queue keeps a delete's cleanup from overtaking a later rating. The send happens after every change the caller could have seen.
+Queue order is the only order an observer sees, so putting commands in the same queue keeps a delete's cleanup from overtaking a later rating. The command follows every change already in that queue.
 
 **Rejected alternatives**
 Making commands wait until pending changes are applied needs progress tracking across queues and still lets a change slip in after the wait. Keying metadata by content identity removes the race for ratings but not for folder settings and Shelves, and belongs to a separate migration.
@@ -293,6 +301,20 @@ Without a journal, a restarted worker cannot know which changes it lost, and con
 Restarting the worker can repeat a panic on the same message and still loses queued changes. Detaching it lets metadata drift. Stopping the daemon also stops browsing and playback.
 
 ### 7.2 Deferred
+
+#### Target changes between validation and submission
+
+**Current state**
+With path keys, a rating or tag request can validate a file, then queue its write behind a concurrent deletion. Cleanup can run first, leaving a mark at a vacant path when the write runs.
+A later creation at that path could inherit the mark. This is a possible interleaving inferred from the code, distinct from writing a new rating after recreation.
+
+**Why not decide now**
+Ordering target validation with commits changes contention and the outcome of concurrent requests.
+The [content identity design](./rating-tags.md#62-changes-to-entries) changes which marks need this protection. Moving the queue behind the service API preserves the current ordering contract.
+
+**Condition for deciding**
+Before changing that contract or migrating mark identity, pause a write after validation, delete the target, release the write and recreate the path. Decide which target may receive the mark and how to report a stale request.
+Track this separately from the layer migration.
 
 #### Durable recovery of undelivered changes
 
@@ -337,6 +359,7 @@ Each commit reserves its slots, runs in a task of its own under the lock and sen
 Rating and tag writes, Shelf and folder setting writes and the lazy creation of the default Shelf are sent as metadata commands to their observer queues and return the observer's result, while reads use their databases and snapshots directly.
 The Thumbnail observer invalidates representative selections by the paths of each change, as in [Thumbnail Design §5.1](./thumbnail.md#51-invalidating-a-selection), and storage keeps no browse generation.
 
-No work remains in the plan.
+The original change-delivery steps are complete. The [daemon still registers observers](../../daemon/entrypoints/daemon/src/state.rs) and [handlers still submit commands](../../daemon/entrypoints/daemon/src/interface/features/rating_tags.rs).
+Moving these responsibilities into the engine, restricting registration to construction and lending the scope remain outstanding.
 
 See [issues.md](../issues.md) for confirmed defects.

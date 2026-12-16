@@ -10,7 +10,7 @@ It also replaces the storage-wide browse generation with path-based invalidation
 | Document | What it covers |
 | --- | --- |
 | This document | Baseline, steps, completion criteria and acceptance checks |
-| [design.md](../design.md#11-division-of-responsibility-between-documents) | The family map and the [cross-cutting decision](../design.md#keep-library-change-delivery-in-the-daemon) |
+| [design.md](../design.md#11-division-of-responsibility-between-documents) | The family map and the [cross-cutting decision](../design.md#keep-library-operations-and-change-delivery-in-the-engine) |
 | [Library Mutation Design](../design/library-mutation.md#2-responsibilities-and-boundaries) | The scope, commits, delivery, commands, completion and failure handling |
 | [Storage Layer Design](../design/storage.md#84-move) | Publication outcomes and moves across filesystems |
 | [Thumbnail Design](../design/thumbnail.md#51-invalidating-a-selection) | Invalidating representative selections by path |

@@ -143,9 +143,9 @@ Some of them even state the conditions for "when to decide".
 
 | Directory                                                         | Crate / package         | Role                                                                                       |
 | ----------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------ |
-| [daemon/entrypoints/daemon](../daemon/entrypoints/daemon)         | `omnius-pxna-daemon`    | The executable binary that handles loading configuration, starting the HTTP server, and API handlers |
+| [daemon/entrypoints/daemon](../daemon/entrypoints/daemon)         | `omnius-pxna-daemon`    | Process startup, HTTP and WebSocket adapters, and coordination of Operations |
 | [daemon/entrypoints/interface](../daemon/entrypoints/interface)   | `omnius-pxna-interface` | The axum router and models generated from `openapi.yaml`, not edited by hand               |
-| [daemon/modules/engine](../daemon/modules/engine)                 | `omnius-pxna-engine`    | Domain logic that handles file operations, thumbnails, and authentication                  |
+| [daemon/modules/engine](../daemon/modules/engine)                 | `omnius-pxna-engine`    | Library operations, derived state, feature sessions, authentication and persistence                  |
 | [daemon/refs/core-rs](../daemon/refs/core-rs)                     | `omnius-core-*`         | Foundation shared with other projects (git submodule)                                      |
 | [ui-web](../ui-web)                                               | `pxna` (Vite, React)    | The web client the daemon serves statically                                                |
 | [daemon/openapi.yaml](../daemon/openapi.yaml)                     | none                    | The authoritative HTTP API contract that the daemon and all clients refer to               |
@@ -155,23 +155,27 @@ The production default is `~/.config/pxna` (overridable with `PXNA_DAEMON_CONFIG
 
 ### 3.2 Request Flow
 
+This is the target flow. §12.1 records which boundaries are still inside the daemon crate.
+
 ```mermaid
 flowchart TB
     subgraph clients["Clients"]
         web["web<br/>Vite / React SPA"]
     end
 
-    subgraph daemonproc["omnius-pxna-daemon process"]
+    subgraph daemonproc["omnius-pxna-daemon"]
         static["Static serving<br/>web build output"]
         iface["omnius-pxna-interface<br/>generated router"]
         stream["Hand-written routes<br/>file content, HLS"]
         socket["Image socket<br/>WebSocket"]
         handler["ApiServer<br/>implementation of generated traits"]
-        video["Video transcode sessions<br/>src/service/video"]
-        timeline["Timeline aggregation<br/>src/service/timeline"]
+        jobs["usecase<br/>Operation tracking"]
     end
 
     subgraph engine["omnius-pxna-engine"]
+        library["Library services<br/>checked reads, writes and change delivery"]
+        video["Video transcode sessions"]
+        timeline["Timeline aggregation"]
         fs["StorageService"]
         thumb["ThumbnailGenerator"]
         auth["AuthService"]
@@ -195,10 +199,17 @@ flowchart TB
     web -->|"WebSocket + Cookie"| socket
     static -.->|"initial load"| web
     iface --> handler
-    stream --> fs
+    stream --> library
     socket --> thumb
     stream --> video
-    handler --> fs
+    handler --> jobs
+    jobs --> library
+    jobs --> timeline
+    handler --> library
+    library --> fs
+    library -->|changes| ratings
+    library -->|changes| timeline
+    library -->|changes| thumb
     handler --> video
     handler --> auth
     handler --> prefs
@@ -226,44 +237,63 @@ This premise is what makes the CSRF protection in §8.5 hold.
 Only the responses for file content and HLS are returned by hand-written routes that do not go through the generated router (§11.1).
 This is because the generated router cannot return the response body as a stream.
 Thumbnails, sprite sheets, and display images go through the image socket, a WebSocket route also outside the generated router, whose messages are defined by `daemon/sockets/image.schema.json` ([Image Socket Design](./design/image-socket.md)).
-Authentication and Library boundary checks go through the same daemon-layer processing as other paths.
+All three routes use the same session checks in the interface and Library checks in the engine as generated routes.
 ffmpeg, ffprobe, and libheif's heif-dec are not linked into the daemon and are started as external processes.
 ffmpeg decodes HEIC/HEIF and the other ffmpeg-read images; heif-dec is used for images with alpha and as a fallback.
 
 ## 4. Internal Structure of the Daemon
 
-### 4.1 Three-Layer Structure
+### 4.1 Responsibilities and Dependencies
 
-The daemon is divided into three layers.
+A client can rename a folder in one call. Every caller needs the same checks and the same updates to paths in Shelves, ratings and indexes.
+Only a caller offering background Operations needs an ID, polling and a record that outlives the request.
+This distinction determines where code belongs.
 
+```text
+omnius-pxna-daemon/src/
+    interface/       HTTP and WebSocket adapters, generated types at the edge
+    usecase/         coordination across services and Operation tracking
+omnius-pxna-engine/src/
+    service/         feature rules, execution and state
+    model/           shared domain values and their constraints
+    core/            internal drivers, codecs and resource management
 ```
-omnius-pxna-interface   HTTP input and output (generated, do not touch)
-        ↓
-omnius-pxna-daemon      Authorization, Library boundary resolution, delegation to the engine, error conversion
-        ↓
-omnius-pxna-engine      Domain logic for file operations, thumbnails, authentication
-```
 
-The engine does not know HTTP.
-It does not know `libraryId` either.
-What the engine receives is a resolved `NestedPath`.
+**Keep the interface and use cases thin. Each engine service owns the rules and state required to use its feature correctly from any caller.**
+The arrows in §3.2 show request flow. The dependency rules below also apply to calls that bypass the generated router.
 
-The daemon layer resolves a Library-relative path to the actual location and checks that it has not left the Library.
-If the engine had the check, every engine method would need to know the concept of a Library.
+#### Interface and use cases
 
-Inside the daemon layer, the code is divided into `src/interface/`, which handles HTTP input and output, and `src/service/`, which handles processing per Library.
-`src/service/` returns the types of the generated `models`, but does not refer to the types or router of `src/interface/`.
+- Within handwritten Rust, only the daemon's `interface` module uses the generated `omnius-pxna-interface` crate. Each module in `interface/features/` implements the generated traits for one API tag. Its hand-written streaming routes sit beside those handlers (§4.2). The interface owns credential extraction, Origin checks, status and error mapping (§4.4), connection limits and WebSocket delivery.
+- Convert request models into domain values or use case inputs here. Preserve omitted, null and explicit values where the API distinguishes them. Convert results and failures back here, including individual failures within an Operation.
+- After authentication and authorization, call a public engine service directly for a self-contained read or write, such as setting a rating. The handler supplies the authenticated identity. The service checks the target and orders the write.
+- Use `usecase/` for an application workflow that coordinates services or tracks an Operation (§8). It starts background work, allocates the Operation ID, retains progress and results, and forwards cancellation. The engine can run the same work to completion without an Operation record.
+- Use engine types directly when their meaning fits. Introduce a use case type only for additional application state. Name types for their roles without a mandatory `ApplicationService` suffix.
 
-| Location                                | What it covers                                                                                                                              |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/` top level                        | Startup and shutdown, loading configuration, assembling `DaemonState`, connecting to SQLite, the crate-wide error and its mapping in §4.4    |
-| `src/interface/`                        | Processing independent of tag: assembling `ApiServer` and the router, session matching, `Origin` checks, serving the web build output        |
-| `src/interface/features/<tag>.rs`       | The implementation of the generated trait for one tag of `openapi.yaml`, and conversion to that tag's response types                         |
-| `src/interface/features/<tag>/route.rs` | That tag's hand-written routes, which respond ahead of the generated router                                                                  |
-| `src/service/`                          | Resolving Library paths, listings and snapshots, mutating operations, uploads, Operations, video transcode sessions                          |
+The daemon's startup code loads configuration, opens the database, constructs the engine and use cases, starts the server and coordinates shutdown.
+Release checks and their schedule belong to the daemon. The engine owns the rules for the Library configuration it receives.
 
-`interface/features` is split by tag because the generated traits are split by tag, so that when the API changes, the file to fix can be found from the tag.
-Hand-written routes are placed under the same tag so that the uncalled implementation of §4.2 and the implementation that actually responds can be read side by side.
+The dependency lint runs under `cargo make lint`. It rejects generated imports or re-exports outside `interface`, use case dependencies on that module, and engine dependencies on either entrypoint. The same rule covers aliases and qualified references.
+
+#### Engine services and persistence
+
+| Service concern | State and behavior owned by the engine |
+| --- | --- |
+| Library | Roots, relative paths, archive boundaries, read-only checks, overlapping views, single-entry and recursive operations, progress events, cancellation points and partial results |
+| Change delivery | Mutation scopes, commit order, observers, metadata commands and completion ([Library Mutation Design §2](./design/library-mutation.md#2-responsibilities-and-boundaries)) |
+| Listing and Timeline | Scope validation shared with Shelves, filters, snapshots, summaries, name and timeline indexes, scan coordination and aggregation |
+| Upload and video | Session IDs, offsets, staging, transcode processes, segments, expiry, abort and cleanup. The interface streams bytes and formats transport-specific responses. |
+| Authentication and user data | Credentials and session validity, preferences, rating and tag rules, Shelves and folder settings |
+| Media and thumbnails | Probing, conversion, selection, caching, invalidation and resource limits |
+
+Keep each feature's public operations in `service/<feature>.rs` and its private implementation in `service/<feature>/`.
+The service decides what must change together, validates input and chooses when retrying is safe.
+Its private `repo.rs` owns SQL, migrations, stored representations and the transaction that applies one such change.
+For example, replacing a tag set validates the names in `rating_tags.rs` and replaces the rows in one transaction in `rating_tags/repo.rs`.
+Only the owning feature can call its repository. A storage driver or cache whose job is already persistence can keep that implementation local (§5).
+
+The engine exposes feature operations, including ordered metadata writes, to both direct callers and use cases.
+Raw writes, dispatcher queues and mutable repository handles stay internal. A service never depends on HTTP, WebSocket messages or a running daemon.
 
 ### 4.2 OpenAPI-Driven Code Generation
 
@@ -308,8 +338,9 @@ The generated trait needs an implementation of the handler for that path, so we 
 
 ### 4.3 Resolving Library and Archive Boundaries
 
-The daemon layer builds a checked `NestedPath` from `libraryId` and `RelativePath` in exactly one place.
-Because this boundary is settled before being passed to the engine, the engine does not know about Libraries.
+The engine's Library service resolves a Library ID and relative path into a checked `NestedPath` before passing it to storage.
+It uses the configured roots and enforces the write and archive restrictions of §8.6 for every caller.
+Storage drivers receive resolved paths and need no Library configuration.
 
 The procedure is as follows.
 
@@ -375,9 +406,9 @@ Making the inside of an archive feel the same as a folder is this layer's job.
 
 The boundaries with other concerns are decided by the following three points.
 
-- The daemon layer builds a `NestedPath` from a `RelativePath`, settles the Library boundary and archive boundaries, and then passes it on (§4.3)
+- The engine resolves Library and archive boundaries before calling storage (§4.3)
 - What the storage layer has is only the operation of reading one entry and the operation of safely placing one entry
-- Walking trees, applying conflict per entry, progress reporting, and cancellation belong to the Operation layer of the mutating APIs (§8.3)
+- The engine walks trees and reports per-entry outcomes to callers such as the Operation tracker (§8.3)
 
 **What supports the higher-level contracts is the guarantee that only the publication of one file is atomic.**
 Neither a one-shot PUT, an upload session, nor a copy leaves a half-finished file at the target path when a request is cut off midway.
@@ -602,9 +633,10 @@ In an Operation, entry-level conflicts are handled according to `conflict`, and 
 The published top-level destinations are carried in `resultEntries`, and the destination Library in `destinationLibraryId`.
 The name chosen by `rename` can also be obtained from this result.
 
-**Walking the tree and applying conflicts belong to the daemon's Operation layer.**
+The engine's Library service walks the tree, applies the conflict policy and reports progress, skips and individual failures.
+The use case records these outcomes under the Operation ID and forwards cancellation to the walk.
 The storage driver has only operations that target one entry.
-If the whole tree were handled in a single call, none of `processedCount`, `failedEntries`, or cooperative cancellation could be extracted.
+A driver that handled an entire tree without reporting individual effects would hide the points where the walk records failures and checks cancellation.
 How to safely place one entry is covered by [Storage Layer Design §8](./design/storage.md#8-copy-and-move).
 
 The meaning of tree operations targeting folders is as follows.
@@ -744,7 +776,8 @@ How the client reads listings and search is covered by [Client Design §3.5](./d
 ### 8.10 Reflecting Library Changes
 
 Synchronous writes, Upload commits and Operations change the tree through the same mutation scope, which records what each step actually did.
-A synchronous response and the terminal state of an Operation come after listings, thumbnails, indexes and metadata have applied those changes, including the steps that succeeded before a failure or a cancellation.
+Before acknowledging a synchronous write or publishing the terminal state of an Operation, the engine waits for observer completion, including for steps committed before failure or cancellation.
+Aggregation can finish later, and a failed metadata update can leave stale rows even after completion. A stopped worker fails the wait ([Library Mutation Design §6](./design/library-mutation.md#6-failure-and-shutdown)).
 A read during a running operation can see part of it.
 Rating, tag, Shelf and folder setting writes are ordered with these changes.
 [Library Mutation Design](./design/library-mutation.md#4-delivery-and-completion) is authoritative for the scope, the delivery order and failure handling.
@@ -964,16 +997,38 @@ The `Origin` validation in §8.5 compares `Origin` with `Host`, so if `Host` wer
 
 ### 11.1 Decided
 
-#### Keep Library Change Delivery in the Daemon
+#### Keep Library operations and change delivery in the engine
 
 **Decision**
-The daemon records its own changes to Library entries and delivers them to the services that depend on the tree. Storage only reports what each single-entry operation did.
+The engine owns Library resolution, execution and ordered change delivery. Callers receive progress and results through the same feature APIs (§4.1).
 
 **Reason**
-Only the daemon knows which Libraries an operation touches and when the operation can finish. Each consumer knows which of its own results stay valid.
+Only the component that sees both the configured roots and actual filesystem effects can account for overlapping Libraries and partial changes. A caller can abandon a request while a commit is running.
 
 **Rejected alternatives**
-A storage-wide browse generation couples storage to one cache, discards unrelated selections and cannot tell an index which paths moved.
+Requiring the daemon to coordinate observers lets a second caller skip cleanup. A storage-wide browse generation discards unrelated selections and cannot tell an index which paths moved.
+
+#### Keep daemon coordination separate from transport
+
+**Decision**
+Keep use cases in the daemon crate and enforce the dependency rules of §4.1 with lint. Allow a direct call from an adapter to one engine service.
+
+**Reason**
+An Operation record has a different lifetime from both an HTTP request and the engine work it tracks. Confining generated models to the interface also lets the engine run without a router.
+
+**Rejected alternatives**
+A separate use case crate adds a boundary around daemon-specific state. Requiring a wrapper for every call duplicates feature signatures without adding coordination. Storing generated models in jobs makes an API schema change a change to execution state.
+
+#### Keep persistence private to each feature
+
+**Decision**
+Follow the layout of [AuthService](../daemon/modules/engine/src/service/auth.rs) and its [repository](../daemon/modules/engine/src/service/auth/repo.rs) for service-owned data (§4.1).
+
+**Reason**
+A feature can change its schema and transaction together while keeping validation and ordering visible at its entry point.
+
+**Rejected alternatives**
+A shared repository layer lets another feature update rows without applying the owner's rules. Inline SQL mixes transaction details with those rules.
 
 #### Hide Host Paths Behind the Library Abstraction
 
@@ -1008,7 +1063,7 @@ We made it a configuration value, not a fixed one, because this limit has no des
 
 **Decision**
 Paths inside archives in the API are joined like `/photos/a.zip/dir/x.png`, and the grammar of `RelativePath` is not changed.
-The position of the boundary is decided by the daemon layer by searching the file system (§4.3).
+The engine's Library service finds the boundary by searching the file system (§4.3).
 
 **Reason**
 Alternatives other than joining can express the request but break the response.
@@ -1033,7 +1088,7 @@ The targets of the Library boundary check are limited to the `..` and absolute p
 We do not check for departures from the Library via symbolic links on the file system.
 
 A link target is put in a response only when it can be resolved to a Library-relative path, and is not put in when it points outside the Library or is broken.
-This is so that the host's absolute path is not included in responses (§4.1).
+This keeps host paths out of responses, as required by [Hide Host Paths Behind the Library Abstraction](#hide-host-paths-behind-the-library-abstraction).
 
 **Reason**
 Only the owner can place symbolic links on the file system, and the API has no path to create them.
@@ -2081,8 +2136,7 @@ Checking at saving that every location names a folder or an archive.
 A mistyped location would be caught, but a Shelf with a location removed outside Pxna could not be saved again, so we rejected it.
 
 **Rejected alternative 2**
-Checks of the Shelves' own in the engine.
-They would keep the engine self-contained, but they could come to accept a Shelf that `listEntries` refuses, so we rejected it.
+A separate validator for Shelves could accept a Scope that `listEntries` refuses. Both use the engine's Scope validator.
 
 **Rejected alternative 3**
 Refusing a timeline Shelf whose Filter names other kinds than images and videos.
@@ -2290,6 +2344,11 @@ When the Windows package is given to a Windows owner other than the author, or w
 ## 12. Current State and Remaining Work
 
 ### 12.1 Implementation Status
+
+The boundaries in §§3–4 describe the target. The [daemon service modules](../daemon/entrypoints/daemon/src/service.rs) still own Library resolution, mutation, listing, Timeline and video sessions.
+They use generated models in several paths, including [Operation records](../daemon/entrypoints/daemon/src/service/mutation/operation.rs).
+The [engine services](../daemon/modules/engine/src/service.rs) already include storage, media, authentication and user metadata. Auth separates its repository, while ratings, Shelves and preferences still contain SQL.
+Moving these responsibilities and enforcing the dependency rules remain outstanding.
 
 `daemon/openapi.yaml` defines the contracts for authentication, Libraries, file operations, uploads, and Operations.
 The generated `omnius-pxna-interface` includes all paths of this contract, and CI checks that there is no diff against the regenerated result.

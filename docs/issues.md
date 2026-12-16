@@ -49,6 +49,7 @@ The following are design issues whose fix has not been decided, so they are not 
 
 | Issue | Reference |
 | --- | --- |
+| Target changes between validation and submission of a metadata write | [Library Mutation Design §7.2](./design/library-mutation.md#target-changes-between-validation-and-submission) |
 | Limiting login attempts | [design.md §11.2](./design.md#limiting-login-attempts) |
 | Validating the Host header for setup and login | [design.md §11.2](./design.md#validating-the-host-header-for-setup-and-login) |
 | Multi-user and permission model | [design.md §11.2](./design.md#multi-user-and-permission-model) |
