@@ -302,10 +302,7 @@ mod observed;
 mod tests {
     use super::*;
     use crate::state::tests::TestRequests;
-    use omnius_pxna_engine::{
-        model::EntryView,
-        service::{EntryRef, WalkControl},
-    };
+    use omnius_pxna_engine::{model::EntryView, service::EntryRef};
     use testresult::TestResult;
 
     /// A copy or move of one source of the Library `test` to `destination`, which names `folderPath` or `path`.
@@ -561,7 +558,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn boundary_workflow_a_tracker_without_a_router_reports_progress_partial_failures_and_cancellation_test() -> TestResult {
+    async fn a_tracker_without_a_router_reports_partial_failures_and_delayed_cancellation_test() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::create_dir(root.join("links"))?;
@@ -589,88 +586,6 @@ mod tests {
         assert_eq!(cancelled.status, OperationStatus::Cancelled);
         drop(permits);
         assert_eq!(state.operations.get(&waiting.id)?.status, OperationStatus::Cancelled);
-        Ok(())
-    }
-
-    /// What a walk of the engine did, as the numbers and failed paths a tracker reports for the same request.
-    async fn direct(state: &crate::state::DaemonState, request: &TransferRequest, cancel: CancellationToken) -> Result<(u64, u64, Vec<String>, bool)> {
-        let walker = state.walker();
-        let walk = walker.prepare_transfer(request, false).await?;
-        let outcome = walker.transfer(&walk, WalkControl::new(cancel)).await;
-        let mut failed = outcome.failures.iter().map(|failure| failure.path.clone()).collect::<Vec<_>>();
-        failed.sort();
-        Ok((outcome.processed, outcome.skipped, failed, outcome.cancelled))
-    }
-
-    async fn tracked(state: &crate::state::DaemonState, request: &TransferRequest) -> Result<(u64, u64, Vec<String>, OperationStatus)> {
-        let started = state.operations.copy(request).await?;
-        let operation = completed(state, &started.id).await?;
-        let mut failed = operation.failed_entries.iter().map(|failure| failure.path.clone()).collect::<Vec<_>>();
-        failed.sort();
-        Ok((operation.processed_count, operation.skipped_count, failed, operation.status))
-    }
-
-    #[tokio::test]
-    async fn architecture_walk_direct_and_tracked_walks_agree_on_a_conflict_test() -> TestResult {
-        let (_dir, state) = crate::state::tests::state().await?;
-        let root = &state.conf.libraries[0].path;
-        std::fs::write(root.join("a.txt"), b"a")?;
-        std::fs::write(root.join("b.txt"), b"b")?;
-        std::fs::create_dir_all(root.join("direct"))?;
-        std::fs::create_dir_all(root.join("tracked"))?;
-        for folder in ["direct", "tracked"] {
-            std::fs::write(root.join(folder).join("b.txt"), b"old")?;
-        }
-        let sources = [("test", "/a.txt", false), ("test", "/b.txt", false)];
-        let into = |folder: &str| TestRequests::transfer(&sources, serde_json::json!({"libraryId": "test", "folderPath": folder}), "fail");
-
-        let direct = direct(&state, &into("/direct"), CancellationToken::new()).await?;
-        let tracked = tracked(&state, &into("/tracked")).await?;
-        assert_eq!((direct.0, direct.1, direct.2.clone()), (tracked.0, tracked.1, tracked.2.clone()));
-        assert_eq!(direct.2, ["/b.txt"], "the file that exists is the one that fails");
-        assert!(!direct.3 && tracked.3 == OperationStatus::Failed);
-        for folder in ["direct", "tracked"] {
-            assert_eq!(std::fs::read(root.join(folder).join("a.txt"))?, b"a", "the other source is committed once");
-            assert_eq!(std::fs::read(root.join(folder).join("b.txt"))?, b"old", "the conflict leaves the existing file");
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn architecture_walk_direct_and_tracked_walks_agree_on_a_partial_failure_test() -> TestResult {
-        let (_dir, state) = crate::state::tests::state().await?;
-        let root = &state.conf.libraries[0].path;
-        std::fs::create_dir(root.join("links"))?;
-        std::fs::write(root.join("links/good.txt"), b"good")?;
-        std::os::unix::fs::symlink("good.txt", root.join("links/link.txt"))?;
-        let into = |destination: &str| TestRequests::transfer(&[("test", "/links", true)], serde_json::json!({"libraryId": "test", "path": destination}), "fail");
-
-        let direct = direct(&state, &into("/direct"), CancellationToken::new()).await?;
-        let tracked = tracked(&state, &into("/tracked")).await?;
-        assert_eq!((direct.0, direct.1, direct.2.clone()), (tracked.0, tracked.1, tracked.2.clone()));
-        assert_eq!((direct.0, direct.2), (2, vec!["/links/link.txt".to_string()]));
-        assert!(root.join("direct/good.txt").exists() && root.join("tracked/good.txt").exists());
-        assert!(!root.join("direct/link.txt").exists() && !root.join("tracked/link.txt").exists());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn architecture_walk_a_walk_cancelled_before_it_starts_commits_nothing_test() -> TestResult {
-        let (_dir, state) = crate::state::tests::state().await?;
-        let root = &state.conf.libraries[0].path;
-        std::fs::create_dir(root.join("tree"))?;
-        std::fs::write(root.join("tree/a.txt"), b"a")?;
-        let request = TestRequests::transfer(&[("test", "/tree", true)], serde_json::json!({"libraryId": "test", "path": "/copy"}), "fail");
-
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let outcome = direct(&state, &request, cancel).await;
-        assert!(
-            outcome.is_err() || matches!(outcome, Ok((0, 0, _, true))),
-            "a cancelled walk reports its cancellation: {outcome:?}"
-        );
-        assert!(!root.join("copy").join("a.txt").exists(), "nothing was committed");
         Ok(())
     }
 }

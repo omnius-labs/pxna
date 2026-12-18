@@ -601,7 +601,7 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn architecture_session_locked_segment_directory_is_reclaimed_after_handle_closes_test() -> TestResult {
+    async fn locked_segment_directory_is_reclaimed_after_handle_closes_test() -> TestResult {
         use std::os::windows::fs::OpenOptionsExt as _;
 
         let root = tempfile::tempdir()?;
@@ -618,7 +618,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn architecture_session_video_seek_scope_limit_and_cleanup_test() -> TestResult {
+    async fn video_session_seek_scope_limit_and_cleanup_test() -> TestResult {
         if !available() {
             return Ok(());
         }
@@ -686,7 +686,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn architecture_session_video_idle_expiry_and_failed_process_test() -> TestResult {
+    async fn video_session_idle_expiry_and_failed_process_test() -> TestResult {
         if !available() {
             return Ok(());
         }

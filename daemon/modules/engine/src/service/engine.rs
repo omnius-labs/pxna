@@ -212,3 +212,43 @@ impl Engine {
         state_dir.join("thumbnail")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use testresult::TestResult;
+
+    use super::*;
+    use crate::{
+        model::{DisplayValueSet, DisplayValues, FolderSetting},
+        service::library::mutation::tests::state,
+    };
+
+    #[tokio::test]
+    async fn metadata_handles_cannot_write_after_the_engine_stops_test() -> TestResult {
+        let (_dir, engine) = state().await?;
+        std::fs::write(engine.conf.libraries[0].path.join("a.png"), b"x")?;
+        let ratings = engine.rating_tags.clone();
+        let shelves = engine.shelves.clone();
+        engine.shutdown(Duration::from_secs(10)).await?;
+        drop(engine);
+
+        let rating = ratings.set_rating("user", "test", "/a.png", Some(Rating::Good)).await.unwrap_err();
+        let setting = FolderSetting {
+            library_id: "test".to_string(),
+            path: "/a".to_string(),
+            display: DisplayValues {
+                wide: Some(DisplayValueSet {
+                    tile_size: Some(3),
+                    ..DisplayValueSet::default()
+                }),
+                ..DisplayValues::default()
+            },
+        };
+        let folder = shelves.put_folder_setting("user", &setting).await.unwrap_err();
+        assert_eq!(rating.kind(), &ErrorKind::UnexpectedError);
+        assert_eq!(folder.kind(), &ErrorKind::UnexpectedError);
+        Ok(())
+    }
+}

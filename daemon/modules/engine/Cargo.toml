@@ -7,7 +7,7 @@ license = { workspace = true }
 
 [features]
 stable-test = []
-# Exposes the queue inspection that the daemon's ordering tests read.
+# Exposes the internal handles that the daemon's tests read.
 test-support = []
 
 [dependencies]
@@ -73,6 +73,5 @@ windows-sys = { workspace = true }
 [dev-dependencies]
 testcontainers = { workspace = true }
 testresult = { workspace = true }
-trybuild = { workspace = true }
 filetime = { workspace = true }
 mockall = { workspace = true }

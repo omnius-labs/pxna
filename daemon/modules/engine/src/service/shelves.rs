@@ -847,65 +847,25 @@ mod tests {
         assert!(shelves.iter().all(|shelf| shelf.scope.exclude_patterns.is_empty()));
         Ok(())
     }
-}
-
-#[cfg(test)]
-mod architecture_tests {
-    use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
-    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
-    use testresult::TestResult;
-
-    use super::*;
-    use crate::{
-        model::{DisplayValueSet, DisplayValues, SessionTransport},
-        service::{AuthService, DatabaseBootstrap},
-    };
-
-    fn location(path: &str) -> ShelfLocation {
-        ShelfLocation {
-            library_id: "photos".to_string(),
-            path: path.to_string(),
-        }
-    }
-
-    fn setting(path: &str, tile_size: u8) -> FolderSetting {
-        FolderSetting {
-            library_id: "photos".to_string(),
-            path: path.to_string(),
-            display: DisplayValues {
-                wide: Some(DisplayValueSet {
-                    tile_size: Some(tile_size),
-                    ..DisplayValueSet::default()
-                }),
-                ..DisplayValues::default()
-            },
-        }
-    }
 
     #[tokio::test]
-    async fn architecture_repo_a_failure_midway_through_a_shelf_move_leaves_the_old_rows_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let db = DatabaseBootstrap::connect(dir.path()).await?;
-        let clock = Arc::new(ClockUtc);
-        let ids = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(7), 16)));
-        let auth = AuthService::new(db.clone(), clock.clone(), ids.clone()).await?;
-        let shelves = Arc::new(ShelfService::new(db.clone(), clock, ids).await?);
-        let user = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
-        shelves.create(&user, &ShelfInput::default_shelf(&[location("/from")])).await?;
-        shelves.put_folder_setting(&user, &setting("/from", 2)).await?;
-        shelves.put_folder_setting(&user, &setting("/to", 5)).await?;
+    async fn a_failure_midway_through_a_shelf_move_leaves_the_old_rows_test() -> TestResult {
+        let Fixture { _dir, service, owner } = fixture().await?;
+        service.create(&owner, &ShelfInput::default_shelf(&[location("photos", "/from")])).await?;
+        service.put_folder_setting(&owner, &setting("photos", "/from", 2)).await?;
+        service.put_folder_setting(&owner, &setting("photos", "/to", 5)).await?;
 
         sqlx::query("CREATE TRIGGER inject_move_failure BEFORE UPDATE ON shelf_locations BEGIN SELECT RAISE(ABORT, 'injected'); END")
-            .execute(&db)
+            .execute(service.repo.pool())
             .await?;
-        assert!(shelves.moved("photos", "/from", "photos", "/to").await.is_err());
+        assert!(service.moved("photos", "/from", "photos", "/to").await.is_err());
 
         assert_eq!(
-            shelves.folder_settings(&user).await?,
-            [setting("/from", 2), setting("/to", 5)],
+            service.folder_settings(&owner).await?,
+            [setting("photos", "/from", 2), setting("photos", "/to", 5)],
             "the settings the move had already changed are back, and so is the one it had removed"
         );
-        assert_eq!(shelves.list(&user).await?[0].scope.locations, [location("/from")]);
+        assert_eq!(service.list(&owner).await?[0].scope.locations, [location("photos", "/from")]);
         Ok(())
     }
 }

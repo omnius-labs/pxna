@@ -316,6 +316,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failure_midway_through_a_tag_replacement_leaves_the_old_tags_test() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let service = service(&dir).await?;
+        service.set_entry_tags("u1", "photos", "/a.png", &names(&["old", "kept"])).await?;
+
+        sqlx::query("CREATE TRIGGER inject_tag_failure BEFORE INSERT ON tags WHEN NEW.name = 'zzz' BEGIN SELECT RAISE(ABORT, 'injected'); END")
+            .execute(service.repo.pool())
+            .await?;
+        assert!(
+            service.set_entry_tags("u1", "photos", "/a.png", &names(&["new", "zzz"])).await.is_err(),
+            "the replacement fails after it removed the old rows and added a new one"
+        );
+
+        assert_eq!(service.entry_tags("u1", "photos", "/a.png").await?, names(&["kept", "old"]));
+        assert_eq!(service.tags("u1").await?, names(&["kept", "old"]), "no word of the failed write remains");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn values_survive_a_new_service_test() -> TestResult {
         let dir = tempfile::tempdir()?;
         {

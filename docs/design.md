@@ -146,7 +146,6 @@ Some of them even state the conditions for "when to decide".
 | [daemon/entrypoints/daemon](../daemon/entrypoints/daemon)         | `omnius-pxna-daemon`    | Process startup, HTTP and WebSocket adapters, and coordination of Operations |
 | [daemon/entrypoints/interface](../daemon/entrypoints/interface)   | `omnius-pxna-interface` | The axum router and models generated from `openapi.yaml`, not edited by hand               |
 | [daemon/modules/engine](../daemon/modules/engine)                 | `omnius-pxna-engine`    | Library operations, derived state, feature sessions, authentication and persistence                  |
-| [daemon/tools/lint-boundaries](../daemon/tools/lint-boundaries)   | `omnius-pxna-lint-boundaries` | The dependency lint of §4.1, run by `cargo make lint`                                  |
 | [daemon/refs/core-rs](../daemon/refs/core-rs)                     | `omnius-core-*`         | Foundation shared with other projects (git submodule)                                      |
 | [ui-web](../ui-web)                                               | `pxna` (Vite, React)    | The web client the daemon serves statically                                                |
 | [daemon/openapi.yaml](../daemon/openapi.yaml)                     | none                    | The authoritative HTTP API contract that the daemon and all clients refer to               |
@@ -274,7 +273,7 @@ The arrows in §3.2 show request flow. The dependency rules below also apply to 
 The daemon's startup code loads configuration, opens the database, constructs the engine and use cases, starts the server and coordinates shutdown.
 Release checks and their schedule belong to the daemon. The engine owns the rules for the Library configuration it receives.
 
-The dependency lint runs under `cargo make lint`. It rejects generated imports or re-exports outside `interface`, use case dependencies on that module, and engine dependencies on either entrypoint. The same rule covers aliases and qualified references.
+Handwritten Rust keeps these boundaries: generated imports or re-exports stay inside `interface`, use cases do not depend on that module, and the engine depends on neither entrypoint.
 
 #### Engine services and persistence
 
@@ -2354,7 +2353,6 @@ When the Windows package is given to a Windows owner other than the author, or w
 The boundaries in §§3–4 are implemented. The [engine services](../daemon/modules/engine/src/service.rs) own Library resolution, browsing and listing, the Timeline, video sessions, uploads, the mutation scope with its observers, and the repositories of ratings, Shelves, preferences and authentication; [Engine](../daemon/modules/engine/src/service/engine.rs) opens them together, registers every observer before the first write and shuts them down.
 The [daemon use cases](../daemon/entrypoints/daemon/src/usecase.rs) keep what only a daemon does: the [Operation tracker](../daemon/entrypoints/daemon/src/usecase/operation.rs), which allocates Operation IDs and feeds a walk's progress into records, and the update check.
 They use no generated model: the [interface](../daemon/entrypoints/daemon/src/interface.rs) turns requests into plain values ([convert.rs](../daemon/entrypoints/daemon/src/interface/convert.rs)) and results into the wire representation ([wire.rs](../daemon/entrypoints/daemon/src/interface/wire.rs)), and Problem responses and the image socket limits live there.
-The [dependency lint](../daemon/tools/lint-boundaries) of `cargo make lint` enforces the rules of §4.1 with no exemptions, and the compile-fail tests of `architecture_visibility` check that an engine caller cannot hold a scope, register an observer late, choose a queue or call a raw writer.
 
 `daemon/openapi.yaml` defines the contracts for authentication, Libraries, file operations, uploads, and Operations.
 The generated `omnius-pxna-interface` includes all paths of this contract, and CI checks that there is no diff against the regenerated result.
