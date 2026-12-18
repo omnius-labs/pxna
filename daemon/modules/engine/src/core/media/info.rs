@@ -16,7 +16,7 @@ impl MediaInfo {
     pub fn video(&self) -> Result<&VideoInfo> {
         match self {
             Self::Video(info) => Ok(info),
-            Self::Image(_) => Err(Error::new(ErrorKind::UnsupportedType).with_message("not a video")),
+            Self::Image(_) => Err(Error::new(ErrorKind::UnsupportedType).with_internal_message("not a video")),
         }
     }
 }
@@ -68,12 +68,13 @@ impl ProbeStream {
 
 impl VideoInfo {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let probe: ProbeOutput = serde_json::from_slice(bytes).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_message("invalid media information"))?;
+        let probe: ProbeOutput =
+            serde_json::from_slice(bytes).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_internal_message("invalid media information"))?;
         let video = probe
             .streams
             .iter()
             .find(|stream| stream.codec_type.as_deref() == Some("video"))
-            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_message("no video stream"))?;
+            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_internal_message("no video stream"))?;
         let duration_secs = probe
             .format
             .duration
@@ -81,7 +82,7 @@ impl VideoInfo {
             .or(video.duration.as_ref())
             .and_then(|value| value.parse::<f64>().ok())
             .filter(|duration| duration.is_finite() && *duration >= 0.0)
-            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_message("media duration is unavailable"))?;
+            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_internal_message("media duration is unavailable"))?;
         let video_codec = video.codec_name.clone().ok_or_else(|| Error::new(ErrorKind::UnsupportedType))?;
         let audio = probe.streams.iter().find(|stream| stream.codec_type.as_deref() == Some("audio"));
         let audio_codec = audio.and_then(|stream| stream.codec_name.clone());

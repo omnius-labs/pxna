@@ -3,7 +3,6 @@ use std::{process::ExitCode, time::Duration};
 use crate::{executor::Executor, prelude::*};
 
 mod config;
-mod db;
 mod distribution;
 mod error;
 mod executor;
@@ -12,8 +11,8 @@ mod logging;
 mod media_check;
 mod prelude;
 mod result;
-mod service;
 mod state;
+mod usecase;
 
 pub use error::*;
 pub use result::*;

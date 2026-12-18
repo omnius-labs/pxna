@@ -103,7 +103,7 @@ impl StagingFile {
         let file = self
             .file
             .as_mut()
-            .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_message("staging file is closed"))?;
+            .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_internal_message("staging file is closed"))?;
         file.write_all(buf).await?;
         self.len += buf.len() as u64;
         Ok(())
@@ -113,7 +113,7 @@ impl StagingFile {
         let file = self
             .file
             .as_mut()
-            .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_message("staging file is closed"))?;
+            .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_internal_message("staging file is closed"))?;
         file.flush().await?;
 
         let path = self.path.clone();
@@ -127,7 +127,7 @@ impl StagingFile {
     pub async fn publish(mut self, dst: &str, conflict: ConflictPolicy) -> Result<Publish> {
         let dst_path = PathBuf::from(dst);
         if dst_path.parent() != Some(self.dir.as_path()) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("destination is outside of the staging directory: {dst}")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination is outside of the staging directory: {dst}")));
         }
 
         self.close().await?;
@@ -180,7 +180,7 @@ impl StagingPublisher {
         match conflict {
             ConflictPolicy::Fail => match rename_no_replace(src, dst)? {
                 RenameOutcome::Renamed => Self::created(dst),
-                RenameOutcome::AlreadyExists => Err(Error::new(ErrorKind::AlreadyExists).with_message(format!("destination already exists: {}", dst.display()))),
+                RenameOutcome::AlreadyExists => Err(Error::new(ErrorKind::AlreadyExists).with_internal_message(format!("destination already exists: {}", dst.display()))),
             },
             ConflictPolicy::Skip => match rename_no_replace(src, dst)? {
                 RenameOutcome::Renamed => Self::created(dst),
@@ -212,11 +212,11 @@ impl StagingPublisher {
 
         let dir = dst
             .parent()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("destination has no parent: {}", dst.display())))?;
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no parent: {}", dst.display())))?;
         let name = dst
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("destination has no file name: {}", dst.display())))?;
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no file name: {}", dst.display())))?;
 
         for n in 1..=MAX_RENAME_CANDIDATES {
             let candidate = dir.join(Self::candidate_name(name, n));
@@ -225,7 +225,7 @@ impl StagingPublisher {
             }
         }
 
-        Err(Error::new(ErrorKind::LimitExceeded).with_message(format!("exhausted {MAX_RENAME_CANDIDATES} rename candidates for {}", dst.display())))
+        Err(Error::new(ErrorKind::LimitExceeded).with_internal_message(format!("exhausted {MAX_RENAME_CANDIDATES} rename candidates for {}", dst.display())))
     }
 
     /// A publication that took a vacant name.
@@ -247,7 +247,7 @@ impl StagingPublisher {
     fn to_string(path: &Path) -> Result<String> {
         path.to_str()
             .map(str::to_string)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("path is not valid UTF-8: {}", path.display())))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("path is not valid UTF-8: {}", path.display())))
     }
 }
 

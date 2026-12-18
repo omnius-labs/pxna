@@ -28,17 +28,17 @@ pub(super) async fn run(mut command: Command, timeout: Duration, class: WorkClas
     let program = command.as_std().get_program().to_string_lossy().into_owned();
     let child = command.spawn().map_err(|error| {
         // 実行ファイルがないのは、利用者のファイルの問題ではなく、daemon の環境の問題である。
-        Error::from_error(error, ErrorKind::UnexpectedError).with_message(format!("failed to start {program}"))
+        Error::from_error(error, ErrorKind::UnexpectedError).with_internal_message(format!("failed to start {program}"))
     })?;
 
     let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(output) => output?,
-        Err(_) => return Err(Error::new(ErrorKind::Timeout).with_message(format!("{program} did not finish in {timeout:?}"))),
+        Err(_) => return Err(Error::new(ErrorKind::Timeout).with_internal_message(format!("{program} did not finish in {timeout:?}"))),
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = stderr.lines().next().unwrap_or_default();
-        return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("{program} failed: {detail}")));
+        return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("{program} failed: {detail}")));
     }
     Ok(output.stdout)
 }
@@ -48,8 +48,10 @@ pub(super) async fn run(mut command: Command, timeout: Duration, class: WorkClas
 pub(super) async fn read_output(output_path: &Path, file: &Path) -> Result<Vec<u8>> {
     match tokio::fs::read(output_path).await {
         Ok(bytes) if !bytes.is_empty() => Ok(bytes),
-        Ok(_) => Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("no image can be read: {}", file.display()))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("no image can be read: {}", file.display()))),
+        Ok(_) => Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("no image can be read: {}", file.display()))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("no image can be read: {}", file.display())))
+        }
         Err(error) => Err(error.into()),
     }
 }

@@ -54,7 +54,7 @@ impl SourceFingerprint {
         if current.as_ref() == Some(self) {
             return Ok(());
         }
-        Err(Error::new(ErrorKind::SourceChanged).with_message(format!("source archive changed: {}", path.display())))
+        Err(Error::new(ErrorKind::SourceChanged).with_internal_message(format!("source archive changed: {}", path.display())))
     }
 }
 

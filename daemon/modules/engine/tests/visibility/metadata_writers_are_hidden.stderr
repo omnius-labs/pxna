@@ -1,0 +1,54 @@
+error[E0624]: method `removed` is private
+ --> tests/visibility/metadata_writers_are_hidden.rs:6:29
+  |
+6 |     let _ = engine.timeline.removed("photos", "/a.png").await;
+  |                             ^^^^^^^ private method
+  |
+ ::: src/service/timeline.rs
+  |
+  |     pub(crate) async fn removed(&self, library_id: &str, path: &str) -> Result<()> {
+  |     ------------------------------------------------------------------------------ private method defined here
+
+error[E0624]: method `renamed` is private
+ --> tests/visibility/metadata_writers_are_hidden.rs:7:29
+  |
+7 |     let _ = engine.timeline.renamed("photos", "/a.png", "/b.png").await;
+  |                             ^^^^^^^ private method
+  |
+ ::: src/service/timeline.rs
+  |
+  |     pub(crate) async fn renamed(&self, library_id: &str, src: &str, dst: &str) -> Result<()> {
+  |     ---------------------------------------------------------------------------------------- private method defined here
+
+error[E0616]: field `names` of struct `Engine` is private
+ --> tests/visibility/metadata_writers_are_hidden.rs:8:12
+  |
+8 |     engine.names.remove("photos", "/a.png").await;
+  |            ^^^^^ private field
+  |
+help: a method `names` also exists, call it with parentheses
+  |
+8 |     engine.names().remove("photos", "/a.png").await;
+  |                 ++
+
+error[E0624]: associated function `open` is private
+ --> tests/visibility/metadata_writers_are_hidden.rs:9:32
+  |
+9 |     let index = TimelineIndex::open(std::path::Path::new("x")).await;
+  |                                ^^^^ private associated function
+  |
+ ::: src/service/timeline/index.rs
+  |
+  |     pub(crate) async fn open(dir: &Path) -> Result<Self> {
+  |     ---------------------------------------------------- private associated function defined here
+
+error[E0624]: method `remove` is private
+  --> tests/visibility/metadata_writers_are_hidden.rs:10:28
+   |
+10 |     let _ = index.unwrap().remove("photos", "/a.png").await;
+   |                            ^^^^^^ private method
+   |
+  ::: src/service/timeline/index.rs
+   |
+   |     pub(crate) async fn remove(&self, library: &str, path: &str) -> Result<()> {
+   |     -------------------------------------------------------------------------- private method defined here

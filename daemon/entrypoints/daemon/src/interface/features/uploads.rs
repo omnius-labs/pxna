@@ -7,8 +7,8 @@ use http::Method;
 use omnius_pxna_interface::{apis, models};
 
 use crate::{
-    error::{ApiError, ApiStatus},
-    interface::{ApiServer, session::Claims},
+    interface::error::{ApiError, ApiStatus},
+    interface::{ApiServer, convert::FromWire, session::Claims, wire::Wire},
 };
 
 mod route;
@@ -29,7 +29,7 @@ impl apis::uploads::Uploads for ApiServer {
         path_params: &models::CommitUploadPathParams,
     ) -> std::result::Result<apis::uploads::CommitUploadResponse, ()> {
         Ok(match self.state.uploads.commit(&path_params.library_id, &path_params.upload_id).await {
-            Ok(file) => apis::uploads::CommitUploadResponse::Status201_FileCreatedAtTheTargetPath(models::FileResponse::new(file)),
+            Ok(file) => apis::uploads::CommitUploadResponse::Status201_FileCreatedAtTheTargetPath(models::FileResponse::new(file.wire())),
             Err(error) => ApiError::from(error).into(),
         })
     }
@@ -43,8 +43,8 @@ impl apis::uploads::Uploads for ApiServer {
         path_params: &models::CreateUploadPathParams,
         body: &models::UploadCreateRequest,
     ) -> std::result::Result<apis::uploads::CreateUploadResponse, ()> {
-        Ok(match self.state.uploads.create(&path_params.library_id, body).await {
-            Ok(file) => apis::uploads::CreateUploadResponse::Status201_UploadSessionCreated(models::UploadResponse::new(file)),
+        Ok(match self.state.uploads.create(&path_params.library_id, &FromWire::upload(body)).await {
+            Ok(file) => apis::uploads::CreateUploadResponse::Status201_UploadSessionCreated(models::UploadResponse::new(file.wire())),
             Err(error) => ApiError::from(error).into(),
         })
     }
@@ -72,7 +72,7 @@ impl apis::uploads::Uploads for ApiServer {
         path_params: &models::GetUploadPathParams,
     ) -> std::result::Result<apis::uploads::GetUploadResponse, ()> {
         Ok(match self.state.uploads.get(&path_params.library_id, &path_params.upload_id).await {
-            Ok(file) => apis::uploads::GetUploadResponse::Status200_UploadSessionState(models::UploadResponse::new(file)),
+            Ok(file) => apis::uploads::GetUploadResponse::Status200_UploadSessionState(models::UploadResponse::new(file.wire())),
             Err(error) => ApiError::from(error).into(),
         })
     }

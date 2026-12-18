@@ -14,7 +14,7 @@ impl SessionToken {
         let mut bytes = [0_u8; TOKEN_BYTE_COUNT];
         SystemRandom::new()
             .fill(&mut bytes)
-            .map_err(|_| Error::new(ErrorKind::CryptoError).with_message("failed to generate a session token"))?;
+            .map_err(|_| Error::new(ErrorKind::CryptoError).with_internal_message("failed to generate a session token"))?;
         Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
     }
 

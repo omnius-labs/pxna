@@ -1,20 +1,16 @@
 //! That metadata writes wait behind earlier Library changes in their observer's queue (Library Mutation Design §5).
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use http::{Method, StatusCode};
 use omnius_pxna_engine::service::ArchiveOptions;
 use serde_json::{Value, json};
 use testresult::TestResult;
-use tokio::{
-    sync::{Semaphore, oneshot},
-    task::JoinHandle,
-};
+use tokio::task::JoinHandle;
 
-use crate::{
-    interface::test_support::{HttpResponse, bearer, credentials, fixture, router, send},
-    service::mutation::{LibraryChangeDispatcher, RATING_TAG_OBSERVER, SHELF_OBSERVER},
-};
+use crate::interface::test_support::{HttpResponse, bearer, credentials, fixture, router, send};
+use crate::state::DaemonState;
+use omnius_pxna_engine::service::{QueueHold, RATING_TAG_OBSERVER, SHELF_OBSERVER};
 
 const RATING: &str = "/api/v1/libraries/photos/entries/rating";
 const TAGS: &str = "/api/v1/libraries/photos/entries/tags";
@@ -22,35 +18,16 @@ const FOLDER_SETTINGS: &str = "/api/v1/libraries/photos/entries/folder-settings"
 const ALL_FOLDER_SETTINGS: &str = "/api/v1/folder-settings";
 const VICTIM: &str = "/photos/victim.png";
 
-/// Keeps one observer's worker busy with a command, so that everything sent to its queue afterwards waits behind it.
-struct Blocker {
-    gate: Arc<Semaphore>,
-    task: JoinHandle<crate::prelude::Result<()>>,
-}
+/// Keeps one observer's worker busy, so that everything sent to its queue afterwards waits behind it.
+struct Blocker(QueueHold);
 
 impl Blocker {
-    async fn start(changes: &Arc<LibraryChangeDispatcher>, observer: &'static str) -> TestResult<Self> {
-        let gate = Arc::new(Semaphore::new(0));
-        let (started, running) = oneshot::channel();
-        let task = {
-            let (changes, gate) = (changes.clone(), gate.clone());
-            tokio::spawn(async move {
-                changes
-                    .command(observer, async move {
-                        started.send(()).ok();
-                        gate.acquire().await.expect("the gate stays open").forget();
-                        Ok(())
-                    })
-                    .await
-            })
-        };
-        tokio::time::timeout(Duration::from_secs(10), running).await??;
-        Ok(Self { gate, task })
+    async fn start(state: &DaemonState, observer: &'static str) -> TestResult<Self> {
+        Ok(Self(tokio::time::timeout(Duration::from_secs(10), state.hold_queue(observer)).await??))
     }
 
     async fn release(self) -> TestResult {
-        self.gate.add_permits(1);
-        tokio::time::timeout(Duration::from_secs(10), self.task).await???;
+        tokio::time::timeout(Duration::from_secs(10), self.0.release()).await??;
         Ok(())
     }
 }
@@ -86,9 +63,9 @@ impl Session {
     }
 
     /// Waits until `observer`'s queue has `count` more slots taken than `baseline`. A command takes its slot and sends in one step.
-    async fn queued_after(changes: &LibraryChangeDispatcher, observer: &'static str, baseline: usize, count: usize) -> TestResult {
+    async fn queued_after(state: &DaemonState, observer: &'static str, baseline: usize, count: usize) -> TestResult {
         tokio::time::timeout(Duration::from_secs(10), async {
-            while changes.taken_slots(observer) < baseline + count {
+            while state.queue_taken_slots(observer) < baseline + count {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -131,8 +108,8 @@ async fn mutation_order_metadata_written_after_a_blocked_delete_survives_and_rea
         .put(&format!("{FOLDER_SETTINGS}?path={VICTIM}"), json!({"display": {"wide": {"tileSize": 1}}}))
         .await?;
 
-    let rating_block = Blocker::start(&state.changes, RATING_TAG_OBSERVER).await?;
-    let shelf_block = Blocker::start(&state.changes, SHELF_OBSERVER).await?;
+    let rating_block = Blocker::start(&state, RATING_TAG_OBSERVER).await?;
+    let shelf_block = Blocker::start(&state, SHELF_OBSERVER).await?;
     let delete = session.pending(
         Method::POST,
         "/api/v1/entries/delete".to_string(),
@@ -143,15 +120,15 @@ async fn mutation_order_metadata_written_after_a_blocked_delete_survives_and_rea
     }
     // The delete's change is sent before its commit releases the lock, so it waits behind the blockers once the lock is free.
     tokio::time::timeout(Duration::from_secs(10), state.mutation.wait_for_commits()).await?;
-    let (rating_baseline, shelf_baseline) = (state.changes.taken_slots(RATING_TAG_OBSERVER), state.changes.taken_slots(SHELF_OBSERVER));
+    let (rating_baseline, shelf_baseline) = (state.queue_taken_slots(RATING_TAG_OBSERVER), state.queue_taken_slots(SHELF_OBSERVER));
 
     // The same path is created again before the delete's change has been applied.
     std::fs::write(&victim, b"new")?;
     let rating = session.pending(Method::PUT, format!("{RATING}?path={VICTIM}"), Some(json!({"rating": "good"})));
     let tags = session.pending(Method::PUT, format!("{TAGS}?path={VICTIM}"), Some(json!({"tags": ["new"]})));
     let setting = session.pending(Method::PUT, format!("{FOLDER_SETTINGS}?path={VICTIM}"), Some(json!({"display": {"wide": {"tileSize": 2}}})));
-    Session::queued_after(&state.changes, RATING_TAG_OBSERVER, rating_baseline, 2).await?;
-    Session::queued_after(&state.changes, SHELF_OBSERVER, shelf_baseline, 1).await?;
+    Session::queued_after(&state, RATING_TAG_OBSERVER, rating_baseline, 2).await?;
+    Session::queued_after(&state, SHELF_OBSERVER, shelf_baseline, 1).await?;
     assert!(
         !rating.is_finished() && !tags.is_finished() && !setting.is_finished(),
         "the writes wait behind the delete's change in their observer queues"
@@ -206,11 +183,11 @@ async fn mutation_order_the_first_shelf_list_creates_the_default_shelf_through_t
     let fixture = fixture(ArchiveOptions::default()).await?;
     let state = fixture.state();
     let session = Session::start(router(&fixture)).await?;
-    let block = Blocker::start(&state.changes, SHELF_OBSERVER).await?;
-    let baseline = state.changes.taken_slots(SHELF_OBSERVER);
+    let block = Blocker::start(&state, SHELF_OBSERVER).await?;
+    let baseline = state.queue_taken_slots(SHELF_OBSERVER);
 
     let listed = session.pending(Method::GET, "/api/v1/shelves".to_string(), None);
-    Session::queued_after(&state.changes, SHELF_OBSERVER, baseline, 1).await?;
+    Session::queued_after(&state, SHELF_OBSERVER, baseline, 1).await?;
     assert!(!listed.is_finished(), "the first list sends the default Shelf creation to the Shelf queue and waits for it");
     session.get(ALL_FOLDER_SETTINGS).await?;
 

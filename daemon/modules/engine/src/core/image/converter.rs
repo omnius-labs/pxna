@@ -138,7 +138,7 @@ impl ImageConverter {
                 JpegEncoder::new_with_quality(&mut output, quality).encode_image(&rgb)?;
             }
             ImageFormatType::Webp => output = WebpEncoder::encode_lossy(image, quality)?,
-            ImageFormatType::Unknown => return Err(Error::new(ErrorKind::InvalidInput).with_message("unknown image format")),
+            ImageFormatType::Unknown => return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("unknown image format")),
         }
         span.record("bytes", output.len());
         Ok(output)
@@ -146,7 +146,7 @@ impl ImageConverter {
 
     /// 変換の指定が正しいかを確かめる。変換に入る前に、キャッシュを引くより先に呼べる。
     pub fn validate(opts: &ImageConvertOptions) -> Result<()> {
-        let invalid = |message: &str| Err(Error::new(ErrorKind::InvalidInput).with_message(message.to_string()));
+        let invalid = |message: &str| Err(Error::new(ErrorKind::InvalidInput).with_internal_message(message.to_string()));
 
         if opts.width.is_none() && opts.height.is_none() {
             return invalid("width or height is required");

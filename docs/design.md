@@ -146,6 +146,7 @@ Some of them even state the conditions for "when to decide".
 | [daemon/entrypoints/daemon](../daemon/entrypoints/daemon)         | `omnius-pxna-daemon`    | Process startup, HTTP and WebSocket adapters, and coordination of Operations |
 | [daemon/entrypoints/interface](../daemon/entrypoints/interface)   | `omnius-pxna-interface` | The axum router and models generated from `openapi.yaml`, not edited by hand               |
 | [daemon/modules/engine](../daemon/modules/engine)                 | `omnius-pxna-engine`    | Library operations, derived state, feature sessions, authentication and persistence                  |
+| [daemon/tools/lint-boundaries](../daemon/tools/lint-boundaries)   | `omnius-pxna-lint-boundaries` | The dependency lint of §4.1, run by `cargo make lint`                                  |
 | [daemon/refs/core-rs](../daemon/refs/core-rs)                     | `omnius-core-*`         | Foundation shared with other projects (git submodule)                                      |
 | [ui-web](../ui-web)                                               | `pxna` (Vite, React)    | The web client the daemon serves statically                                                |
 | [daemon/openapi.yaml](../daemon/openapi.yaml)                     | none                    | The authoritative HTTP API contract that the daemon and all clients refer to               |
@@ -361,8 +362,12 @@ We do not check for departures from the Library via symlinks on the file system.
 
 ### 4.4 Error Model and HTTP Mapping
 
-The engine and the daemon each have an `ErrorKind` and implement `omnius_core_base::error::OmniError`.
-They keep a backtrace and chain causes through `source`.
+The daemon uses the engine's [Error and ErrorKind](../daemon/modules/engine/src/error.rs).
+The error retains the source chain and backtrace for diagnostics.
+The [HTTP adapter](../daemon/entrypoints/daemon/src/interface/error.rs) uses `public_message()` for a Problem's `detail` and an Operation failure's `message`.
+It omits internal messages and all details for `InternalServerError`.
+For example, a folder conflict can explain that the destination exists, while a file publication conflict omits the storage diagnostic.
+The timeline scanner logs the full error and sends only the error kind to callers following the scan.
 
 The `ErrorKind` exposed in the API is defined separately from the internal one.
 If internal classifications (such as `DatabaseError` and `ImageError`) were exposed as they are, implementation circumstances would leak into the contract.
@@ -2346,10 +2351,10 @@ When the Windows package is given to a Windows owner other than the author, or w
 
 ### 12.1 Implementation Status
 
-The boundaries in §§3–4 describe the target. The [daemon service modules](../daemon/entrypoints/daemon/src/service.rs) still own Library resolution, mutation, listing, Timeline and video sessions.
-They use generated models in several paths, including [Operation records](../daemon/entrypoints/daemon/src/service/mutation/operation.rs).
-The [engine services](../daemon/modules/engine/src/service.rs) already include storage, media, authentication and user metadata. Auth separates its repository, while ratings, Shelves and preferences still contain SQL.
-Moving these responsibilities and enforcing the dependency rules remain outstanding.
+The boundaries in §§3–4 are implemented. The [engine services](../daemon/modules/engine/src/service.rs) own Library resolution, browsing and listing, the Timeline, video sessions, uploads, the mutation scope with its observers, and the repositories of ratings, Shelves, preferences and authentication; [Engine](../daemon/modules/engine/src/service/engine.rs) opens them together, registers every observer before the first write and shuts them down.
+The [daemon use cases](../daemon/entrypoints/daemon/src/usecase.rs) keep what only a daemon does: the [Operation tracker](../daemon/entrypoints/daemon/src/usecase/operation.rs), which allocates Operation IDs and feeds a walk's progress into records, and the update check.
+They use no generated model: the [interface](../daemon/entrypoints/daemon/src/interface.rs) turns requests into plain values ([convert.rs](../daemon/entrypoints/daemon/src/interface/convert.rs)) and results into the wire representation ([wire.rs](../daemon/entrypoints/daemon/src/interface/wire.rs)), and Problem responses and the image socket limits live there.
+The [dependency lint](../daemon/tools/lint-boundaries) of `cargo make lint` enforces the rules of §4.1 with no exemptions, and the compile-fail tests of `architecture_visibility` check that an engine caller cannot hold a scope, register an observer late, choose a queue or call a raw writer.
 
 `daemon/openapi.yaml` defines the contracts for authentication, Libraries, file operations, uploads, and Operations.
 The generated `omnius-pxna-interface` includes all paths of this contract, and CI checks that there is no diff against the regenerated result.

@@ -6,11 +6,11 @@ use http::Method;
 use omnius_pxna_interface::{apis, models};
 
 use crate::{
-    error::{ApiError, ApiStatus},
-    interface::{ApiServer, session::Claims},
+    interface::error::{ApiError, ApiStatus},
+    interface::{ApiServer, session::Claims, wire::Wire},
     prelude::*,
-    service::timeline::TimelineStatus,
 };
+use omnius_pxna_engine::service::TimelineStatus;
 
 #[allow(unused_variables)]
 #[async_trait]
@@ -58,7 +58,7 @@ impl apis::timeline::Timeline for ApiServer {
                 let scan = self.state.timeline.scan(library_id)?;
                 operations.push(self.state.operations.follow_scan(library_id, scan));
             }
-            Ok::<_, Error>(models::OperationList::new(operations))
+            Ok::<_, Error>(models::OperationList::new(operations.iter().map(Wire::wire).collect()))
         })();
         Ok(match operations {
             Ok(operations) => apis::timeline::StartTimelineScansResponse::Status202_OneOperationPerLibrary(operations),
@@ -110,6 +110,7 @@ mod tests {
 
     use super::*;
     use crate::interface::server::tests::*;
+    use crate::usecase::operation::OperationStatus;
 
     #[tokio::test]
     async fn timeline_spans_the_given_libraries_test() -> TestResult {
@@ -131,7 +132,7 @@ mod tests {
             assert_eq!(operation["kind"], "timelineScan");
             let id = operation["id"].as_str().ok_or("operation id")?;
             let finished = wait_operation(state, id).await?;
-            assert_eq!(finished.status, models::OperationStatus::Succeeded, "{finished:?}");
+            assert_eq!(finished.status, OperationStatus::Succeeded, "{finished:?}");
             assert!(finished.processed_count >= 1, "the files the scan read: {finished:?}");
             let cancelled = send(&router, Method::POST, &format!("/api/v1/operations/{id}/cancel"), headers, None).await?;
             assert_eq!(cancelled.body["operation"]["status"], "succeeded");
@@ -217,6 +218,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_scan_omits_database_diagnostics_from_the_operation_test() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let state = &fixture.server.state;
+        let router = router(&fixture);
+        let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "bearer")).await?;
+        let token = bearer(&setup)?;
+        let headers = &[("authorization", token.as_str())];
+
+        let file = state.conf.core.state_dir.join("timeline/index.db");
+        let db = sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(file)).await?;
+        sqlx::query("CREATE TRIGGER fail_scan BEFORE INSERT ON timeline_scans BEGIN SELECT RAISE(ABORT, 'private-scan-diagnostic'); END")
+            .execute(&db)
+            .await?;
+
+        let scans = send(&router, Method::POST, "/api/v1/timeline/scans", headers, Some(json!({"libraryIds": ["photos"]}))).await?;
+        assert_eq!(scans.status, StatusCode::ACCEPTED);
+        let id = scans.body["operations"][0]["id"].as_str().ok_or("operation id")?;
+        assert_eq!(wait_operation(state, id).await?.status, OperationStatus::Failed);
+        let response = send(&router, Method::GET, &format!("/api/v1/operations/{id}"), headers, None).await?;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.body["operation"]["failedEntries"], json!([{"path": "/", "kind": "InternalServerError"}]));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_scan_request_joins_the_running_scan_test() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let state = &fixture.server.state;
@@ -225,10 +251,10 @@ mod tests {
         let first = state.operations.follow_scan("photos", state.timeline.scan("photos")?);
         let again = state.operations.follow_scan("photos", state.timeline.scan("photos")?);
         assert_eq!(first.id, again.id);
-        assert_eq!(wait_operation(state, &first.id).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(wait_operation(state, &first.id).await?.status, OperationStatus::Succeeded);
         let next = state.operations.follow_scan("photos", state.timeline.scan("photos")?);
         assert_ne!(next.id, first.id, "a finished scan is not joined");
-        assert_eq!(wait_operation(state, &next.id).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(wait_operation(state, &next.id).await?.status, OperationStatus::Succeeded);
         Ok(())
     }
 }

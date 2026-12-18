@@ -23,7 +23,7 @@ impl ArchiveFormat {
         if head.starts_with(SEVEN_ZIP) {
             return Ok(Self::SevenZip);
         }
-        Err(Error::new(ErrorKind::UnsupportedType).with_message("unsupported archive signature"))
+        Err(Error::new(ErrorKind::UnsupportedType).with_internal_message("unsupported archive signature"))
     }
 
     pub(crate) fn supports_path(path: &str) -> bool {

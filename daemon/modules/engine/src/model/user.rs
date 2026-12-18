@@ -19,7 +19,7 @@ impl UserRole {
         match value {
             "owner" => Ok(Self::Owner),
             // 保存された値だけを読むので、未知の値は入力の誤りではなく保存データの破損である。
-            other => Err(Error::new(ErrorKind::UnexpectedError).with_message(format!("unknown user role: {other}"))),
+            other => Err(Error::new(ErrorKind::UnexpectedError).with_internal_message(format!("unknown user role: {other}"))),
         }
     }
 }

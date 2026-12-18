@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn recognizes_a_rejected_tiff_output_test() {
-        let unsupported = |message: &str| MediaTools::tiff_output_is_unsupported(&Error::new(ErrorKind::UnsupportedType).with_message(message.to_string()));
+        let unsupported = |message: &str| MediaTools::tiff_output_is_unsupported(&Error::new(ErrorKind::UnsupportedType).with_internal_message(message.to_string()));
         assert!(unsupported("heif-dec failed: TIFF support has not been compiled in."));
         assert!(unsupported("heif-dec failed: Unknown file type in /tmp/image.tiff"));
         assert!(!unsupported("heif-dec failed: Could not decode image: invalid"));

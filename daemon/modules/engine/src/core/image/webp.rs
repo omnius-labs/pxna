@@ -26,7 +26,7 @@ impl WebpEncoder {
     pub fn encode_lossy(image: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
         let (width, height) = (image.width(), image.height());
         if width == 0 || height == 0 || width > Self::MAX_DIMENSION || height > Self::MAX_DIMENSION {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("webp cannot encode a {width}x{height} image")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("webp cannot encode a {width}x{height} image")));
         }
 
         // 透明を持たない画像は、不透明の平面を作らず RGB のまま渡す。
@@ -35,7 +35,7 @@ impl WebpEncoder {
         let stride = width as usize * bytes_per_pixel;
         debug_assert_eq!(pixels.len(), stride * height as usize);
 
-        let failed = |message: &str| Error::new(ErrorKind::ImageError).with_message(format!("webp encoding failed: {message}"));
+        let failed = |message: &str| Error::new(ErrorKind::ImageError).with_internal_message(format!("webp encoding failed: {message}"));
         let mut config = WebPConfig::new_with_preset(WebPPreset::WEBP_PRESET_DEFAULT, f32::from(quality)).map_err(|()| failed("config"))?;
         config.method = Self::METHOD;
         // SAFETY: `config` は初期化済みで、検証は読むだけである。

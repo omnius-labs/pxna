@@ -1,0 +1,21 @@
+error[E0624]: method `moved` is private
+ --> tests/visibility/raw_writers_are_hidden.rs:6:20
+  |
+6 |     engine.shelves.moved("photos", "/a", "photos", "/b").await?;
+  |                    ^^^^^ private method
+  |
+ ::: src/service/shelves.rs
+  |
+  |     pub(crate) async fn moved(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
+  |     -------------------------------------------------------------------------------------------------------------------- private method defined here
+
+error[E0624]: method `forget` is private
+ --> tests/visibility/raw_writers_are_hidden.rs:7:24
+  |
+7 |     engine.rating_tags.forget("photos", "/a").await
+  |                        ^^^^^^ private method
+  |
+ ::: src/service/rating_tags.rs
+  |
+  |     pub(crate) async fn forget(&self, library_id: &str, path: &str) -> Result<()> {
+  |     ----------------------------------------------------------------------------- private method defined here

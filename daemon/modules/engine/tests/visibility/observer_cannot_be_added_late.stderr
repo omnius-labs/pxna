@@ -1,0 +1,10 @@
+error[E0624]: method `observe` is private
+  --> tests/visibility/observer_cannot_be_added_late.rs:18:16
+   |
+18 |     dispatcher.observe("late", Late).unwrap();
+   |                ^^^^^^^ private method
+   |
+  ::: src/service/library/mutation/dispatcher.rs
+   |
+   |     pub(crate) fn observe<O: LibraryChangeObserver>(self: &Arc<Self>, name: &'static str, observer: O) -> Result<()> {
+   |     ---------------------------------------------------------------------------------------------------------------- private method defined here

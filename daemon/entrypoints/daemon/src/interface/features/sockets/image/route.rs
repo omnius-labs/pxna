@@ -11,7 +11,7 @@ use omnius_pxna_interface::models;
 
 use super::connection::Connection;
 use crate::{
-    error::{ApiError, ApiStatus},
+    interface::error::{ApiError, ApiStatus},
     interface::{middleware::OriginCheck, session::SessionAuth},
     prelude::*,
     state::DaemonState,

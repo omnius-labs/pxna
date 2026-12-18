@@ -21,10 +21,9 @@ fatal runtime error: stack overflow, aborting
 
 ## Locations
 
-- [operation.rs#L525](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L525) — `delete_tree`, which recurses through its boxed future
-- [operation.rs#L536](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L536) — the recursive call into `delete_tree` for each child
-- [operation.rs#L315](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L315) — `transfer_entry`, which recurses in the same way for copy and move
-- [operation.rs#L455](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L455) — `remove_destination`, which removes the destination of an overwriting move through `delete_tree`
+- [walk.rs#L639](../../daemon/modules/engine/src/service/library/mutation/walk.rs#L639) — `delete_tree`, which recurses through its boxed future
+- [walk.rs#L655](../../daemon/modules/engine/src/service/library/mutation/walk.rs#L655) — the recursive call into `delete_tree` for each child
+- [walk.rs#L483](../../daemon/modules/engine/src/service/library/mutation/walk.rs#L483) — `transfer_entry`, which recurses in the same way for copy and move
 
 ## Cause
 

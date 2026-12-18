@@ -7,9 +7,9 @@ use http::Method;
 use omnius_pxna_interface::{apis, models};
 
 use crate::{
-    error::ApiError,
+    distribution::Distribution,
+    interface::error::ApiError,
     interface::{ApiServer, session::Claims},
-    prelude::*,
 };
 
 #[allow(unused_variables)]
@@ -28,7 +28,7 @@ impl apis::meta::Meta for ApiServer {
     }
 
     async fn get_setup_status(&self, method: &Method, host: &Host, cookies: &CookieJar) -> std::result::Result<apis::meta::GetSetupStatusResponse, ()> {
-        Ok(match self.state.auth.is_initialized().await.map_err(Error::from) {
+        Ok(match self.state.auth.is_initialized().await {
             Ok(initialized) => apis::meta::GetSetupStatusResponse::Status200_CurrentSetupStatus(models::SetupStatus::new(initialized)),
             Err(error) => ApiError::from(error).into(),
         })
@@ -118,10 +118,10 @@ mod tests {
     async fn version_reports_the_check_result_test() -> TestResult {
         use crate::{
             distribution::Distribution,
-            service::update::{UpdateService, fake_api::FakeApi},
+            usecase::update::{UpdateService, fake_api::FakeApi},
         };
 
-        let api = FakeApi::start(StatusCode::OK, crate::service::update::fake_api::release("v0.2.0")).await?;
+        let api = FakeApi::start(StatusCode::OK, crate::usecase::update::fake_api::release("v0.2.0")).await?;
         let mut fixture = fixture(ArchiveOptions::default()).await?;
         set_update(&mut fixture, UpdateService::new(true, Distribution::Windows, "v0.1.0", &api.base));
         check_for_updates(&fixture).await?;
@@ -147,10 +147,10 @@ mod tests {
     async fn version_reports_no_newer_release_and_a_turned_off_check_test() -> TestResult {
         use crate::{
             distribution::Distribution,
-            service::update::{UpdateService, fake_api::FakeApi},
+            usecase::update::{UpdateService, fake_api::FakeApi},
         };
 
-        let api = FakeApi::start(StatusCode::OK, crate::service::update::fake_api::release("v0.2.0")).await?;
+        let api = FakeApi::start(StatusCode::OK, crate::usecase::update::fake_api::release("v0.2.0")).await?;
         let mut fixture = fixture(ArchiveOptions::default()).await?;
         set_update(&mut fixture, UpdateService::new(true, Distribution::Docker, "v0.3.0", &api.base));
         check_for_updates(&fixture).await?;
@@ -173,5 +173,15 @@ mod tests {
         assert!(response.body.get("latest").is_none());
         api.stop();
         Ok(())
+    }
+}
+
+impl From<Distribution> for models::Distribution {
+    fn from(value: Distribution) -> Self {
+        match value {
+            Distribution::Docker => Self::Docker,
+            Distribution::Windows => Self::Windows,
+            Distribution::Source => Self::Source,
+        }
     }
 }

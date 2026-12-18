@@ -14,6 +14,7 @@ members = [
   "./entrypoints/daemon",
   "./entrypoints/tray",
   "./modules/engine",
+  "./tools/lint-boundaries",
 ]
 exclude = ["refs/core-rs"]
 resolver = "3"
@@ -92,6 +93,7 @@ tempfile = "3.27.0"
 filetime = "0.2.25"
 crc = "3.4.0"
 testresult = "0.4.1"
+trybuild = "1.0"
 p256 = { version = "0.13.2", features = ["ecdh"] }
 hkdf = "0.13.0"
 hmac = "0.13.0"

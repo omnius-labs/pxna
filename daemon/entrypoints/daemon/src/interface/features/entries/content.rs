@@ -17,18 +17,18 @@ use tokio_util::io::ReaderStream;
 use validator::Validate as _;
 
 use omnius_pxna_engine::{
-    model::FsEntryDetail,
+    model::{Entry, FsEntryDetail},
     service::{ArchiveIdentity, ConflictPolicy, MediaKind},
 };
 use omnius_pxna_interface::models;
 
 use crate::{
-    error::ApiError,
-    interface::{binary_body::BinaryBody, session::SessionAuth},
+    interface::error::ApiError,
+    interface::{binary_body::BinaryBody, convert::FromWire, session::SessionAuth, wire::Wire},
     prelude::*,
-    service::{library::ReadRange, mutation::LibraryMutationService},
     state::DaemonState,
 };
+use omnius_pxna_engine::service::ReadRange;
 
 /// `entries/content` の読み出しと書き込み、`entries/files` の作成を、生成ルータの外で扱う route。
 pub struct FileContentRoute;
@@ -117,10 +117,7 @@ impl FileContentRoute {
             let Query(params) = query.map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.body_text()))?;
             params.validate().map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.to_string()))?;
             let bytes = BinaryBody::read(request, ErrorKind::PayloadTooLarge, "use an upload session for files larger than 32 MiB").await?;
-            state
-                .mutation
-                .write(&library_id, &params.path, &bytes, LibraryMutationService::write_conflict(params.conflict))
-                .await
+            state.mutation.write(&library_id, &params.path, &bytes, FromWire::write_conflict(params.conflict)).await
         }
         .await;
         Self::written(result)
@@ -148,9 +145,9 @@ impl FileContentRoute {
         Self::written(result)
     }
 
-    fn written(result: Result<models::FileSystemEntry>) -> Response {
+    fn written(result: Result<Entry>) -> Response {
         match result {
-            Ok(entry) => (StatusCode::CREATED, Json(models::EntryResponse::new(entry))).into_response(),
+            Ok(entry) => (StatusCode::CREATED, Json(models::EntryResponse::new(entry.wire()))).into_response(),
             Err(error) => ApiError::from(error).into_response(),
         }
     }

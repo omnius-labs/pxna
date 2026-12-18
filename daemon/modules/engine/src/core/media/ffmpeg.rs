@@ -127,7 +127,7 @@ impl super::MediaTools {
             }
         }
         if frames.is_empty() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("no frame can be read: {}", file.display())));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("no frame can be read: {}", file.display())));
         }
         Ok(frames)
     }

@@ -21,8 +21,8 @@ use omnius_pxna_engine::{
 
 use super::message::{FrameCodec, FrameHeader, ServerMessage};
 use crate::{
+    interface::features::sockets::image::{ImageSocketLimits, ImageSockets},
     interface::server::tests::*,
-    service::sockets::image::{ImageSocketLimits, ImageSockets},
 };
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -709,7 +709,7 @@ async fn the_socket_is_closed_with_4401_after_logout_test() -> TestResult {
 }
 
 #[tokio::test]
-async fn the_socket_is_closed_with_1001_when_the_daemon_shuts_down_test() -> TestResult {
+async fn boundary_workflow_the_socket_is_closed_with_1001_when_the_daemon_shuts_down_test() -> TestResult {
     let harness = Harness::start(ImageSocketLimits::default()).await?;
     let mut socket = harness.open().await?;
     harness.state().image_sockets.closing().cancel();

@@ -7,6 +7,8 @@ use crate::prelude::*;
 pub struct Error {
     kind: ErrorKind,
     message: Option<String>,
+    /// Whether the message may name paths or storage details that a client must not see.
+    internal: bool,
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
     backtrace: Backtrace,
 }
@@ -18,6 +20,7 @@ impl OmniError for Error {
         Self {
             kind,
             message: None,
+            internal: false,
             source: None,
             backtrace: Backtrace::capture(),
         }
@@ -27,6 +30,7 @@ impl OmniError for Error {
         Self {
             kind,
             message: None,
+            internal: false,
             source: Some(source.into()),
             backtrace: Backtrace::capture(),
         }
@@ -47,6 +51,20 @@ impl OmniError for Error {
     fn with_message<S: Into<String>>(mut self, message: S) -> Self {
         self.message = Some(message.into());
         self
+    }
+}
+
+impl Error {
+    /// Sets a message that is for logs and tests only, because it may name a path or a storage detail.
+    pub fn with_internal_message<S: Into<String>>(mut self, message: S) -> Self {
+        self.message = Some(message.into());
+        self.internal = true;
+        self
+    }
+
+    /// The message that may reach a client, which is none for an internal one.
+    pub fn public_message(&self) -> Option<&str> {
+        if self.internal { None } else { self.message.as_deref() }
     }
 }
 
@@ -98,7 +116,11 @@ pub enum ErrorKind {
     Timeout,
     Cancelled,
     SourceChanged,
+    RangeNotSatisfiable,
+    PayloadTooLarge,
     Unauthenticated,
+    /// The target existed and was ended by the engine, such as a video session ended to make way for a newer one.
+    Gone,
 }
 
 impl std::fmt::Display for ErrorKind {
@@ -132,7 +154,10 @@ impl std::fmt::Display for ErrorKind {
             ErrorKind::Timeout => write!(fmt, "timeout"),
             ErrorKind::Cancelled => write!(fmt, "cancelled"),
             ErrorKind::SourceChanged => write!(fmt, "source changed"),
+            ErrorKind::RangeNotSatisfiable => write!(fmt, "range not satisfiable"),
+            ErrorKind::PayloadTooLarge => write!(fmt, "payload too large"),
             ErrorKind::Unauthenticated => write!(fmt, "unauthenticated"),
+            ErrorKind::Gone => write!(fmt, "gone"),
         }
     }
 }
@@ -151,77 +176,77 @@ impl From<crate::model::NestedPathError> for Error {
 
 impl From<std::array::TryFromSliceError> for Error {
     fn from(e: std::array::TryFromSliceError) -> Self {
-        Error::from_error(e, ErrorKind::InvalidFormat).with_message("failed to convert slice to array")
+        Error::from_error(e, ErrorKind::InvalidFormat).with_internal_message("failed to convert slice to array")
     }
 }
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Error {
-        Error::from_error(e, ErrorKind::IoError).with_message("io error")
+        Error::from_error(e, ErrorKind::IoError).with_internal_message("io error")
     }
 }
 
 impl From<sqlx::Error> for Error {
     fn from(e: sqlx::Error) -> Self {
-        Error::from_error(e, ErrorKind::DatabaseError).with_message("database operation failed")
+        Error::from_error(e, ErrorKind::DatabaseError).with_internal_message("database operation failed")
     }
 }
 
 impl From<ed25519_dalek::pkcs8::Error> for Error {
     fn from(e: ed25519_dalek::pkcs8::Error) -> Self {
-        Error::from_error(e, ErrorKind::InvalidFormat).with_message("pkcs8 error")
+        Error::from_error(e, ErrorKind::InvalidFormat).with_internal_message("pkcs8 error")
     }
 }
 
 impl From<ed25519_dalek::pkcs8::spki::Error> for Error {
     fn from(e: ed25519_dalek::pkcs8::spki::Error) -> Self {
-        Error::from_error(e, ErrorKind::InvalidFormat).with_message("pkcs8 spki error")
+        Error::from_error(e, ErrorKind::InvalidFormat).with_internal_message("pkcs8 spki error")
     }
 }
 
 impl<T> From<nom::Err<nom::error::Error<T>>> for Error {
     fn from(e: nom::Err<nom::error::Error<T>>) -> Error {
         match e {
-            nom::Err::Incomplete(_) => Error::new(ErrorKind::InvalidFormat).with_message("nom incomplete"),
-            nom::Err::Error(e) => Error::new(ErrorKind::InvalidFormat).with_message(format!("nom error: {:?}", e.code)),
-            nom::Err::Failure(e) => Error::new(ErrorKind::InvalidFormat).with_message(format!("nom failure: {:?}", e.code)),
+            nom::Err::Incomplete(_) => Error::new(ErrorKind::InvalidFormat).with_internal_message("nom incomplete"),
+            nom::Err::Error(e) => Error::new(ErrorKind::InvalidFormat).with_internal_message(format!("nom error: {:?}", e.code)),
+            nom::Err::Failure(e) => Error::new(ErrorKind::InvalidFormat).with_internal_message(format!("nom failure: {:?}", e.code)),
         }
     }
 }
 
 impl From<std::num::ParseIntError> for Error {
     fn from(e: std::num::ParseIntError) -> Error {
-        Error::from_error(e, ErrorKind::InvalidFormat).with_message("int parse error")
+        Error::from_error(e, ErrorKind::InvalidFormat).with_internal_message("int parse error")
     }
 }
 
 impl From<std::net::AddrParseError> for Error {
     fn from(e: std::net::AddrParseError) -> Error {
-        Error::from_error(e, ErrorKind::InvalidFormat).with_message("addr parse error")
+        Error::from_error(e, ErrorKind::InvalidFormat).with_internal_message("addr parse error")
     }
 }
 
 impl From<hex::FromHexError> for Error {
     fn from(e: hex::FromHexError) -> Self {
-        Error::from_error(e, ErrorKind::InvalidFormat).with_message("hex decode error")
+        Error::from_error(e, ErrorKind::InvalidFormat).with_internal_message("hex decode error")
     }
 }
 
 impl From<base64::DecodeError> for Error {
     fn from(e: base64::DecodeError) -> Self {
-        Error::from_error(e, ErrorKind::InvalidFormat).with_message("base64 decode error")
+        Error::from_error(e, ErrorKind::InvalidFormat).with_internal_message("base64 decode error")
     }
 }
 
 impl From<RocketPackEncoderError> for Error {
     fn from(e: RocketPackEncoderError) -> Self {
-        Error::from_error(e, ErrorKind::SerdeError).with_message("rocket pack encode error")
+        Error::from_error(e, ErrorKind::SerdeError).with_internal_message("rocket pack encode error")
     }
 }
 
 impl From<RocketPackDecoderError> for Error {
     fn from(e: RocketPackDecoderError) -> Self {
-        Error::from_error(e, ErrorKind::SerdeError).with_message("rocket pack decode error")
+        Error::from_error(e, ErrorKind::SerdeError).with_internal_message("rocket pack decode error")
     }
 }
 
@@ -254,49 +279,49 @@ impl From<omnius_core_omnikit::Error> for Error {
 
 impl From<std::num::TryFromIntError> for Error {
     fn from(e: std::num::TryFromIntError) -> Self {
-        Error::from_error(e, ErrorKind::InvalidFormat).with_message("Integer conversion error")
+        Error::from_error(e, ErrorKind::InvalidFormat).with_internal_message("Integer conversion error")
     }
 }
 
 impl From<rupnp::Error> for Error {
     fn from(e: rupnp::Error) -> Self {
-        Error::from_error(e, ErrorKind::UpnpError).with_message("UPnP operation failed")
+        Error::from_error(e, ErrorKind::UpnpError).with_internal_message("UPnP operation failed")
     }
 }
 
 impl From<local_ip_address::Error> for Error {
     fn from(e: local_ip_address::Error) -> Self {
-        Error::from_error(e, ErrorKind::NetworkError).with_message("Failed to get local IP address")
+        Error::from_error(e, ErrorKind::NetworkError).with_internal_message("Failed to get local IP address")
     }
 }
 
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
-        Error::from_error(e, ErrorKind::HttpClientError).with_message("HTTP request failed")
+        Error::from_error(e, ErrorKind::HttpClientError).with_internal_message("HTTP request failed")
     }
 }
 
 impl From<image::ImageError> for Error {
     fn from(e: image::ImageError) -> Self {
-        Error::from_error(e, ErrorKind::ImageError).with_message("image operation failed")
+        Error::from_error(e, ErrorKind::ImageError).with_internal_message("image operation failed")
     }
 }
 
 impl From<tokio::task::JoinError> for Error {
     fn from(e: tokio::task::JoinError) -> Self {
-        Error::from_error(e, ErrorKind::TaskError).with_message("join failed")
+        Error::from_error(e, ErrorKind::TaskError).with_internal_message("join failed")
     }
 }
 
 impl From<async_zip::error::ZipError> for Error {
     fn from(e: async_zip::error::ZipError) -> Self {
-        Error::from_error(e, ErrorKind::IoError).with_message("zip error")
+        Error::from_error(e, ErrorKind::IoError).with_internal_message("zip error")
     }
 }
 
 impl From<sevenz_rust2::Error> for Error {
     fn from(e: sevenz_rust2::Error) -> Self {
-        Error::from_error(e, ErrorKind::IoError).with_message("7z error")
+        Error::from_error(e, ErrorKind::IoError).with_internal_message("7z error")
     }
 }
 

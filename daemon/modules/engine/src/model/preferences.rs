@@ -99,10 +99,10 @@ impl DisplaySet {
 
     fn validate(&self, name: &str) -> Result<()> {
         if !(Self::MIN_TILE_SIZE..=Self::MAX_TILE_SIZE).contains(&self.tile_size) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("{name}.tileSize must be between {} and {}", Self::MIN_TILE_SIZE, Self::MAX_TILE_SIZE)));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("{name}.tileSize must be between {} and {}", Self::MIN_TILE_SIZE, Self::MAX_TILE_SIZE)));
         }
         if !(Self::MIN_FILMSTRIP_SIZE..=Self::MAX_FILMSTRIP_SIZE).contains(&self.filmstrip_size) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!(
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!(
                 "{name}.filmstripSize must be between {} and {}",
                 Self::MIN_FILMSTRIP_SIZE,
                 Self::MAX_FILMSTRIP_SIZE
@@ -122,12 +122,12 @@ impl Preferences {
         self.narrow.validate("narrow")?;
         if let Some(libraries) = &self.timeline_libraries {
             if libraries.is_empty() || libraries.len() > Self::MAX_TIMELINE_LIBRARIES {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("timelineLibraries must have 1 to {} ids", Self::MAX_TIMELINE_LIBRARIES)));
+                return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("timelineLibraries must have 1 to {} ids", Self::MAX_TIMELINE_LIBRARIES)));
             }
             for id in libraries {
                 let valid = !id.is_empty() && id.len() <= Self::MAX_LIBRARY_ID_LENGTH && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
                 if !valid {
-                    return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("timelineLibraries has an invalid library id: {id:?}")));
+                    return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("timelineLibraries has an invalid library id: {id:?}")));
                 }
             }
         }

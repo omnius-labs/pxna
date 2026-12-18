@@ -213,7 +213,7 @@ impl RepresentativeSelection {
     fn target(folder: &ResolvedStoragePath, path: Option<String>) -> Result<ResolvedStoragePath> {
         match path {
             Some(path) => folder.at(&path),
-            None => Err(Error::new(ErrorKind::NotFound).with_message(format!("no image or video in: {}", folder.path()))),
+            None => Err(Error::new(ErrorKind::NotFound).with_internal_message(format!("no image or video in: {}", folder.path()))),
         }
     }
 }

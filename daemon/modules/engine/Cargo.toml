@@ -7,6 +7,8 @@ license = { workspace = true }
 
 [features]
 stable-test = []
+# Exposes the queue inspection that the daemon's ordering tests read.
+test-support = []
 
 [dependencies]
 omnius-core-base = { workspace = true }
@@ -58,6 +60,9 @@ async_zip = { workspace = true }
 sevenz-rust2 = { workspace = true }
 encoding_rs = { workspace = true }
 strum = { workspace = true }
+unicode-normalization = { workspace = true }
+glob = { workspace = true }
+regex = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
@@ -68,5 +73,6 @@ windows-sys = { workspace = true }
 [dev-dependencies]
 testcontainers = { workspace = true }
 testresult = { workspace = true }
+trybuild = { workspace = true }
 filetime = { workspace = true }
 mockall = { workspace = true }

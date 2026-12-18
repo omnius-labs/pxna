@@ -78,7 +78,7 @@ impl MediaInfoService {
         let name = Self::file_name(source);
         let info = self.inspect(file.path(), name, class).await.map_err(|error| {
             let kind = error.kind().clone();
-            Error::from_error(error, kind).with_message("cannot inspect media")
+            Error::from_error(error, kind).with_internal_message("cannot inspect media")
         })?;
         if let Some(fingerprint) = fingerprint {
             fingerprint.ensure_unchanged(file.path()).await?;
@@ -118,8 +118,8 @@ impl MediaInfoService {
                     .acquire()
                     .await?
                     .run_blocking(move || -> Result<_> {
-                        let (width, height) =
-                            ImageInspector::read_size(&path).map_err(|error| Error::from_error(error, ErrorKind::UnsupportedType).with_message("cannot read the image size"))?;
+                        let (width, height) = ImageInspector::read_size(&path)
+                            .map_err(|error| Error::from_error(error, ErrorKind::UnsupportedType).with_internal_message("cannot read the image size"))?;
                         Ok((width, height, ImageInspector::read_exif(&path)))
                     })
                     .await??;

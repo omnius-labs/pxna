@@ -92,10 +92,10 @@ impl Executor {
             let state = Arc::new(DaemonState::new(conf).await?);
             state.timeline.start();
             _ = state.update.start(token.clone());
-            let changes = state.changes.clone();
-            ApiServer::serve(state, token.clone()).await?;
+            ApiServer::serve(state.clone(), token.clone()).await?;
             // Requests have ended, so the changes they committed can be applied before the process exits.
-            changes.shutdown(SHUTDOWN_TIMEOUT).await
+            state.shutdown(SHUTDOWN_TIMEOUT).await?;
+            Ok(())
         };
 
         Self::run_until_shutdown(operation, &token, SHUTDOWN_TIMEOUT).await

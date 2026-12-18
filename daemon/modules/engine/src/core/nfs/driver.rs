@@ -67,7 +67,7 @@ pub trait FileStorageDriver: Send + Sync {
     /// HTTP の content 応答はこれを経由せず、`open_file` を stream として消費する。
     async fn read_file(&self, path: &str, offset: u64, limit: u64, class: WorkClass) -> Result<Bytes> {
         if limit > MAX_READ_FILE_BYTES {
-            return Err(Error::new(ErrorKind::LimitExceeded).with_message(format!("read_file limit {limit} exceeds {MAX_READ_FILE_BYTES}")));
+            return Err(Error::new(ErrorKind::LimitExceeded).with_internal_message(format!("read_file limit {limit} exceeds {MAX_READ_FILE_BYTES}")));
         }
         if limit == 0 {
             return Ok(Bytes::new());

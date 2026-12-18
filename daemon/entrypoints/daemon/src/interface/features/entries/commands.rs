@@ -2,7 +2,7 @@
 
 use omnius_pxna_interface::apis;
 
-use crate::error::{ApiError, ApiStatus};
+use crate::interface::error::{ApiError, ApiStatus};
 
 impl From<ApiError> for apis::entries::CopyEntriesResponse {
     fn from(error: ApiError) -> Self {
@@ -71,7 +71,7 @@ mod tests {
         }
 
         /// Sends a command that must be accepted, and answers its Operation once it is terminal.
-        async fn run(&self, fixture: &Fixture, command: &str, body: Value) -> TestResult<omnius_pxna_interface::models::Operation> {
+        async fn run(&self, fixture: &Fixture, command: &str, body: Value) -> TestResult<crate::usecase::operation::OperationState> {
             let response = self.post(command, body).await?;
             assert_eq!(response.status, StatusCode::ACCEPTED, "{command}: {}", response.body);
             let id = response.body["operation"]["id"].as_str().ok_or("operation id")?;
@@ -102,8 +102,8 @@ mod tests {
                 json!({"sources": entries(&selection), "destination": {"libraryId": "photos", "folderPath": "/copies"}}),
             )
             .await?;
-        assert_eq!(copied.kind, omnius_pxna_interface::models::OperationKind::Copy);
-        assert_eq!(copied.status, omnius_pxna_interface::models::OperationStatus::Succeeded, "{copied:?}");
+        assert_eq!(copied.kind, crate::usecase::operation::OperationKind::Copy);
+        assert_eq!(copied.status, crate::usecase::operation::OperationStatus::Succeeded, "{copied:?}");
         assert_eq!(std::fs::read(root.join("copies/one.txt"))?, b"one");
         assert_eq!(std::fs::read(root.join("copies/album/sub/a.txt"))?, b"a");
 
@@ -114,8 +114,8 @@ mod tests {
                 json!({"sources": entries(&selection), "destination": {"libraryId": "photos", "folderPath": "/moved"}}),
             )
             .await?;
-        assert_eq!(moved.kind, omnius_pxna_interface::models::OperationKind::Move);
-        assert_eq!(moved.status, omnius_pxna_interface::models::OperationStatus::Succeeded, "{moved:?}");
+        assert_eq!(moved.kind, crate::usecase::operation::OperationKind::Move);
+        assert_eq!(moved.status, crate::usecase::operation::OperationStatus::Succeeded, "{moved:?}");
         assert!(root.join("moved/one.txt").is_file() && root.join("moved/album/sub/a.txt").is_file());
         assert!(!root.join("one.txt").exists() && !root.join("album").exists());
 
@@ -126,8 +126,8 @@ mod tests {
                 json!({"targets": entries(&[("/moved/one.txt", false), ("/moved/album", true)]), "recursive": true}),
             )
             .await?;
-        assert_eq!(deleted.kind, omnius_pxna_interface::models::OperationKind::Delete);
-        assert_eq!(deleted.status, omnius_pxna_interface::models::OperationStatus::Succeeded, "{deleted:?}");
+        assert_eq!(deleted.kind, crate::usecase::operation::OperationKind::Delete);
+        assert_eq!(deleted.status, crate::usecase::operation::OperationStatus::Succeeded, "{deleted:?}");
         assert!(!root.join("moved/one.txt").exists() && !root.join("moved/album").exists());
         Ok(())
     }
@@ -208,7 +208,7 @@ mod tests {
         let archive = client.run(&fixture, "delete", json!({"targets": entries(&[("/photos/a.7z", false)])})).await?;
         assert_eq!(
             archive.status,
-            omnius_pxna_interface::models::OperationStatus::Succeeded,
+            crate::usecase::operation::OperationStatus::Succeeded,
             "the archive file is deleted as a file"
         );
         Ok(())

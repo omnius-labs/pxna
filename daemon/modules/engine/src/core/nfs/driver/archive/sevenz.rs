@@ -40,7 +40,7 @@ impl SevenZipArchive {
             .flat_map(|block| &block.coders)
             .any(|coder| coder.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
         {
-            return Err(Error::new(ErrorKind::PasswordRequired).with_message("7z archive is encrypted"));
+            return Err(Error::new(ErrorKind::PasswordRequired).with_internal_message("7z archive is encrypted"));
         }
 
         let mut entries = Vec::with_capacity(archive.files.len());
@@ -146,7 +146,7 @@ impl SevenZipArchive {
             UNIX_DIRECTORY if !entry.is_directory => Err(ArchiveError::invalid_format(format!("7z directory attributes conflict with entry kind: {}", entry.name))),
             UNIX_REGULAR_FILE if entry.is_directory => Err(ArchiveError::invalid_format(format!("7z file attributes conflict with entry kind: {}", entry.name))),
             UNIX_DIRECTORY | UNIX_REGULAR_FILE | 0 => Ok(if entry.is_directory { FsEntryKind::Dir } else { FsEntryKind::File }),
-            _ => Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("unsupported 7z entry type: {}", entry.name))),
+            _ => Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("unsupported 7z entry type: {}", entry.name))),
         }
     }
 
@@ -157,7 +157,7 @@ impl SevenZipArchive {
     fn map_error(error: sevenz_rust2::Error) -> Error {
         match error {
             error @ (sevenz_rust2::Error::PasswordRequired | sevenz_rust2::Error::MaybeBadPassword(_)) => {
-                Error::from_error(error, ErrorKind::PasswordRequired).with_message("7z archive is encrypted")
+                Error::from_error(error, ErrorKind::PasswordRequired).with_internal_message("7z archive is encrypted")
             }
             error @ (sevenz_rust2::Error::UnsupportedCompressionMethod(_) | sevenz_rust2::Error::ExternalUnsupported | sevenz_rust2::Error::Unsupported(_)) => {
                 Error::from_error(error, ErrorKind::UnsupportedType)

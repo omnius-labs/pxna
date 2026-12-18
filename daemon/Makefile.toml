@@ -15,9 +15,14 @@ workspace = false
 command = "cargo"
 args = ["run", "--quiet", "--package", "omnius-core-lint-style"]
 
+[tasks.lint-boundaries]
+workspace = false
+command = "cargo"
+args = ["run", "--quiet", "--package", "omnius-pxna-lint-boundaries"]
+
 [tasks.lint]
 workspace = false
-dependencies = ["fmt-check", "clippy", "lint-style"]
+dependencies = ["fmt-check", "clippy", "lint-style", "lint-boundaries"]
 
 [tasks.test]
 workspace = false

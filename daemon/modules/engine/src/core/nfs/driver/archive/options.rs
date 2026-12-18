@@ -189,15 +189,15 @@ impl ArchiveRuntime {
             .map_err(|_| Error::new(ErrorKind::Timeout))??;
         let permit = tokio::time::timeout_at(deadline, semaphore.clone().acquire_owned())
             .await
-            .map_err(|_| Error::new(ErrorKind::Timeout).with_message("archive extraction timed out while waiting for a worker"))?
-            .map_err(|_| Error::new(ErrorKind::Cancelled).with_message("archive extraction runtime is shutting down"))?;
+            .map_err(|_| Error::new(ErrorKind::Timeout).with_internal_message("archive extraction timed out while waiting for a worker"))?
+            .map_err(|_| Error::new(ErrorKind::Cancelled).with_internal_message("archive extraction runtime is shutting down"))?;
 
         let worker = WorkScheduler::run_blocking_with((background, permit), task);
 
         tokio::time::timeout_at(deadline, worker)
             .await
-            .map_err(|_| Error::new(ErrorKind::Timeout).with_message("archive extraction timed out"))?
-            .map_err(|error| error.with_message("join failed"))?
+            .map_err(|_| Error::new(ErrorKind::Timeout).with_internal_message("archive extraction timed out"))?
+            .map_err(|error| error.with_internal_message("join failed"))?
     }
 }
 

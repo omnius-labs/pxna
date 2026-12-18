@@ -3,7 +3,9 @@
 mod connection;
 mod message;
 mod route;
+mod sockets;
 #[cfg(test)]
 mod tests;
 
 pub use route::*;
+pub use sockets::*;

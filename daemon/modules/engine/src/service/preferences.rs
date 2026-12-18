@@ -1,6 +1,8 @@
 use sqlx::SqlitePool;
 
-use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
+mod repo;
+
+use repo::PreferencesRepo;
 
 use crate::{model::Preferences, prelude::*};
 
@@ -8,33 +10,21 @@ use crate::{model::Preferences, prelude::*};
 ///
 /// オーナーは 1 人なので、表示設定は 1 行だけを持つ。
 pub struct PreferencesService {
-    db: SqlitePool,
+    repo: PreferencesRepo,
 }
 
 impl PreferencesService {
     pub async fn new(db: SqlitePool) -> Result<Self> {
-        let requests = vec![MigrationRequest {
-            name: "2026-10-05_preferences".to_string(),
-            queries: r#"
-CREATE TABLE preferences (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    value TEXT NOT NULL
-);
-"#
-            .to_string(),
-        }];
-        SqliteMigrator::migrate(&db, requests).await?;
-        Ok(Self { db })
+        Ok(Self {
+            repo: PreferencesRepo::open(db).await?,
+        })
     }
 
     /// 保存した値を返す。保存したことがなければ既定値を返す。
     pub async fn get(&self) -> Result<Preferences> {
-        let value = sqlx::query_scalar::<_, String>("SELECT value FROM preferences WHERE id = 1")
-            .fetch_optional(&self.db)
-            .await?;
-        match value {
+        match self.repo.read().await? {
             None => Ok(Preferences::default()),
-            Some(value) => serde_json::from_str(&value).map_err(|error| Error::from_error(error, ErrorKind::SerdeError).with_message("stored preferences are unreadable")),
+            Some(value) => serde_json::from_str(&value).map_err(|error| Error::from_error(error, ErrorKind::SerdeError).with_internal_message("stored preferences are unreadable")),
         }
     }
 
@@ -42,11 +32,7 @@ CREATE TABLE preferences (
     pub async fn put(&self, preferences: &Preferences) -> Result<()> {
         preferences.validate()?;
         let value = serde_json::to_string(preferences).map_err(|error| Error::from_error(error, ErrorKind::SerdeError))?;
-        sqlx::query("INSERT INTO preferences (id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value")
-            .bind(value)
-            .execute(&self.db)
-            .await?;
-        Ok(())
+        self.repo.write(&value).await
     }
 }
 

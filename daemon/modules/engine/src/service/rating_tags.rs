@@ -1,29 +1,39 @@
 use std::{
     collections::HashSet,
-    sync::atomic::{AtomicU64, Ordering},
+    future::Future,
+    sync::{
+        Arc, OnceLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-use jiff::Timestamp;
 use sqlx::SqlitePool;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
-use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
+mod repo;
+
+use repo::RatingTagRepo;
 
 use crate::{
     model::{Rating, TagName},
     prelude::*,
+    service::{LibraryBrowser, LibraryChangeDispatcher, MediaKind, RATING_TAG_OBSERVER},
 };
 
 /// 利用者ごとの評価とタグを読み書きする。テーブルは生成時に自分で migrate する。
 ///
 /// 対象の Entry は `(library_id, path)` で指す。Entry が存在するか、評価とタグの対象になる種類かは、呼び出し側が確かめる。
 pub struct RatingTagService {
-    db: SqlitePool,
+    repo: RatingTagRepo,
     /// 評価とタグを書くたびに増える版。絞り込んだ一覧のページが、書き込みをまたいで食い違わないようにするために使う。再起動で 0 に戻る。
     version: AtomicU64,
     /// 評価とタグの書き込みは、データベースの更新と版の更新を、この錠を書き込みで持ったまま行う。
     /// 絞り込みの読み出しは、版と集合を、この錠を読み込みで持ったまま取る。これで、版と集合が同じ状態のものになる。
     consistency: RwLock<()>,
+    /// The dispatcher whose queue orders the writes, set once by the engine that owns the service.
+    queue: OnceLock<Weak<LibraryChangeDispatcher>>,
+    /// Where a rated or tagged Entry is looked up, set once by the engine. A service that no engine attached takes every target as given.
+    library: OnceLock<Arc<LibraryBrowser>>,
 }
 
 /// 評価とタグを、書き込みをはさまずに、版とあわせて読むための手段。持っている間、書き込みは待たされる。
@@ -55,44 +65,47 @@ impl RatingTagService {
     /// 1 つの Entry に付けられるタグの数の上限。
     pub const MAX_TAGS_PER_ENTRY: usize = 32;
 
-    pub async fn new(db: SqlitePool) -> Result<Self> {
-        let requests = vec![MigrationRequest {
-            name: "2026-10-17_rating_tags".to_string(),
-            queries: r#"
-CREATE TABLE entry_ratings (
-    user_id TEXT NOT NULL,
-    library_id TEXT NOT NULL,
-    path TEXT NOT NULL,
-    rating TEXT NOT NULL CHECK (rating IN ('good', 'bad')),
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, library_id, path)
-);
-
-CREATE TABLE tags (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    UNIQUE (user_id, name)
-);
-
-CREATE TABLE entry_tags (
-    user_id TEXT NOT NULL,
-    library_id TEXT NOT NULL,
-    path TEXT NOT NULL,
-    tag_id INTEGER NOT NULL REFERENCES tags (id),
-    PRIMARY KEY (user_id, library_id, path, tag_id)
-);
-
-CREATE INDEX entry_tags_tag ON entry_tags (tag_id);
-"#
-            .to_string(),
-        }];
-        SqliteMigrator::migrate(&db, requests).await?;
+    pub(crate) async fn new(db: SqlitePool) -> Result<Self> {
         Ok(Self {
-            db,
+            repo: RatingTagRepo::open(db).await?,
             version: AtomicU64::new(0),
             consistency: RwLock::new(()),
+            queue: OnceLock::new(),
+            library: OnceLock::new(),
         })
+    }
+
+    /// Orders this service's writes behind the earlier changes in the queue of its observer. A service that no engine attached applies them in place.
+    pub(crate) fn attach(&self, changes: &Arc<LibraryChangeDispatcher>, library: &Arc<LibraryBrowser>) {
+        let _ = self.queue.set(Arc::downgrade(changes));
+        let _ = self.library.set(library.clone());
+    }
+
+    /// The normal path of an existing file that the thumbnail table takes for an image or a video, which is all that a rating or a tag may name.
+    /// A `readonly` Library and a path inside an archive are fine.
+    async fn target(&self, library_id: &str, path: &str) -> Result<String> {
+        let Some(library) = self.library.get() else {
+            return Ok(path.to_string());
+        };
+        let entry = library.get_file(library_id, path).await?;
+        if MediaKind::of_name(&entry.name).is_none() {
+            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("only an image or a video can be rated or tagged: {}", entry.name)));
+        }
+        Ok(entry.path)
+    }
+
+    async fn queued<T, Fut>(&self, work: Fut) -> Result<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        match self.queue.get() {
+            Some(queue) => match queue.upgrade() {
+                Some(changes) => changes.command(RATING_TAG_OBSERVER, work).await,
+                None => Err(Error::new(ErrorKind::UnexpectedError).with_message("the engine that orders this write has stopped")),
+            },
+            None => work.await,
+        }
     }
 
     /// 版と集合を、書き込みにはさまれずにまとめて読む。返した値を持っている間、書き込みは待たされる。
@@ -114,212 +127,101 @@ CREATE INDEX entry_tags_tag ON entry_tags (tag_id);
 
     /// 評価を返す。評価していなければ `None` を返す。
     pub async fn rating(&self, user_id: &str, library_id: &str, path: &str) -> Result<Option<Rating>> {
-        let value = sqlx::query_scalar::<_, String>("SELECT rating FROM entry_ratings WHERE user_id = ? AND library_id = ? AND path = ?")
-            .bind(user_id)
-            .bind(library_id)
-            .bind(path)
-            .fetch_optional(&self.db)
-            .await?;
-        value.as_deref().map(Rating::parse).transpose()
+        self.repo.rating(user_id, library_id, path).await
     }
 
-    /// 評価を置き換える。`None` は評価を外す。
-    pub async fn set_rating(&self, user_id: &str, library_id: &str, path: &str, rating: Option<Rating>) -> Result<()> {
+    /// 評価を置き換える。`None` は評価を外す。先に起きた Library の変更の後に、その observer の queue で書く。
+    pub async fn set_rating(self: &Arc<Self>, user_id: &str, library_id: &str, path: &str, rating: Option<Rating>) -> Result<()> {
+        let path = self.target(library_id, path).await?;
+        let (service, user_id, library_id) = (self.clone(), user_id.to_string(), library_id.to_string());
+        self.queued(async move { service.write_rating(&user_id, &library_id, &path, rating).await }).await
+    }
+
+    /// Rates a path that need not be an existing image, so that a test can build the states a rating outlives.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_rating(self: &Arc<Self>, user_id: &str, library_id: &str, path: &str, rating: Option<Rating>) -> Result<()> {
+        let (this, user_id, library_id, path) = (self.clone(), user_id.to_string(), library_id.to_string(), path.to_string());
+        self.queued(async move { this.write_rating(&user_id, &library_id, &path, rating).await }).await
+    }
+
+    async fn write_rating(&self, user_id: &str, library_id: &str, path: &str, rating: Option<Rating>) -> Result<()> {
         let _write = self.consistency.write().await;
-        match rating {
-            Some(rating) => {
-                sqlx::query(
-                    "INSERT INTO entry_ratings (user_id, library_id, path, rating, updated_at) VALUES (?, ?, ?, ?, ?) \
-                     ON CONFLICT(user_id, library_id, path) DO UPDATE SET rating = excluded.rating, updated_at = excluded.updated_at",
-                )
-                .bind(user_id)
-                .bind(library_id)
-                .bind(path)
-                .bind(rating.as_str())
-                .bind(Timestamp::now().to_string())
-                .execute(&self.db)
-                .await?;
-            }
-            None => {
-                sqlx::query("DELETE FROM entry_ratings WHERE user_id = ? AND library_id = ? AND path = ?")
-                    .bind(user_id)
-                    .bind(library_id)
-                    .bind(path)
-                    .execute(&self.db)
-                    .await?;
-            }
-        }
+        self.repo.set_rating(user_id, library_id, path, rating).await?;
         self.changed();
         Ok(())
     }
 
     /// Entry に付いているタグを、語の順に返す。
     pub async fn entry_tags(&self, user_id: &str, library_id: &str, path: &str) -> Result<Vec<String>> {
-        Ok(sqlx::query_scalar::<_, String>(
-            "SELECT tags.name FROM entry_tags JOIN tags ON tags.id = entry_tags.tag_id \
-             WHERE entry_tags.user_id = ? AND entry_tags.library_id = ? AND entry_tags.path = ? ORDER BY tags.name",
-        )
-        .bind(user_id)
-        .bind(library_id)
-        .bind(path)
-        .fetch_all(&self.db)
-        .await?)
+        self.repo.entry_tags(user_id, library_id, path).await
     }
 
     /// Entry のタグを、与えた語の集合に置き換える。知らない語は作る。
     ///
     /// 語は整えて重複を除く。語が不正か多すぎるときは `InvalidInput` とし、保存済みのタグを変えない。置き換えた結果を、語の順に返す。
-    pub async fn set_entry_tags(&self, user_id: &str, library_id: &str, path: &str, names: &[String]) -> Result<Vec<String>> {
+    pub async fn set_entry_tags(self: &Arc<Self>, user_id: &str, library_id: &str, path: &str, names: &[String]) -> Result<Vec<String>> {
+        let path = self.target(library_id, path).await?;
+        let (service, user_id, library_id, names) = (self.clone(), user_id.to_string(), library_id.to_string(), names.to_vec());
+        self.queued(async move { service.write_entry_tags(&user_id, &library_id, &path, &names).await }).await
+    }
+
+    async fn write_entry_tags(&self, user_id: &str, library_id: &str, path: &str, names: &[String]) -> Result<Vec<String>> {
         let mut tags = names.iter().map(|name| TagName::parse(name)).collect::<Result<Vec<_>>>()?;
         tags.sort();
         tags.dedup();
         if tags.len() > Self::MAX_TAGS_PER_ENTRY {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("an entry can have at most {} tags", Self::MAX_TAGS_PER_ENTRY)));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("an entry can have at most {} tags", Self::MAX_TAGS_PER_ENTRY)));
         }
 
         let _write = self.consistency.write().await;
-        let mut transaction = self.db.begin().await?;
-        sqlx::query("DELETE FROM entry_tags WHERE user_id = ? AND library_id = ? AND path = ?")
-            .bind(user_id)
-            .bind(library_id)
-            .bind(path)
-            .execute(&mut *transaction)
+        self.repo
+            .replace_entry_tags(user_id, library_id, path, &tags.iter().map(TagName::as_str).collect::<Vec<_>>())
             .await?;
-        for tag in &tags {
-            sqlx::query("INSERT OR IGNORE INTO tags (user_id, name) VALUES (?, ?)")
-                .bind(user_id)
-                .bind(tag.as_str())
-                .execute(&mut *transaction)
-                .await?;
-            sqlx::query(
-                "INSERT INTO entry_tags (user_id, library_id, path, tag_id) \
-                 SELECT ?, ?, ?, id FROM tags WHERE user_id = ? AND name = ?",
-            )
-            .bind(user_id)
-            .bind(library_id)
-            .bind(path)
-            .bind(user_id)
-            .bind(tag.as_str())
-            .execute(&mut *transaction)
-            .await?;
-        }
-        transaction.commit().await?;
         self.changed();
         Ok(tags.iter().map(|tag| tag.as_str().to_string()).collect())
     }
 
     /// 指す評価の Entry の path を、Library の中で集める。絞り込みの照合に使う。
     pub async fn rated_paths(&self, user_id: &str, library_id: &str, rating: Rating) -> Result<HashSet<String>> {
-        Ok(
-            sqlx::query_scalar::<_, String>("SELECT path FROM entry_ratings WHERE user_id = ? AND library_id = ? AND rating = ?")
-                .bind(user_id)
-                .bind(library_id)
-                .bind(rating.as_str())
-                .fetch_all(&self.db)
-                .await?
-                .into_iter()
-                .collect(),
-        )
+        self.repo.rated_paths(user_id, library_id, rating).await
     }
 
     /// 評価が付いている Entry の path を、good と bad のどちらでも、Library の中で集める。
     pub async fn all_rated_paths(&self, user_id: &str, library_id: &str) -> Result<HashSet<String>> {
-        Ok(sqlx::query_scalar::<_, String>("SELECT path FROM entry_ratings WHERE user_id = ? AND library_id = ?")
-            .bind(user_id)
-            .bind(library_id)
-            .fetch_all(&self.db)
-            .await?
-            .into_iter()
-            .collect())
+        self.repo.all_rated_paths(user_id, library_id).await
     }
 
     /// 語が付いている Entry の path を、Library の中で集める。語は整えてから照合し、使っていない語には空の集合を返す。
     pub async fn tagged_paths(&self, user_id: &str, library_id: &str, name: &str) -> Result<HashSet<String>> {
         let tag = TagName::parse(name)?;
-        Ok(sqlx::query_scalar::<_, String>(
-            "SELECT entry_tags.path FROM entry_tags JOIN tags ON tags.id = entry_tags.tag_id \
-             WHERE entry_tags.user_id = ? AND entry_tags.library_id = ? AND tags.name = ?",
-        )
-        .bind(user_id)
-        .bind(library_id)
-        .bind(tag.as_str())
-        .fetch_all(&self.db)
-        .await?
-        .into_iter()
-        .collect())
+        self.repo.tagged_paths(user_id, library_id, tag.as_str()).await
     }
 
     /// Entry の移動に、評価とタグを追従させる。`from` の Entry と、それがフォルダか archive のときは配下の Entry の行を、`to` の下へ付け替える。
     ///
     /// すべての利用者の行が対象である。`to` に元からあった行は、移動した Entry に上書きされたものとして消す。
-    pub async fn moved(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
+    pub(crate) async fn moved(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
         if from_library == to_library && from_path == to_path {
             return Ok(());
         }
-        // 各文は、`path` が指定の path そのものか、その下（`path/` で始まる）の行を指す。名前が前方一致するだけの Entry は含めない。
         let _write = self.consistency.write().await;
-        let mut transaction = self.db.begin().await?;
-        sqlx::query("DELETE FROM entry_ratings WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
-            .bind(to_library)
-            .bind(to_path)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query("DELETE FROM entry_tags WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
-            .bind(to_library)
-            .bind(to_path)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query(
-            "UPDATE entry_ratings SET library_id = ?1, path = ?2 || substr(path, length(?4) + 1) \
-             WHERE library_id = ?3 AND (path = ?4 OR substr(path, 1, length(?4) + 1) = ?4 || '/')",
-        )
-        .bind(to_library)
-        .bind(to_path)
-        .bind(from_library)
-        .bind(from_path)
-        .execute(&mut *transaction)
-        .await?;
-        sqlx::query(
-            "UPDATE entry_tags SET library_id = ?1, path = ?2 || substr(path, length(?4) + 1) \
-             WHERE library_id = ?3 AND (path = ?4 OR substr(path, 1, length(?4) + 1) = ?4 || '/')",
-        )
-        .bind(to_library)
-        .bind(to_path)
-        .bind(from_library)
-        .bind(from_path)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
+        self.repo.move_rows(from_library, from_path, to_library, to_path).await?;
         self.changed();
         Ok(())
     }
 
     /// 存在しなくなった Entry の評価とタグを消す。`path` がフォルダか archive のときは配下の行も消す。語彙は残す。
     /// `/` forgets every Entry of the Library, for a change that removed its root.
-    pub async fn forget(&self, library_id: &str, path: &str) -> Result<()> {
+    pub(crate) async fn forget(&self, library_id: &str, path: &str) -> Result<()> {
         let _write = self.consistency.write().await;
-        let mut transaction = self.db.begin().await?;
-        sqlx::query("DELETE FROM entry_ratings WHERE library_id = ?1 AND (?2 = '/' OR path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
-            .bind(library_id)
-            .bind(path)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query("DELETE FROM entry_tags WHERE library_id = ?1 AND (?2 = '/' OR path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
-            .bind(library_id)
-            .bind(path)
-            .execute(&mut *transaction)
-            .await?;
-        transaction.commit().await?;
+        self.repo.delete_rows(library_id, path).await?;
         self.changed();
         Ok(())
     }
 
     /// 利用者がこれまでに作った語を、語の順に返す。Entry から外した語も残る。
     pub async fn tags(&self, user_id: &str) -> Result<Vec<String>> {
-        Ok(sqlx::query_scalar::<_, String>("SELECT name FROM tags WHERE user_id = ? ORDER BY name")
-            .bind(user_id)
-            .fetch_all(&self.db)
-            .await?)
+        self.repo.tags(user_id).await
     }
 }
 
@@ -329,13 +231,13 @@ mod tests {
 
     use super::*;
 
-    async fn service(dir: &tempfile::TempDir) -> TestResult<RatingTagService> {
+    async fn service(dir: &tempfile::TempDir) -> TestResult<Arc<RatingTagService>> {
         let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(dir.path().join("sqlite.db"))
             .create_if_missing(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
             .busy_timeout(std::time::Duration::from_secs(10));
-        Ok(RatingTagService::new(SqlitePool::connect_with(options).await?).await?)
+        Ok(Arc::new(RatingTagService::new(SqlitePool::connect_with(options).await?).await?))
     }
 
     fn names(values: &[&str]) -> Vec<String> {
@@ -390,7 +292,7 @@ mod tests {
         service.set_entry_tags("u1", "photos", "/a.png", &names(&["trip"])).await?;
         service.set_entry_tags("u1", "photos", "/b.png", &names(&["trip"])).await?;
         assert_eq!(service.tags("u1").await?, names(&["trip"]));
-        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tags WHERE user_id = 'u1'").fetch_one(&service.db).await?;
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tags WHERE user_id = 'u1'").fetch_one(service.repo.pool()).await?;
         assert_eq!(rows, 1);
         assert!(service.tags("u2").await?.is_empty());
         assert!(service.entry_tags("u2", "photos", "/a.png").await?.is_empty());

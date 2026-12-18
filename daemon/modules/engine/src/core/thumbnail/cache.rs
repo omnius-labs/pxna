@@ -57,7 +57,7 @@ impl ThumbnailCacheOptions {
 
     fn validate(&self) -> Result<()> {
         if self.thumbnail_capacity_bytes == 0 || self.display_capacity_bytes == 0 {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("thumbnail cache capacities must be greater than zero"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("thumbnail cache capacities must be greater than zero"));
         }
         Ok(())
     }
@@ -415,7 +415,7 @@ CREATE INDEX IF NOT EXISTS index_entries_bucket_last_accessed ON entries(bucket,
     }
 
     fn init_error(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
-        Error::from_error(error, ErrorKind::DatabaseError).with_message("failed to initialize the thumbnail cache")
+        Error::from_error(error, ErrorKind::DatabaseError).with_internal_message("failed to initialize the thumbnail cache")
     }
 }
 

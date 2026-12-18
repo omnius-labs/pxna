@@ -12,14 +12,13 @@ use omnius_pxna_interface::{apis, models, types::ByteArray};
 use omnius_core_base::error::OmniError as _;
 
 use crate::{
-    error::{ApiError, ApiStatus, Error, ErrorKind},
-    interface::{ApiServer, binary_body::BinaryBody, session::Claims},
-    service::{
-        library::ReadRange,
-        listing::{ListOptions, MarkSelection, Scope, ScopeEntry, ScopeListing, ScopeLocation, SummaryOptions},
-        mutation::LibraryMutationService,
-        timeline::{ScopeTimeline, ScopeTimelinePage, TimelineAnchor, TimelineCursor, TimelineIndex},
-    },
+    error::{Error, ErrorKind},
+    interface::error::{ApiError, ApiStatus},
+    interface::{ApiServer, binary_body::BinaryBody, convert::FromWire, session::Claims, wire::Wire},
+};
+use omnius_pxna_engine::service::{
+    ListOptions, ListRequest, MarkSelection, PageKind, PageRequest, Place, ReadRange, Scope, ScopeEntry, ScopeListing, ScopeLocation, ScopeTimeline, ScopeTimelinePage,
+    SummaryOptions, TimelineAnchor, TimelineCursor, TimelineIndex,
 };
 
 mod commands;
@@ -41,10 +40,17 @@ impl apis::entries::Entries for ApiServer {
         path_params: &models::GetEntryMetadataPathParams,
         query_params: &models::GetEntryMetadataQueryParams,
     ) -> std::result::Result<apis::entries::GetEntryMetadataResponse, ()> {
-        Ok(match self.state.library.get_entry(&path_params.library_id, &query_params.path, query_params.view).await {
-            Ok(entry) => apis::entries::GetEntryMetadataResponse::Status200_TheEntry(models::EntryResponse::new(entry)),
-            Err(error) => ApiError::from(error).into(),
-        })
+        Ok(
+            match self
+                .state
+                .library
+                .get_entry(&path_params.library_id, &query_params.path, FromWire::view(query_params.view))
+                .await
+            {
+                Ok(entry) => apis::entries::GetEntryMetadataResponse::Status200_TheEntry(models::EntryResponse::new(entry.wire())),
+                Err(error) => ApiError::from(error).into(),
+            },
+        )
     }
 
     async fn read_file_content(
@@ -103,15 +109,10 @@ impl apis::entries::Entries for ApiServer {
             match self
                 .state
                 .mutation
-                .write(
-                    &path_params.library_id,
-                    &query_params.path,
-                    body,
-                    LibraryMutationService::write_conflict(query_params.conflict),
-                )
+                .write(&path_params.library_id, &query_params.path, body, FromWire::write_conflict(query_params.conflict))
                 .await
             {
-                Ok(file) => apis::entries::WriteFileContentResponse::Status201_FileWritten(models::EntryResponse::new(file)),
+                Ok(file) => apis::entries::WriteFileContentResponse::Status201_FileWritten(models::EntryResponse::new(file.wire())),
                 Err(error) => ApiError::from(error).into(),
             },
         )
@@ -132,7 +133,7 @@ impl apis::entries::Entries for ApiServer {
         }
         Ok(
             match self.state.mutation.write(&path_params.library_id, &query_params.path, body, ConflictPolicy::Rename).await {
-                Ok(entry) => apis::entries::CreateFileResponse::Status201_FileCreated(models::EntryResponse::new(entry)),
+                Ok(entry) => apis::entries::CreateFileResponse::Status201_FileCreated(models::EntryResponse::new(entry.wire())),
                 Err(error) => ApiError::from(error).into(),
             },
         )
@@ -147,10 +148,17 @@ impl apis::entries::Entries for ApiServer {
         path_params: &models::CreateFolderPathParams,
         body: &models::CreateFolderRequest,
     ) -> std::result::Result<apis::entries::CreateFolderResponse, ()> {
-        Ok(match self.state.mutation.create_folder(&path_params.library_id, body).await {
-            Ok(file) => apis::entries::CreateFolderResponse::Status201_FolderCreated(models::EntryResponse::new(file)),
-            Err(error) => ApiError::from(error).into(),
-        })
+        Ok(
+            match self
+                .state
+                .mutation
+                .create_folder(&path_params.library_id, &body.path, body.create_parents.unwrap_or(false))
+                .await
+            {
+                Ok(file) => apis::entries::CreateFolderResponse::Status201_FolderCreated(models::EntryResponse::new(file.wire())),
+                Err(error) => ApiError::from(error).into(),
+            },
+        )
     }
 
     async fn probe_folder_children(
@@ -169,7 +177,7 @@ impl apis::entries::Entries for ApiServer {
                 .probe_folder_children(&path.library_id, &query.path, query.include_hidden.unwrap_or(false))
                 .await
             {
-                Ok(result) => apis::entries::ProbeFolderChildrenResponse::Status200_True(result),
+                Ok(result) => apis::entries::ProbeFolderChildrenResponse::Status200_True(result.wire()),
                 Err(error) => ApiError::from(error).into(),
             },
         )
@@ -183,6 +191,8 @@ impl apis::entries::Entries for ApiServer {
         claims: &Self::Claims,
         body: &models::EntryListRequest,
     ) -> std::result::Result<apis::entries::ListEntriesResponse, ()> {
+        let request = FromWire::list(body);
+        let body = &request;
         let listing = async {
             if Self::summary(body)? {
                 return self.list_summary(body).await;
@@ -195,7 +205,7 @@ impl apis::entries::Entries for ApiServer {
                 let page = ScopeTimeline::new(&self.state.library, &self.state.timeline)
                     .page(&scope, &selections, &options, &anchor, options.limit())
                     .await?;
-                return Ok::<_, Error>(models::EntryPage::from(page));
+                return Ok::<_, Error>(page.wire());
             }
             let listing = match body.page.as_ref().and_then(|page| page.locate.as_ref()) {
                 Some(locate) => {
@@ -210,7 +220,7 @@ impl apis::entries::Entries for ApiServer {
                 }
                 None => self.state.library.list_entries(&scope, &selections, &options).await?,
             };
-            Ok(listing.into())
+            Ok(listing.wire())
         }
         .await;
         Ok(match listing {
@@ -227,7 +237,7 @@ impl apis::entries::Entries for ApiServer {
         claims: &Self::Claims,
         body: &models::EntryMetadataRequest,
     ) -> std::result::Result<apis::entries::ListEntryMetadataResponse, ()> {
-        Ok(match self.entry_metadata(&body.places).await {
+        Ok(match self.entry_metadata(&FromWire::places(&body.places)).await {
             Ok(items) => apis::entries::ListEntryMetadataResponse::Status200_ExactlyOneEntryOrErrorKindPerPlace(models::EntryMetadataList::new(items)),
             Err(error) => ApiError::from(error).into(),
         })
@@ -241,6 +251,8 @@ impl apis::entries::Entries for ApiServer {
         claims: &Self::Claims,
         body: &models::EntryMonthsRequest,
     ) -> std::result::Result<apis::entries::ListEntryMonthsResponse, ()> {
+        let request = FromWire::months(body);
+        let body = &request;
         let months = async {
             let options = ListOptions::from_entry_months(body)?;
             let scope = Scope::from_request(&body.scope, &self.state.conf.libraries)?;
@@ -265,8 +277,8 @@ impl apis::entries::Entries for ApiServer {
         claims: &Self::Claims,
         body: &models::EntryTransferRequest,
     ) -> std::result::Result<apis::entries::CopyEntriesResponse, ()> {
-        Ok(match self.state.operations.copy(body).await {
-            Ok(operation) => apis::entries::CopyEntriesResponse::Status202_TheOperation(models::OperationResponse::new(operation)),
+        Ok(match self.state.operations.copy(&FromWire::transfer(body)).await {
+            Ok(operation) => apis::entries::CopyEntriesResponse::Status202_TheOperation(models::OperationResponse::new(operation.wire())),
             Err(error) => ApiError::from(error).into(),
         })
     }
@@ -279,8 +291,8 @@ impl apis::entries::Entries for ApiServer {
         claims: &Self::Claims,
         body: &models::EntryTransferRequest,
     ) -> std::result::Result<apis::entries::MoveEntriesResponse, ()> {
-        Ok(match self.state.operations.move_entries(body).await {
-            Ok(operation) => apis::entries::MoveEntriesResponse::Status202_TheOperation(models::OperationResponse::new(operation)),
+        Ok(match self.state.operations.move_entries(&FromWire::transfer(body)).await {
+            Ok(operation) => apis::entries::MoveEntriesResponse::Status202_TheOperation(models::OperationResponse::new(operation.wire())),
             Err(error) => ApiError::from(error).into(),
         })
     }
@@ -293,8 +305,8 @@ impl apis::entries::Entries for ApiServer {
         claims: &Self::Claims,
         body: &models::EntryDeleteRequest,
     ) -> std::result::Result<apis::entries::DeleteEntriesResponse, ()> {
-        Ok(match self.state.operations.delete_entries(body).await {
-            Ok(operation) => apis::entries::DeleteEntriesResponse::Status202_TheOperation(models::OperationResponse::new(operation)),
+        Ok(match self.state.operations.delete_entries(&FromWire::delete(body)).await {
+            Ok(operation) => apis::entries::DeleteEntriesResponse::Status202_TheOperation(models::OperationResponse::new(operation.wire())),
             Err(error) => ApiError::from(error).into(),
         })
     }
@@ -302,7 +314,7 @@ impl apis::entries::Entries for ApiServer {
 
 impl ApiServer {
     /// Whether the request asks for the summary of direct children rather than the Entries.
-    fn summary(request: &models::EntryListRequest) -> crate::result::Result<bool> {
+    fn summary(request: &ListRequest) -> crate::result::Result<bool> {
         match request.options.as_ref().and_then(|options| options.fields.as_deref()) {
             None | Some("full") => Ok(false),
             Some("summary") => Ok(true),
@@ -311,7 +323,7 @@ impl ApiServer {
     }
 
     /// The summary of the direct children of the one location, as an Entry page of `summaries` cut by `offset` or at `locate`.
-    async fn list_summary(&self, request: &models::EntryListRequest) -> crate::result::Result<models::EntryPage> {
+    async fn list_summary(&self, request: &ListRequest) -> crate::result::Result<models::EntryPage> {
         let options = SummaryOptions::from_entries(request, &self.state.conf.libraries)?;
         if request.page.as_ref().is_some_and(|page| page.locate.is_some() && page.offset.is_some()) {
             return Err(Error::new(ErrorKind::InvalidInput).with_message("locate and offset cannot be given together"));
@@ -356,14 +368,14 @@ impl ApiServer {
         response.summaries = Some(
             page.entries
                 .into_iter()
-                .map(|summary| models::ScopedEntrySummary::new(library_id.to_string(), summary))
+                .map(|summary| models::ScopedEntrySummary::new(library_id.to_string(), summary.wire()))
                 .collect(),
         );
         Ok(response)
     }
 
     /// One result per place, in the order given. The places of a Library are read together; a Library that does not exist fails only its places.
-    async fn entry_metadata(&self, places: &[models::LibraryPath]) -> crate::result::Result<Vec<models::EntryMetadataResult>> {
+    async fn entry_metadata(&self, places: &[Place]) -> crate::result::Result<Vec<models::EntryMetadataResult>> {
         let mut libraries: Vec<(&str, Vec<usize>)> = Vec::new();
         for (index, place) in places.iter().enumerate() {
             match libraries.iter_mut().find(|(id, _)| *id == place.library_id) {
@@ -378,15 +390,15 @@ impl ApiServer {
                 Ok(details) => {
                     for (index, detail) in indices.into_iter().zip(details) {
                         let mut result = models::EntryMetadataResult::new(library_id.to_string(), detail.path);
-                        result.detail = detail.detail;
-                        result.error = detail.error;
+                        result.detail = detail.detail.as_ref().map(Wire::wire);
+                        result.error = detail.error.as_deref().map(ApiError::code);
                         results[index] = Some(result);
                     }
                 }
                 Err(error) if *error.kind() == ErrorKind::NotFound => {
                     for index in indices {
                         let mut result = models::EntryMetadataResult::new(library_id.to_string(), places[index].path.clone());
-                        result.error = Some(ApiError::from_error(&error).body.code);
+                        result.error = Some(ApiError::code(&error));
                         results[index] = Some(result);
                     }
                 }
@@ -399,8 +411,8 @@ impl ApiServer {
     /// Where a page in timeline-date order starts, or none when the listing is cut from snapshots.
     ///
     /// At most one of `after`, `before`, `month`, and `around` is given, only with `sort` of `timeline_date`, and `locate` is not accepted with it.
-    fn timeline_anchor(request: &models::EntryListRequest, options: &ListOptions) -> crate::result::Result<Option<TimelineAnchor>> {
-        let empty = models::EntryPageRequest::new(models::EntryPageKind::Cursor);
+    fn timeline_anchor(request: &ListRequest, options: &ListOptions) -> crate::result::Result<Option<TimelineAnchor>> {
+        let empty = PageRequest::new(PageKind::Cursor);
         let request = request.page.as_ref().unwrap_or(&empty);
         let given = [request.after.is_some(), request.before.is_some(), request.month.is_some(), request.around.is_some()];
         if given.iter().filter(|given| **given).count() > 1 {
@@ -450,42 +462,48 @@ impl ApiServer {
     }
 }
 
-impl From<ScopeListing> for models::EntryPage {
-    fn from(listing: ScopeListing) -> Self {
+impl Wire for ScopeListing {
+    type Model = models::EntryPage;
+
+    fn wire(&self) -> Self::Model {
+        let listing = self;
         let mut info = models::EntryPageInfo::new(models::EntryPageKind::Offset);
         info.offset = Some(listing.offset);
         info.total_count = Some(listing.total_count);
-        info.snapshot = Some(listing.snapshot);
+        info.snapshot = Some(listing.snapshot.clone());
         let warnings = models::EntryWarnings::new(
-            listing.cut_off_locations.iter().map(ScopeLocation::to_response).collect(),
-            listing.walked_locations.iter().map(ScopeLocation::to_response).collect(),
-            listing.missing_locations.iter().map(ScopeLocation::to_response).collect(),
+            listing.cut_off_locations.iter().map(FromWire::location).collect(),
+            listing.walked_locations.iter().map(FromWire::location).collect(),
+            listing.missing_locations.iter().map(FromWire::location).collect(),
         );
         let mut response = models::EntryPage::new(info, warnings);
-        response.items = Some(listing.entries.into_iter().map(models::ScopedEntry::from).collect());
+        response.items = Some(listing.entries.iter().map(Wire::wire).collect());
         response
     }
 }
 
-impl From<ScopeTimelinePage> for models::EntryPage {
-    fn from(page: ScopeTimelinePage) -> Self {
+impl Wire for ScopeTimelinePage {
+    type Model = models::EntryPage;
+
+    fn wire(&self) -> Self::Model {
+        let page = self;
         let items = page
             .entries
-            .into_iter()
+            .iter()
             .map(|found| {
-                let mut scoped = models::ScopedEntry::new(found.library, found.entry);
+                let mut scoped = models::ScopedEntry::new(found.library.clone(), found.entry.wire());
                 scoped.timeline_date = Some(found.date.text());
                 scoped.timeline_date_source = Some(found.date.source.as_str().to_string());
                 scoped
             })
             .collect();
         let mut info = models::EntryPageInfo::new(models::EntryPageKind::Cursor);
-        info.previous = page.previous.map(|cursor| cursor.encode());
-        info.next = page.next.map(|cursor| cursor.encode());
+        info.previous = page.previous.as_ref().map(|cursor| cursor.encode());
+        info.next = page.next.as_ref().map(|cursor| cursor.encode());
         let warnings = models::EntryWarnings::new(
-            page.cut_off_locations.iter().map(ScopeLocation::to_response).collect(),
-            page.walked_locations.iter().map(ScopeLocation::to_response).collect(),
-            page.missing_locations.iter().map(ScopeLocation::to_response).collect(),
+            page.cut_off_locations.iter().map(FromWire::location).collect(),
+            page.walked_locations.iter().map(FromWire::location).collect(),
+            page.missing_locations.iter().map(FromWire::location).collect(),
         );
         let mut response = models::EntryPage::new(info, warnings);
         response.items = Some(items);
@@ -493,9 +511,11 @@ impl From<ScopeTimelinePage> for models::EntryPage {
     }
 }
 
-impl From<ScopeEntry> for models::ScopedEntry {
-    fn from(scoped: ScopeEntry) -> Self {
-        models::ScopedEntry::new(scoped.library_id, scoped.entry)
+impl Wire for ScopeEntry {
+    type Model = models::ScopedEntry;
+
+    fn wire(&self) -> Self::Model {
+        models::ScopedEntry::new(self.library_id.clone(), self.entry.wire())
     }
 }
 
@@ -639,7 +659,8 @@ mod tests {
     use serde_json::{Value, json};
     use testresult::TestResult;
 
-    use crate::{config::ListingConfig, interface::server::tests::*, state::DaemonState};
+    use crate::{interface::server::tests::*, state::DaemonState};
+    use omnius_pxna_engine::service::ListingConfig;
 
     const ENTRIES: &str = "/api/v1/entries";
 
@@ -757,7 +778,7 @@ mod tests {
 
     /// Runs a full aggregation of `library` and waits for it, which makes its name index usable.
     async fn aggregate(state: &DaemonState, library: &str) -> TestResult {
-        state.names.verified().await;
+        state.names().verified().await;
         state.timeline.scan(library)?;
         for _ in 0..400 {
             let status = state.timeline.status(library).await?;

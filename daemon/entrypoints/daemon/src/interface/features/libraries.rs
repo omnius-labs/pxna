@@ -6,8 +6,8 @@ use http::Method;
 use omnius_pxna_interface::{apis, models};
 
 use crate::{
-    error::{ApiError, ApiStatus},
-    interface::{ApiServer, session::Claims},
+    interface::error::{ApiError, ApiStatus},
+    interface::{ApiServer, session::Claims, wire::Wire},
 };
 
 #[allow(unused_variables)]
@@ -24,13 +24,13 @@ impl apis::libraries::Libraries for ApiServer {
         path_params: &models::GetLibraryPathParams,
     ) -> std::result::Result<apis::libraries::GetLibraryResponse, ()> {
         Ok(match self.state.library.get_library(&path_params.library_id) {
-            Ok(library) => apis::libraries::GetLibraryResponse::Status200_LibraryMetadata(models::LibraryResponse::new(library)),
+            Ok(library) => apis::libraries::GetLibraryResponse::Status200_LibraryMetadata(models::LibraryResponse::new(library.wire())),
             Err(error) => ApiError::from(error).into(),
         })
     }
 
     async fn list_libraries(&self, method: &Method, host: &Host, cookies: &CookieJar, claims: &Self::Claims) -> std::result::Result<apis::libraries::ListLibrariesResponse, ()> {
-        let libraries = self.state.library.list_libraries();
+        let libraries = self.state.library.list_libraries().iter().map(Wire::wire).collect();
         Ok(apis::libraries::ListLibrariesResponse::Status200_AvailableLibraries(models::LibraryList::new(libraries)))
     }
 }
