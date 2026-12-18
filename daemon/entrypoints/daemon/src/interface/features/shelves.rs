@@ -899,6 +899,7 @@ mod tests {
         }
         let response = client.send(Method::POST, "/shelves", Some(shelf("one too many"))).await?;
         assert_eq!((response.status, response.body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("InvalidRequest")));
+        assert!(response.body.get("detail").is_none(), "{}", response.body);
         assert_eq!(client.shelves().await?.len(), 200);
         Ok(())
     }

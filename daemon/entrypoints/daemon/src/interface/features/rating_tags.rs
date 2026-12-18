@@ -375,10 +375,15 @@ mod tests {
         send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": ["keep"]}))).await?;
 
         let too_many = (0..33).map(|index| format!("t{index}")).collect::<Vec<_>>();
-        for tags in [json!(["  "]), json!(["a\nb"]), json!(["あ".repeat(65)]), json!(too_many)] {
+        for tags in [json!(["  "]), json!(["a\nb"]), json!(["あ".repeat(65)])] {
             let rejected = send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": tags}))).await?;
             assert_eq!(rejected.status, StatusCode::BAD_REQUEST, "{tags}");
+            assert!(rejected.body.get("detail").is_none(), "{}", rejected.body);
         }
+        // The generated router rejects an oversized array before it reaches the engine.
+        let oversized = send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": too_many}))).await?;
+        assert_eq!(oversized.status, StatusCode::BAD_REQUEST);
+        assert!(oversized.body["detail"].as_str().is_some_and(|detail| detail.contains("body.tags")));
         let read = send(&router, Method::GET, &format!("{TAGS}?path=/p.png"), headers, None).await?;
         assert_eq!(read.body, json!({"tags": ["keep"]}));
         let words = send(&router, Method::GET, "/api/v1/tags/words", headers, None).await?;
