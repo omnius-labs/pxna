@@ -13,7 +13,7 @@ impl PasswordDigest {
             Argon2::default()
                 .hash_password(password.as_bytes())
                 .map(|hash| hash.to_string())
-                .map_err(|error| Error::new(ErrorKind::CryptoError).with_message(format!("failed to hash a password: {error}")))
+                .map_err(|error| Error::new(ErrorKind::CryptoError).with_internal_message(format!("failed to hash a password: {error}")))
         })
         .await
         .map_err(|error| Error::from_error(error, ErrorKind::TaskError))?

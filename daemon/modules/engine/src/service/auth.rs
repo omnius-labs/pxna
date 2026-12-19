@@ -66,7 +66,7 @@ impl AuthService {
         let (session, token) = self.new_session(&user, transport)?;
 
         if !self.repo.insert_owner(&user, &password_hash, &session, &SessionToken::hash(&token)).await? {
-            return Err(Error::new(ErrorKind::AlreadyExists).with_message("the owner is already registered"));
+            return Err(Error::new(ErrorKind::AlreadyExists).with_internal_message("the owner is already registered"));
         }
 
         Ok(IssuedSession { user, session, token })
@@ -79,7 +79,7 @@ impl AuthService {
         let verified = PasswordDigest::verify(password, hash).await?;
 
         let Some((user, _)) = credentials.filter(|_| verified) else {
-            return Err(Error::new(ErrorKind::Unauthenticated).with_message("invalid username or password"));
+            return Err(Error::new(ErrorKind::Unauthenticated).with_internal_message("invalid username or password"));
         };
 
         let (session, token) = self.new_session(&user, transport)?;
@@ -132,7 +132,7 @@ impl AuthService {
     fn validate_username(username: &str) -> Result<()> {
         let valid = !username.is_empty() && username.len() <= USERNAME_MAX_LENGTH && username.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
         if !valid {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("username must be 1-{USERNAME_MAX_LENGTH} characters of [A-Za-z0-9._-]")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("username must be 1-{USERNAME_MAX_LENGTH} characters of [A-Za-z0-9._-]")));
         }
         Ok(())
     }
@@ -140,7 +140,7 @@ impl AuthService {
     fn validate_password(password: &str) -> Result<()> {
         let length = password.chars().count();
         if !(PASSWORD_MIN_LENGTH..=PASSWORD_MAX_LENGTH).contains(&length) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("password must be {PASSWORD_MIN_LENGTH}-{PASSWORD_MAX_LENGTH} characters")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("password must be {PASSWORD_MIN_LENGTH}-{PASSWORD_MAX_LENGTH} characters")));
         }
         Ok(())
     }

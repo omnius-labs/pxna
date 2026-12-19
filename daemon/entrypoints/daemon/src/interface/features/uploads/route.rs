@@ -11,7 +11,7 @@ use validator::Validate as _;
 use omnius_pxna_interface::models;
 
 use crate::{
-    error::ApiError,
+    interface::error::ApiError,
     interface::{binary_body::BinaryBody, session::SessionAuth},
     prelude::*,
     state::DaemonState,

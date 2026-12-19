@@ -19,10 +19,10 @@ use omnius_pxna_engine::{
 
 use super::message::{ClientMessage, FrameCodec, FrameHeader, ItemKind, RequestClass, ServerMessage, Shape, WantedItem};
 use crate::{
-    error::ApiError,
+    interface::error::ApiError,
+    interface::features::sockets::image::{ImageSocketLimits, SocketSlot},
     interface::session::SessionAuth,
     prelude::*,
-    service::sockets::image::{ImageSocketLimits, SocketSlot},
     state::DaemonState,
 };
 
@@ -442,7 +442,7 @@ impl Run {
                     .thumbnail_source(&wanted.library_id, &wanted.path)
                     .instrument(perf_span!("thumbnail_resolve"))
                     .await?;
-                Ok::<_, Error>(state.thumbnails.generate_resolved(source, &request).await?)
+                state.thumbnails.generate_resolved(source, &request).await
             }
             .instrument(span.clone())
             .await;

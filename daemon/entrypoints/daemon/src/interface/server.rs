@@ -99,18 +99,14 @@ pub(crate) mod tests {
     use http::{Method, StatusCode};
     use jiff::{SignedDuration, Timestamp};
     use omnius_pxna_engine::service::ArchiveOptions;
-    use omnius_pxna_interface::models;
     use serde_json::{Value, json};
     use testresult::TestResult;
     use tower::ServiceExt as _;
 
     use super::*;
-    use crate::{
-        db::DatabaseBootstrap,
-        error::ApiError,
-        interface::binary_body::BinaryBody,
-        service::{listing::ListOptions, mutation::LibraryMutationService},
-    };
+    use crate::usecase::operation::OperationStatus;
+    use crate::{interface::binary_body::BinaryBody, interface::error::ApiError};
+    use omnius_pxna_engine::service::{DatabaseBootstrap, FolderQuery, ListOptions};
 
     pub(crate) use crate::interface::test_support::*;
 
@@ -223,8 +219,11 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    async fn cached_listing(state: &DaemonState, path: &str, recursive: bool) -> TestResult<crate::service::listing::FolderPage> {
-        let mut query = crate::service::listing::tests::query(None, None);
+    async fn cached_listing(state: &DaemonState, path: &str, recursive: bool) -> TestResult<omnius_pxna_engine::service::FolderPage> {
+        let mut query = FolderQuery {
+            path: "/".to_string(),
+            ..Default::default()
+        };
         query.recursive = Some(recursive);
         let options = ListOptions::from_query(&query)?;
         Ok(state.library.list_folder_entries("photos", path, &options).await?)
@@ -233,7 +232,7 @@ pub(crate) mod tests {
     async fn prime_listings(
         state: &DaemonState,
         clock: &omnius_core_base::clock::FakeClockUtc,
-    ) -> TestResult<Vec<(String, bool, crate::service::listing::FolderPage, std::time::SystemTime)>> {
+    ) -> TestResult<Vec<(String, bool, omnius_pxna_engine::service::FolderPage, std::time::SystemTime)>> {
         let latest = ["", "changes", "changes/nested"]
             .iter()
             .map(|path| std::fs::metadata(state.conf.libraries[0].path.join(path)).and_then(|metadata| metadata.modified()))
@@ -257,8 +256,8 @@ pub(crate) mod tests {
 
     async fn changed_listings(
         state: &DaemonState,
-        before: Vec<(String, bool, crate::service::listing::FolderPage, std::time::SystemTime)>,
-    ) -> TestResult<Vec<crate::service::listing::FolderPage>> {
+        before: Vec<(String, bool, omnius_pxna_engine::service::FolderPage, std::time::SystemTime)>,
+    ) -> TestResult<Vec<omnius_pxna_engine::service::FolderPage>> {
         let mut listings = Vec::new();
         for (path, recursive, old, modified) in before {
             let folder = state.conf.libraries[0].path.join(path.trim_start_matches('/'));
@@ -280,17 +279,14 @@ pub(crate) mod tests {
         std::fs::create_dir_all(root.join("changes/nested"))?;
 
         let before = prime_listings(state, &clock).await?;
-        state
-            .mutation
-            .create_folder("photos", &models::CreateFolderRequest::new("/changes/nested/folder".to_string()))
-            .await?;
+        state.mutation.create_folder("photos", "/changes/nested/folder", false).await?;
         let after = changed_listings(state, before).await?;
         assert!(after.last().unwrap().entries.iter().any(|entry| entry.path == "/changes/nested/folder"));
 
         let before = prime_listings(state, &clock).await?;
         state
             .mutation
-            .write("photos", "/changes/nested/written.txt", b"write", LibraryMutationService::conflict(None))
+            .write("photos", "/changes/nested/written.txt", b"write", omnius_pxna_engine::service::ConflictPolicy::Fail)
             .await?;
         let after = changed_listings(state, before).await?;
         assert!(after.last().unwrap().entries.iter().any(|entry| entry.name == "written.txt"));
@@ -302,7 +298,7 @@ pub(crate) mod tests {
                 "photos",
                 "/changes/nested/written.txt",
                 b"longer write",
-                LibraryMutationService::conflict(Some(models::ConflictPolicy::Overwrite)),
+                omnius_pxna_engine::service::ConflictPolicy::Overwrite,
             )
             .await?;
         let after = changed_listings(state, before).await?;
@@ -310,7 +306,14 @@ pub(crate) mod tests {
 
         let upload = state
             .uploads
-            .create("photos", &models::UploadCreateRequest::new("/changes/nested/upload.txt".to_string(), 6))
+            .create(
+                "photos",
+                &omnius_pxna_engine::service::UploadRequest {
+                    path: "/changes/nested/upload.txt".to_string(),
+                    size: 6,
+                    conflict: omnius_pxna_engine::service::ConflictPolicy::Fail,
+                },
+            )
             .await?;
         state.uploads.write("photos", &upload.id, 0, b"upload").await?;
         let before = prime_listings(state, &clock).await?;
@@ -333,7 +336,7 @@ pub(crate) mod tests {
             json!({"libraryId": "photos", "path": "/changes/nested/moved.txt"}),
             None,
         )?;
-        assert_eq!(state.operations.move_entries(&moved).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(state.operations.move_entries(&moved).await?.status, OperationStatus::Succeeded);
         let after = changed_listings(state, before).await?;
         let entries = &after.last().unwrap().entries;
         assert!(entries.iter().any(|entry| entry.name == "moved.txt"));
@@ -347,7 +350,7 @@ pub(crate) mod tests {
             None,
         )?;
         let operation = state.operations.copy(&copy).await?;
-        assert_eq!(wait_operation(state, &operation.id).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
         let after = changed_listings(state, before).await?;
         assert!(after.last().unwrap().entries.iter().any(|entry| entry.name == "copied.txt"));
 
@@ -356,7 +359,7 @@ pub(crate) mod tests {
             .operations
             .delete_entries(&deletion("photos", &[("/changes/nested/copied.txt", false)], false)?)
             .await?;
-        assert_eq!(operation.status, models::OperationStatus::Succeeded, "one file is deleted before the response");
+        assert_eq!(operation.status, OperationStatus::Succeeded, "one file is deleted before the response");
         let after = changed_listings(state, before).await?;
         assert!(!after.last().unwrap().entries.iter().any(|entry| entry.name == "copied.txt"));
 
@@ -376,7 +379,7 @@ pub(crate) mod tests {
             Some("overwrite"),
         )?;
         let operation = state.operations.copy(&merge).await?;
-        assert_eq!(wait_operation(state, &operation.id).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
         changed_listings(state, before).await?;
         filetime::set_file_mtime(&child_dir, filetime::FileTime::from_system_time(child_modified))?;
         let child_after = cached_listing(state, child_path, true).await?;
@@ -385,7 +388,7 @@ pub(crate) mod tests {
 
         let before = prime_listings(state, &clock).await?;
         let operation = state.operations.delete_entries(&deletion("photos", &[("/changes/nested/merge", true)], true)?).await?;
-        assert_eq!(wait_operation(state, &operation.id).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
         let after = changed_listings(state, before).await?;
         assert!(!after.last().unwrap().entries.iter().any(|entry| entry.path.starts_with("/changes/nested/merge")));
         Ok(())
@@ -439,13 +442,16 @@ pub(crate) mod tests {
         // The move must start after the scan has recorded /dst/z.png, or the scan's stale read of /dst is discarded.
         timeline_scanned(state).await?;
         let paths = || async {
-            let page = state.timeline.page(&["photos".to_string()], &crate::service::timeline::TimelineAnchor::Newest, 100).await?;
+            let page = state
+                .timeline
+                .page(&["photos".to_string()], &omnius_pxna_engine::service::TimelineAnchor::Newest, 100)
+                .await?;
             Ok::<_, Error>(page.rows.into_iter().map(|listed| listed.row.path).collect::<Vec<_>>())
         };
         assert!(paths().await?.contains(&"/src/sub/y.png".to_string()));
 
         let request = transfer("photos", &[("/src", true)], json!({"libraryId": "photos", "path": "/dst"}), Some("overwrite"))?;
-        assert_eq!(state.operations.move_entries(&request).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
         let after = paths().await?;
         for expected in ["/dst/x.png", "/dst/sub/y.png", "/dst/z.png"] {
             assert!(after.contains(&expected.to_string()), "{expected} を応答の前に付け替える: {after:?}");
@@ -455,7 +461,7 @@ pub(crate) mod tests {
     }
 
     async fn names_held(state: &DaemonState) -> Vec<String> {
-        state.names.held("photos").await
+        state.names().held("photos").await
     }
 
     #[tokio::test]
@@ -468,7 +474,7 @@ pub(crate) mod tests {
         std::fs::write(root.join("single.txt"), b"s")?;
         std::fs::write(root.join("stay.txt"), b"s")?;
         timeline_scanned(state).await?;
-        assert!(state.names.is_usable("photos").await);
+        assert!(state.names().is_usable("photos").await);
         assert!(names_held(state).await.contains(&"/gone/deeper/a.txt:1".to_string()));
 
         state.operations.delete_entries(&deletion("photos", &[("/single.txt", false)], false)?).await?;
@@ -476,7 +482,7 @@ pub(crate) mod tests {
         assert!(!held.contains(&"/single.txt:1".to_string()) && held.contains(&"/stay.txt:1".to_string()), "{held:?}");
 
         let operation = state.operations.delete_entries(&deletion("photos", &[("/gone", true)], true)?).await?;
-        assert_eq!(wait_operation(state, &operation.id).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
         let held = names_held(state).await;
         assert!(!held.iter().any(|entry| entry.starts_with("/gone")), "{held:?}");
         assert!(held.contains(&"/stay.txt:1".to_string()));
@@ -498,7 +504,7 @@ pub(crate) mod tests {
         timeline_scanned(state).await?;
 
         let request = transfer("photos", &[("/src", true)], json!({"libraryId": "photos", "path": "/dst"}), Some("overwrite"))?;
-        assert_eq!(state.operations.move_entries(&request).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
         let held = names_held(state).await;
         for expected in ["/dst/x.png:3", "/dst/sub:0", "/dst/sub/y.txt:1", "/dst/z.png:3"] {
             assert!(held.contains(&expected.to_string()), "{expected} moves before the response: {held:?}");
@@ -521,13 +527,13 @@ pub(crate) mod tests {
         timeline_scanned(state).await?;
 
         // The rename goes through the scope, which tells the name index before the operation completes.
-        let (from, to) = (root.join("folder/Old Name.txt"), root.join("folder/New Name.txt"));
-        state
-            .mutation
-            .execute(&tokio_util::sync::CancellationToken::new(), |scope| async move {
-                scope.rename("photos", &from, "photos", &to, omnius_pxna_engine::service::ConflictPolicy::Fail, false).await
-            })
-            .await?;
+        let request = transfer(
+            "photos",
+            &[("/folder/Old Name.txt", false)],
+            json!({"libraryId": "photos", "path": "/folder/New Name.txt"}),
+            Some("fail"),
+        )?;
+        assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
         let held = names_held(state).await;
         assert!(
             held.contains(&"/folder/New Name.txt:1".to_string()) && !held.contains(&"/folder/Old Name.txt:1".to_string()),
@@ -547,14 +553,8 @@ pub(crate) mod tests {
         assert!(names_held(state).await.contains(&"/leaving/inner/a.txt:1".to_string()));
 
         // A move to another Library copies the tree there and removes the source, which reports the source path as changed.
-        let leaving = root.join("leaving");
-        state
-            .mutation
-            .execute(
-                &tokio_util::sync::CancellationToken::new(),
-                |scope| async move { scope.remove_tree("photos", &leaving).await },
-            )
-            .await?;
+        let operation = state.operations.delete_entries(&deletion("photos", &[("/leaving", true)], true)?).await?;
+        assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
         let held = names_held(state).await;
         assert!(!held.iter().any(|entry| entry.starts_with("/leaving")), "{held:?}");
         Ok(())
@@ -563,13 +563,13 @@ pub(crate) mod tests {
     async fn timeline_paths(state: &DaemonState) -> TestResult<Vec<String>> {
         let page = state
             .timeline
-            .page(&["photos".to_string()], &crate::service::timeline::TimelineAnchor::Newest, 1000)
+            .page(&["photos".to_string()], &omnius_pxna_engine::service::TimelineAnchor::Newest, 1000)
             .await?;
         Ok(page.rows.into_iter().map(|listed| listed.row.path).collect())
     }
 
     async fn timeline_scanned(state: &DaemonState) -> TestResult {
-        state.names.verified().await;
+        state.names().verified().await;
         state.timeline.scan("photos")?;
         // Waits by elapsed time: a Windows runner scans archives far slower and rounds short sleeps up.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -599,7 +599,7 @@ pub(crate) mod tests {
 
         let request = transfer("photos", &[("/src", true)], json!({"libraryId": "photos", "path": "/dst"}), Some("overwrite"))?;
         let operation = state.operations.copy(&request).await?;
-        assert_eq!(wait_operation(state, &operation.id).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
         let after = timeline_paths(state).await?;
         assert!(!after.contains(&"/dst/c.7z/old.png".to_string()), "操作の完了までに旧い archive の Entry を消す: {after:?}");
         Ok(())
@@ -616,7 +616,7 @@ pub(crate) mod tests {
 
         state
             .mutation
-            .write("photos", "/dup.png", b"second", LibraryMutationService::conflict(Some(models::ConflictPolicy::Rename)))
+            .write("photos", "/dup.png", b"second", omnius_pxna_engine::service::ConflictPolicy::Rename)
             .await?;
         let mut found = false;
         for _ in 0..200 {
@@ -642,7 +642,7 @@ pub(crate) mod tests {
 
         // 既存の target.txt と衝突するので、`target (1).txt` として公開される。対象外の拡張子なので、タイムラインから消える。
         let request = transfer("photos", &[("/photo.png", false)], json!({"libraryId": "photos", "path": "/target.txt"}), Some("rename"))?;
-        assert_eq!(state.operations.move_entries(&request).await?.status, models::OperationStatus::Succeeded);
+        assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
         assert!(root.join("target (1).txt").exists());
         let mut gone = false;
         for _ in 0..200 {

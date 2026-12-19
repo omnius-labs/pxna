@@ -7,16 +7,11 @@ use omnius_pxna_engine::model::{DisplayLayout, DisplayValueSet, DisplayValues, F
 use omnius_pxna_interface::{apis, models};
 
 use crate::{
-    config::LibraryConfig,
-    error::{ApiError, ApiStatus},
-    interface::{ApiServer, features::preferences::PreferencesModel, session::Claims},
+    interface::error::{ApiError, ApiStatus},
+    interface::{ApiServer, convert::FromWire, features::preferences::PreferencesModel, session::Claims},
     prelude::*,
-    service::{
-        library::LibraryRelativePath,
-        listing::{ListOptions, MAX_LOCATIONS, Scope},
-        mutation::SHELF_OBSERVER,
-    },
 };
+use omnius_pxna_engine::service::{FilterRequest, LibraryConfig, LibraryRelativePath, ListOptions, MAX_LOCATIONS, MonthsRequest, Scope, ScopeRequest};
 
 #[allow(unused_variables)]
 #[async_trait]
@@ -26,14 +21,7 @@ impl apis::shelves::Shelves for ApiServer {
     async fn list_shelves(&self, method: &Method, host: &Host, cookies: &CookieJar, claims: &Self::Claims) -> std::result::Result<apis::shelves::ListShelvesResponse, ()> {
         let locations = self.default_shelf_locations().await;
         let listed = async {
-            if !locations.is_empty() && self.state.shelves.needs_default_shelf(&claims.user.id).await? {
-                let shelves = self.state.shelves.clone();
-                let user_id = claims.user.id.clone();
-                self.state
-                    .changes
-                    .command(SHELF_OBSERVER, async move { Ok::<_, Error>(shelves.create_default(&user_id, &locations).await?) })
-                    .await?;
-            }
+            self.state.shelves.create_default(&claims.user.id, &locations).await?;
             let shelves = self.state.shelves.list(&claims.user.id).await?;
             let default_id = self.state.shelves.default_shelf_id(&claims.user.id).await?;
             Ok::<_, Error>(ShelfModel::list_to_model(shelves, default_id))
@@ -55,14 +43,7 @@ impl apis::shelves::Shelves for ApiServer {
     ) -> std::result::Result<apis::shelves::CreateShelfResponse, ()> {
         let created = async {
             let input = ShelfModel::input_from_model(body, &self.state.conf.libraries)?;
-            let shelves = self.state.shelves.clone();
-            let user_id = claims.user.id.clone();
-            let shelf = self
-                .state
-                .changes
-                .command(SHELF_OBSERVER, async move { Ok::<_, Error>(shelves.create(&user_id, &input).await?) })
-                .await?;
-            Ok::<_, Error>(shelf)
+            self.state.shelves.create(&claims.user.id, &input).await
         }
         .await;
         Ok(match created {
@@ -82,15 +63,7 @@ impl apis::shelves::Shelves for ApiServer {
     ) -> std::result::Result<apis::shelves::ReplaceShelfResponse, ()> {
         let replaced = async {
             let input = ShelfModel::input_from_model(body, &self.state.conf.libraries)?;
-            let shelves = self.state.shelves.clone();
-            let user_id = claims.user.id.clone();
-            let shelf_id = path_params.shelf_id.clone();
-            let shelf = self
-                .state
-                .changes
-                .command(SHELF_OBSERVER, async move { Ok::<_, Error>(shelves.replace(&user_id, &shelf_id, &input).await?) })
-                .await?;
-            Ok::<_, Error>(shelf)
+            self.state.shelves.replace(&claims.user.id, &path_params.shelf_id, &input).await
         }
         .await;
         Ok(match replaced {
@@ -107,17 +80,7 @@ impl apis::shelves::Shelves for ApiServer {
         claims: &Self::Claims,
         path_params: &models::DeleteShelfPathParams,
     ) -> std::result::Result<apis::shelves::DeleteShelfResponse, ()> {
-        let shelves = self.state.shelves.clone();
-        let user_id = claims.user.id.clone();
-        let shelf_id = path_params.shelf_id.clone();
-        let deleted = self
-            .state
-            .changes
-            .command(SHELF_OBSERVER, async move {
-                shelves.delete(&user_id, &shelf_id).await?;
-                Ok(())
-            })
-            .await;
+        let deleted = self.state.shelves.delete(&claims.user.id, &path_params.shelf_id).await;
         Ok(match deleted {
             Ok(()) => apis::shelves::DeleteShelfResponse::Status204_TheShelfWasDeleted,
             Err(error) => ApiError::from(error).into(),
@@ -133,14 +96,7 @@ impl apis::shelves::Shelves for ApiServer {
         body: &models::ShelfOrder,
     ) -> std::result::Result<apis::shelves::ReorderShelvesResponse, ()> {
         let reordered = async {
-            let service = self.state.shelves.clone();
-            let user_id = claims.user.id.clone();
-            let ids = body.ids.clone();
-            let shelves = self
-                .state
-                .changes
-                .command(SHELF_OBSERVER, async move { Ok::<_, Error>(service.reorder(&user_id, &ids).await?) })
-                .await?;
+            let shelves = self.state.shelves.reorder(&claims.user.id, &body.ids).await?;
             let default_id = self.state.shelves.default_shelf_id(&claims.user.id).await?;
             Ok::<_, Error>(ShelfModel::list_to_model(shelves, default_id))
         }
@@ -163,7 +119,7 @@ impl apis::shelves::Shelves for ApiServer {
                 let settings = settings.into_iter().map(ShelfModel::folder_setting_to_model).collect();
                 apis::shelves::ListFolderSettingsResponse::Status200_TheFolderSettings(models::FolderSettingList::new(settings))
             }
-            Err(error) => ApiError::from(Error::from(error)).into(),
+            Err(error) => ApiError::from(error).into(),
         })
     }
 
@@ -183,16 +139,7 @@ impl apis::shelves::Shelves for ApiServer {
                 path: ShelfModel::normal_path(&path_params.library_id, &query_params.path)?,
                 display: ShelfModel::display_from_model(&body.display),
             };
-            let shelves = self.state.shelves.clone();
-            let user_id = claims.user.id.clone();
-            let setting = self
-                .state
-                .changes
-                .command(SHELF_OBSERVER, async move {
-                    shelves.put_folder_setting(&user_id, &setting).await?;
-                    Ok::<_, Error>(setting)
-                })
-                .await?;
+            self.state.shelves.put_folder_setting(&claims.user.id, &setting).await?;
             Ok::<_, Error>(setting)
         }
         .await;
@@ -213,16 +160,7 @@ impl apis::shelves::Shelves for ApiServer {
     ) -> std::result::Result<apis::shelves::DeleteFolderSettingResponse, ()> {
         let deleted = async {
             let path = ShelfModel::normal_path(&path_params.library_id, &query_params.path)?;
-            let shelves = self.state.shelves.clone();
-            let user_id = claims.user.id.clone();
-            let library_id = path_params.library_id.clone();
-            self.state
-                .changes
-                .command(SHELF_OBSERVER, async move {
-                    shelves.delete_folder_setting(&user_id, &library_id, &path).await?;
-                    Ok(())
-                })
-                .await?;
+            self.state.shelves.delete_folder_setting(&claims.user.id, &path_params.library_id, &path).await?;
             Ok::<_, Error>(())
         }
         .await;
@@ -351,7 +289,7 @@ impl ShelfModel {
             .exclude_patterns
             .clone()
             .unwrap_or_else(|| ShelfScope::DEFAULT_EXCLUDE_PATTERNS.iter().map(|pattern| pattern.to_string()).collect());
-        let mut entry_scope = models::EntryScope::new(model.scope.locations.clone());
+        let mut entry_scope = ScopeRequest::new(FromWire::places(&model.scope.locations));
         entry_scope.exclude_patterns = Some(patterns.clone());
         let (recursive, inside_archives) = match shelf_type {
             ShelfType::Normal => (false, false),
@@ -359,7 +297,7 @@ impl ShelfModel {
         };
         entry_scope.recursive = Some(recursive);
         entry_scope.inside_archives = Some(inside_archives);
-        let mut request = models::EntryMonthsRequest::new(entry_scope.clone());
+        let mut request = MonthsRequest::new(entry_scope.clone());
         request.filter = model.filter.as_ref().map(Self::entry_filter_from_shelf_filter);
         ListOptions::from_entry_months(&request)?;
         Scope::from_request(&entry_scope, libraries)?;
@@ -434,12 +372,13 @@ impl ShelfModel {
         }
     }
 
-    fn entry_filter_from_shelf_filter(model: &models::ShelfFilter) -> models::EntryFilter {
-        let mut filter = models::EntryFilter::new();
-        filter.rating = model.rating.clone();
-        filter.tags = model.tags.clone();
-        filter.kinds = model.kinds.clone();
-        filter
+    fn entry_filter_from_shelf_filter(model: &models::ShelfFilter) -> FilterRequest {
+        FilterRequest {
+            query: None,
+            rating: model.rating.clone(),
+            tags: model.tags.as_ref().map(|tags| tags.iter().map(|tag| tag.0.clone()).collect()),
+            kinds: model.kinds.clone(),
+        }
     }
 
     fn folder_setting_to_model(setting: FolderSetting) -> models::FolderSetting {
@@ -500,8 +439,10 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
-    use crate::service::listing::MAX_EXCLUDE_PATTERNS;
-    use crate::{config::DaemonConfig, db::DatabaseBootstrap, interface::server::tests::*, state::DaemonState};
+    use crate::usecase::operation::OperationStatus;
+    use crate::{config::DaemonConfig, interface::server::tests::*, state::DaemonState};
+    use omnius_pxna_engine::service::DatabaseBootstrap;
+    use omnius_pxna_engine::service::MAX_EXCLUDE_PATTERNS;
 
     /// A router over its own state, with an owner signed in by a Bearer token.
     struct Client {
@@ -593,7 +534,7 @@ mod tests {
             let started = client.send(Method::POST, "/entries/copy", Some(body)).await?;
             assert!(started.status.is_success(), "{}", started.body);
             let id = started.body["operation"]["id"].as_str().ok_or("the operation has no id")?.to_string();
-            assert_eq!(wait_operation(state, &id).await?.status, models::OperationStatus::Succeeded);
+            assert_eq!(wait_operation(state, &id).await?.status, OperationStatus::Succeeded);
         }
 
         assert_eq!(std::fs::read(root.join("photos/a.7z"))?, b"plain", "the archive was replaced by the file");
@@ -899,6 +840,7 @@ mod tests {
         }
         let response = client.send(Method::POST, "/shelves", Some(shelf("one too many"))).await?;
         assert_eq!((response.status, response.body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("InvalidRequest")));
+        assert!(response.body.get("detail").is_none(), "{}", response.body);
         assert_eq!(client.shelves().await?.len(), 200);
         Ok(())
     }

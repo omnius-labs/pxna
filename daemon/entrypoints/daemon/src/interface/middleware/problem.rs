@@ -5,7 +5,7 @@ use http::{
 };
 use omnius_pxna_interface::models::ErrorKind;
 
-use crate::error::{ApiError, PROBLEM_CONTENT_TYPE};
+use crate::interface::error::{ApiError, PROBLEM_CONTENT_TYPE};
 
 /// 生成されたルータと axum が本文なしか平文で返す失敗を、契約の `Problem` に揃える（api.md §11.1）。
 pub struct ProblemBody;

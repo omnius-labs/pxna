@@ -72,7 +72,7 @@ mod sys {
             Err(Errno::EXIST) => Some(Ok(RenameOutcome::AlreadyExists)),
             // 古い kernel、no-replace rename に非対応の filesystem、古い macOS。
             Err(Errno::NOSYS) | Err(Errno::INVAL) | Err(Errno::NOTSUP) => None,
-            Err(e) => Some(Err(Error::from_error(std::io::Error::from(e), ErrorKind::IoError).with_message("rename failed"))),
+            Err(e) => Some(Err(Error::from_error(std::io::Error::from(e), ErrorKind::IoError).with_internal_message("rename failed"))),
         }
     }
 }
@@ -111,7 +111,7 @@ mod sys {
         let e = std::io::Error::last_os_error();
         match e.raw_os_error().map(|n| n as u32) {
             Some(ERROR_ALREADY_EXISTS) | Some(ERROR_FILE_EXISTS) => Some(Ok(RenameOutcome::AlreadyExists)),
-            _ => Some(Err(Error::from_error(e, ErrorKind::IoError).with_message("rename failed"))),
+            _ => Some(Err(Error::from_error(e, ErrorKind::IoError).with_internal_message("rename failed"))),
         }
     }
 }

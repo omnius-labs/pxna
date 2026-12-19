@@ -12,13 +12,13 @@ Recursive copy, move and delete decide the type of each child from the listing, 
 
 ## Locations
 
-- [operation.rs#L483](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L483) — `children()` lists a folder and rejects a child whose `symlink_metadata` is not a file or a directory
-- [operation.rs#L498](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L498) — the `symlink_metadata` check above
-- [operation.rs#L525](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L525) — `delete_tree` takes the child again with `get_entry()`
-- [operation.rs#L536](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L536) — the `get_entry()` of `delete_tree`
-- [operation.rs#L315](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L315) — `transfer_entry` for copy and move, which also takes `get_entry()`
-- [operation.rs#L333](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs#L333) — the `get_entry()` of `transfer_entry`
-- [scanner.rs#L216](../../daemon/entrypoints/daemon/src/service/timeline/scanner.rs#L216) — a scan reads every archive of a chunk inline before it reads the media of the same chunk, which widens the window for a swap
+- [walk.rs#L597](../../daemon/modules/engine/src/service/library/mutation/walk.rs#L597) — `children()` lists a folder and rejects a child whose `symlink_metadata` is not a file or a directory
+- [walk.rs#L612](../../daemon/modules/engine/src/service/library/mutation/walk.rs#L612) — the `symlink_metadata` check above
+- [walk.rs#L639](../../daemon/modules/engine/src/service/library/mutation/walk.rs#L639) — `delete_tree` takes the child again with `get_entry()`
+- [walk.rs#L650](../../daemon/modules/engine/src/service/library/mutation/walk.rs#L650) — the `get_entry()` of `delete_tree`
+- [walk.rs#L483](../../daemon/modules/engine/src/service/library/mutation/walk.rs#L483) — `transfer_entry` for copy and move, which also takes `get_entry()`
+- [walk.rs#L497](../../daemon/modules/engine/src/service/library/mutation/walk.rs#L497) — the `get_entry()` of `transfer_entry`
+- [scanner.rs#L324](../../daemon/modules/engine/src/service/timeline/scanner.rs#L324) — a scan reads every archive of a chunk inline before it reads the media of the same chunk, which widens the window for a swap
 
 ## Cause
 

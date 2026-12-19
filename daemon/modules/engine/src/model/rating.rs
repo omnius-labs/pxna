@@ -24,7 +24,7 @@ impl Rating {
         match value {
             "good" => Ok(Self::Good),
             "bad" => Ok(Self::Bad),
-            other => Err(Error::new(ErrorKind::InvalidFormat).with_message(format!("unknown rating: {other}"))),
+            other => Err(Error::new(ErrorKind::InvalidFormat).with_internal_message(format!("unknown rating: {other}"))),
         }
     }
 }
@@ -41,13 +41,13 @@ impl TagName {
     pub fn parse(value: &str) -> Result<Self> {
         let value = value.trim();
         if value.is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("a tag must not be empty"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("a tag must not be empty"));
         }
         if value.chars().count() > Self::MAX_CHARS {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("a tag must be at most {} characters", Self::MAX_CHARS)));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("a tag must be at most {} characters", Self::MAX_CHARS)));
         }
         if value.chars().any(char::is_control) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("a tag must not contain control characters"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("a tag must not contain control characters"));
         }
         Ok(Self(value.to_string()))
     }

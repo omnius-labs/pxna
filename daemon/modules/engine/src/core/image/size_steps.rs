@@ -10,7 +10,7 @@ impl SizeSteps {
     /// 空の集合と 0 を含む集合は拒否する。並びと重複は整える。
     pub fn new(mut steps: Vec<u32>) -> Result<Self> {
         if steps.is_empty() || steps.contains(&0) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("size steps must be non-empty and greater than zero"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("size steps must be non-empty and greater than zero"));
         }
         steps.sort_unstable();
         steps.dedup();

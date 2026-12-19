@@ -16,9 +16,11 @@ use crate::{
 
 // storage の primitive は engine の公開 API に現れるため、service 層から名前を出す。
 pub use crate::core::nfs::{
-    ArchiveBlockGroup, ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CACHE_FORMAT_VERSION, ConflictPolicy, EntryCacheKey, ExtractionCache, FileStorageArchive,
-    FileStorageLocal as LocalStorageDriver, MaterializedFile, OpenedFile, Publish, SourceFingerprint, StagingFile, ZipLegacyEncoding,
+    ArchiveBlockGroup, ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CACHE_FORMAT_VERSION, ConflictPolicy, EntryCacheKey, ExtractionCache, FileStorageArchive, MaterializedFile,
+    OpenedFile, Publish, SourceFingerprint, StagingFile, ZipLegacyEncoding,
 };
+
+pub(crate) use crate::core::nfs::FileStorageLocal as LocalStorageDriver;
 
 const COPY_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -143,7 +145,7 @@ pub struct StorageService {
 }
 
 impl StorageService {
-    pub fn new(local: Arc<FileStorageLocal>, archive: Arc<ArchiveRuntime>) -> Self {
+    pub(crate) fn new(local: Arc<FileStorageLocal>, archive: Arc<ArchiveRuntime>) -> Self {
         Self { local, archive }
     }
 
@@ -174,7 +176,7 @@ impl StorageService {
     pub async fn entry_cache_key(&self, path: &NestedPath) -> Result<Option<EntryCacheKey>> {
         let segments = path.iter().collect::<Vec<_>>();
         let Some((last, outer)) = segments.split_last() else {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("empty nested path"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("empty nested path"));
         };
         let Some((local_path, inner_archives)) = outer.split_first() else {
             return Ok(None);
@@ -205,27 +207,27 @@ impl StorageService {
 
     // ---- 書き込み ----
 
-    pub async fn create_staging(&self, dst_dir: &NestedPath) -> Result<StagingFile> {
+    pub(crate) async fn create_staging(&self, dst_dir: &NestedPath) -> Result<StagingFile> {
         let (driver, inner) = self.resolve_writable(dst_dir)?;
         driver.create_staging(inner).await
     }
 
-    pub async fn make_dir(&self, path: &NestedPath) -> Result<()> {
+    pub(crate) async fn make_dir(&self, path: &NestedPath) -> Result<()> {
         let (driver, inner) = self.resolve_writable(path)?;
         driver.make_dir(inner).await
     }
 
-    pub async fn remove_file(&self, path: &NestedPath) -> Result<()> {
+    pub(crate) async fn remove_file(&self, path: &NestedPath) -> Result<()> {
         let (driver, inner) = self.resolve_writable(path)?;
         driver.remove_file(inner).await
     }
 
-    pub async fn remove_dir(&self, path: &NestedPath) -> Result<()> {
+    pub(crate) async fn remove_dir(&self, path: &NestedPath) -> Result<()> {
         let (driver, inner) = self.resolve_writable(path)?;
         driver.remove_dir(inner).await
     }
 
-    pub async fn rename(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
+    pub(crate) async fn rename(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
         let (driver, src_inner) = self.resolve_writable(src)?;
         let (_, dst_inner) = self.resolve_writable(dst)?;
         driver.rename(src_inner, dst_inner, conflict).await
@@ -234,7 +236,7 @@ impl StorageService {
     /// destination directory に残った孤児 staging を回収する。
     ///
     /// 1 file ごとではなく、Operation が directory ごとに 1 回だけ呼ぶ。
-    pub async fn sweep_staging(&self, dir: &NestedPath) -> Result<u64> {
+    pub(crate) async fn sweep_staging(&self, dir: &NestedPath) -> Result<u64> {
         let (_, inner) = self.resolve_writable(dir)?;
         self.local.sweep_staging(inner).await
     }
@@ -245,7 +247,7 @@ impl StorageService {
     ///
     /// The source can be local or inside an archive. The copy can be cancelled, and dropping the staging file removes it.
     /// The caller publishes it with `StagingFile::publish` at the driver-local path of `dst`.
-    pub async fn stage_copy(&self, src: &NestedPath, dst: &NestedPath) -> Result<StagingFile> {
+    pub(crate) async fn stage_copy(&self, src: &NestedPath, dst: &NestedPath) -> Result<StagingFile> {
         let ResolvedStoragePath {
             driver: src_driver,
             inner: src_inner,
@@ -254,7 +256,7 @@ impl StorageService {
         let (dst_driver, _) = self.resolve_writable(dst)?;
         let dst_dir = dst
             .parent()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("destination has no parent directory: {dst}")))?;
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no parent directory: {dst}")))?;
 
         let modified = src_driver.get_entry(&src_inner, WorkClass::Foreground).await?.meta.modified;
         let mut opened = src_driver.open_file(&src_inner, WorkClass::Foreground).await?;
@@ -276,14 +278,15 @@ impl StorageService {
     }
 
     /// Copies one file by `stage_copy` and publishes it at once.
-    pub async fn copy_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
+    #[cfg(test)]
+    pub(crate) async fn copy_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
         let (_, dst_inner) = self.resolve_writable(dst)?;
         // On failure, timeout or cancellation, dropping the staging file removes it.
         self.stage_copy(src, dst).await?.publish(dst_inner, conflict).await
     }
 
     /// Stages the copy for a move across filesystems. Committing it publishes the destination and removes the source.
-    pub async fn stage_move(&self, src: &NestedPath, dst: &NestedPath) -> Result<PreparedMove> {
+    pub(crate) async fn stage_move(&self, src: &NestedPath, dst: &NestedPath) -> Result<PreparedMove> {
         let (_, src_inner) = self.resolve_writable(src)?;
         let (_, dst_inner) = self.resolve_writable(dst)?;
         let staging = self.stage_copy(src, dst).await?;
@@ -299,7 +302,8 @@ impl StorageService {
     ///
     /// It tries the OS rename first and falls back to `stage_move` and its commit only across filesystems.
     /// The move is atomic only when the rename succeeds.
-    pub async fn move_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<MoveOutcome> {
+    #[cfg(test)]
+    pub(crate) async fn move_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<MoveOutcome> {
         match self.rename(src, dst, conflict).await {
             Ok(publish) => Ok(MoveOutcome { publish, source_removal: Ok(()) }),
             Err(e) if Self::is_cross_device(&e) => self.stage_move(src, dst).await?.commit(conflict).await,
@@ -323,7 +327,7 @@ impl StorageService {
     pub async fn resolve_entry(&self, path: &NestedPath, class: WorkClass) -> Result<ResolvedStoragePath> {
         let segments = path.iter().collect::<Vec<_>>();
         let Some((last, outer)) = segments.split_last() else {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("empty nested path"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("empty nested path"));
         };
         let Some((local_path, inner_archives)) = outer.split_first() else {
             return Ok(ResolvedStoragePath {
@@ -336,7 +340,7 @@ impl StorageService {
 
         let max_nested_depth = self.archive.options().max_nested_depth;
         if outer.len() > max_nested_depth {
-            return Err(Error::new(ErrorKind::LimitExceeded).with_message(format!("archive nesting exceeds {max_nested_depth}: {path}")));
+            return Err(Error::new(ErrorKind::LimitExceeded).with_internal_message(format!("archive nesting exceeds {max_nested_depth}: {path}")));
         }
 
         let mut driver = self.open_archive(local_path, class).await?;
@@ -361,7 +365,7 @@ impl StorageService {
     pub async fn open_archive(&self, local_path: &str, class: WorkClass) -> Result<FileStorageArchive> {
         let source_entry = self.local.get_entry(local_path, class).await?;
         if !source_entry.is_file() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not an archive file: {local_path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not an archive file: {local_path}")));
         }
         let fingerprint = SourceFingerprint::read(Path::new(local_path)).await?;
         let identity = ArchiveIdentity::from_local(local_path, &fingerprint);
@@ -380,13 +384,13 @@ impl StorageService {
     fn archive_open_error(error: Error, segment: &str) -> Error {
         let message = format!("cannot open as archive: {segment}: {}", error.message().unwrap_or_default());
         let kind = error.kind().clone();
-        Error::from_error(error, kind).with_message(message)
+        Error::from_error(error, kind).with_internal_message(message)
     }
 
     /// 変更系のための解決。archive の内側は書き込めない。
     fn resolve_writable<'a>(&'a self, path: &'a NestedPath) -> Result<(&'a dyn FileStorageDriver, &'a str)> {
         if path.rank() != 0 {
-            return Err(Error::new(ErrorKind::ReadOnly).with_message(format!("path is inside an archive: {path}")));
+            return Err(Error::new(ErrorKind::ReadOnly).with_internal_message(format!("path is inside an archive: {path}")));
         }
         Ok((self.local.as_ref(), path.as_str()))
     }

@@ -59,7 +59,7 @@ impl ShelfType {
         match value {
             "normal" => Ok(Self::Normal),
             "timeline" => Ok(Self::Timeline),
-            other => Err(Error::new(ErrorKind::InvalidInput).with_message(format!("unknown shelf type: {other:?}"))),
+            other => Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("unknown shelf type: {other:?}"))),
         }
     }
 }
@@ -89,7 +89,7 @@ impl ShelfScope {
     /// Trims the patterns and checks their count and length. Whether each is a valid glob is checked by the daemon.
     pub fn normalized(&self) -> Result<Self> {
         if self.exclude_patterns.len() > Self::MAX_EXCLUDE_PATTERNS {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!(
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!(
                 "a shelf has at most {} exclusion patterns: {}",
                 Self::MAX_EXCLUDE_PATTERNS,
                 self.exclude_patterns.len()
@@ -99,7 +99,9 @@ impl ShelfScope {
         for pattern in &self.exclude_patterns {
             let trimmed = pattern.trim();
             if trimmed.is_empty() || trimmed.chars().count() > Self::MAX_EXCLUDE_PATTERN_LENGTH {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("an exclusion pattern must have 1 to {} characters", Self::MAX_EXCLUDE_PATTERN_LENGTH)));
+                return Err(
+                    Error::new(ErrorKind::InvalidInput).with_internal_message(format!("an exclusion pattern must have 1 to {} characters", Self::MAX_EXCLUDE_PATTERN_LENGTH))
+                );
             }
             patterns.push(trimmed.to_string());
         }
@@ -155,7 +157,7 @@ impl DisplayValues {
     /// Checks the values of folder settings and of a Shelf, whose Layout is the grid or the list: the timeline Layout is the Shelf type's.
     pub fn validate_for_grid_or_list(&self) -> Result<()> {
         if [self.wide, self.narrow].into_iter().flatten().any(|set| set.view == Some(DisplayLayout::Timeline)) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("the timeline layout is given by the shelf type, not by a layout value"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("the timeline layout is given by the shelf type, not by a layout value"));
         }
         self.validate()
     }
@@ -165,7 +167,7 @@ impl DisplayValues {
             if let Some(tile_size) = set.and_then(|set| set.tile_size)
                 && !(DisplaySet::MIN_TILE_SIZE..=DisplaySet::MAX_TILE_SIZE).contains(&tile_size)
             {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message(format!(
+                return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!(
                     "{name}.tileSize must be between {} and {}",
                     DisplaySet::MIN_TILE_SIZE,
                     DisplaySet::MAX_TILE_SIZE
@@ -183,7 +185,7 @@ impl ShelfInput {
     pub fn normalized(&self) -> Result<Self> {
         let name = self.name.trim();
         if name.is_empty() || name.chars().count() > Self::MAX_NAME_LENGTH {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("name must have 1 to {} characters", Self::MAX_NAME_LENGTH)));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("name must have 1 to {} characters", Self::MAX_NAME_LENGTH)));
         }
         self.display.validate_for_grid_or_list()?;
         Ok(Self {

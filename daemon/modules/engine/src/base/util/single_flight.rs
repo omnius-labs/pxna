@@ -149,7 +149,7 @@ where
     /// `Error` は clone できないため、待機者ごとに kind と message を写した値を作る。
     fn clone_error(error: &Error) -> Error {
         let message = error.message().map(str::to_string).unwrap_or_else(|| error.kind().to_string());
-        Error::new(error.kind().clone()).with_message(message)
+        Error::new(error.kind().clone()).with_internal_message(message)
     }
 }
 
@@ -247,7 +247,7 @@ mod tests {
     async fn waiters_receive_error_kind_test() {
         let flights = SingleFlight::<u32, u32>::new();
         let error = flights
-            .run(1, async { Err(Error::new(ErrorKind::InvalidFormat).with_message("broken")) })
+            .run(1, async { Err(Error::new(ErrorKind::InvalidFormat).with_internal_message("broken")) })
             .await
             .unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::InvalidFormat);

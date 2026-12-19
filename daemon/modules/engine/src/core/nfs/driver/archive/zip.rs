@@ -144,7 +144,7 @@ impl ZipArchive {
             }
             let flags = u16::from_le_bytes(header[6..8].try_into().expect("two-byte ZIP flags"));
             if flags & 1 != 0 {
-                return Err(Error::new(ErrorKind::PasswordRequired).with_message("ZIP archive is encrypted"));
+                return Err(Error::new(ErrorKind::PasswordRequired).with_internal_message("ZIP archive is encrypted"));
             }
         }
         Ok(())
@@ -185,13 +185,13 @@ impl ZipArchive {
                 }
             }
             UNIX_REGULAR_FILE | 0 => Ok(if name_is_directory { FsEntryKind::Dir } else { FsEntryKind::File }),
-            _ => Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("unsupported ZIP entry type: {path}"))),
+            _ => Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("unsupported ZIP entry type: {path}"))),
         }
     }
 
     fn map_error(error: ZipError) -> Error {
         match error {
-            error @ ZipError::FeatureNotSupported("encryption") => Error::from_error(error, ErrorKind::PasswordRequired).with_message("ZIP archive is encrypted"),
+            error @ ZipError::FeatureNotSupported("encryption") => Error::from_error(error, ErrorKind::PasswordRequired).with_internal_message("ZIP archive is encrypted"),
             error @ (ZipError::FeatureNotSupported(_) | ZipError::CompressionNotSupported(_) | ZipError::AttributeCompatibilityNotSupported(_)) => {
                 Error::from_error(error, ErrorKind::UnsupportedType)
             }

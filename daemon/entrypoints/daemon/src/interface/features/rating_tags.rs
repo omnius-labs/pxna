@@ -7,10 +7,9 @@ use omnius_pxna_engine::{model::Rating, service::MediaKind};
 use omnius_pxna_interface::{apis, models};
 
 use crate::{
-    error::{ApiError, ApiStatus},
+    interface::error::{ApiError, ApiStatus},
     interface::{ApiServer, session::Claims},
     prelude::*,
-    service::mutation::RATING_TAG_OBSERVER,
 };
 
 #[allow(unused_variables)]
@@ -29,7 +28,7 @@ impl apis::ratings_tags::RatingsTags for ApiServer {
     ) -> std::result::Result<apis::ratings_tags::GetRatingResponse, ()> {
         let rating = async {
             let path = self.rating_target(&path_params.library_id, &query_params.path).await?;
-            Ok::<_, Error>(self.state.rating_tags.rating(&claims.user.id, &path_params.library_id, &path).await?)
+            self.state.rating_tags.rating(&claims.user.id, &path_params.library_id, &path).await
         }
         .await;
         Ok(match rating {
@@ -51,16 +50,7 @@ impl apis::ratings_tags::RatingsTags for ApiServer {
         let saved = async {
             let path = self.rating_target(&path_params.library_id, &query_params.path).await?;
             let rating = Self::rating_from_model(&body.rating);
-            let rating_tags = self.state.rating_tags.clone();
-            let user_id = claims.user.id.clone();
-            let library_id = path_params.library_id.clone();
-            self.state
-                .changes
-                .command(RATING_TAG_OBSERVER, async move {
-                    rating_tags.set_rating(&user_id, &library_id, &path, rating).await?;
-                    Ok(())
-                })
-                .await?;
+            self.state.rating_tags.set_rating(&claims.user.id, &path_params.library_id, &path, rating).await?;
             Ok::<_, Error>(rating)
         }
         .await;
@@ -81,7 +71,7 @@ impl apis::ratings_tags::RatingsTags for ApiServer {
     ) -> std::result::Result<apis::ratings_tags::GetEntryTagsResponse, ()> {
         let tags = async {
             let path = self.rating_target(&path_params.library_id, &query_params.path).await?;
-            Ok::<_, Error>(self.state.rating_tags.entry_tags(&claims.user.id, &path_params.library_id, &path).await?)
+            self.state.rating_tags.entry_tags(&claims.user.id, &path_params.library_id, &path).await
         }
         .await;
         Ok(match tags {
@@ -103,16 +93,7 @@ impl apis::ratings_tags::RatingsTags for ApiServer {
         let saved = async {
             let path = self.rating_target(&path_params.library_id, &query_params.path).await?;
             let names = body.tags.iter().map(|tag| tag.0.clone()).collect::<Vec<_>>();
-            let rating_tags = self.state.rating_tags.clone();
-            let user_id = claims.user.id.clone();
-            let library_id = path_params.library_id.clone();
-            let tags = self
-                .state
-                .changes
-                .command(RATING_TAG_OBSERVER, async move {
-                    Ok::<_, Error>(rating_tags.set_entry_tags(&user_id, &library_id, &path, &names).await?)
-                })
-                .await?;
+            let tags = self.state.rating_tags.set_entry_tags(&claims.user.id, &path_params.library_id, &path, &names).await?;
             Ok::<_, Error>(tags)
         }
         .await;
@@ -125,7 +106,7 @@ impl apis::ratings_tags::RatingsTags for ApiServer {
     async fn list_tag_words(&self, method: &Method, host: &Host, cookies: &CookieJar, claims: &Self::Claims) -> std::result::Result<apis::ratings_tags::ListTagWordsResponse, ()> {
         Ok(match self.state.rating_tags.tags(&claims.user.id).await {
             Ok(tags) => apis::ratings_tags::ListTagWordsResponse::Status200_TheWords(models::TagsResponse::new(Self::tags_to_model(tags))),
-            Err(error) => ApiError::from(Error::from(error)).into(),
+            Err(error) => ApiError::from(error).into(),
         })
     }
 }
@@ -375,10 +356,15 @@ mod tests {
         send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": ["keep"]}))).await?;
 
         let too_many = (0..33).map(|index| format!("t{index}")).collect::<Vec<_>>();
-        for tags in [json!(["  "]), json!(["a\nb"]), json!(["あ".repeat(65)]), json!(too_many)] {
+        for tags in [json!(["  "]), json!(["a\nb"]), json!(["あ".repeat(65)])] {
             let rejected = send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": tags}))).await?;
             assert_eq!(rejected.status, StatusCode::BAD_REQUEST, "{tags}");
+            assert!(rejected.body.get("detail").is_none(), "{}", rejected.body);
         }
+        // The generated router rejects an oversized array before it reaches the engine.
+        let oversized = send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": too_many}))).await?;
+        assert_eq!(oversized.status, StatusCode::BAD_REQUEST);
+        assert!(oversized.body["detail"].as_str().is_some_and(|detail| detail.contains("body.tags")));
         let read = send(&router, Method::GET, &format!("{TAGS}?path=/p.png"), headers, None).await?;
         assert_eq!(read.body, json!({"tags": ["keep"]}));
         let words = send(&router, Method::GET, "/api/v1/tags/words", headers, None).await?;
@@ -498,7 +484,7 @@ mod tests {
         let operation = copied.body["operation"]["id"].as_str().ok_or("operation id is missing")?;
         assert_eq!(
             wait_operation(&fixture.server.state, operation).await?.status,
-            omnius_pxna_interface::models::OperationStatus::Succeeded
+            crate::usecase::operation::OperationStatus::Succeeded
         );
         assert_eq!(
             rating_of(&router, headers, "/copy.png").await?.1,

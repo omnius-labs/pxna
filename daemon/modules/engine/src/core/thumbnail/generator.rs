@@ -86,13 +86,13 @@ impl ThumbnailOptions {
     fn steps(&self) -> Result<(SizeSteps, SizeSteps)> {
         let positive = self.cache_capacity_bytes > 0 && self.display_cache_capacity_bytes > 0 && !self.video_timeout.is_zero();
         if !positive {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("thumbnail capacities, concurrency, and the timeout must be greater than zero"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("thumbnail capacities, concurrency, and the timeout must be greater than zero"));
         }
         if self.format == ImageFormatType::Unknown {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("thumbnail format must be webp, jpeg, or png"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("thumbnail format must be webp, jpeg, or png"));
         }
         if !(1..=100).contains(&self.quality) || !(1..=100).contains(&self.display_quality) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("thumbnail quality and display_quality must be between 1 and 100"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("thumbnail quality and display_quality must be between 1 and 100"));
         }
         Ok((SizeSteps::new(self.sizes.clone())?, SizeSteps::new(self.display_sizes.clone())?))
     }
@@ -193,7 +193,7 @@ impl JobOutput {
     fn error_for(&self, key: &ThumbnailKey) -> Option<Error> {
         self.errors.get(key).map(|error| {
             let message = error.message().map(str::to_string).unwrap_or_else(|| error.kind().to_string());
-            Error::new(error.kind().clone()).with_message(message)
+            Error::new(error.kind().clone()).with_internal_message(message)
         })
     }
 }
@@ -284,7 +284,7 @@ impl JobGuard {
 impl Drop for JobGuard {
     fn drop(&mut self) {
         if !self.finished {
-            self.finish(Err(Arc::new(Error::new(ErrorKind::TaskError).with_message("the source job ended unexpectedly"))));
+            self.finish(Err(Arc::new(Error::new(ErrorKind::TaskError).with_internal_message("the source job ended unexpectedly"))));
         }
     }
 }
@@ -474,18 +474,18 @@ impl Inner {
                 .instrument(perf_span!("representative_metadata"))
                 .await?;
                 if !matches!(entry.detail, FsEntryDetail::File { .. }) {
-                    return Err(Error::new(ErrorKind::UnsupportedType).with_message("representative is no longer a file"));
+                    return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message("representative is no longer a file"));
                 }
                 (target, entry)
             }
-            FsEntryDetail::Link { .. } => return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a file: {path}"))),
+            FsEntryDetail::Link { .. } => return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a file: {path}"))),
         };
 
         let name = Inner::file_name(&entry.path);
-        let kind = MediaKind::of_name(name).ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_message(format!("not a supported image or video: {name}")))?;
+        let kind = MediaKind::of_name(name).ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a supported image or video: {name}")))?;
         Span::current().record("name", name).record("kind", tracing::field::debug(kind));
         if request.variant == ThumbnailVariant::Sprite && kind != MediaKind::Video {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("the sprite variant requires a video"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("the sprite variant requires a video"));
         }
 
         let plan = inner.plan(request)?;
@@ -706,7 +706,7 @@ impl Inner {
                 return Ok(image);
             }
         }
-        Err(Error::new(ErrorKind::UnexpectedError).with_message("the image was not produced"))
+        Err(Error::new(ErrorKind::UnexpectedError).with_internal_message("the image was not produced"))
     }
 
     /// Runs a source job in a task of its own, so that it runs to the end once it has started, whatever happens to its items.
@@ -722,7 +722,7 @@ impl Inner {
     }
 
     async fn wait_and_produce(self: &Arc<Self>, context: &SourceContext, source_key: &ThumbnailKey, created: &Created<JobOutput>) -> Outcome<JobOutput> {
-        let discarded = || Arc::new(Error::new(ErrorKind::UnexpectedError).with_message("the source job was discarded"));
+        let discarded = || Arc::new(Error::new(ErrorKind::UnexpectedError).with_internal_message("the source job was discarded"));
 
         // The next job of a source starts waiting for its slot when the job decoding the source ends.
         if let Some(previous) = &created.previous {
@@ -784,7 +784,7 @@ impl Inner {
             .iter()
             .zip(results)
             .find_map(|(spec, result)| (spec.shape == wanted).then_some(result))
-            .unwrap_or_else(|| Err(Error::new(ErrorKind::UnexpectedError).with_message("the image was not produced")))
+            .unwrap_or_else(|| Err(Error::new(ErrorKind::UnexpectedError).with_internal_message("the image was not produced")))
     }
 
     /// Decodes the file once and makes every image of `specs` from it. The results are aligned with `specs`.
@@ -857,7 +857,7 @@ impl Inner {
                     .iter()
                     .map(|spec| match spec.shape {
                         OutputShape::Single => Self::convert_decoded(&image, &spec.convert).map_err(Self::decode_error),
-                        OutputShape::Sprite => Err(Error::new(ErrorKind::InvalidInput).with_message("a sprite sheet requires a video")),
+                        OutputShape::Sprite => Err(Error::new(ErrorKind::InvalidInput).with_internal_message("a sprite sheet requires a video")),
                     })
                     .collect())
             })
@@ -889,7 +889,7 @@ impl Inner {
             .run_blocking(move || -> Result<Vec<Result<CachedImage>>> {
                 let first = frames
                     .first()
-                    .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_message("no frame was extracted from the video"))
+                    .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_internal_message("no frame was extracted from the video"))
                     .and_then(|frame| ImageConverter::decode(frame))
                     .map_err(Self::decode_error)?;
 
@@ -1016,7 +1016,7 @@ impl Inner {
     /// 拡張子が合っていても中身が読めない file は、`UnsupportedType` にする。
     fn decode_error(error: Error) -> Error {
         match error.kind() {
-            ErrorKind::ImageError => Error::from_error(error, ErrorKind::UnsupportedType).with_message("the file cannot be decoded as an image"),
+            ErrorKind::ImageError => Error::from_error(error, ErrorKind::UnsupportedType).with_internal_message("the file cannot be decoded as an image"),
             _ => error,
         }
     }

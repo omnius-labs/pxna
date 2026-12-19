@@ -333,7 +333,7 @@ VALUES (?1, ?2, ?3, ?4, ?5)
     where
         E: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        Error::from_error(error, ErrorKind::DatabaseError).with_message("failed to initialize archive extraction cache")
+        Error::from_error(error, ErrorKind::DatabaseError).with_internal_message("failed to initialize archive extraction cache")
     }
 }
 

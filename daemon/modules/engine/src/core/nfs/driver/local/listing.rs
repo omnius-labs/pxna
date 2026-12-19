@@ -59,7 +59,7 @@ impl LocalEntryReader for MetadataReader {
                 archive: ArchiveFormat::supports_path(&text),
             }
         } else {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("unsupported entry: {text}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("unsupported entry: {text}")));
         };
         Ok(LocalListedEntry {
             entry: FsEntry {
@@ -100,7 +100,7 @@ impl LocalListingRuntime {
             .entries
             .into_iter()
             .next()
-            .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_message("empty metadata batch"))
+            .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_internal_message("empty metadata batch"))
     }
 
     pub async fn open_directory(&self, path: PathBuf, cancellation: CancellationToken, class: WorkClass) -> Result<LocalDirectory> {
@@ -173,7 +173,7 @@ impl LocalListingRuntime {
                     } else if kind.is_symlink() {
                         FsEntryKind::Link
                     } else {
-                        return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("unsupported entry: {path}")));
+                        return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("unsupported entry: {path}")));
                     };
                     entries.push(FsEntrySummary {
                         archive: kind == FsEntryKind::File && ArchiveFormat::supports_path(&path),

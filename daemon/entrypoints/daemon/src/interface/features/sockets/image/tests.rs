@@ -21,8 +21,8 @@ use omnius_pxna_engine::{
 
 use super::message::{FrameCodec, FrameHeader, ServerMessage};
 use crate::{
+    interface::features::sockets::image::{ImageSocketLimits, ImageSockets},
     interface::server::tests::*,
-    service::sockets::image::{ImageSocketLimits, ImageSockets},
 };
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;

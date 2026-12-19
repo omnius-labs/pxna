@@ -470,7 +470,7 @@ impl WorkTicket {
                 let mut state = scheduler.state.lock();
                 let Some(class) = state.pools[self.pool.index].class_of(self.id) else {
                     self.queued = false;
-                    return Err(Error::new(ErrorKind::Cancelled).with_message("the ticket was discarded"));
+                    return Err(Error::new(ErrorKind::Cancelled).with_internal_message("the ticket was discarded"));
                 };
                 if state.can_start(self.pool.index, class, Some(self.id)) {
                     let pool = &mut state.pools[self.pool.index];
@@ -586,7 +586,7 @@ impl Default for WorkOptions {
 impl WorkOptions {
     pub fn validate(&self) -> Result<()> {
         if self.image_slots == 0 || self.process_slots == 0 || self.video_slots == 0 {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("scheduler image_slots, process_slots, and video_slots must be greater than zero"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("scheduler image_slots, process_slots, and video_slots must be greater than zero"));
         }
         Ok(())
     }

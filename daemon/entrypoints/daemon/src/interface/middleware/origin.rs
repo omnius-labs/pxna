@@ -7,7 +7,7 @@ use http::{
 use omnius_pxna_interface::models;
 
 use crate::{
-    error::{ApiError, ApiStatus},
+    interface::error::{ApiError, ApiStatus},
     interface::session::{INSECURE_SESSION_COOKIE_NAME, SESSION_COOKIE_NAME},
 };
 

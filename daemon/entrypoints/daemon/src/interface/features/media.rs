@@ -7,7 +7,7 @@ use omnius_pxna_engine::service::{MediaKind, WorkClass, WorkPools, WorkPriorityP
 use omnius_pxna_interface::{apis, models, types::ByteArray};
 
 use crate::{
-    error::{ApiError, ApiStatus},
+    interface::error::{ApiError, ApiStatus},
     interface::{ApiServer, session::Claims},
     prelude::*,
 };

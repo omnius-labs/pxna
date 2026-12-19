@@ -13,24 +13,18 @@ mod support {
         model::{Session, SessionTransport, User, UserRole},
         service::ArchiveOptions,
     };
-    use omnius_pxna_interface::models;
     use serde_json::{Value, json};
     use testresult::TestResult;
     use tower::ServiceExt as _;
 
+    use crate::usecase::operation::OperationState;
     use crate::{
-        config::{CoreConfig, DaemonConfig, LibraryConfig, LoggingConfig, StorageConfig, WebConfig},
-        interface::{ApiServer, session::Claims},
+        config::{CoreConfig, DaemonConfig, LoggingConfig, StorageConfig, WebConfig},
+        interface::{ApiServer, convert::FromWire, session::Claims},
         prelude::*,
         state::DaemonState,
     };
-
-    impl Fixture {
-        /// The daemon state the fixture's router also shares.
-        pub(crate) fn state(&self) -> Arc<DaemonState> {
-            self.server.state.clone()
-        }
-    }
+    use omnius_pxna_engine::service::{DeleteRequest, LibraryConfig, TransferRequest};
 
     /// The `EntryRef` values of `items` in `library`, each a path and whether it is named as a folder.
     pub(crate) fn entry_refs(library: &str, items: &[(&str, bool)]) -> Value {
@@ -41,17 +35,19 @@ mod support {
     }
 
     /// A copy or move of `sources` in `library` to `destination`, which names its Library and `path` or `folderPath`.
-    pub(crate) fn transfer(library: &str, sources: &[(&str, bool)], destination: Value, conflict: Option<&str>) -> TestResult<models::EntryTransferRequest> {
+    pub(crate) fn transfer(library: &str, sources: &[(&str, bool)], destination: Value, conflict: Option<&str>) -> TestResult<TransferRequest> {
         let mut body = json!({"sources": entry_refs(library, sources), "destination": destination});
         if let Some(conflict) = conflict {
             body["conflict"] = conflict.into();
         }
-        Ok(serde_json::from_value(body)?)
+        Ok(FromWire::transfer(&serde_json::from_value(body)?))
     }
 
     /// A deletion of `targets` in `library`.
-    pub(crate) fn deletion(library: &str, targets: &[(&str, bool)], recursive: bool) -> TestResult<models::EntryDeleteRequest> {
-        Ok(serde_json::from_value(json!({"targets": entry_refs(library, targets), "recursive": recursive}))?)
+    pub(crate) fn deletion(library: &str, targets: &[(&str, bool)], recursive: bool) -> TestResult<DeleteRequest> {
+        Ok(FromWire::delete(&serde_json::from_value(
+            json!({"targets": entry_refs(library, targets), "recursive": recursive}),
+        )?))
     }
 
     /// ハンドラを直接呼ぶテストが渡す、照合済みとみなしたユーザとセッション。
@@ -98,7 +94,7 @@ mod support {
     }
 
     /// Replaces the update service before a router shares the state, so that a test can pick the distribution and the API.
-    pub(crate) fn set_update(fixture: &mut Fixture, update: crate::service::update::UpdateService) {
+    pub(crate) fn set_update(fixture: &mut Fixture, update: crate::usecase::update::UpdateService) {
         let state = Arc::get_mut(&mut fixture.server.state).expect("the state is shared");
         state.update = Arc::new(update);
     }
@@ -195,7 +191,7 @@ mod support {
         web_dir: Option<std::path::PathBuf>,
         clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>,
         thumbnail: omnius_pxna_engine::service::ThumbnailOptions,
-        listing: crate::config::ListingConfig,
+        listing: omnius_pxna_engine::service::ListingConfig,
     ) -> TestResult<Fixture> {
         let dir = tempfile::tempdir()?;
         let library = dir.path().join("library");
@@ -211,7 +207,7 @@ mod support {
 
         let conf = DaemonConfig {
             distribution: crate::distribution::Distribution::Source,
-            update: crate::service::update::UpdateConfig::default(),
+            update: crate::usecase::update::UpdateConfig::default(),
             core: CoreConfig {
                 state_dir: dir.path().join("state"),
                 listen_addr: "127.0.0.1:0".to_string(),
@@ -276,11 +272,11 @@ mod support {
         Ok(HttpResponse { status, headers, bytes, body })
     }
 
-    pub(crate) async fn wait_operation(state: &DaemonState, id: &str) -> TestResult<models::Operation> {
+    pub(crate) async fn wait_operation(state: &DaemonState, id: &str) -> TestResult<OperationState> {
         Ok(tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 let operation = state.operations.get(id)?;
-                if !matches!(operation.status, models::OperationStatus::Pending | models::OperationStatus::Running) {
+                if operation.status.is_finished() {
                     return Ok::<_, Error>(operation);
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;

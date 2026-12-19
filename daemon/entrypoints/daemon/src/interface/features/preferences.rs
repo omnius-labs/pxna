@@ -7,7 +7,7 @@ use omnius_pxna_engine::model::{ArchiveOpen, DisplaySet, ListView, OriginalImage
 use omnius_pxna_interface::{apis, models};
 
 use crate::{
-    error::{ApiError, ApiStatus, Error},
+    interface::error::{ApiError, ApiStatus},
     interface::{ApiServer, session::Claims},
 };
 
@@ -25,7 +25,7 @@ impl apis::preferences::Preferences for ApiServer {
     ) -> std::result::Result<apis::preferences::GetPreferencesResponse, ()> {
         Ok(match self.state.preferences.get().await {
             Ok(preferences) => apis::preferences::GetPreferencesResponse::Status200_DisplayPreferences(PreferencesModel::to_model(preferences)),
-            Err(error) => ApiError::from(Error::from(error)).into(),
+            Err(error) => ApiError::from(error).into(),
         })
     }
 
@@ -40,7 +40,7 @@ impl apis::preferences::Preferences for ApiServer {
         let preferences = PreferencesModel::from_model(body);
         Ok(match self.state.preferences.put(&preferences).await {
             Ok(()) => apis::preferences::PutPreferencesResponse::Status200_TheSavedDisplayPreferences(PreferencesModel::to_model(preferences)),
-            Err(error) => ApiError::from(Error::from(error)).into(),
+            Err(error) => ApiError::from(error).into(),
         })
     }
 }

@@ -294,12 +294,12 @@ impl ImageInfo {
     /// Tile Grid があればその寸法を、なければ最初の映像 stream の寸法を使う。
     pub fn parse_probe_size(bytes: &[u8]) -> Result<(u32, u32, u16, bool)> {
         let probe: ProbeImageOutput =
-            serde_json::from_slice(bytes).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_message("invalid image information"))?;
+            serde_json::from_slice(bytes).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_internal_message("invalid image information"))?;
         let (width, height, rotation) = probe
             .tile_grid_size()
             .or_else(|| probe.first_video_stream_size())
             .filter(|(width, height, _)| *width > 0 && *height > 0)
-            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_message("image size is unavailable"))?;
+            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_internal_message("image size is unavailable"))?;
         Ok((width, height, rotation, probe.has_alpha()))
     }
 }

@@ -7,12 +7,11 @@ use omnius_pxna_engine::model::{IssuedSession, Session, SessionTransport, User, 
 use omnius_pxna_interface::{apis, models, types::Nullable};
 
 use crate::{
-    error::{ApiError, ApiStatus},
+    interface::error::{ApiError, ApiStatus},
     interface::{
         ApiServer,
         session::{Claims, SessionCookie},
     },
-    prelude::*,
 };
 
 #[allow(unused_variables)]
@@ -27,7 +26,7 @@ impl apis::auth::Auth for ApiServer {
         cookies: &CookieJar,
         claims: &Self::Claims,
     ) -> std::result::Result<apis::auth::DeleteCurrentSessionResponse, ()> {
-        Ok(match self.state.auth.revoke(&claims.session.id).await.map_err(Error::from) {
+        Ok(match self.state.auth.revoke(&claims.session.id).await {
             // cookie のセッションには、ブラウザに cookie を消させる失効済みの cookie を返す。
             Ok(()) => apis::auth::DeleteCurrentSessionResponse::Status204_SessionRevoked {
                 set_cookie: (claims.session.transport == SessionTransport::Cookie).then(|| SessionCookie::from_config(&self.state.conf.web).clear()),
@@ -44,7 +43,7 @@ impl apis::auth::Auth for ApiServer {
         body: &models::InitialSetupRequest,
     ) -> std::result::Result<apis::auth::CreateInitialSetupResponse, ()> {
         let transport = AuthConverter::transport(body.session_transport);
-        Ok(match self.state.auth.create_owner(&body.username, &body.password, transport).await.map_err(Error::from) {
+        Ok(match self.state.auth.create_owner(&body.username, &body.password, transport).await {
             Ok(issued) => {
                 let (body, set_cookie) = AuthConverter::issued(&issued, SessionCookie::from_config(&self.state.conf.web));
                 apis::auth::CreateInitialSetupResponse::Status201_OwnerAndAuthenticatedSessionCreated { body, set_cookie }
@@ -67,7 +66,7 @@ impl apis::auth::Auth for ApiServer {
 
     async fn login(&self, method: &Method, host: &Host, cookies: &CookieJar, body: &models::LoginRequest) -> std::result::Result<apis::auth::LoginResponse, ()> {
         let transport = AuthConverter::transport(body.session_transport);
-        Ok(match self.state.auth.login(&body.username, &body.password, transport).await.map_err(Error::from) {
+        Ok(match self.state.auth.login(&body.username, &body.password, transport).await {
             Ok(issued) => {
                 let (body, set_cookie) = AuthConverter::issued(&issued, SessionCookie::from_config(&self.state.conf.web));
                 apis::auth::LoginResponse::Status200_LoginSucceeded { body, set_cookie }

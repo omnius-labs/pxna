@@ -1,3 +1,4 @@
+mod entry;
 mod fs_entry;
 mod image_types;
 mod natural_order;
@@ -8,6 +9,7 @@ mod session;
 mod shelf;
 mod user;
 
+pub use entry::*;
 pub use fs_entry::*;
 pub use image_types::*;
 pub use natural_order::*;

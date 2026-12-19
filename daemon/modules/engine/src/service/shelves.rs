@@ -1,589 +1,174 @@
 use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
+    future::Future,
+    sync::{Arc, OnceLock, Weak},
 };
 
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::SqlitePool;
 
 use omnius_core_base::{clock::Clock, tsid::TsidProvider};
-use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 
-use crate::prelude::*;
+mod repo;
+
+use repo::ShelfRepo;
+
+use crate::{
+    prelude::*,
+    service::{LibraryChangeDispatcher, SHELF_OBSERVER},
+};
 
 /// Reads and writes each user's Shelves and folder settings, and keeps their paths in step with moves and deletes. It migrates its tables itself.
 ///
 /// The migration alters `users`, so `AuthService` must be created on the same database first.
 /// The Scope, the Filter, and the paths of the locations are checked by the caller, which gives the paths in normal form.
 pub struct ShelfService {
-    db: SqlitePool,
+    repo: ShelfRepo,
     clock: Arc<dyn Clock + Send + Sync>,
     tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
-}
-
-#[derive(sqlx::FromRow)]
-struct ShelfRecord {
-    id: String,
-    name: String,
-    shelf_type: String,
-    filter: String,
-    display: String,
-}
-
-#[derive(sqlx::FromRow)]
-struct LocationRecord {
-    shelf_id: String,
-    library_id: String,
-    path: String,
-}
-
-#[derive(sqlx::FromRow)]
-struct PatternRecord {
-    shelf_id: String,
-    pattern: String,
-}
-
-#[derive(sqlx::FromRow)]
-struct FolderSettingRecord {
-    library_id: String,
-    path: String,
-    display: String,
+    /// The dispatcher whose queue orders the writes, set once by the engine that owns the service.
+    queue: OnceLock<Weak<LibraryChangeDispatcher>>,
 }
 
 impl ShelfService {
     /// How many Shelves a user has at most.
     pub const MAX_SHELVES: usize = 200;
 
-    pub async fn new(db: SqlitePool, clock: Arc<dyn Clock + Send + Sync>, tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Result<Self> {
-        SqliteMigrator::migrate(&db, Self::migrations()).await?;
-        Ok(Self { db, clock, tsid_provider })
+    pub(crate) async fn new(db: SqlitePool, clock: Arc<dyn Clock + Send + Sync>, tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Result<Self> {
+        Ok(Self {
+            repo: ShelfRepo::open(db).await?,
+            clock,
+            tsid_provider,
+            queue: OnceLock::new(),
+        })
     }
 
-    /// The migrations of the tables, in the order they are applied.
-    ///
-    /// The second records the default Shelf's id, and clears a record made before it, so that the next read creates the default Shelf again with its id.
-    /// The third adds the Shelf type and the excluded places, and gives each existing Shelf its type by its Layouts: a Shelf whose Layout in either set is the
-    /// timeline becomes a timeline Shelf and has that Layout unset, and every other Shelf is a normal one.
-    /// The fourth renames the table of the locations of the Shelves, which were called starts, keeping its rows.
-    /// The fifth replaces the excluded places with exclusion patterns, removes the descendants and archive choices of a Shelf, and removes a saved name condition.
-    fn migrations() -> Vec<MigrationRequest> {
-        vec![
-            MigrationRequest {
-                name: "2026-11-26_shelves_and_folder_settings".to_string(),
-                queries: r#"
-CREATE TABLE shelves (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    position INTEGER NOT NULL,
-    recursive INTEGER NOT NULL,
-    inside_archives INTEGER NOT NULL,
-    filter TEXT NOT NULL,
-    display TEXT NOT NULL
-);
-CREATE INDEX shelves_user ON shelves (user_id, position);
+    /// Orders this service's writes behind the earlier changes in the queue of its observer. A service that no engine attached applies them in place.
+    pub(crate) fn attach(&self, changes: &Arc<LibraryChangeDispatcher>) {
+        let _ = self.queue.set(Arc::downgrade(changes));
+    }
 
-CREATE TABLE shelf_starts (
-    shelf_id TEXT NOT NULL REFERENCES shelves (id),
-    position INTEGER NOT NULL,
-    library_id TEXT NOT NULL,
-    path TEXT NOT NULL,
-    PRIMARY KEY (shelf_id, position)
-);
-CREATE INDEX shelf_starts_path ON shelf_starts (library_id, path);
-
-CREATE TABLE folder_settings (
-    user_id TEXT NOT NULL,
-    library_id TEXT NOT NULL,
-    path TEXT NOT NULL,
-    display TEXT NOT NULL,
-    PRIMARY KEY (user_id, library_id, path)
-);
-
-ALTER TABLE users ADD COLUMN default_shelf_created_at TEXT;
-"#
-                .to_string(),
+    async fn queued<T, Fut>(&self, work: Fut) -> Result<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        match self.queue.get() {
+            Some(queue) => match queue.upgrade() {
+                Some(changes) => changes.command(SHELF_OBSERVER, work).await,
+                None => Err(Error::new(ErrorKind::UnexpectedError).with_message("the engine that orders this write has stopped")),
             },
-            MigrationRequest {
-                name: "2026-11-29_default_shelf_id".to_string(),
-                queries: r#"
-ALTER TABLE users ADD COLUMN default_shelf_id TEXT;
-UPDATE users SET default_shelf_created_at = NULL WHERE default_shelf_id IS NULL;
-"#
-                .to_string(),
-            },
-            MigrationRequest {
-                name: "2026-11-30_shelf_type_and_excludes".to_string(),
-                queries: r#"
-ALTER TABLE shelves ADD COLUMN shelf_type TEXT NOT NULL DEFAULT 'normal';
-
-CREATE TABLE shelf_excludes (
-    shelf_id TEXT NOT NULL REFERENCES shelves (id),
-    position INTEGER NOT NULL,
-    library_id TEXT NOT NULL,
-    path TEXT NOT NULL,
-    PRIMARY KEY (shelf_id, position)
-);
-CREATE INDEX shelf_excludes_path ON shelf_excludes (library_id, path);
-
-UPDATE shelves SET shelf_type = 'timeline'
-    WHERE json_extract(display, '$.wide.view') = 'timeline' OR json_extract(display, '$.narrow.view') = 'timeline';
-UPDATE shelves SET display = json_remove(display, '$.wide.view') WHERE json_extract(display, '$.wide.view') = 'timeline';
-UPDATE shelves SET display = json_remove(display, '$.narrow.view') WHERE json_extract(display, '$.narrow.view') = 'timeline';
-"#
-                .to_string(),
-            },
-            MigrationRequest {
-                name: "2026-11-30_shelf_locations".to_string(),
-                queries: r#"
-ALTER TABLE shelf_starts RENAME TO shelf_locations;
-DROP INDEX shelf_starts_path;
-CREATE INDEX shelf_locations_path ON shelf_locations (library_id, path);
-"#
-                .to_string(),
-            },
-            MigrationRequest {
-                name: "2026-12-03_shelf_exclusion_patterns".to_string(),
-                queries: r#"
-DROP TABLE shelf_excludes;
-ALTER TABLE shelves DROP COLUMN recursive;
-ALTER TABLE shelves DROP COLUMN inside_archives;
-CREATE TABLE shelf_exclude_patterns (
-    shelf_id TEXT NOT NULL REFERENCES shelves (id),
-    position INTEGER NOT NULL,
-    pattern TEXT NOT NULL,
-    PRIMARY KEY (shelf_id, position)
-);
-UPDATE shelves SET filter = json_remove(filter, '$.query');
-"#
-                .to_string(),
-            },
-        ]
+            None => work.await,
+        }
     }
 
     /// The user's Shelves in their order.
     pub async fn list(&self, user_id: &str) -> Result<Vec<Shelf>> {
-        let mut transaction = self.db.begin().await?;
-        let shelves = Self::read(&mut transaction, user_id).await?;
-        transaction.commit().await?;
-        Ok(shelves)
+        self.repo.list(user_id).await
     }
 
     /// The id of the user's default Shelf while a Shelf with it exists.
     pub async fn default_shelf_id(&self, user_id: &str) -> Result<Option<String>> {
-        Ok(
-            sqlx::query_scalar::<_, String>("SELECT shelves.id FROM users JOIN shelves ON shelves.id = users.default_shelf_id AND shelves.user_id = users.id WHERE users.id = ?")
-                .bind(user_id)
-                .fetch_optional(&self.db)
-                .await?,
-        )
+        self.repo.default_shelf_id(user_id).await
     }
 
     /// Creates a Shelf and puts it last.
-    pub async fn create(&self, user_id: &str, input: &ShelfInput) -> Result<Shelf> {
-        let input = input.normalized()?;
-        let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        if Self::count(&mut transaction, user_id).await? >= Self::MAX_SHELVES {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("a user can have at most {} shelves", Self::MAX_SHELVES)));
-        }
-        let shelf = self.insert(&mut transaction, user_id, input).await?;
-        transaction.commit().await?;
-        Ok(shelf)
+    pub async fn create(self: &Arc<Self>, user_id: &str, input: &ShelfInput) -> Result<Shelf> {
+        let (service, user_id, input) = (self.clone(), user_id.to_string(), input.clone());
+        self.queued(async move {
+            let input = input.normalized()?;
+            service.repo.create(&user_id, service.new_id(), input, Self::MAX_SHELVES).await
+        })
+        .await
     }
 
     /// Replaces a Shelf whole, keeping its id and position.
-    pub async fn replace(&self, user_id: &str, shelf_id: &str, input: &ShelfInput) -> Result<Shelf> {
-        let input = input.normalized()?;
-        let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let updated = sqlx::query("UPDATE shelves SET name = ?, shelf_type = ?, filter = ?, display = ? WHERE id = ? AND user_id = ?")
-            .bind(&input.name)
-            .bind(input.shelf_type.as_str())
-            .bind(Self::encode(&input.filter)?)
-            .bind(Self::encode(&input.display)?)
-            .bind(shelf_id)
-            .bind(user_id)
-            .execute(&mut *transaction)
-            .await?
-            .rows_affected();
-        if updated == 0 {
-            return Err(Self::not_found());
-        }
-        sqlx::query("DELETE FROM shelf_locations WHERE shelf_id = ?")
-            .bind(shelf_id)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query("DELETE FROM shelf_exclude_patterns WHERE shelf_id = ?")
-            .bind(shelf_id)
-            .execute(&mut *transaction)
-            .await?;
-        Self::insert_places(&mut transaction, "shelf_locations", shelf_id, &input.scope.locations).await?;
-        Self::insert_patterns(&mut transaction, shelf_id, &input.scope.exclude_patterns).await?;
-        transaction.commit().await?;
-        Ok(Shelf {
-            id: shelf_id.to_string(),
-            name: input.name,
-            shelf_type: input.shelf_type,
-            scope: input.scope,
-            filter: input.filter,
-            display: input.display,
-        })
+    pub async fn replace(self: &Arc<Self>, user_id: &str, shelf_id: &str, input: &ShelfInput) -> Result<Shelf> {
+        let (service, user_id, shelf_id, input) = (self.clone(), user_id.to_string(), shelf_id.to_string(), input.clone());
+        self.queued(async move { service.repo.replace(&user_id, &shelf_id, input.normalized()?).await }).await
     }
 
-    pub async fn delete(&self, user_id: &str, shelf_id: &str) -> Result<()> {
-        let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        for table in ["shelf_locations", "shelf_exclude_patterns"] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DELETE FROM {table} WHERE shelf_id IN (SELECT id FROM shelves WHERE id = ? AND user_id = ?)"
-            )))
-            .bind(shelf_id)
-            .bind(user_id)
-            .execute(&mut *transaction)
-            .await?;
-        }
-        let deleted = sqlx::query("DELETE FROM shelves WHERE id = ? AND user_id = ?")
-            .bind(shelf_id)
-            .bind(user_id)
-            .execute(&mut *transaction)
-            .await?
-            .rows_affected();
-        if deleted == 0 {
-            return Err(Self::not_found());
-        }
-        transaction.commit().await?;
-        Ok(())
+    pub async fn delete(self: &Arc<Self>, user_id: &str, shelf_id: &str) -> Result<()> {
+        let (service, user_id, shelf_id) = (self.clone(), user_id.to_string(), shelf_id.to_string());
+        self.queued(async move { service.repo.delete(&user_id, &shelf_id).await }).await
     }
 
     /// Orders the user's Shelves as `ids` names them, which must be every one of them once, and returns them.
-    pub async fn reorder(&self, user_id: &str, ids: &[String]) -> Result<Vec<Shelf>> {
-        let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let held = sqlx::query_scalar::<_, String>("SELECT id FROM shelves WHERE user_id = ?")
-            .bind(user_id)
-            .fetch_all(&mut *transaction)
-            .await?
-            .into_iter()
-            .collect::<HashSet<_>>();
-        let named = ids.iter().cloned().collect::<HashSet<_>>();
-        if ids.len() != held.len() || named != held {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("the order must name every shelf exactly once"));
-        }
-        for (position, id) in ids.iter().enumerate() {
-            sqlx::query("UPDATE shelves SET position = ? WHERE id = ?")
-                .bind(position as i64)
-                .bind(id)
-                .execute(&mut *transaction)
-                .await?;
-        }
-        let shelves = Self::read(&mut transaction, user_id).await?;
-        transaction.commit().await?;
-        Ok(shelves)
+    pub async fn reorder(self: &Arc<Self>, user_id: &str, ids: &[String]) -> Result<Vec<Shelf>> {
+        let (service, user_id, ids) = (self.clone(), user_id.to_string(), ids.to_vec());
+        self.queued(async move { service.repo.reorder(&user_id, &ids).await }).await
     }
 
     /// The user's folder settings, in the order of the Library ids and the paths.
     pub async fn folder_settings(&self, user_id: &str) -> Result<Vec<FolderSetting>> {
-        let records: Vec<FolderSettingRecord> = sqlx::query_as("SELECT library_id, path, display FROM folder_settings WHERE user_id = ? ORDER BY library_id, path")
-            .bind(user_id)
-            .fetch_all(&self.db)
-            .await?;
-        records
-            .into_iter()
-            .map(|record| {
-                Ok(FolderSetting {
-                    display: Self::decode(&record.display)?,
-                    library_id: record.library_id,
-                    path: record.path,
-                })
-            })
-            .collect()
+        self.repo.folder_settings(user_id).await
     }
 
     /// Saves one folder's display values, replacing what it had. The timeline Layout is `InvalidInput`.
-    pub async fn put_folder_setting(&self, user_id: &str, setting: &FolderSetting) -> Result<()> {
+    pub async fn put_folder_setting(self: &Arc<Self>, user_id: &str, setting: &FolderSetting) -> Result<()> {
         setting.display.validate_for_grid_or_list()?;
-        sqlx::query(
-            "INSERT INTO folder_settings (user_id, library_id, path, display) VALUES (?, ?, ?, ?) \
-             ON CONFLICT(user_id, library_id, path) DO UPDATE SET display = excluded.display",
-        )
-        .bind(user_id)
-        .bind(&setting.library_id)
-        .bind(&setting.path)
-        .bind(Self::encode(&setting.display)?)
-        .execute(&self.db)
-        .await?;
-        Ok(())
+        let (service, user_id, setting) = (self.clone(), user_id.to_string(), setting.clone());
+        self.queued(async move { service.repo.put_folder_setting(&user_id, &setting).await }).await
     }
 
-    pub async fn delete_folder_setting(&self, user_id: &str, library_id: &str, path: &str) -> Result<()> {
-        let deleted = sqlx::query("DELETE FROM folder_settings WHERE user_id = ? AND library_id = ? AND path = ?")
-            .bind(user_id)
-            .bind(library_id)
-            .bind(path)
-            .execute(&self.db)
-            .await?
-            .rows_affected();
-        if deleted == 0 {
-            return Err(Error::new(ErrorKind::NotFound).with_message("the folder has no settings"));
-        }
-        Ok(())
+    pub async fn delete_folder_setting(self: &Arc<Self>, user_id: &str, library_id: &str, path: &str) -> Result<()> {
+        let (service, user_id, library_id, path) = (self.clone(), user_id.to_string(), library_id.to_string(), path.to_string());
+        self.queued(async move { service.repo.delete_folder_setting(&user_id, &library_id, &path).await }).await
     }
 
     /// Carries what is at or under `from` to `to` after it has been renamed or moved there: the folder settings and the Shelf locations of every user.
     ///
     /// The folder settings at or under `to` belonged to what the move replaced, so they are removed first. A location that named it keeps naming `to`.
     /// An exclusion pattern is not a path, so a move does not change it.
-    pub async fn moved(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
+    pub(crate) async fn moved(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
         if from_library == to_library && from_path == to_path {
             return Ok(());
         }
-        // Each statement takes the path itself and what is under it (starting with `path/`), not a sibling whose name only begins with it.
-        let mut transaction = self.db.begin().await?;
-        sqlx::query("DELETE FROM folder_settings WHERE library_id = ?1 AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
-            .bind(to_library)
-            .bind(to_path)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query(
-            "UPDATE folder_settings SET library_id = ?1, path = ?2 || substr(path, length(?4) + 1) \
-             WHERE library_id = ?3 AND (path = ?4 OR substr(path, 1, length(?4) + 1) = ?4 || '/')",
-        )
-        .bind(to_library)
-        .bind(to_path)
-        .bind(from_library)
-        .bind(from_path)
-        .execute(&mut *transaction)
-        .await?;
-        for table in ["shelf_locations"] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE {table} SET library_id = ?1, path = ?2 || substr(path, length(?4) + 1) \
-                 WHERE library_id = ?3 AND (path = ?4 OR substr(path, 1, length(?4) + 1) = ?4 || '/')"
-            )))
-            .bind(to_library)
-            .bind(to_path)
-            .bind(from_library)
-            .bind(from_path)
-            .execute(&mut *transaction)
-            .await?;
-        }
-        transaction.commit().await?;
-        Ok(())
+        self.repo.moved(from_library, from_path, to_library, to_path).await
     }
 
     /// Carries the settings of the folder `from` itself, and the Shelf locations naming it, to `to`, after its Entries have been moved there one by one.
     ///
     /// What is under it is carried as each Entry moves. Where `to` already has settings, they are kept and those of `from` are dropped.
-    pub async fn moved_folder(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
+    pub(crate) async fn moved_folder(&self, from_library: &str, from_path: &str, to_library: &str, to_path: &str) -> Result<()> {
         if from_library == to_library && from_path == to_path {
             return Ok(());
         }
-        let mut transaction = self.db.begin().await?;
-        sqlx::query("UPDATE OR IGNORE folder_settings SET library_id = ?, path = ? WHERE library_id = ? AND path = ?")
-            .bind(to_library)
-            .bind(to_path)
-            .bind(from_library)
-            .bind(from_path)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query("DELETE FROM folder_settings WHERE library_id = ? AND path = ?")
-            .bind(from_library)
-            .bind(from_path)
-            .execute(&mut *transaction)
-            .await?;
-        for table in ["shelf_locations"] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE {table} SET library_id = ?, path = ? WHERE library_id = ? AND path = ?"
-            )))
-            .bind(to_library)
-            .bind(to_path)
-            .bind(from_library)
-            .bind(from_path)
-            .execute(&mut *transaction)
-            .await?;
-        }
-        transaction.commit().await?;
-        Ok(())
+        self.repo.moved_folder(from_library, from_path, to_library, to_path).await
     }
 
     /// Removes the folder settings of every user at or under `path`. The Shelf locations and exclusion patterns are kept: a location names nothing until something is there again, and a pattern matches nothing.
     /// `/` removes every folder setting of the Library, for a change that removed its root.
-    pub async fn forget(&self, library_id: &str, path: &str) -> Result<()> {
-        sqlx::query("DELETE FROM folder_settings WHERE library_id = ?1 AND (?2 = '/' OR path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')")
-            .bind(library_id)
-            .bind(path)
-            .execute(&self.db)
-            .await?;
-        Ok(())
+    pub(crate) async fn forget(&self, library_id: &str, path: &str) -> Result<()> {
+        self.repo.forget(library_id, path).await
     }
 
     /// Whether the user's default Shelf has not been recorded as created yet.
-    pub async fn needs_default_shelf(&self, user_id: &str) -> Result<bool> {
-        Ok(
-            sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND default_shelf_created_at IS NULL)")
-                .bind(user_id)
-                .fetch_one(&self.db)
-                .await?,
-        )
+    pub(crate) async fn needs_default_shelf(&self, user_id: &str) -> Result<bool> {
+        self.repo.needs_default_shelf(user_id).await
     }
 
     /// Creates the user's default Shelf over `locations` and records it on the user, on the first call that gives a location for them.
     ///
     /// Later calls do nothing. With no location, nothing is created or recorded.
-    pub async fn create_default(&self, user_id: &str, locations: &[ShelfLocation]) -> Result<()> {
+    pub async fn create_default(self: &Arc<Self>, user_id: &str, locations: &[ShelfLocation]) -> Result<()> {
         if locations.is_empty() || !self.needs_default_shelf(user_id).await? {
             return Ok(());
         }
-
-        // The update comes first, so that of two first reads, the later one finds the record set.
-        let mut transaction = self.db.begin().await?;
-        let recorded = sqlx::query("UPDATE users SET default_shelf_created_at = ? WHERE id = ? AND default_shelf_created_at IS NULL")
-            .bind(self.clock.now().to_string())
-            .bind(user_id)
-            .execute(&mut *transaction)
-            .await?
-            .rows_affected();
-        // A user who already has the most Shelves gets the default one at a later read, once there is room.
-        if recorded == 0 || Self::count(&mut transaction, user_id).await? >= Self::MAX_SHELVES {
-            transaction.rollback().await?;
-            return Ok(());
-        }
-        let shelf = self.insert(&mut transaction, user_id, ShelfInput::default_shelf(locations)).await?;
-        sqlx::query("UPDATE users SET default_shelf_id = ? WHERE id = ?")
-            .bind(&shelf.id)
-            .bind(user_id)
-            .execute(&mut *transaction)
-            .await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    async fn insert(&self, transaction: &mut Transaction<'_, Sqlite>, user_id: &str, input: ShelfInput) -> Result<Shelf> {
-        let id = format!("shf_{}", self.tsid_provider.lock().create());
-        sqlx::query(
-            "INSERT INTO shelves (id, user_id, name, shelf_type, position, filter, display) \
-             SELECT ?1, ?2, ?3, ?6, COALESCE(MAX(position) + 1, 0), ?4, ?5 FROM shelves WHERE user_id = ?2",
-        )
-        .bind(&id)
-        .bind(user_id)
-        .bind(&input.name)
-        .bind(Self::encode(&input.filter)?)
-        .bind(Self::encode(&input.display)?)
-        .bind(input.shelf_type.as_str())
-        .execute(&mut **transaction)
-        .await?;
-        Self::insert_places(transaction, "shelf_locations", &id, &input.scope.locations).await?;
-        Self::insert_patterns(transaction, &id, &input.scope.exclude_patterns).await?;
-        Ok(Shelf {
-            id,
-            name: input.name,
-            shelf_type: input.shelf_type,
-            scope: input.scope,
-            filter: input.filter,
-            display: input.display,
+        let (service, user_id, locations) = (self.clone(), user_id.to_string(), locations.to_vec());
+        self.queued(async move {
+            // The queue may have created it while this call waited.
+            if !service.needs_default_shelf(&user_id).await? {
+                return Ok(());
+            }
+            service
+                .repo
+                .create_default(&user_id, service.new_id(), &service.clock.now().to_string(), &locations, Self::MAX_SHELVES)
+                .await
         })
+        .await
     }
 
-    /// Writes the locations of one Shelf into `shelf_locations` in the order given.
-    async fn insert_places(transaction: &mut Transaction<'_, Sqlite>, table: &str, shelf_id: &str, places: &[ShelfLocation]) -> Result<()> {
-        let sql = format!("INSERT INTO {table} (shelf_id, position, library_id, path) VALUES (?, ?, ?, ?)");
-        for (position, place) in places.iter().enumerate() {
-            sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
-                .bind(shelf_id)
-                .bind(position as i64)
-                .bind(&place.library_id)
-                .bind(&place.path)
-                .execute(&mut **transaction)
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// Writes the exclusion patterns of one Shelf into `shelf_exclude_patterns` in the order given.
-    async fn insert_patterns(transaction: &mut Transaction<'_, Sqlite>, shelf_id: &str, patterns: &[String]) -> Result<()> {
-        for (position, pattern) in patterns.iter().enumerate() {
-            sqlx::query("INSERT INTO shelf_exclude_patterns (shelf_id, position, pattern) VALUES (?, ?, ?)")
-                .bind(shelf_id)
-                .bind(position as i64)
-                .bind(pattern)
-                .execute(&mut **transaction)
-                .await?;
-        }
-        Ok(())
-    }
-
-    async fn count(transaction: &mut Transaction<'_, Sqlite>, user_id: &str) -> Result<usize> {
-        let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM shelves WHERE user_id = ?")
-            .bind(user_id)
-            .fetch_one(&mut **transaction)
-            .await?;
-        Ok(usize::try_from(count)?)
-    }
-
-    async fn read(transaction: &mut Transaction<'_, Sqlite>, user_id: &str) -> Result<Vec<Shelf>> {
-        let records: Vec<ShelfRecord> = sqlx::query_as("SELECT id, name, shelf_type, filter, display FROM shelves WHERE user_id = ? ORDER BY position")
-            .bind(user_id)
-            .fetch_all(&mut **transaction)
-            .await?;
-        let mut locations = Self::read_places(transaction, "shelf_locations", user_id).await?;
-        let mut patterns = Self::read_patterns(transaction, user_id).await?;
-        records
-            .into_iter()
-            .map(|record| {
-                Ok(Shelf {
-                    shelf_type: ShelfType::parse(&record.shelf_type)?,
-                    scope: ShelfScope {
-                        locations: locations.remove(&record.id).unwrap_or_default(),
-                        exclude_patterns: patterns.remove(&record.id).unwrap_or_default(),
-                    },
-                    filter: Self::decode(&record.filter)?,
-                    display: Self::decode(&record.display)?,
-                    id: record.id,
-                    name: record.name,
-                })
-            })
-            .collect()
-    }
-
-    /// The exclusion patterns of every Shelf of the user, by Shelf id, each in its order.
-    async fn read_patterns(transaction: &mut Transaction<'_, Sqlite>, user_id: &str) -> Result<HashMap<String, Vec<String>>> {
-        let records: Vec<PatternRecord> = sqlx::query_as(
-            "SELECT shelf_exclude_patterns.shelf_id, shelf_exclude_patterns.pattern FROM shelf_exclude_patterns \
-             JOIN shelves ON shelves.id = shelf_exclude_patterns.shelf_id WHERE shelves.user_id = ? \
-             ORDER BY shelf_exclude_patterns.shelf_id, shelf_exclude_patterns.position",
-        )
-        .bind(user_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        let mut by_shelf = HashMap::<String, Vec<String>>::new();
-        for record in records {
-            by_shelf.entry(record.shelf_id).or_default().push(record.pattern);
-        }
-        Ok(by_shelf)
-    }
-
-    /// The places of every Shelf of the user held in `table`, by Shelf id, each in its order.
-    async fn read_places(transaction: &mut Transaction<'_, Sqlite>, table: &str, user_id: &str) -> Result<HashMap<String, Vec<ShelfLocation>>> {
-        let sql = format!(
-            "SELECT {table}.shelf_id, {table}.library_id, {table}.path FROM {table} \
-             JOIN shelves ON shelves.id = {table}.shelf_id WHERE shelves.user_id = ? ORDER BY {table}.shelf_id, {table}.position"
-        );
-        let records: Vec<LocationRecord> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(user_id).fetch_all(&mut **transaction).await?;
-        let mut by_shelf = HashMap::<String, Vec<ShelfLocation>>::new();
-        for record in records {
-            by_shelf.entry(record.shelf_id).or_default().push(ShelfLocation {
-                library_id: record.library_id,
-                path: record.path,
-            });
-        }
-        Ok(by_shelf)
-    }
-
-    fn encode<T: serde::Serialize>(value: &T) -> Result<String> {
-        serde_json::to_string(value).map_err(|error| Error::from_error(error, ErrorKind::SerdeError))
-    }
-
-    fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
-        serde_json::from_str(value).map_err(|error| Error::from_error(error, ErrorKind::SerdeError).with_message("a stored value is unreadable"))
-    }
-
-    fn not_found() -> Error {
-        Error::new(ErrorKind::NotFound).with_message("shelf not found")
+    fn new_id(&self) -> String {
+        format!("shf_{}", self.tsid_provider.lock().create())
     }
 }
 
@@ -595,10 +180,11 @@ mod tests {
 
     use super::*;
     use crate::service::AuthService;
+    use omnius_core_migration::sqlite::SqliteMigrator;
 
     struct Fixture {
         _dir: tempfile::TempDir,
-        service: ShelfService,
+        service: Arc<ShelfService>,
         /// The registered owner, whose row in `users` records the default Shelf.
         owner: String,
     }
@@ -615,7 +201,7 @@ mod tests {
         let tsid_provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
         let owner = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
-        let service = ShelfService::new(db, clock, tsid_provider).await?;
+        let service = Arc::new(ShelfService::new(db, clock, tsid_provider).await?);
         Ok(Fixture { _dir: dir, service, owner })
     }
 
@@ -707,13 +293,13 @@ mod tests {
         let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
         let owner = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
         // The state as it was before the id was recorded: the first migration only, and a record without an id.
-        SqliteMigrator::migrate(&db, ShelfService::migrations().into_iter().take(1).collect()).await?;
+        SqliteMigrator::migrate(&db, ShelfRepo::migrations().into_iter().take(1).collect()).await?;
         sqlx::query("UPDATE users SET default_shelf_created_at = '2026-11-27T00:00:00Z' WHERE id = ?")
             .bind(&owner)
             .execute(&db)
             .await?;
 
-        let service = ShelfService::new(db, clock, tsid_provider).await?;
+        let service = Arc::new(ShelfService::new(db, clock, tsid_provider).await?);
         service.create_default(&owner, &[location("photos", "/")]).await?;
         let shelves = service.list(&owner).await?;
         assert_eq!(names(&shelves), ["Timeline"]);
@@ -731,7 +317,7 @@ mod tests {
         let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
         let owner = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
         // The state as it was before the rename: a Shelf whose locations are in `shelf_starts`.
-        SqliteMigrator::migrate(&db, ShelfService::migrations().into_iter().take(2).collect()).await?;
+        SqliteMigrator::migrate(&db, ShelfRepo::migrations().into_iter().take(2).collect()).await?;
         sqlx::query("INSERT INTO shelves (id, user_id, name, position, recursive, inside_archives, filter, display) VALUES ('s1', ?, 'Old', 0, 1, 0, '{}', '{}')")
             .bind(&owner)
             .execute(&db)
@@ -740,7 +326,7 @@ mod tests {
             .execute(&db)
             .await?;
 
-        let service = ShelfService::new(db, clock, tsid_provider).await?;
+        let service = Arc::new(ShelfService::new(db, clock, tsid_provider).await?);
         assert_eq!(
             locations_of(&service, &owner).await?,
             [("photos".to_string(), "/b".to_string()), ("videos".to_string(), "/a".to_string())]
@@ -749,7 +335,7 @@ mod tests {
         service.moved("photos", "/b", "photos", "/c").await?;
         assert_eq!(locations_of(&service, &owner).await?[0], ("photos".to_string(), "/c".to_string()));
         let indexes: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'shelf_locations' AND sql IS NOT NULL")
-            .fetch_all(&service.db)
+            .fetch_all(service.repo.pool())
             .await?;
         assert_eq!(indexes, ["shelf_locations_path"]);
         Ok(())
@@ -829,9 +415,9 @@ mod tests {
 
         service.delete("u1", &created.id).await?;
         assert_eq!(service.list("u1").await?, vec![second]);
-        let locations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_locations").fetch_one(&service.db).await?;
+        let locations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_locations").fetch_one(service.repo.pool()).await?;
         assert_eq!(locations, 1, "a deleted Shelf's locations are gone");
-        let patterns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_exclude_patterns").fetch_one(&service.db).await?;
+        let patterns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_exclude_patterns").fetch_one(service.repo.pool()).await?;
         assert_eq!(patterns, 0, "a deleted Shelf's exclusion patterns are gone");
         let third = service.create("u1", &input("Third", &[location("photos", "/")])).await?;
         assert_eq!(service.list("u1").await?.last(), Some(&third));
@@ -1183,7 +769,7 @@ mod tests {
         let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
         let owner = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
         // The state before exclusion patterns existed: the first four migrations only.
-        SqliteMigrator::migrate(&db, ShelfService::migrations().into_iter().take(4).collect()).await?;
+        SqliteMigrator::migrate(&db, ShelfRepo::migrations().into_iter().take(4).collect()).await?;
         sqlx::query("INSERT INTO shelves (id, user_id, name, position, recursive, inside_archives, filter, display) VALUES ('shf_old', ?, 'Old', 0, 1, 1, ?, '{}')")
             .bind(&owner)
             .bind(r#"{"query":"sea","rating":"good","tags":["trip"],"kinds":["image"]}"#)
@@ -1193,13 +779,13 @@ mod tests {
             .execute(&db)
             .await?;
 
-        let service = ShelfService::new(db, clock, tsid_provider).await?;
+        let service = Arc::new(ShelfService::new(db, clock, tsid_provider).await?);
         let shelves = service.list(&owner).await?;
         assert_eq!(shelves.len(), 1);
         assert!(shelves[0].scope.exclude_patterns.is_empty(), "the earlier excluded place is dropped");
         assert_eq!(shelves[0].filter.rating.as_deref(), Some("good"), "the other conditions are kept");
         assert_eq!(shelves[0].filter.tags.as_deref(), Some(&["trip".to_string()][..]));
-        let filter: String = sqlx::query_scalar("SELECT filter FROM shelves WHERE id = 'shf_old'").fetch_one(&service.db).await?;
+        let filter: String = sqlx::query_scalar("SELECT filter FROM shelves WHERE id = 'shf_old'").fetch_one(service.repo.pool()).await?;
         assert!(!filter.contains("query"), "the name condition is removed from the stored filter: {filter}");
         Ok(())
     }
@@ -1214,7 +800,7 @@ mod tests {
         let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
         let owner = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
         // The state before the Shelf type existed: the first two migrations only.
-        SqliteMigrator::migrate(&db, ShelfService::migrations().into_iter().take(2).collect()).await?;
+        SqliteMigrator::migrate(&db, ShelfRepo::migrations().into_iter().take(2).collect()).await?;
         let legacy = [
             ("shf_wide", r#"{"wide":{"view":"timeline","tileSize":4},"sort":{"key":"name","order":"asc"}}"#),
             ("shf_narrow", r#"{"narrow":{"view":"timeline"}}"#),
@@ -1233,7 +819,7 @@ mod tests {
                 .await?;
         }
 
-        let service = ShelfService::new(db, clock, tsid_provider).await?;
+        let service = Arc::new(ShelfService::new(db, clock, tsid_provider).await?);
         let shelves = service.list(&owner).await?;
         let found = shelves
             .iter()
@@ -1259,6 +845,27 @@ mod tests {
         assert_eq!(shelves[0].display.wide.and_then(|set| set.tile_size), Some(4), "the other display values are kept");
         assert_eq!(shelves[2].display.narrow.and_then(|set| set.thumbnail_shape), Some(ThumbnailShape::Fit));
         assert!(shelves.iter().all(|shelf| shelf.scope.exclude_patterns.is_empty()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failure_midway_through_a_shelf_move_leaves_the_old_rows_test() -> TestResult {
+        let Fixture { _dir, service, owner } = fixture().await?;
+        service.create(&owner, &ShelfInput::default_shelf(&[location("photos", "/from")])).await?;
+        service.put_folder_setting(&owner, &setting("photos", "/from", 2)).await?;
+        service.put_folder_setting(&owner, &setting("photos", "/to", 5)).await?;
+
+        sqlx::query("CREATE TRIGGER inject_move_failure BEFORE UPDATE ON shelf_locations BEGIN SELECT RAISE(ABORT, 'injected'); END")
+            .execute(service.repo.pool())
+            .await?;
+        assert!(service.moved("photos", "/from", "photos", "/to").await.is_err());
+
+        assert_eq!(
+            service.folder_settings(&owner).await?,
+            [setting("photos", "/from", 2), setting("photos", "/to", 5)],
+            "the settings the move had already changed are back, and so is the one it had removed"
+        );
+        assert_eq!(service.list(&owner).await?[0].scope.locations, [location("photos", "/from")]);
         Ok(())
     }
 }

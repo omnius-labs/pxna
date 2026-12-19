@@ -351,15 +351,14 @@ Decide when a hung observer is observed in operation.
 
 ## 8. Current State and Remaining Work
 
-[LibraryMutationService](../../daemon/entrypoints/daemon/src/service/mutation/scope.rs) holds the storage handle that writes use, the commit lock and the dispatcher, and every visible write goes through the [LibraryMutation](../../daemon/entrypoints/daemon/src/service/mutation/scope.rs) that its `execute` opens.
-[OperationService](../../daemon/entrypoints/daemon/src/service/mutation/operation.rs) walks the trees and calls the scope for each commit, [UploadService](../../daemon/entrypoints/daemon/src/service/mutation/upload.rs) publishes through it, and the synchronous writes of the entry handlers do too.
+[LibraryMutationService](../../daemon/modules/engine/src/service/library/mutation/scope.rs) holds the storage handle that writes use, the commit lock and the dispatcher. Every visible write goes through the `LibraryMutation` that its crate-private `execute` lends to a walk, and the handle that keeps a commit alive never leaves the scope.
+[TreeWalker](../../daemon/modules/engine/src/service/library/mutation/walk.rs) walks transfers and deletions and returns their outcome with progress, conflicts and failures; the daemon's [OperationService](../../daemon/entrypoints/daemon/src/usecase/operation.rs) tracks them as Operations, and [UploadService](../../daemon/modules/engine/src/service/upload.rs) and the synchronous writes publish through the same service.
 Each commit reserves its slots, runs in a task of its own under the lock and sends one change; a synchronous response and the terminal state of an Operation come after the observers have applied the operation.
-[LibraryChangeDispatcher](../../daemon/entrypoints/daemon/src/service/mutation/dispatcher.rs) and the five observers under [mutation/observer](../../daemon/entrypoints/daemon/src/service/mutation/observer) run as designed in §4, and daemon shutdown drains them.
+[LibraryChangeDispatcher](../../daemon/modules/engine/src/service/library/mutation/dispatcher.rs) and the five observers under [observer](../../daemon/modules/engine/src/service/library/mutation/observer) run as designed in §4. The engine registers the observers at construction, refuses a duplicate name, freezes the registration before the first write, and drains them at shutdown.
 
-Rating and tag writes, Shelf and folder setting writes and the lazy creation of the default Shelf are sent as metadata commands to their observer queues and return the observer's result, while reads use their databases and snapshots directly.
+Rating and tag writes, Shelf and folder setting writes and the lazy creation of the default Shelf are typed methods of their services, which send the work to the queue of their observer and return its result; the raw writers are crate-private. Reads use their databases and snapshots directly.
 The Thumbnail observer invalidates representative selections by the paths of each change, as in [Thumbnail Design §5.1](./thumbnail.md#51-invalidating-a-selection), and storage keeps no browse generation.
 
-The original change-delivery steps are complete. The [daemon still registers observers](../../daemon/entrypoints/daemon/src/state.rs) and [handlers still submit commands](../../daemon/entrypoints/daemon/src/interface/features/rating_tags.rs).
-Moving these responsibilities into the engine, restricting registration to construction and lending the scope remain outstanding.
+No change-delivery work remains outstanding.
 
 See [issues.md](../issues.md) for confirmed defects.

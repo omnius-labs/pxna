@@ -107,7 +107,7 @@ impl<V> CachedIndex<V> {
             CachedIndex::Failed { kind, message } => {
                 let error = Error::new(kind);
                 Err(match message {
-                    Some(message) => error.with_message(message),
+                    Some(message) => error.with_internal_message(message),
                     None => error,
                 })
             }
@@ -232,7 +232,7 @@ mod tests {
     async fn deterministic_failure_is_negative_cached_test() {
         let cache = IndexCache::new(1024);
         let calls = Arc::new(AtomicUsize::new(0));
-        let broken = || Err(Error::new(ErrorKind::InvalidFormat).with_message("broken"));
+        let broken = || Err(Error::new(ErrorKind::InvalidFormat).with_internal_message("broken"));
         assert_eq!(open(&cache, "a", &calls, broken).await.unwrap_err().kind(), &ErrorKind::InvalidFormat);
         let error = open(&cache, "a", &calls, broken).await.unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::InvalidFormat);

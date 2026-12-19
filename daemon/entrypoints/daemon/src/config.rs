@@ -4,14 +4,10 @@ use serde::Deserialize;
 
 use omnius_pxna_engine::{
     model::ImageFormatType,
-    service::{ArchiveOptions, MediaOptions, ThumbnailOptions, WorkOptions, ZipLegacyEncoding},
+    service::{ArchiveOptions, EngineConfig, LibraryConfig, ListingConfig, MediaOptions, ThumbnailOptions, TimelineConfig, VideoOptions, WorkOptions, ZipLegacyEncoding},
 };
 
-use crate::{
-    distribution::Distribution,
-    prelude::*,
-    service::{timeline::TimelineConfig, update::UpdateConfig, video::VideoOptions},
-};
+use crate::{distribution::Distribution, prelude::*, usecase::update::UpdateConfig};
 
 const CONFIG_FILE_NAME: &str = "config.toml";
 
@@ -286,86 +282,22 @@ pub struct StorageConfig {
     pub archive: ArchiveOptions,
 }
 
-/// 一覧のスナップショットの期限と、保持・再帰走査の件数上限。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ListingConfig {
-    pub snapshot_idle_secs: u64,
-    pub snapshot_max_age_secs: u64,
-    pub snapshot_capacity_entries: usize,
-    pub recursive_max_entries: usize,
-    pub summary_index_capacity_bytes: u64,
-}
-
-impl Default for ListingConfig {
-    fn default() -> Self {
-        Self {
-            snapshot_idle_secs: 600,
-            snapshot_max_age_secs: 300,
-            snapshot_capacity_entries: 500_000,
-            recursive_max_entries: 200_000,
-            summary_index_capacity_bytes: 268_435_456,
-        }
-    }
-}
-
-impl ListingConfig {
-    pub fn validate(&self) -> Result<()> {
-        if self.summary_index_capacity_bytes == 0
-            || self.snapshot_capacity_entries > i64::MAX as usize
-            || self.snapshot_idle_secs == 0
-            || self.snapshot_max_age_secs == 0
-            || self.recursive_max_entries == 0
-            || self.recursive_max_entries >= self.snapshot_capacity_entries
-        {
-            return Err(Error::new(ErrorKind::InvalidFormat).with_message("[listing] values must be positive and recursive_max_entries < snapshot_capacity_entries"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LibraryConfig {
-    pub id: String,
-    pub name: String,
-    pub path: PathBuf,
-    pub readonly: bool,
-}
-
-impl LibraryConfig {
-    /// Whether `id` is of the form a configured Library id has: 1 to `LIBRARY_ID_MAX_LENGTH` characters of `[A-Za-z0-9._-]`, and not a dot segment.
-    pub fn is_valid_id(id: &str) -> bool {
-        !id.is_empty() && id.len() <= LIBRARY_ID_MAX_LENGTH && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) && !matches!(id, "." | "..")
-    }
-
-    // A library id is used as a URL path segment, so a misconfigured one must fail
-    // at startup instead of breaking routing once the daemon is serving.
-    fn validate_id(id: &str) -> Result<()> {
-        // クライアントや中継が URL の dot segment を除去すると、その Library へルーティングできなくなる。
-        if matches!(id, "." | "..") {
-            return Err(Error::new(ErrorKind::InvalidFormat).with_message(format!("library id must not be a dot segment: {id:?}")));
-        }
-        if !Self::is_valid_id(id) {
-            return Err(Error::new(ErrorKind::InvalidFormat).with_message(format!("library id must be 1-{LIBRARY_ID_MAX_LENGTH} characters of [A-Za-z0-9._-]: {id:?}")));
-        }
-
-        Ok(())
-    }
-
-    /// 同じ id が 2 つあると、後に書いた Library だけが使われ、先の Library は黙って API から見えなくなる。
-    fn validate_unique_ids(libraries: &[LibraryConfig]) -> Result<()> {
-        let mut seen = std::collections::HashSet::new();
-        for library in libraries {
-            if !seen.insert(library.id.as_str()) {
-                return Err(Error::new(ErrorKind::InvalidFormat).with_message(format!("library id is duplicated: {:?}", library.id)));
-            }
-        }
-
-        Ok(())
-    }
-}
-
 impl DaemonConfig {
+    /// What the engine needs of this configuration.
+    pub fn engine(&self) -> EngineConfig {
+        EngineConfig {
+            state_dir: self.core.state_dir.clone(),
+            libraries: self.libraries.clone(),
+            archive: self.storage.archive.clone(),
+            thumbnail: self.thumbnail.clone(),
+            scheduler: self.scheduler,
+            media: self.media.clone(),
+            video: self.video.clone(),
+            listing: self.listing.clone(),
+            timeline: self.timeline.clone(),
+        }
+    }
+
     pub async fn load<P: AsRef<Path>>(dir: P) -> Result<Self> {
         Self::load_with(dir, Distribution::built(), &Distribution::exe_dir()).await
     }
@@ -430,11 +362,9 @@ impl DaemonConfig {
     async fn load_toml(dir: &Path) -> Result<DaemonConfigToml> {
         let toml_path = dir.join(CONFIG_FILE_NAME);
         let toml = tokio::fs::read_to_string(toml_path).await?;
-        Ok(toml::from_str(&toml)?)
+        toml::from_str(&toml).map_err(|error| Error::from_error(error, ErrorKind::SerdeError).with_message("failed to parse toml file"))
     }
 }
-
-const LIBRARY_ID_MAX_LENGTH: usize = 64;
 
 #[cfg(test)]
 mod tests {

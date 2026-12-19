@@ -29,7 +29,6 @@ Line numbers change, so recheck the relevant location when filing and when fixin
 | [The owner SPA can be framed by a same-site origin](./issues/owner-spa-can-be-framed.md) | Medium | 2026-10-25 | - |
 | [Malformed archives are reported as internal server errors](./issues/malformed-archives-are-reported-as-internal-errors.md) | Low | 2026-10-25 | - |
 | [Representative thumbnails are not reflected on screen after their contents are deleted](./issues/representative-thumbnail-stale.md) | Medium | 2026-10-23 | - |
-| [Engine error messages are dropped when the daemon converts them for API responses](./issues/engine-error-messages-are-dropped.md) | Low | 2026-11-04 | - |
 | [The player does not report an ended video session when the browser plays HLS itself](./issues/native-hls-hides-evicted-session.md) | Low | 2026-11-28 | - |
 | ["Refresh now" rereads the timeline before the aggregation it starts has finished](./issues/refresh-rereads-before-its-aggregation.md) | Low | 2026-11-29 | - |
 | [An open Shelf keeps its old locations after the daemon moves them](./issues/open-shelf-keeps-old-locations.md) | Medium | 2026-11-29 | - |
@@ -39,7 +38,8 @@ Line numbers change, so recheck the relevant location when filing and when fixin
 | [New folder stays enabled for a folder that is gone](./issues/new-folder-stays-enabled-for-a-gone-folder.md) | Low | 2026-12-03 | - |
 | [The dependency audit ignores two advisories that only testcontainers reaches](./issues/audit-ignores-testcontainers-dependencies.md) | Low | 2026-12-11 | - |
 
-The six items at the top come from the security audit of 2026-10-24; the representative-thumbnail item, the engine-message item, the video-session item, the refresh item, the open-Shelf item, the sort-controls item, the Shelf-saving item, the tree-search item, the new-folder item, and the testcontainers item are unrelated to them and to each other.
+The first six items come from the security audit of 2026-10-24.
+The remaining items are independent of that audit and of each other.
 The stack overflow, the media caps and the pre-auth hashing all spend the daemon's memory or availability, so they are best fixed as one group.
 The TOCTOU and the framing header are boundary and defence issues with their own fixes, and the archive error classification stands alone.
 

@@ -793,7 +793,7 @@ When external changes that periodic and manual aggregation cannot keep up with a
 TimelineScanner runs full and changed-range scans in the background, and uses the shared background slot for local enumeration, EXIF, probes of creation_time, and inspecting and extracting archives. Even on paths that consume streams and single-flight in separate tasks, the class is held explicitly. The blocking workers for EXIF and extraction and probes that have started hold the slot until the actual processing ends even after the caller's cancellation.
 
 The timeline index, aggregation, and API are implemented.
-Timeline dates are decided by the daemon's `service/timeline`.
+Timeline dates are decided by the engine's `service/timeline`.
 `service/timeline/rules.rs` compiles `[[timeline.date_rules]]` at startup and reads matching file names before Exif, and `TimelineIndex::reset_for_date_rules` discards the index when the rule list changes.
 `TimelineScanner` scans the Library, and decides whether rereading is needed by size and modification time for local images and videos and by `ArchiveIdentity` for archives.
 For archives, `FileStorageArchive::block_groups` and `extract_group` extract each block exactly once without going through the extraction cache.
