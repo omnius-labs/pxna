@@ -109,13 +109,13 @@ impl LibraryMutationService {
 
     /// Returns once no commit holds the lock, so that the change of every effect that has happened is in the observer queues.
     #[cfg(test)]
-    pub(crate) async fn wait_for_commits(&self) {
+    pub async fn wait_for_commits(&self) {
         drop(self.shared.commit_lock.lock().await);
     }
 
     // ---- reads ----
 
-    pub(crate) fn library(&self, id: &str, writable: bool) -> Result<&LibraryConfig> {
+    pub fn library(&self, id: &str, writable: bool) -> Result<&LibraryConfig> {
         let library = self
             .shared
             .libraries
@@ -195,12 +195,12 @@ impl LibraryMutationService {
         Ok(resolved)
     }
 
-    pub(crate) async fn entry(&self, id: &str, path: &NestedPathBuf) -> Result<Entry> {
+    pub async fn entry(&self, id: &str, path: &NestedPathBuf) -> Result<Entry> {
         let library = self.library(id, false)?;
         EntryConverter::new(&library.path).convert(&self.shared.storage.get_entry(path, WorkClass::Foreground).await?)
     }
 
-    pub(crate) fn relative(&self, id: &str, path: &NestedPathBuf) -> Result<String> {
+    pub fn relative(&self, id: &str, path: &NestedPathBuf) -> Result<String> {
         let library = self.library(id, false)?;
         let local = Self::local(path)?.strip_prefix(&library.path).map_err(|_| Error::new(ErrorKind::InvalidInput))?;
         Ok(format!("/{}", local.to_string_lossy().replace('\\', "/")))
@@ -209,7 +209,7 @@ impl LibraryMutationService {
     // ---- writes that need no more than one scope ----
 
     /// Creates the staging file of a write to `path`, which is not a visible change until it is published.
-    pub(crate) async fn staging(&self, id: &str, path: &str, conflict: ConflictPolicy) -> Result<(NestedPathBuf, StagingFile)> {
+    pub async fn staging(&self, id: &str, path: &str, conflict: ConflictPolicy) -> Result<(NestedPathBuf, StagingFile)> {
         let dst = self.destination(id, path).await?;
         if conflict == ConflictPolicy::Fail && tokio::fs::symlink_metadata(Self::local(&dst)?).await.is_ok() {
             return Err(Error::new(ErrorKind::AlreadyExists).with_message("destination already exists"));
@@ -221,12 +221,12 @@ impl LibraryMutationService {
     }
 
     /// Removes the staging files that a stopped daemon left in `dir`.
-    pub(crate) async fn sweep_staging(&self, dir: &NestedPathBuf) -> Result<u64> {
+    pub async fn sweep_staging(&self, dir: &NestedPathBuf) -> Result<u64> {
         self.shared.storage.sweep_staging(dir).await
     }
 
     /// Publishes a staged file at `relative` and returns the entry that now stands there.
-    pub(crate) async fn publish(&self, id: &str, relative: &str, staging: StagingFile, conflict: ConflictPolicy) -> Result<Entry> {
+    pub async fn publish(&self, id: &str, relative: &str, staging: StagingFile, conflict: ConflictPolicy) -> Result<Entry> {
         let dst = self.destination(id, relative).await?;
         let published = self
             .execute(&CancellationToken::new(), async |scope| scope.publish(id, Self::local(&dst)?, staging, conflict).await)
@@ -262,7 +262,7 @@ impl LibraryMutationService {
 
     // ---- conversions ----
 
-    pub(crate) fn nested(path: &Path) -> Result<NestedPathBuf> {
+    pub fn nested(path: &Path) -> Result<NestedPathBuf> {
         let mut nested = NestedPathBuf::new();
         nested
             .push_str(path.to_str().ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("path is not UTF-8"))?)
@@ -270,14 +270,14 @@ impl LibraryMutationService {
         Ok(nested)
     }
 
-    pub(crate) fn local(path: &NestedPath) -> Result<&Path> {
+    pub fn local(path: &NestedPath) -> Result<&Path> {
         if path.rank() != 0 {
             return Err(Error::new(ErrorKind::ReadOnly).with_message("archive is readonly"));
         }
         Ok(Path::new(path.iter().next().unwrap_or_default()))
     }
 
-    pub(crate) fn io_error(error: std::io::Error) -> Error {
+    pub fn io_error(error: std::io::Error) -> Error {
         let kind = match error.kind() {
             std::io::ErrorKind::NotFound => ErrorKind::NotFound,
             std::io::ErrorKind::AlreadyExists => ErrorKind::AlreadyExists,

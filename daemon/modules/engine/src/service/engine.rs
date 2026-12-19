@@ -6,14 +6,13 @@ use omnius_core_base::{
 };
 use rand::{SeedableRng as _, rngs::ChaCha20Rng};
 
-use crate::service::{database::DatabaseBootstrap, listing::NameIndex};
 use crate::{
     prelude::*,
     service::{
-        ArchiveOptions, ArchiveRuntime, AuthService, LibraryBrowser, LibraryChangeDispatcher, LibraryConfig, LibraryMutationService, ListingConfig, ListingObserver,
-        ListingSnapshots, LocalStorageDriver, MediaInfoService, MediaOptions, MediaTools, PreferencesService, RATING_TAG_OBSERVER, RatingTagObserver, RatingTagService,
-        SHELF_OBSERVER, ScanResources, ShelfObserver, ShelfService, StorageService, ThumbnailGenerator, ThumbnailObserver, ThumbnailOptions, TimelineConfig, TimelineObserver,
-        TimelineService, TreeWalker, UploadService, VideoOptions, VideoService, WorkBudget, WorkOptions, WorkPools, WorkScheduler,
+        ArchiveOptions, ArchiveRuntime, AuthService, DatabaseBootstrap, LibraryBrowser, LibraryChangeDispatcher, LibraryConfig, LibraryMutationService, ListingConfig,
+        ListingObserver, ListingSnapshots, LocalStorageDriver, MediaInfoService, MediaOptions, MediaTools, NameIndex, PreferencesService, RATING_TAG_OBSERVER, RatingTagObserver,
+        RatingTagService, SHELF_OBSERVER, ScanResources, ShelfObserver, ShelfService, StorageService, ThumbnailGenerator, ThumbnailObserver, ThumbnailOptions, TimelineConfig,
+        TimelineObserver, TimelineService, TreeWalker, UploadService, VideoOptions, VideoService, WorkBudget, WorkOptions, WorkPools, WorkScheduler,
     },
 };
 

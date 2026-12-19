@@ -3,7 +3,10 @@ mod materialized;
 mod rename;
 mod staging;
 
-pub use driver::archive::{ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CachedArchiveFolder, EntryCacheKey, FileStorageArchive, SourceFingerprint, ZipLegacyEncoding};
+pub use driver::archive::{
+    ArchiveBlockGroup, ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CACHE_FORMAT_VERSION, CachedArchiveFolder, EntryCacheKey, ExtractionCache, FileStorageArchive,
+    SourceFingerprint, ZipLegacyEncoding,
+};
 pub use driver::local::FileStorageLocal;
 pub use driver::*;
 pub use materialized::*;

@@ -26,7 +26,8 @@ mod path;
 mod sevenz;
 mod zip;
 
-pub use identity::{ArchiveIdentity, EntryCacheKey, SourceFingerprint};
+pub use cache::ExtractionCache;
+pub use identity::{ArchiveIdentity, CACHE_FORMAT_VERSION, EntryCacheKey, SourceFingerprint};
 pub use options::{ArchiveOptions, ArchiveRuntime, ZipLegacyEncoding};
 
 use extractor::ArchiveExtractor;

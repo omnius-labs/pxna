@@ -73,7 +73,7 @@ struct Health {
 }
 
 impl LibraryChangeDispatcher {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             queues: RwLock::new(Vec::new()),
             operations: Arc::new(Semaphore::new(MAX_OPEN_OPERATIONS)),
@@ -388,7 +388,7 @@ impl Drop for OperationInner {
 
 /// A worker held by [`LibraryChangeDispatcher::hold`].
 #[cfg(test)]
-pub(crate) struct QueueHold {
+pub struct QueueHold {
     gate: Arc<Semaphore>,
     task: JoinHandle<Result<()>>,
 }
@@ -396,7 +396,7 @@ pub(crate) struct QueueHold {
 #[cfg(test)]
 impl QueueHold {
     /// Lets the worker go on and waits until it has.
-    pub(crate) async fn release(self) -> Result<()> {
+    pub async fn release(self) -> Result<()> {
         self.gate.add_permits(1);
         self.task.await.map_err(|error| Error::from_error(error, ErrorKind::TaskError))?
     }
@@ -406,7 +406,7 @@ impl QueueHold {
 impl LibraryChangeDispatcher {
     /// Keeps the worker of `observer` busy until the hold is released, so that what is sent to its queue afterwards waits behind it.
     /// It is the only way outside the engine to stop a worker, and it runs no work of the caller's.
-    pub(crate) async fn hold(self: &Arc<Self>, observer: &'static str) -> Result<QueueHold> {
+    pub async fn hold(self: &Arc<Self>, observer: &'static str) -> Result<QueueHold> {
         let gate = Arc::new(Semaphore::new(0));
         let (started, running) = oneshot::channel();
         let task = {
@@ -426,7 +426,7 @@ impl LibraryChangeDispatcher {
     }
 
     /// The slots of `observer`'s queue that are taken, by queued messages and by reservations that have not sent yet.
-    pub(crate) fn taken_slots(&self, observer: &'static str) -> usize {
+    pub fn taken_slots(&self, observer: &'static str) -> usize {
         let queue = self.queue(observer).expect("the observer is registered");
         queue.max_capacity() - queue.capacity()
     }

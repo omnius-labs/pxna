@@ -13,7 +13,7 @@ pub struct EntryConverter<'a> {
 }
 
 impl<'a> EntryConverter<'a> {
-    pub(crate) fn new(library_root: &'a Path) -> Self {
+    pub fn new(library_root: &'a Path) -> Self {
         Self { library_root }
     }
 

@@ -82,7 +82,7 @@ pub struct LibraryPathResolver {
 }
 
 impl LibraryPathResolver {
-    pub(crate) fn new(storage: Arc<StorageService>, max_nested_depth: usize) -> Self {
+    pub fn new(storage: Arc<StorageService>, max_nested_depth: usize) -> Self {
         Self {
             storage,
             max_nested_depth,

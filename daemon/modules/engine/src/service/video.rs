@@ -206,7 +206,7 @@ pub struct VideoService {
 }
 
 impl VideoService {
-    pub(crate) async fn open(
+    pub async fn open(
         mutation: LibraryMutationService,
         media: Arc<MediaInfoService>,
         ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>,

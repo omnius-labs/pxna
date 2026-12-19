@@ -10,7 +10,7 @@ pub struct RatingTagObserver {
 }
 
 impl RatingTagObserver {
-    pub(crate) fn new(rating_tags: Arc<RatingTagService>) -> Self {
+    pub fn new(rating_tags: Arc<RatingTagService>) -> Self {
         Self { rating_tags }
     }
 

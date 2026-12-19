@@ -56,7 +56,7 @@ pub struct LibraryBrowser {
 }
 
 impl LibraryBrowser {
-    pub(crate) fn new(
+    pub fn new(
         libraries: &[LibraryConfig],
         storage: Arc<StorageService>,
         max_nested_depth: usize,
@@ -133,7 +133,7 @@ impl LibraryBrowser {
     }
 
     /// The listing of each location of `resolved`, from the snapshot of that location with the rating and tag selection of its Library.
-    pub(crate) async fn scope_sources(&self, resolved: &ResolvedScope, selections: &HashMap<String, MarkSelection>, options: &ListOptions) -> Result<Vec<ListingSource>> {
+    pub async fn scope_sources(&self, resolved: &ResolvedScope, selections: &HashMap<String, MarkSelection>, options: &ListOptions) -> Result<Vec<ListingSource>> {
         futures::future::try_join_all(resolved.locations().iter().map(|location| async move {
             let library_id = location.location().library_id();
             let library = self.library(library_id)?;
@@ -418,7 +418,7 @@ impl LibraryBrowser {
     ///
     /// An unknown Library, a path that does not exist, and a path that names a file that is neither a folder nor an archive are missing locations, and
     /// any other error fails the request.
-    pub(crate) async fn resolve_scope(&self, scope: &Scope) -> Result<ResolvedScope> {
+    pub async fn resolve_scope(&self, scope: &Scope) -> Result<ResolvedScope> {
         // A location at or under an excluded place adds nothing and is not missing, so it is not resolved at all.
         let locations = scope
             .locations()

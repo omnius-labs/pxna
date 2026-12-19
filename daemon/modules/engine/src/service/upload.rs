@@ -48,7 +48,7 @@ pub struct UploadService {
 }
 
 impl UploadService {
-    pub(crate) fn new(mutation: LibraryMutationService, ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Arc<Self> {
+    pub fn new(mutation: LibraryMutationService, ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Arc<Self> {
         let service = Arc::new(Self {
             mutation,
             ids,

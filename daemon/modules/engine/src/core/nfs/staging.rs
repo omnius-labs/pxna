@@ -86,14 +86,16 @@ impl StagingFile {
         .await?
     }
 
-    #[cfg(test)]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    #[cfg(test)]
     pub fn len(&self) -> u64 {
         self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     /// 追記のみ。offset 指定のランダム書き込みは持たない。

@@ -14,7 +14,7 @@ pub struct PreferencesService {
 }
 
 impl PreferencesService {
-    pub(crate) async fn new(db: SqlitePool) -> Result<Self> {
+    pub async fn new(db: SqlitePool) -> Result<Self> {
         Ok(Self {
             repo: PreferencesRepo::open(db).await?,
         })

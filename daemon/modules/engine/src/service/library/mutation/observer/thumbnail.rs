@@ -8,7 +8,7 @@ pub struct ThumbnailObserver {
 }
 
 impl ThumbnailObserver {
-    pub(crate) fn new(thumbnails: ThumbnailGenerator) -> Self {
+    pub fn new(thumbnails: ThumbnailGenerator) -> Self {
         Self { thumbnails }
     }
 

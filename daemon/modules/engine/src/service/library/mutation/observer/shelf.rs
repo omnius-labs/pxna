@@ -11,7 +11,7 @@ pub struct ShelfObserver {
 }
 
 impl ShelfObserver {
-    pub(crate) fn new(shelves: Arc<ShelfService>) -> Self {
+    pub fn new(shelves: Arc<ShelfService>) -> Self {
         Self { shelves }
     }
 

@@ -598,7 +598,7 @@ impl NameIndex {
 
     /// Waits until everything queued so far has been applied. For tests, which read what aggregation wrote without waiting.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn flush(&self) {
+    pub async fn flush(&self) {
         self.queue(Work::Barrier, true).await;
     }
 

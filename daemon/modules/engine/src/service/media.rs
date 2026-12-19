@@ -16,7 +16,7 @@ use crate::{
     prelude::*,
 };
 
-pub use crate::core::media::{ImageExif, ImageInfo, ImageInspector, MediaInfo, MediaTools, VideoInfo};
+pub use crate::core::media::{CreationTime, ImageExif, ImageInfo, ImageInspector, MediaInfo, MediaTools, VideoInfo};
 
 /// メディア情報とフレーム列の長さ取得が共有する process 内 LRU。
 pub struct MediaInfoService {
@@ -30,7 +30,7 @@ pub struct MediaInfoService {
 }
 
 impl MediaInfoService {
-    pub(crate) fn new(options: MediaOptions, timeout: Duration, budget: Arc<WorkBudget>) -> Self {
+    pub fn new(options: MediaOptions, timeout: Duration, budget: Arc<WorkBudget>) -> Self {
         Self {
             tools: MediaTools::new(options, timeout),
             cache: Mutex::new(VecDeque::new()),
