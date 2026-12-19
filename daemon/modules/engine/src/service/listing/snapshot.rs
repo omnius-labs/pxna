@@ -251,12 +251,12 @@ impl ListingSnapshots {
     }
 
     #[cfg(test)]
-    pub fn new(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>) -> Arc<Self> {
+    pub(crate) fn new(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>) -> Arc<Self> {
         let summaries = SummaryIndex::new(config.clone(), clock.clone());
         Self::from_parts(config, clock, summaries)
     }
 
-    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &std::path::Path, budget: Arc<crate::service::WorkBudget>) -> Arc<Self> {
+    pub(crate) async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &std::path::Path, budget: Arc<crate::service::WorkBudget>) -> Arc<Self> {
         let summaries = SummaryIndex::open(config.clone(), clock.clone(), dir, budget).await;
         Self::from_parts(config, clock, summaries)
     }

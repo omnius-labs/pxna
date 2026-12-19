@@ -82,7 +82,7 @@ impl ArchiveIdentity {
         Self(EntryCacheKey::new(parent, inner_path).0)
     }
 
-    pub fn to_hex(&self) -> String {
+    pub fn to_hex(self) -> String {
         hex::encode(self.0)
     }
 }
@@ -105,7 +105,7 @@ impl EntryCacheKey {
         Self(hasher.finish())
     }
 
-    pub fn to_hex(&self) -> String {
+    pub fn to_hex(self) -> String {
         hex::encode(self.0)
     }
 

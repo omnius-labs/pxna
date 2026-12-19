@@ -102,7 +102,7 @@ pub struct TimelineService {
 }
 
 impl TimelineService {
-    pub async fn open(
+    pub(crate) async fn open(
         config: &TimelineConfig,
         libraries: &[LibraryConfig],
         resources: ScanResources,

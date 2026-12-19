@@ -6,13 +6,14 @@ use omnius_core_base::{
 };
 use rand::{SeedableRng as _, rngs::ChaCha20Rng};
 
+use crate::service::{database::DatabaseBootstrap, listing::NameIndex};
 use crate::{
     prelude::*,
     service::{
-        ArchiveOptions, ArchiveRuntime, AuthService, DatabaseBootstrap, LibraryBrowser, LibraryChangeDispatcher, LibraryConfig, LibraryMutationService, ListingConfig,
-        ListingObserver, ListingSnapshots, LocalStorageDriver, MediaInfoService, MediaOptions, MediaTools, NameIndex, PreferencesService, RATING_TAG_OBSERVER, RatingTagObserver,
-        RatingTagService, SHELF_OBSERVER, ScanResources, ShelfObserver, ShelfService, StorageService, ThumbnailGenerator, ThumbnailObserver, ThumbnailOptions, TimelineConfig,
-        TimelineObserver, TimelineService, TreeWalker, UploadService, VideoOptions, VideoService, WorkBudget, WorkOptions, WorkPools, WorkScheduler,
+        ArchiveOptions, ArchiveRuntime, AuthService, LibraryBrowser, LibraryChangeDispatcher, LibraryConfig, LibraryMutationService, ListingConfig, ListingObserver,
+        ListingSnapshots, LocalStorageDriver, MediaInfoService, MediaOptions, MediaTools, PreferencesService, RATING_TAG_OBSERVER, RatingTagObserver, RatingTagService,
+        SHELF_OBSERVER, ScanResources, ShelfObserver, ShelfService, StorageService, ThumbnailGenerator, ThumbnailObserver, ThumbnailOptions, TimelineConfig, TimelineObserver,
+        TimelineService, TreeWalker, UploadService, VideoOptions, VideoService, WorkBudget, WorkOptions, WorkPools, WorkScheduler,
     },
 };
 
@@ -173,18 +174,6 @@ impl Engine {
         &self.names
     }
 
-    /// Keeps the worker of one observer busy until the hold is released, for tests of the order of writes behind an earlier change.
-    #[cfg(feature = "test-support")]
-    pub async fn hold_queue(&self, observer: &'static str) -> Result<crate::service::QueueHold> {
-        self.changes.hold(observer).await
-    }
-
-    /// The slots of `observer`'s queue that are taken.
-    #[cfg(feature = "test-support")]
-    pub fn queue_taken_slots(&self, observer: &'static str) -> usize {
-        self.changes.taken_slots(observer)
-    }
-
     /// The identifiers of the engine's sessions and Operations share one provider, which a caller tracking its own records may use too.
     pub fn ids(&self) -> Arc<Mutex<dyn TsidProvider + Send + Sync>> {
         self.ids.clone()
@@ -218,12 +207,172 @@ mod tests {
     use std::time::Duration;
 
     use testresult::TestResult;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
     use crate::{
-        model::{DisplayValueSet, DisplayValues, FolderSetting},
+        model::{DisplayValueSet, DisplayValues, FolderSetting, Rating, SessionTransport, ShelfLocation},
         service::library::mutation::tests::state,
     };
+
+    fn folder_setting(path: &str, tile_size: u8) -> FolderSetting {
+        FolderSetting {
+            library_id: "test".to_string(),
+            path: path.to_string(),
+            display: DisplayValues {
+                wide: Some(DisplayValueSet {
+                    tile_size: Some(tile_size),
+                    ..DisplayValueSet::default()
+                }),
+                ..DisplayValues::default()
+            },
+        }
+    }
+
+    fn location(path: &str) -> ShelfLocation {
+        ShelfLocation {
+            library_id: "test".to_string(),
+            path: path.to_string(),
+        }
+    }
+
+    async fn queued_after(engine: &Engine, observer: &'static str, baseline: usize, count: usize) -> TestResult {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while engine.changes.taken_slots(observer) < baseline + count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn metadata_written_after_a_blocked_delete_survives_and_reads_answer_test() -> TestResult {
+        let (_dir, engine) = state().await?;
+        let victim = engine.conf.libraries[0].path.join("victim.png");
+        std::fs::write(&victim, b"old")?;
+        let user = engine.auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
+        engine.shelves.create_default(&user, &[location("/")]).await?;
+        engine.rating_tags.set_rating(&user, "test", "/victim.png", Some(Rating::Bad)).await?;
+        engine.rating_tags.set_entry_tags(&user, "test", "/victim.png", &["old".to_string()]).await?;
+        engine.shelves.put_folder_setting(&user, &folder_setting("/victim.png", 1)).await?;
+
+        let rating_block = engine.changes.hold(RATING_TAG_OBSERVER).await?;
+        let shelf_block = engine.changes.hold(SHELF_OBSERVER).await?;
+        let mutation = engine.mutation.clone();
+        let victim_for_delete = victim.clone();
+        let delete = tokio::spawn(async move {
+            mutation
+                .execute(&CancellationToken::new(), async move |scope| scope.remove_file("test", &victim_for_delete).await)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while victim.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        // The delete's change is sent before its commit releases the lock, so it waits behind the blockers once the lock is free.
+        engine.mutation.wait_for_commits().await;
+        let rating_baseline = engine.changes.taken_slots(RATING_TAG_OBSERVER);
+        let shelf_baseline = engine.changes.taken_slots(SHELF_OBSERVER);
+
+        // The same path is created again before the delete's change has been applied.
+        std::fs::write(&victim, b"new")?;
+        let rating = {
+            let service = engine.rating_tags.clone();
+            let user = user.clone();
+            tokio::spawn(async move { service.set_rating(&user, "test", "/victim.png", Some(Rating::Good)).await })
+        };
+        let tags = {
+            let service = engine.rating_tags.clone();
+            let user = user.clone();
+            tokio::spawn(async move { service.set_entry_tags(&user, "test", "/victim.png", &["new".to_string()]).await })
+        };
+        let setting = {
+            let service = engine.shelves.clone();
+            let user = user.clone();
+            let setting = folder_setting("/victim.png", 2);
+            tokio::spawn(async move { service.put_folder_setting(&user, &setting).await })
+        };
+        queued_after(&engine, RATING_TAG_OBSERVER, rating_baseline, 2).await?;
+        queued_after(&engine, SHELF_OBSERVER, shelf_baseline, 1).await?;
+        assert!(
+            !rating.is_finished() && !tags.is_finished() && !setting.is_finished(),
+            "the writes wait behind the delete's change in their observer queues"
+        );
+
+        // Reads answer from their databases and snapshots while the queues are blocked.
+        let saved_rating = tokio::time::timeout(Duration::from_secs(10), engine.rating_tags.rating(&user, "test", "/victim.png")).await??;
+        assert_eq!(saved_rating, Some(Rating::Bad), "the old rating remains until the delete is applied");
+        let saved_tags = tokio::time::timeout(Duration::from_secs(10), engine.rating_tags.entry_tags(&user, "test", "/victim.png")).await??;
+        assert_eq!(saved_tags, ["old".to_string()]);
+        let settings = tokio::time::timeout(Duration::from_secs(10), engine.shelves.folder_settings(&user)).await??;
+        assert_eq!(settings, [folder_setting("/victim.png", 1)]);
+        let shelves = tokio::time::timeout(Duration::from_secs(10), engine.shelves.list(&user)).await??;
+        assert_eq!(shelves[0].name, "Timeline", "a list does not wait once the default Shelf exists");
+        let folder = tokio::time::timeout(Duration::from_secs(10), engine.library.get_folder("test", "/")).await??;
+        assert_eq!(folder.path, "/");
+
+        rating_block.release().await?;
+        shelf_block.release().await?;
+        delete.await??;
+        rating.await??;
+        tags.await??;
+        setting.await??;
+
+        assert_eq!(
+            engine.rating_tags.rating(&user, "test", "/victim.png").await?,
+            Some(Rating::Good),
+            "the rating written after the delete survives it"
+        );
+        assert_eq!(
+            engine.rating_tags.entry_tags(&user, "test", "/victim.png").await?,
+            ["new".to_string()],
+            "the tags written after the delete survive it"
+        );
+        assert_eq!(
+            engine.shelves.folder_settings(&user).await?,
+            [folder_setting("/victim.png", 2)],
+            "the folder setting written after the delete survives it"
+        );
+        engine.shutdown(Duration::from_secs(10)).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shelf_creation_waits_behind_the_shelf_queue_and_reads_do_not_test() -> TestResult {
+        let (_dir, engine) = state().await?;
+        let user = engine.auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
+        let block = engine.changes.hold(SHELF_OBSERVER).await?;
+        let baseline = engine.changes.taken_slots(SHELF_OBSERVER);
+        let shelves = engine.shelves.clone();
+        let user_for_task = user.clone();
+        let creating = tokio::spawn(async move {
+            shelves
+                .create_default(
+                    &user_for_task,
+                    &[ShelfLocation {
+                        library_id: "test".to_string(),
+                        path: "/".to_string(),
+                    }],
+                )
+                .await
+        });
+        queued_after(&engine, SHELF_OBSERVER, baseline, 1).await?;
+        assert!(!creating.is_finished(), "creating the default Shelf waits behind the earlier work in the Shelf queue");
+        let settings = tokio::time::timeout(Duration::from_secs(10), engine.shelves.folder_settings(&user)).await??;
+        assert!(settings.is_empty(), "reads do not wait for the Shelf queue");
+
+        block.release().await?;
+        creating.await??;
+        let shelves = engine.shelves.list(&user).await?;
+        assert_eq!(shelves.len(), 1);
+        assert_eq!(shelves[0].name, "Timeline");
+        assert_eq!(engine.shelves.default_shelf_id(&user).await?, Some(shelves[0].id.clone()));
+        engine.shutdown(Duration::from_secs(10)).await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn metadata_handles_cannot_write_after_the_engine_stops_test() -> TestResult {
@@ -235,18 +384,7 @@ mod tests {
         drop(engine);
 
         let rating = ratings.set_rating("user", "test", "/a.png", Some(Rating::Good)).await.unwrap_err();
-        let setting = FolderSetting {
-            library_id: "test".to_string(),
-            path: "/a".to_string(),
-            display: DisplayValues {
-                wide: Some(DisplayValueSet {
-                    tile_size: Some(3),
-                    ..DisplayValueSet::default()
-                }),
-                ..DisplayValues::default()
-            },
-        };
-        let folder = shelves.put_folder_setting("user", &setting).await.unwrap_err();
+        let folder = shelves.put_folder_setting("user", &folder_setting("/a", 3)).await.unwrap_err();
         assert_eq!(rating.kind(), &ErrorKind::UnexpectedError);
         assert_eq!(folder.kind(), &ErrorKind::UnexpectedError);
         Ok(())

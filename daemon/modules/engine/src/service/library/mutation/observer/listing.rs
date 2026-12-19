@@ -14,7 +14,7 @@ pub struct ListingObserver {
 }
 
 impl ListingObserver {
-    pub fn new(snapshots: Arc<ListingSnapshots>) -> Self {
+    pub(crate) fn new(snapshots: Arc<ListingSnapshots>) -> Self {
         Self { snapshots }
     }
 

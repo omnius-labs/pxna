@@ -98,7 +98,7 @@ pub struct LibraryRoots {
 }
 
 impl LibraryRoots {
-    pub fn new(libraries: &[LibraryConfig]) -> Self {
+    pub(crate) fn new(libraries: &[LibraryConfig]) -> Self {
         Self {
             roots: libraries.iter().map(|library| (library.id.clone(), library.path.clone())).collect(),
         }

@@ -1,6 +1,6 @@
 mod probe;
 mod transfer;
-pub use probe::*;
+pub(crate) use probe::ChildProbeVersion;
 use std::{path::Path, pin::Pin, sync::Arc};
 pub use transfer::*;
 
@@ -16,8 +16,8 @@ use crate::{
 
 // storage の primitive は engine の公開 API に現れるため、service 層から名前を出す。
 pub use crate::core::nfs::{
-    ArchiveBlockGroup, ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CACHE_FORMAT_VERSION, ConflictPolicy, EntryCacheKey, ExtractionCache, FileStorageArchive, MaterializedFile,
-    OpenedFile, Publish, SourceFingerprint, StagingFile, ZipLegacyEncoding,
+    ArchiveIdentity, ArchiveOptions, ArchiveRuntime, ConflictPolicy, EntryCacheKey, FileStorageArchive, MaterializedFile, OpenedFile, Publish, SourceFingerprint, StagingFile,
+    ZipLegacyEncoding,
 };
 
 pub(crate) use crate::core::nfs::FileStorageLocal as LocalStorageDriver;

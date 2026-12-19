@@ -30,7 +30,6 @@ tokio-stream = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true }
-unicode-normalization = { workspace = true }
 uuid = { workspace = true }
 sqlx = { workspace = true }
 ring = { workspace = true }
@@ -51,9 +50,6 @@ toml = { workspace = true }
 tempfile = { workspace = true }
 clap = { workspace = true }
 backtrace = { workspace = true }
-strum = { workspace = true }
-glob = { workspace = true }
-regex = { workspace = true }
 jiff = { workspace = true }
 http = { workspace = true }
 bytes = { workspace = true }

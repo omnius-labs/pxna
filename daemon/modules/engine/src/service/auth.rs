@@ -29,7 +29,7 @@ pub struct AuthService {
 }
 
 impl AuthService {
-    pub async fn new(db: SqlitePool, clock: Arc<dyn Clock + Send + Sync>, tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Result<Self> {
+    pub(crate) async fn new(db: SqlitePool, clock: Arc<dyn Clock + Send + Sync>, tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Result<Self> {
         let repo = AuthRepo::new(db).await?;
         let dummy_password_hash = PasswordDigest::hash(&SessionToken::generate()?).await?;
         Ok(Self {

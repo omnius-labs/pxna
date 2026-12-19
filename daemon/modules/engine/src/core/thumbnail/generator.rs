@@ -320,7 +320,7 @@ impl SourceId {
 }
 
 impl ThumbnailGenerator {
-    pub async fn open(
+    pub(crate) async fn open(
         fs: Arc<StorageService>,
         cache_dir: &Path,
         options: ThumbnailOptions,

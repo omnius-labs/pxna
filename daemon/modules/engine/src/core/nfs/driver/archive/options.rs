@@ -97,13 +97,14 @@ pub struct ArchiveRuntime {
 
 impl ArchiveRuntime {
     /// 永続 extraction cache を持たず、取り出した file を lease 専用 temp として返す。
-    pub fn new(options: ArchiveOptions, budget: Arc<WorkBudget>) -> Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn new(options: ArchiveOptions, budget: Arc<WorkBudget>) -> Result<Self> {
         options.validate()?;
         Ok(Self::build(options, None, budget))
     }
 
     /// `cache_dir` に永続 extraction cache を開く。起動時の reconciliation もここで行う。
-    pub async fn open(options: ArchiveOptions, cache_dir: &Path, budget: Arc<WorkBudget>) -> Result<Self> {
+    pub(crate) async fn open(options: ArchiveOptions, cache_dir: &Path, budget: Arc<WorkBudget>) -> Result<Self> {
         options.validate()?;
         let cache = ExtractionCache::open(cache_dir, options.cache_capacity_bytes).await?;
         Ok(Self::build(options, Some(cache), budget))

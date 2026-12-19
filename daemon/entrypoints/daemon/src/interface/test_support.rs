@@ -26,13 +26,6 @@ mod support {
     };
     use omnius_pxna_engine::service::{DeleteRequest, LibraryConfig, TransferRequest};
 
-    impl Fixture {
-        /// The daemon state the fixture's router also shares.
-        pub(crate) fn state(&self) -> Arc<DaemonState> {
-            self.server.state.clone()
-        }
-    }
-
     /// The `EntryRef` values of `items` in `library`, each a path and whether it is named as a folder.
     pub(crate) fn entry_refs(library: &str, items: &[(&str, bool)]) -> Value {
         items

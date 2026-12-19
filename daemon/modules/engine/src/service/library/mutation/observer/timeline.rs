@@ -18,7 +18,7 @@ pub struct TimelineObserver {
 pub type Reconcile = HashMap<String, Vec<String>>;
 
 impl TimelineObserver {
-    pub fn new(timeline: Arc<TimelineService>) -> Self {
+    pub(crate) fn new(timeline: Arc<TimelineService>) -> Self {
         Self { timeline }
     }
 
