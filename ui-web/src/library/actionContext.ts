@@ -4,8 +4,7 @@ import type { Selection } from "./selection";
 
 /// A new folder is made in `parent`, a Library-relative path of `libraryId`, which a screen over several Libraries gives and a screen of one Library leaves out.
 export type EntryEditing =
-    | { type: "create"; parent: string; libraryId?: string }
-    | { type: "rename"; path: string; folder: boolean };
+    { type: "create"; parent: string; libraryId?: string } | { type: "rename"; path: string; folder: boolean };
 export interface EntryActionState {
     libraryId: string;
     folderPath?: string;
