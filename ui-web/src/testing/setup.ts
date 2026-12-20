@@ -12,3 +12,11 @@ beforeEach(async () => {
     await i18next.changeLanguage("en");
     setImageSource(new FakeImageSource());
 });
+
+// jsdom 31.2 does not treat synthetic event pointers as active, so pointerdown throws
+// NotFoundError from setPointerCapture. The drag tests do not rely on capture, so make it a no-op.
+if (typeof HTMLElement !== "undefined") {
+    HTMLElement.prototype.setPointerCapture = () => {};
+    HTMLElement.prototype.releasePointerCapture = () => {};
+    HTMLElement.prototype.hasPointerCapture = () => false;
+}
