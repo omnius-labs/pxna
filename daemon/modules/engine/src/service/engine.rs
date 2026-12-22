@@ -50,10 +50,6 @@ pub struct Engine {
     pub pools: WorkPools,
     pub videos: Arc<VideoService>,
     pub timeline: Arc<TimelineService>,
-    /// The names of every Entry outside archives, which aggregation and the engine's own changes keep up to date.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) names: Arc<NameIndex>,
     ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
 }
 
@@ -162,18 +158,8 @@ impl Engine {
             pools,
             videos,
             timeline,
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(any(test, feature = "test-support"))]
-            names,
             ids: tsid_provider,
         })
-    }
-
-    /// The name index, for a test that waits for it or reads what it holds; its writers are not reachable from outside the engine.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(feature = "test-support")]
-    pub fn names(&self) -> &Arc<NameIndex> {
-        &self.names
     }
 
     /// The identifiers of the engine's sessions and Operations share one provider, which a caller tracking its own records may use too.
@@ -249,7 +235,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn metadata_written_after_a_blocked_delete_survives_and_reads_answer_test() -> TestResult {
+    async fn metadata_written_after_a_blocked_delete_survives_and_reads_answer() -> TestResult {
         let (_dir, engine) = state().await?;
         let victim = engine.conf.libraries[0].path.join("victim.png");
         std::fs::write(&victim, b"old")?;
@@ -343,7 +329,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shelf_creation_waits_behind_the_shelf_queue_and_reads_do_not_test() -> TestResult {
+    async fn shelf_creation_waits_behind_the_shelf_queue_and_reads_do_not() -> TestResult {
         let (_dir, engine) = state().await?;
         let user = engine.auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
         let block = engine.changes.hold(SHELF_OBSERVER).await?;
@@ -377,7 +363,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn metadata_handles_cannot_write_after_the_engine_stops_test() -> TestResult {
+    async fn metadata_handles_cannot_write_after_the_engine_stops() -> TestResult {
         let (_dir, engine) = state().await?;
         std::fs::write(engine.conf.libraries[0].path.join("a.png"), b"x")?;
         let ratings = engine.rating_tags.clone();

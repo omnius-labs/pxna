@@ -149,16 +149,6 @@ pub struct TimelineListedRow {
 }
 
 impl TimelineListedRow {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn cursor(&self) -> TimelineCursor {
-        TimelineCursor {
-            date: self.row.date.text(),
-            library: self.library.clone(),
-            path: self.row.path.clone(),
-        }
-    }
-
     /// Puts `rows` in the order of the sequence, newest timeline date first and then by Library id and path, keeps a row that several sources
     /// read once, and keeps at most `limit` rows.
     fn merge(mut rows: Vec<Self>, limit: usize) -> Vec<Self> {
@@ -229,16 +219,6 @@ pub enum TimelineAnchor {
     Around { library: String, path: String },
 }
 
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(any(test, feature = "test-support"))]
-/// 新しい順に並べたページと、その前後を読むための cursor。前後に Entry がなければ `None` にする。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TimelinePage {
-    pub rows: Vec<TimelineListedRow>,
-    pub previous: Option<TimelineCursor>,
-    pub next: Option<TimelineCursor>,
-}
-
 /// One location of a reading: a Library with its root or a path in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineLocation {
@@ -303,19 +283,6 @@ impl TimelineReading {
     pub fn with_excludes(mut self, excludes: HashMap<String, ExcludePatterns>) -> Self {
         self.excludes = excludes;
         self
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    /// Every row of the Libraries `ids`, of both kinds, the insides of archives included.
-    fn of_libraries(ids: &[String]) -> Self {
-        Self {
-            locations: ids.iter().map(|id| TimelineLocation::new(id, "/", false)).collect(),
-            recursive: true,
-            inside_archives: true,
-            kinds: Vec::new(),
-            excludes: HashMap::new(),
-        }
     }
 
     /// The Libraries of the locations, which may repeat.
@@ -596,36 +563,6 @@ impl PathRange {
     /// `column` が範囲に入る条件。引数は `exact`、`lower`、`upper` の順に bind する。
     fn condition(column: &str) -> String {
         format!("({column} = ? OR ({column} >= ? AND {column} < ?))")
-    }
-}
-
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-/// 読み出しの対象にする Library の組。空の組は作れない。
-struct TimelineLibraries<'a> {
-    ids: &'a [String],
-}
-
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-impl<'a> TimelineLibraries<'a> {
-    fn new(ids: &'a [String]) -> Result<Self> {
-        if ids.is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("at least one library is needed"));
-        }
-        Ok(Self { ids })
-    }
-
-    /// `library_id` が組に入る条件。引数は `bind` で bind する。
-    fn condition(&self) -> String {
-        format!("library_id IN ({})", vec!["?"; self.ids.len()].join(", "))
-    }
-
-    fn bind<'q>(&self, query: SqliteQuery<'q>) -> SqliteQuery<'q>
-    where
-        'a: 'q,
-    {
-        self.ids.iter().fold(query, |query, id| query.bind(id.as_str()))
     }
 }
 
@@ -1152,85 +1089,6 @@ ON CONFLICT (library_id, path) DO UPDATE SET
 
     // ---- 読み出し ----
 
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    /// `libraries` の Entry を 1 本の並びにしたページ。`libraries` は空でない。
-    pub async fn page(&self, libraries: &[String], anchor: &TimelineAnchor, limit: usize) -> Result<TimelinePage> {
-        self.read(&TimelineReading::of_libraries(libraries), anchor, limit).await
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    /// The page of the rows of `reading`'s locations as one sequence, newest timeline date first, with the Entries of the same timeline date
-    /// ordered by Library id and then by path. Locations that overlap list a row once. `reading` has at least one location.
-    ///
-    /// Each source reads at most `limit` rows from `anchor` and the merge keeps the first `limit` of them, which are the first `limit` of
-    /// the whole sequence, since a row that fewer than `limit` rows precede in the sequence is preceded by fewer in every source holding it.
-    pub async fn read(&self, reading: &TimelineReading, anchor: &TimelineAnchor, limit: usize) -> Result<TimelinePage> {
-        let sources = reading.sources()?;
-        let limit = limit.max(1);
-        let rows = match anchor {
-            TimelineAnchor::Newest => self.older(&sources, None, limit).await?,
-            TimelineAnchor::After(cursor) => self.older(&sources, Some(cursor), limit).await?,
-            TimelineAnchor::Before(cursor) => self.newer(&sources, cursor, limit).await?,
-            TimelineAnchor::Month(month) => {
-                let end = Self::month_end(month)?;
-                let mut rows = Vec::new();
-                for source in &sources {
-                    rows.extend(source.older_than_date(&self.db, &end, limit).await?);
-                }
-                TimelineListedRow::merge(rows, limit)
-            }
-            TimelineAnchor::Around { library, path } => {
-                // The named row must be one that the locations read, with their conditions applied.
-                let mut center = None;
-                for source in &sources {
-                    if let Some(row) = source.row(&self.db, library, path).await? {
-                        center = Some(row);
-                        break;
-                    }
-                }
-                let Some(center) = center else {
-                    return Err(Error::new(ErrorKind::NotFound).with_message("timeline entry not found"));
-                };
-                let cursor = center.cursor();
-                let newer_count = (limit - 1) / 2;
-                let mut rows = self.newer(&sources, &cursor, newer_count).await?;
-                rows.push(center);
-                let older_count = limit - rows.len();
-                rows.extend(self.older(&sources, Some(&cursor), older_count).await?);
-                rows
-            }
-        };
-        let previous = match rows.first() {
-            Some(first) if self.exists(&sources, Self::NEWER_THAN_CURSOR, &first.cursor()).await? => Some(first.cursor()),
-            _ => None,
-        };
-        let next = match rows.last() {
-            Some(last) if self.exists(&sources, Self::OLDER_THAN_CURSOR, &last.cursor()).await? => Some(last.cursor()),
-            _ => None,
-        };
-        Ok(TimelinePage { rows, previous, next })
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    /// `libraries` の月ごとの件数を足し合わせ、新しい月から並べる。`libraries` は空でない。
-    pub async fn months(&self, libraries: &[String]) -> Result<Vec<(String, u64)>> {
-        let libraries = TimelineLibraries::new(libraries)?;
-        let sql = format!(
-            "SELECT month, SUM(count) AS count FROM timeline_months WHERE {} AND count > 0 GROUP BY month ORDER BY month DESC",
-            libraries.condition()
-        );
-        let rows = libraries.bind(sqlx::query(sqlx::AssertSqlSafe(sql))).fetch_all(&self.db).await?;
-        rows.iter()
-            .map(|row| {
-                let count: i64 = row.try_get("count")?;
-                Ok((row.try_get("month")?, u64::try_from(count)?))
-            })
-            .collect()
-    }
-
     /// The number of rows of `reading` in each month, newest month first, without the months that have none. `reading` has at least one location.
     ///
     /// When every location is a Library root and the descendants are read, these are the sums of the counts held per Library, month, kind, and
@@ -1425,10 +1283,6 @@ mod tests {
         }
     }
 
-    fn lib() -> Vec<String> {
-        vec!["lib".to_string()]
-    }
-
     fn media(size: u64) -> TimelineFileVersion {
         TimelineFileVersion::Media { size, modified_ns: 1 }
     }
@@ -1453,88 +1307,25 @@ mod tests {
         index.apply(library, 1, &batch).await
     }
 
-    fn paths(page: &TimelinePage) -> Vec<&str> {
-        page.rows.iter().map(|listed| listed.row.path.as_str()).collect()
+    /// Every row of the Library `lib`, of both kinds, the insides of archives included.
+    fn whole_library() -> TimelineReading {
+        reading(vec![location("lib", "/")], true, true, vec![])
+    }
+
+    async fn rows(index: &TimelineIndex) -> Result<Vec<TimelineListedRow>> {
+        index.older_rows(&whole_library(), None, 100).await
+    }
+
+    async fn paths(index: &TimelineIndex) -> Result<Vec<String>> {
+        Ok(rows(index).await?.into_iter().map(|listed| listed.row.path).collect())
     }
 
     async fn month_counts(index: &TimelineIndex) -> Result<Vec<(String, u64)>> {
-        index.months(&lib()).await
+        index.count_months(&whole_library()).await
     }
 
     #[tokio::test]
-    async fn pages_do_not_overlap_or_skip_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = index(&dir).await?;
-        let rows = (0..7)
-            .map(|i| row(&format!("/p{i}.jpg"), &format!("/p{i}.jpg"), &format!("2024-01-{:02}T00:00:00", 1 + i % 3)))
-            .collect::<Vec<_>>();
-        insert(&index, &rows).await?;
-
-        let mut seen = Vec::new();
-        let mut page = index.page(&lib(), &TimelineAnchor::Newest, 3).await?;
-        assert_eq!(page.previous, None);
-        loop {
-            seen.extend(paths(&page).into_iter().map(str::to_string));
-            let Some(next) = page.next.clone() else { break };
-            page = index.page(&lib(), &TimelineAnchor::After(next), 3).await?;
-        }
-        let all = index.page(&lib(), &TimelineAnchor::Newest, 100).await?;
-        assert_eq!(seen, paths(&all));
-        assert_eq!(seen.len(), 7);
-
-        // 末尾から前へ読み戻しても、同じ並びになる。
-        let last = all.rows.last().unwrap().cursor();
-        let mut back = vec![last.path.clone()];
-        let mut page = index.page(&lib(), &TimelineAnchor::Before(last), 2).await?;
-        loop {
-            let mut current = paths(&page).into_iter().map(str::to_string).collect::<Vec<_>>();
-            current.extend(back);
-            back = current;
-            let Some(previous) = page.previous.clone() else { break };
-            page = index.page(&lib(), &TimelineAnchor::Before(previous), 2).await?;
-        }
-        assert_eq!(back, seen);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn month_and_around_anchors_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = index(&dir).await?;
-        insert(
-            &index,
-            &[
-                row("/a.jpg", "/a.jpg", "2024-03-10T00:00:00"),
-                row("/b.jpg", "/b.jpg", "2024-02-20T00:00:00"),
-                row("/c.jpg", "/c.jpg", "2024-02-01T00:00:00"),
-                row("/d.jpg", "/d.jpg", "2023-12-31T23:59:59"),
-            ],
-        )
-        .await?;
-
-        let page = index.page(&lib(), &TimelineAnchor::Month("2024-02".to_string()), 2).await?;
-        assert_eq!(paths(&page), ["/b.jpg", "/c.jpg"]);
-        assert!(page.previous.is_some() && page.next.is_some());
-        let page = index.page(&lib(), &TimelineAnchor::Month("2024-01".to_string()), 2).await?;
-        assert_eq!(paths(&page), ["/d.jpg"], "空の月はそれより古い Entry から");
-
-        let page = index
-            .page(
-                &lib(),
-                &TimelineAnchor::Around {
-                    library: "lib".to_string(),
-                    path: "/c.jpg".to_string(),
-                },
-                3,
-            )
-            .await?;
-        assert_eq!(paths(&page), ["/b.jpg", "/c.jpg", "/d.jpg"]);
-        assert!(index.page(&lib(), &TimelineAnchor::Month("2024-13".to_string()), 2).await.is_err());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn month_counts_follow_rows_test() -> TestResult {
+    async fn month_counts_follow_rows() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         insert(
@@ -1548,7 +1339,7 @@ mod tests {
         .await?;
         assert_eq!(month_counts(&index).await?, [("2024-02".to_string(), 1), ("2024-01".to_string(), 2)]);
 
-        // archive を読み直すと、属する行がすべて置き換わる。
+        // Reading an archive again replaces every row that belongs to it.
         let batch = TimelineBatch {
             replaced: vec!["/x.zip".to_string()],
             files: vec![("/x.zip".to_string(), TimelineFileVersion::Archive("id2".to_string()))],
@@ -1564,7 +1355,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rename_moves_rows_and_reports_archives_test() -> TestResult {
+    async fn rename_moves_rows_and_reports_archives() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         insert(
@@ -1586,30 +1377,30 @@ mod tests {
 
         let archives = index.rename("lib", "/old", "/new").await?;
         assert_eq!(archives, ["/new/x.zip"]);
-        let page = index.page(&lib(), &TimelineAnchor::Newest, 10).await?;
-        assert_eq!(paths(&page), ["/older.jpg", "/new/x.zip/b.jpg", "/new/a.jpg"], "`/older` は範囲に入らない");
-        assert_eq!(page.rows[1].row.file_path, "/new/x.zip");
-        assert_eq!(page.rows[1].row.date.source, TimelineDateSource::Exif, "日時は読み直さない");
+        let rows = rows(&index).await?;
+        assert_eq!(paths(&index).await?, ["/older.jpg", "/new/x.zip/b.jpg", "/new/a.jpg"], "`/older` is outside the range");
+        assert_eq!(rows[1].row.file_path, "/new/x.zip");
+        assert_eq!(rows[1].row.date.source, TimelineDateSource::Exif, "the date is not read again");
 
-        // 付け替えた行は未確認なので、範囲の集計が触れなければ掃除で消える。
+        // A moved row is unconfirmed, so the sweep removes it unless the range aggregation touches it.
         let batch = TimelineBatch {
             touched: vec!["/new/a.jpg".to_string()],
             ..Default::default()
         };
         index.apply("lib", 5, &batch).await?;
         index.sweep("lib", "/new", 5, true).await?;
-        assert_eq!(paths(&index.page(&lib(), &TimelineAnchor::Newest, 10).await?), ["/older.jpg", "/new/a.jpg"]);
+        assert_eq!(paths(&index).await?, ["/older.jpg", "/new/a.jpg"]);
         assert_eq!(month_counts(&index).await?, [("2024-01".to_string(), 2)]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_stale_generation_does_not_make_rows_sweepable_test() -> TestResult {
+    async fn a_stale_generation_does_not_make_rows_sweepable() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         let first = index.begin_scan("lib").await?;
         assert_eq!(first, 1);
-        // 範囲の集計が世代 0 のまま、全体の集計の始まりの後に書いても、行は今の世代を持つ。
+        // A range aggregation that still has generation 0 writes after a full one started, and the row gets the current generation.
         insert(&index, &[row("/late.jpg", "/late.jpg", "2024-01-01T00:00:00")]).await?;
         let second = index.begin_scan("lib").await?;
         let batch = TimelineBatch {
@@ -1620,45 +1411,41 @@ mod tests {
         };
         index.apply("lib", first, &batch).await?;
         index.sweep("lib", "/", second, false).await?;
-        assert_eq!(paths(&index.page(&lib(), &TimelineAnchor::Newest, 10).await?), ["/late.jpg"]);
+        assert_eq!(paths(&index).await?, ["/late.jpg"]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn renamed_rows_survive_a_full_sweep_started_before_and_die_in_the_scoped_one_test() -> TestResult {
+    async fn renamed_rows_survive_a_full_sweep_started_before_and_die_in_the_scoped_one() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         insert(&index, &[row("/a.jpg", "/a.jpg", "2024-01-01T00:00:00")]).await?;
         let scan = index.begin_scan("lib").await?;
-        // 全体の集計が宛先を読み終えた後に、移動して付け替える。
+        // The move comes after the full aggregation has read the destination.
         index.rename("lib", "/a.jpg", "/b.jpg").await?;
         index.sweep("lib", "/", scan, false).await?;
-        assert_eq!(
-            paths(&index.page(&lib(), &TimelineAnchor::Newest, 10).await?),
-            ["/b.jpg"],
-            "集計の最中に付け替えた行は、全体の掃除で消えない"
-        );
+        assert_eq!(paths(&index).await?, ["/b.jpg"], "the full sweep keeps a row moved during the aggregation");
         assert_eq!(month_counts(&index).await?, [("2024-01".to_string(), 1)]);
 
-        // 範囲の集計が触れなかった行は、対象外の名前になったものとして消える。
+        // A row that the range aggregation did not touch goes, because its new name is not one the timeline takes.
         index.sweep("lib", "/b.jpg", scan, true).await?;
-        assert!(paths(&index.page(&lib(), &TimelineAnchor::Newest, 10).await?).is_empty());
+        assert!(paths(&index).await?.is_empty());
 
-        // 次の全体の集計は、その前に付け替えて判定されなかった行を消す。
+        // The next full aggregation removes a row that was moved before it and never confirmed.
         insert(&index, &[row("/c.jpg", "/c.jpg", "2024-01-01T00:00:00")]).await?;
         index.rename("lib", "/c.jpg", "/d.jpg").await?;
         let next = index.begin_scan("lib").await?;
         index.sweep("lib", "/", next, false).await?;
-        assert!(paths(&index.page(&lib(), &TimelineAnchor::Newest, 10).await?).is_empty());
+        assert!(paths(&index).await?.is_empty());
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_partly_published_archive_is_swept_and_read_again_test() -> TestResult {
+    async fn a_partly_published_archive_is_swept_and_read_again() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         let first = index.begin_scan("lib").await?;
-        // 読み終えていない archive の途中の公開。ファイルの行は、どの identity にも一致しない空の値で持つ。
+        // The rows of an archive are published before it is read to the end, and its file row holds an empty value that matches no identity.
         let partial = TimelineBatch {
             replaced: vec!["/x.zip".to_string()],
             files: vec![("/x.zip".to_string(), TimelineFileVersion::Archive(String::new()))],
@@ -1667,18 +1454,18 @@ mod tests {
         };
         index.apply("lib", first, &partial).await?;
         let versions = index.versions("lib", &["/x.zip".to_string()]).await?;
-        assert_ne!(versions.get("/x.zip"), Some(&TimelineFileVersion::Archive("real".to_string())), "読み直しを省かない");
+        assert_ne!(versions.get("/x.zip"), Some(&TimelineFileVersion::Archive("real".to_string())), "the archive is read again");
 
-        // 中断の後に archive がなくなったら、次の全体の集計の掃除で Entry と月の件数が消える。
+        // If the archive is gone after the interruption, the sweep of the next full aggregation removes its Entries and their count in the month.
         let next = index.begin_scan("lib").await?;
         index.sweep("lib", "/", next, false).await?;
-        assert!(paths(&index.page(&lib(), &TimelineAnchor::Newest, 10).await?).is_empty());
+        assert!(paths(&index).await?.is_empty());
         assert!(month_counts(&index).await?.is_empty());
         Ok(())
     }
 
     #[tokio::test]
-    async fn renaming_a_partly_published_archive_keeps_it_unfinished_test() -> TestResult {
+    async fn renaming_a_partly_published_archive_keeps_it_unfinished() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         let scan = index.begin_scan("lib").await?;
@@ -1697,18 +1484,18 @@ mod tests {
         };
         index.apply("lib", scan, &finished).await?;
 
-        // 読み終えていない archive は、identity の再計算の対象にならず、空のまま読み直しの対象に残る。
+        // An archive not read to the end gets no new identity, so it stays empty and is read again.
         assert!(index.rename("lib", "/x.zip", "/x2.zip").await?.is_empty());
         index.set_archive_identity("lib", "/x2.zip", "new").await?;
         let versions = index.versions("lib", &["/x2.zip".to_string()]).await?;
         assert_eq!(versions.get("/x2.zip"), Some(&TimelineFileVersion::Archive(String::new())));
-        // 読み終えた archive は、新しい path の identity へ直す。
+        // An archive read to the end gets the identity of its new path.
         assert_eq!(index.rename("lib", "/y.zip", "/y2.zip").await?, ["/y2.zip"]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn rename_over_an_existing_archive_removes_its_entries_test() -> TestResult {
+    async fn rename_over_an_existing_archive_removes_its_entries() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         insert(
@@ -1720,13 +1507,13 @@ mod tests {
         )
         .await?;
         index.rename("lib", "/src.zip", "/dst.zip").await?;
-        assert_eq!(paths(&index.page(&lib(), &TimelineAnchor::Newest, 10).await?), ["/dst.zip/a.jpg"]);
+        assert_eq!(paths(&index).await?, ["/dst.zip/a.jpg"]);
         assert_eq!(month_counts(&index).await?, [("2024-01".to_string(), 1)]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn rezone_rewrites_instant_dates_test() -> TestResult {
+    async fn rezone_rewrites_instant_dates() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         let utc = TimelineZone::new(Some("UTC"))?;
@@ -1739,83 +1526,27 @@ mod tests {
 
         let tokyo = TimelineZone::new(Some("Asia/Tokyo"))?;
         index.rezone(&tokyo).await?;
-        let page = index.page(&lib(), &TimelineAnchor::Newest, 10).await?;
-        assert_eq!(page.rows[0].row.date.text(), "2024-02-01T05:00:00");
-        assert_eq!(page.rows[1].row.date.text(), "2024-01-15T00:00:00", "Exif の値は直さない");
+        let rows = rows(&index).await?;
+        assert_eq!(rows[0].row.date.text(), "2024-02-01T05:00:00");
+        assert_eq!(rows[1].row.date.text(), "2024-01-15T00:00:00", "a value from Exif is not corrected");
         assert_eq!(month_counts(&index).await?, [("2024-02".to_string(), 1), ("2024-01".to_string(), 1)]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn reset_for_date_rules_clears_rows_when_the_record_is_missing_test() -> TestResult {
+    async fn reset_for_date_rules_clears_rows_when_the_record_is_missing() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         insert(&index, &[row("/a.jpg", "/a.jpg", "2024-01-01T00:00:00")]).await?;
 
         index.reset_for_date_rules("[]", false).await?;
-        assert_eq!(
-            paths(&index.page(&lib(), &TimelineAnchor::Newest, 10).await?),
-            ["/a.jpg"],
-            "no rules and no record keeps the rows"
-        );
+        assert_eq!(paths(&index).await?, ["/a.jpg"], "no rules and no record keeps the rows");
 
         // An index written before date rules existed has no record at all.
         sqlx::query("DELETE FROM timeline_settings WHERE key = 'date_rules'").execute(&index.db).await?;
         index.reset_for_date_rules(r#"[{"path":"**"}]"#, true).await?;
-        assert!(paths(&index.page(&lib(), &TimelineAnchor::Newest, 10).await?).is_empty());
+        assert!(paths(&index).await?.is_empty());
         assert!(month_counts(&index).await?.is_empty());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn libraries_are_merged_into_one_order_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = index(&dir).await?;
-        insert_into(
-            &index,
-            "a",
-            &[row("/1.jpg", "/1.jpg", "2024-03-01T00:00:00"), row("/same.jpg", "/same.jpg", "2024-02-01T00:00:00")],
-        )
-        .await?;
-        insert_into(
-            &index,
-            "b",
-            &[row("/2.jpg", "/2.jpg", "2024-02-15T00:00:00"), row("/same.jpg", "/same.jpg", "2024-02-01T00:00:00")],
-        )
-        .await?;
-        insert_into(&index, "c", &[row("/3.jpg", "/3.jpg", "2024-02-20T00:00:00")]).await?;
-        let both = vec!["b".to_string(), "a".to_string()];
-        let listed = |page: &TimelinePage| page.rows.iter().map(|listed| format!("{}{}", listed.library, listed.row.path)).collect::<Vec<_>>();
-
-        let all = index.page(&both, &TimelineAnchor::Newest, 10).await?;
-        assert_eq!(listed(&all), ["a/1.jpg", "b/2.jpg", "a/same.jpg", "b/same.jpg"], "同じ日時は Library の id の順");
-
-        // 同じ日時、同じ path の Entry が Library の境目にあっても、ページは重ならず飛ばさない。
-        let mut seen = Vec::new();
-        let mut page = index.page(&both, &TimelineAnchor::Newest, 1).await?;
-        loop {
-            seen.extend(listed(&page));
-            let Some(next) = page.next.clone() else { break };
-            page = index.page(&both, &TimelineAnchor::After(next), 1).await?;
-        }
-        assert_eq!(seen, listed(&all));
-        let last = all.rows.last().unwrap().cursor();
-        let previous = index.page(&both, &TimelineAnchor::Before(last), 1).await?;
-        assert_eq!(listed(&previous), ["a/same.jpg"]);
-
-        let around = TimelineAnchor::Around {
-            library: "b".to_string(),
-            path: "/same.jpg".to_string(),
-        };
-        assert_eq!(listed(&index.page(&both, &around, 3).await?), ["a/same.jpg", "b/same.jpg"]);
-        let outside = TimelineAnchor::Around {
-            library: "c".to_string(),
-            path: "/3.jpg".to_string(),
-        };
-        assert_eq!(*index.page(&both, &outside, 3).await.unwrap_err().kind(), ErrorKind::NotFound, "組の外の Library の Entry");
-
-        assert_eq!(index.months(&both).await?, [("2024-03".to_string(), 1), ("2024-02".to_string(), 3)]);
-        assert!(index.page(&[], &TimelineAnchor::Newest, 10).await.is_err());
         Ok(())
     }
 
@@ -1917,7 +1648,7 @@ END
     }
 
     #[tokio::test]
-    async fn an_index_with_the_old_counts_is_migrated_to_counts_equal_to_the_rows_test() -> TestResult {
+    async fn an_index_with_the_old_counts_is_migrated_to_counts_equal_to_the_rows() -> TestResult {
         let dir = tempfile::tempdir()?;
         // An index created by the code before the counts held the kind and inside-archive: the first two migrations and the old triggers.
         let options = SqliteConnectOptions::new()
@@ -1952,11 +1683,14 @@ END
         assert_counts_equal_rows(&index).await?;
         assert_eq!(held_counts(&index).await?.len(), 7, "per Library, month, kind, and inside-archive");
         assert_eq!(
-            index.months(&["a".to_string(), "b".to_string()]).await?,
+            index.count_months(&reading(vec![location("a", "/"), location("b", "/")], true, true, vec![])).await?,
             [("2024-02".to_string(), 4), ("2024-01".to_string(), 4)],
             "the months of whole Libraries are what they were before the migration"
         );
-        assert_eq!(index.months(&["a".to_string()]).await?, [("2024-02".to_string(), 3), ("2024-01".to_string(), 4)]);
+        assert_eq!(
+            index.count_months(&reading(vec![location("a", "/")], true, true, vec![])).await?,
+            [("2024-02".to_string(), 3), ("2024-01".to_string(), 4)]
+        );
 
         // The new triggers replaced the old ones and keep the counts afterwards.
         insert_into(&index, "a", &[video("/y.zip/1.mp4", "/y.zip", "2024-03-01T00:00:00")]).await?;
@@ -1975,7 +1709,7 @@ END
     }
 
     #[tokio::test]
-    async fn a_new_index_holds_counts_per_kind_and_inside_archive_test() -> TestResult {
+    async fn a_new_index_holds_counts_per_kind_and_inside_archive() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         insert(&index, &mixed_rows()).await?;
@@ -1991,12 +1725,12 @@ END
                 ("lib".to_string(), "2024-02".to_string(), "video".to_string(), 1, 1),
             ]
         );
-        assert_eq!(index.months(&lib()).await?, [("2024-02".to_string(), 3), ("2024-01".to_string(), 4)]);
+        assert_eq!(month_counts(&index).await?, [("2024-02".to_string(), 3), ("2024-01".to_string(), 4)]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn counts_follow_deletes_redating_and_upserts_test() -> TestResult {
+    async fn counts_follow_deletes_redating_and_upserts() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = index(&dir).await?;
         insert(&index, &mixed_rows()).await?;
@@ -2052,9 +1786,9 @@ END
         TimelineLocation::new(library, path, true)
     }
 
-    /// The Library and the path of every row of a page, as `library:path`.
-    fn listed(page: &TimelinePage) -> Vec<String> {
-        page.rows.iter().map(|listed| format!("{}:{}", listed.library, listed.row.path)).collect()
+    /// The Library and the path of every row, as `library:path`.
+    fn listed(rows: &[TimelineListedRow]) -> Vec<String> {
+        rows.iter().map(|listed| format!("{}:{}", listed.library, listed.row.path)).collect()
     }
 
     fn reading(locations: Vec<TimelineLocation>, recursive: bool, inside_archives: bool, kinds: Vec<TimelineKind>) -> TimelineReading {
@@ -2095,8 +1829,16 @@ END
         Ok(index)
     }
 
+    fn cursor(listed: &TimelineListedRow) -> TimelineCursor {
+        TimelineCursor {
+            date: listed.row.date.text(),
+            library: listed.library.clone(),
+            path: listed.row.path.clone(),
+        }
+    }
+
     async fn read_all(index: &TimelineIndex, reading: &TimelineReading) -> Result<Vec<String>> {
-        Ok(listed(&index.read(reading, &TimelineAnchor::Newest, 100).await?))
+        Ok(listed(&index.older_rows(reading, None, 100).await?))
     }
 
     fn strings(values: &[&str]) -> Vec<String> {
@@ -2104,7 +1846,7 @@ END
     }
 
     #[tokio::test]
-    async fn library_roots_are_read_together_by_the_date_order_test() -> TestResult {
+    async fn library_roots_are_read_together_by_the_date_order() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
         let roots = vec![location("b", "/"), location("a", "/")];
@@ -2129,9 +1871,6 @@ END
             ]),
             "the same timeline date by Library id, then by path"
         );
-        // The page of whole Libraries, the roots of a Scope, is this reading.
-        let page = index.page(&strings(&["b", "a"]), &TimelineAnchor::Newest, 100).await?;
-        assert_eq!(listed(&page), all);
 
         // Without the insides of archives only the rows whose path is their local file's are read.
         let outside = read_all(&index, &reading(roots.clone(), true, false, vec![])).await?;
@@ -2149,7 +1888,7 @@ END
     }
 
     #[tokio::test]
-    async fn a_folder_start_reads_the_rows_under_its_path_test() -> TestResult {
+    async fn a_folder_start_reads_the_rows_under_its_path() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
         let folder = vec![location("a", "/f")];
@@ -2191,7 +1930,7 @@ END
     }
 
     #[tokio::test]
-    async fn an_archive_location_reads_every_row_under_it_test() -> TestResult {
+    async fn an_archive_location_reads_every_row_under_it() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
         let archive = vec![archive_location("a", "/f/pack.zip")];
@@ -2221,7 +1960,7 @@ END
     }
 
     #[tokio::test]
-    async fn starts_of_both_shapes_are_merged_and_a_repeated_start_is_read_once_test() -> TestResult {
+    async fn starts_of_both_shapes_are_merged_and_a_repeated_start_is_read_once() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
         let locations = vec![location("b", "/"), location("a", "/g"), location("a", "/f"), location("a", "/g")];
@@ -2232,15 +1971,12 @@ END
         // Locations that overlap list a row once.
         let overlapping = vec![location("a", "/"), location("a", "/f")];
         assert_eq!(read_all(&index, &reading(overlapping, true, true, vec![])).await?.len(), 10);
-        assert!(
-            index.read(&reading(vec![], true, true, vec![]), &TimelineAnchor::Newest, 10).await.is_err(),
-            "a reading has a location"
-        );
+        assert!(index.older_rows(&reading(vec![], true, true, vec![]), None, 10).await.is_err(), "a reading has a location");
         Ok(())
     }
 
     #[tokio::test]
-    async fn cursors_join_without_a_repeat_or_a_gap_over_every_shape_of_start_test() -> TestResult {
+    async fn cursors_join_without_a_repeat_or_a_gap_over_every_shape_of_start() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
         let readings = [
@@ -2253,24 +1989,20 @@ END
             let all = read_all(&index, reading).await?;
             for limit in 1..=4 {
                 let mut forward = Vec::new();
-                let mut page = index.read(reading, &TimelineAnchor::Newest, limit).await?;
-                assert_eq!(page.previous, None);
-                loop {
-                    forward.extend(listed(&page));
-                    let Some(next) = page.next.clone() else { break };
-                    page = index.read(reading, &TimelineAnchor::After(next), limit).await?;
+                let mut rows = index.older_rows(reading, None, limit).await?;
+                while let Some(last) = rows.last().map(cursor) {
+                    forward.extend(listed(&rows));
+                    assert_eq!(index.exists_older(reading, &last).await?, forward.len() < all.len());
+                    rows = index.older_rows(reading, Some(&last), limit).await?;
                 }
                 assert_eq!(forward, all, "forward by {limit}");
 
-                let last = index.read(reading, &TimelineAnchor::Newest, 100).await?.rows.last().unwrap().cursor();
-                let mut backward = vec![format!("{}:{}", last.library, last.path)];
-                let mut page = index.read(reading, &TimelineAnchor::Before(last), limit).await?;
-                loop {
-                    let mut current = listed(&page);
-                    current.extend(backward);
-                    backward = current;
-                    let Some(previous) = page.previous.clone() else { break };
-                    page = index.read(reading, &TimelineAnchor::Before(previous), limit).await?;
+                let mut backward = all[all.len() - 1..].to_vec();
+                let mut rows = index.older_rows(reading, None, 100).await?.split_off(all.len() - 1);
+                while let Some(first) = rows.first().map(cursor) {
+                    assert_eq!(index.exists_newer(reading, &first).await?, backward.len() < all.len());
+                    rows = index.newer_rows(reading, &first, limit).await?;
+                    backward.splice(0..0, listed(&rows));
                 }
                 assert_eq!(backward, all, "backward by {limit}");
             }
@@ -2279,41 +2011,23 @@ END
     }
 
     #[tokio::test]
-    async fn month_and_around_start_where_the_reading_has_rows_test() -> TestResult {
+    async fn rows_before_a_date_are_merged_over_the_starts() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
-        let all = reading(vec![location("a", "/"), location("b", "/")], true, true, vec![]);
+        let starts = reading(vec![location("a", "/f"), location("b", "/")], true, true, vec![]);
+        let before = async |date: &str, limit| Ok::<_, Error>(listed(&index.older_than_date_rows(&starts, date, limit).await?));
+        assert_eq!(before("2024-03-08T00:00:01", 3).await?, strings(&["a:/f/p1.jpg", "b:/f/p1.jpg", "a:/f/q.mp4"]));
+        assert_eq!(before("2024-03-01T00:00:00", 3).await?, strings(&["b:/y.zip/z.jpg"]));
+        assert!(before("2024-02-20T00:00:00", 3).await?.is_empty());
+        Ok(())
+    }
 
-        let page = index.read(&all, &TimelineAnchor::Month("2024-02".to_string()), 5).await?;
-        assert_eq!(listed(&page), strings(&["b:/y.zip/z.jpg"]));
-        assert!(page.previous.is_some() && page.next.is_none());
-        let page = index.read(&all, &TimelineAnchor::Month("2024-04".to_string()), 2).await?;
-        assert_eq!(
-            listed(&page),
-            strings(&["a:/top1.jpg", "b:/top1.jpg"]),
-            "an empty month starts at the next older month that has Entries"
-        );
-        let empty = index.read(&all, &TimelineAnchor::Month("2024-01".to_string()), 2).await?;
-        assert!(empty.rows.is_empty() && empty.previous.is_none() && empty.next.is_none());
-        assert!(index.read(&all, &TimelineAnchor::Month("2024-13".to_string()), 2).await.is_err());
-
-        let around = |library: &str, path: &str| TimelineAnchor::Around {
-            library: library.to_string(),
-            path: path.to_string(),
-        };
-        let page = index.read(&all, &around("a", "/f/q.mp4"), 5).await?;
-        assert_eq!(
-            listed(&page),
-            strings(&["a:/f/p1.jpg", "b:/f/p1.jpg", "a:/f/q.mp4", "a:/f/sub/p2.jpg", "a:/f/pack.zip/i1.jpg"])
-        );
-        assert!(page.previous.is_some() && page.next.is_some());
-
-        // The named Entry must be one the locations read, with their conditions applied.
+    #[tokio::test]
+    async fn a_row_is_found_only_by_a_reading_that_reads_it() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let index = scope_index(&dir).await?;
         let folder = reading(vec![location("a", "/f")], true, false, vec![TimelineKind::Image]);
-        assert_eq!(
-            listed(&index.read(&folder, &around("a", "/f/sub/p2.jpg"), 3).await?),
-            strings(&["a:/f/p1.jpg", "a:/f/sub/p2.jpg"])
-        );
+        assert!(index.row_of(&folder, "a", "/f/sub/p2.jpg").await?.is_some());
         for (library, path) in [
             ("a", "/f/q.mp4"),           // another kind
             ("a", "/f/pack.zip/i1.jpg"), // inside an archive the Scope does not read
@@ -2321,19 +2035,25 @@ END
             ("b", "/f/p1.jpg"),          // in another Library
             ("a", "/missing.jpg"),       // not a row
         ] {
-            let error = index.read(&folder, &around(library, path), 3).await.unwrap_err();
-            assert_eq!(*error.kind(), ErrorKind::NotFound, "{library}{path}");
+            assert_eq!(index.row_of(&folder, library, path).await?, None, "{library}{path}");
         }
         let archive = reading(vec![archive_location("a", "/f/pack.zip")], true, false, vec![]);
-        assert_eq!(index.read(&archive, &around("a", "/f/pack.zip/nested.7z/n1.jpg"), 1).await?.rows.len(), 1);
+        assert!(index.row_of(&archive, "a", "/f/pack.zip/nested.7z/n1.jpg").await?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_month_ends_at_the_first_day_of_the_next_one() -> TestResult {
+        assert_eq!(TimelineIndex::month_end("2024-02")?, "2024-03-01T00:00:00");
+        assert_eq!(TimelineIndex::month_end("2024-12")?, "2025-01-01T00:00:00");
+        assert!(TimelineIndex::month_end("2024-13").is_err());
         Ok(())
     }
 
     /// The number of rows of each month, counted from the rows that `reading` returns.
     async fn months_of_rows(index: &TimelineIndex, reading: &TimelineReading) -> Result<Vec<(String, u64)>> {
-        let page = index.read(reading, &TimelineAnchor::Newest, 1000).await?;
         let mut months = Vec::<(String, u64)>::new();
-        for listed in &page.rows {
+        for listed in &index.older_rows(reading, None, 1000).await? {
             let month = listed.row.date.text()[..7].to_string();
             match months.last_mut() {
                 Some((last, count)) if *last == month => *count += 1,
@@ -2344,7 +2064,7 @@ END
     }
 
     #[tokio::test]
-    async fn the_months_over_locations_equal_the_rows_every_way_of_reading_test() -> TestResult {
+    async fn the_months_over_locations_equal_the_rows_every_way_of_reading() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
         let kinds = [vec![], vec![TimelineKind::Image], vec![TimelineKind::Video], vec![TimelineKind::Image, TimelineKind::Video]];
@@ -2390,7 +2110,7 @@ END
     }
 
     #[tokio::test]
-    async fn the_months_of_whole_libraries_are_summed_from_the_held_counts_test() -> TestResult {
+    async fn the_months_of_whole_libraries_are_summed_from_the_held_counts() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = scope_index(&dir).await?;
         // Make the held count of one month differ from its rows to see which reading takes it.
@@ -2424,7 +2144,7 @@ END
     }
 
     #[test]
-    fn cursor_round_trips_test() -> TestResult {
+    fn cursor_round_trips() -> TestResult {
         let cursor = TimelineCursor {
             date: "2024-01-01T00:00:00".to_string(),
             library: "my.photos".to_string(),
@@ -2434,7 +2154,7 @@ END
         assert_eq!(TimelineCursor::parse(&cursor.encode())?, cursor);
         assert!(TimelineCursor::parse("2024-01-01").is_err());
         assert!(TimelineCursor::parse("2024-01-01T00:00:00relative").is_err());
-        assert!(TimelineCursor::parse("2024-01-01T00:00:00/a.jpg").is_err(), "Library のない cursor");
+        assert!(TimelineCursor::parse("2024-01-01T00:00:00/a.jpg").is_err(), "a cursor without a Library");
         Ok(())
     }
 }

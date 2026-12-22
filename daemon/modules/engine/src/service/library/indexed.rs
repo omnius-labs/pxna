@@ -185,6 +185,8 @@ mod tests {
 
     const LIBRARY: &str = "test";
     const USER: &str = "owner";
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: Duration = Duration::from_secs(30);
 
     fn write(root: &Path, relative: &str, bytes: &[u8]) -> TestResult {
         let path = root.join(relative);
@@ -240,13 +242,13 @@ mod tests {
 
     /// Runs a full aggregation of the test Library and waits for it, which makes its name index usable.
     async fn aggregate(state: &Engine) -> TestResult {
-        state.names.verified().await;
-        assert!(!state.names.is_usable(LIBRARY).await);
+        let names = &state.library.indexed.names;
+        assert!(!tokio::time::timeout(HANG, names.is_usable_checked(LIBRARY)).await?);
         state.timeline.scan(LIBRARY)?;
         for _ in 0..400 {
             let status = state.timeline.status(LIBRARY).await?;
             if !status.running && status.completed_at.is_some() {
-                assert!(state.names.is_usable(LIBRARY).await);
+                assert!(names.is_usable(LIBRARY).await);
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -468,13 +470,34 @@ mod tests {
         let indexed = state.library.indexed.clone();
         let library = state.conf.libraries[0].clone();
         // Hold every permit of the detail batch, so the reads of the attributes wait.
-        let permits = state.library.details.clone().acquire_many_owned(4).await?;
-        let reading = tokio::spawn(async move { indexed.entries(&library, "/", &conditions, 100, &ExcludePatterns::default()).await });
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!reading.is_finished());
-        state.names.fail_for_test();
+        let details = state.library.details.clone();
+        let mut permits = details.clone().acquire_many_owned(4).await?;
+        let excludes = ExcludePatterns::default();
+        let mut reading = std::pin::pin!(indexed.entries(&library, "/", &conditions, 100, &excludes));
+        // A freed permit goes to the read that waits for it, so a read has begun once the permit cannot be taken back.
+        tokio::time::timeout(HANG, async {
+            loop {
+                assert!(futures::poll!(&mut reading).is_pending(), "the attributes are read only with a permit");
+                drop(permits.split(1));
+                match details.clone().try_acquire_owned() {
+                    Ok(permit) => permits.merge(permit),
+                    Err(_) => break,
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        // The index stops when a query fails, here because its table has gone.
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(state.conf.state_dir.join("listing/names.db"));
+        let database = sqlx::SqlitePool::connect_with(options).await?;
+        sqlx::query("DROP TABLE name_libraries").execute(&database).await?;
+        database.close().await;
+        assert!(!state.library.indexed.is_usable(LIBRARY).await);
         drop(permits);
-        assert!(reading.await??.is_none(), "an answer read from an index that failed meanwhile is not used");
+        assert!(
+            tokio::time::timeout(HANG, reading).await??.is_none(),
+            "an answer read from an index that failed meanwhile is not used"
+        );
         Ok(())
     }
 

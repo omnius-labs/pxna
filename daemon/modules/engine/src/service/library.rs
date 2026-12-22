@@ -625,11 +625,10 @@ mod tests {
 
     /// Runs a full aggregation of the test Library and waits for it, which makes its name index usable.
     async fn aggregate(state: &Engine) -> TestResult {
-        state.names.verified().await;
         state.timeline.scan("test")?;
         for _ in 0..400 {
             let status = state.timeline.status("test").await?;
-            if !status.running && status.completed_at.is_some() {
+            if !status.running && status.completed_at.is_some() && state.library.indexed.is_usable("test").await {
                 return Ok(());
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;

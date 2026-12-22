@@ -440,149 +440,123 @@ pub(crate) mod tests {
         std::fs::write(root.join("src/sub/y.png"), b"y")?;
         std::fs::write(root.join("dst/z.png"), b"z")?;
         // The move must start after the scan has recorded /dst/z.png, or the scan's stale read of /dst is discarded.
-        timeline_scanned(state).await?;
-        let paths = || async {
-            let page = state
-                .timeline
-                .page(&["photos".to_string()], &omnius_pxna_engine::service::TimelineAnchor::Newest, 100)
-                .await?;
-            Ok::<_, Error>(page.rows.into_iter().map(|listed| listed.row.path).collect::<Vec<_>>())
-        };
-        assert!(paths().await?.contains(&"/src/sub/y.png".to_string()));
+        let router = router(&fixture);
+        let token = login(&router).await?;
+        aggregate(&router, &token, "photos").await?;
+        assert!(timeline_paths(&router, &token).await?.contains(&"/src/sub/y.png".to_string()));
 
         let request = transfer("photos", &[("/src", true)], json!({"libraryId": "photos", "path": "/dst"}), Some("overwrite"))?;
         assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
-        let after = paths().await?;
+        let after = timeline_paths(&router, &token).await?;
         for expected in ["/dst/x.png", "/dst/sub/y.png", "/dst/z.png"] {
-            assert!(after.contains(&expected.to_string()), "{expected} を応答の前に付け替える: {after:?}");
+            assert!(after.contains(&expected.to_string()), "{expected} moves before the response: {after:?}");
         }
         assert!(!after.iter().any(|path| path.starts_with("/src/")), "{after:?}");
         Ok(())
     }
 
-    async fn names_held(state: &DaemonState) -> Vec<String> {
-        state.names().held("photos").await
+    /// The paths of the Entries of `photos` whose names contain `query`, which the name index has to answer.
+    async fn found(router: &axum::Router, token: &str, query: &str) -> TestResult<Vec<String>> {
+        let body = json!({
+            "scope": {"locations": [{"libraryId": "photos", "path": "/"}], "recursive": true, "insideArchives": false},
+            "filter": {"query": query},
+            "sort": "name",
+            "page": {"kind": "offset", "limit": 100},
+        });
+        let response = send(router, Method::POST, "/api/v1/entries", &[("authorization", token)], Some(body)).await?;
+        assert_eq!(response.body["warnings"]["walkedLocations"], json!([]), "{}", response.body);
+        entry_paths(&response)
+    }
+
+    fn entry_paths(response: &HttpResponse) -> TestResult<Vec<String>> {
+        let items = response.body["items"].as_array().ok_or("items is missing")?;
+        Ok(items.iter().map(|item| item["entry"]["path"].as_str().unwrap_or_default().to_string()).collect())
     }
 
     #[tokio::test]
-    async fn names_follow_a_delete_before_the_response_test() -> TestResult {
+    async fn a_moved_or_renamed_entry_is_found_under_its_new_name_before_the_response() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let state = &fixture.server.state;
+        let root = state.conf.libraries[0].path.clone();
+        for folder in ["src/sub", "dst", "src2"] {
+            std::fs::create_dir_all(root.join(folder))?;
+        }
+        for file in ["src/sub/moved-1.txt", "dst/moved-2.txt", "src2/moved-3.txt", "old.txt"] {
+            std::fs::write(root.join(file), b"x")?;
+        }
+        let router = router(&fixture);
+        let token = login(&router).await?;
+        aggregate(&router, &token, "photos").await?;
+
+        let request = transfer("photos", &[("/src", true)], json!({"libraryId": "photos", "path": "/dst"}), Some("overwrite"))?;
+        assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
+        assert_eq!(
+            found(&router, &token, "moved").await?,
+            ["/dst/sub/moved-1.txt", "/dst/moved-2.txt", "/src2/moved-3.txt"],
+            "a folder whose name starts the same is not touched"
+        );
+
+        let request = transfer("photos", &[("/old.txt", false)], json!({"libraryId": "photos", "path": "/new.txt"}), Some("fail"))?;
+        assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
+        assert_eq!(found(&router, &token, "new").await?, ["/new.txt"]);
+        Ok(())
+    }
+
+    /// The paths of the images and videos of `photos` in timeline-date order, the insides of archives included.
+    async fn timeline_paths(router: &axum::Router, token: &str) -> TestResult<Vec<String>> {
+        let body = json!({
+            "scope": {"locations": [{"libraryId": "photos", "path": "/"}], "recursive": true, "insideArchives": true},
+            "filter": {"kinds": ["image", "video"]},
+            "sort": "timeline_date",
+            "page": {"kind": "cursor", "limit": 100},
+        });
+        entry_paths(&send(router, Method::POST, "/api/v1/entries", &[("authorization", token)], Some(body)).await?)
+    }
+
+    #[tokio::test]
+    async fn a_deleted_entry_leaves_the_timeline_before_the_operation_completes() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let state = &fixture.server.state;
         let root = state.conf.libraries[0].path.clone();
         std::fs::create_dir_all(root.join("gone/deeper"))?;
-        std::fs::write(root.join("gone/deeper/a.txt"), b"a")?;
-        std::fs::write(root.join("single.txt"), b"s")?;
-        std::fs::write(root.join("stay.txt"), b"s")?;
-        timeline_scanned(state).await?;
-        assert!(state.names().is_usable("photos").await);
-        assert!(names_held(state).await.contains(&"/gone/deeper/a.txt:1".to_string()));
-
-        state.operations.delete_entries(&deletion("photos", &[("/single.txt", false)], false)?).await?;
-        let held = names_held(state).await;
-        assert!(!held.contains(&"/single.txt:1".to_string()) && held.contains(&"/stay.txt:1".to_string()), "{held:?}");
-
-        let operation = state.operations.delete_entries(&deletion("photos", &[("/gone", true)], true)?).await?;
-        assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
-        let held = names_held(state).await;
-        assert!(!held.iter().any(|entry| entry.starts_with("/gone")), "{held:?}");
-        assert!(held.contains(&"/stay.txt:1".to_string()));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn names_follow_a_move_within_a_library_before_the_response_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let state = &fixture.server.state;
-        let root = state.conf.libraries[0].path.clone();
-        std::fs::create_dir_all(root.join("src/sub"))?;
-        std::fs::create_dir_all(root.join("dst"))?;
-        std::fs::create_dir_all(root.join("src2"))?;
-        std::fs::write(root.join("src/x.png"), b"x")?;
-        std::fs::write(root.join("src/sub/y.txt"), b"y")?;
-        std::fs::write(root.join("dst/z.png"), b"z")?;
-        std::fs::write(root.join("src2/keep.txt"), b"k")?;
-        timeline_scanned(state).await?;
-
-        let request = transfer("photos", &[("/src", true)], json!({"libraryId": "photos", "path": "/dst"}), Some("overwrite"))?;
-        assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
-        let held = names_held(state).await;
-        for expected in ["/dst/x.png:3", "/dst/sub:0", "/dst/sub/y.txt:1", "/dst/z.png:3"] {
-            assert!(held.contains(&expected.to_string()), "{expected} moves before the response: {held:?}");
+        for file in ["gone/deeper/a.png", "single.png", "stay.png"] {
+            std::fs::write(root.join(file), b"x")?;
         }
-        assert!(!held.iter().any(|entry| entry.starts_with("/src/") || entry == "/src:0"), "{held:?}");
+        let router = router(&fixture);
+        let token = login(&router).await?;
+        aggregate(&router, &token, "photos").await?;
+        let before = timeline_paths(&router, &token).await?;
         assert!(
-            held.contains(&"/src2/keep.txt:1".to_string()),
-            "a folder whose name starts the same is not touched: {held:?}"
+            before.contains(&"/gone/deeper/a.png".to_string()) && before.contains(&"/single.png".to_string()),
+            "{before:?}"
         );
-        Ok(())
-    }
 
-    #[tokio::test]
-    async fn names_follow_a_rename_before_the_response_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let state = &fixture.server.state;
-        let root = state.conf.libraries[0].path.clone();
-        std::fs::create_dir_all(root.join("folder"))?;
-        std::fs::write(root.join("folder/Old Name.txt"), b"x")?;
-        timeline_scanned(state).await?;
-
-        // The rename goes through the scope, which tells the name index before the operation completes.
-        let request = transfer(
-            "photos",
-            &[("/folder/Old Name.txt", false)],
-            json!({"libraryId": "photos", "path": "/folder/New Name.txt"}),
-            Some("fail"),
-        )?;
-        assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
-        let held = names_held(state).await;
+        let file = state.operations.delete_entries(&deletion("photos", &[("/single.png", false)], false)?).await?;
+        assert_eq!(file.status, OperationStatus::Succeeded);
+        let after = timeline_paths(&router, &token).await?;
         assert!(
-            held.contains(&"/folder/New Name.txt:1".to_string()) && !held.contains(&"/folder/Old Name.txt:1".to_string()),
-            "{held:?}"
+            !after.contains(&"/single.png".to_string()) && after.contains(&"/gone/deeper/a.png".to_string()),
+            "{after:?}"
         );
+
+        // A folder is deleted in the background, and the listing is read only after that has ended.
+        let folder = state.operations.delete_entries(&deletion("photos", &[("/gone", true)], true)?).await?;
+        assert_eq!(wait_operation(state, &folder.id).await?.status, OperationStatus::Succeeded);
+        let after = timeline_paths(&router, &token).await?;
+        assert!(!after.iter().any(|path| path.starts_with("/gone/")), "{after:?}");
+        assert!(after.contains(&"/stay.png".to_string()), "{after:?}");
         Ok(())
     }
 
-    #[tokio::test]
-    async fn names_drop_a_path_that_left_the_library_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let state = &fixture.server.state;
-        let root = state.conf.libraries[0].path.clone();
-        std::fs::create_dir_all(root.join("leaving/inner"))?;
-        std::fs::write(root.join("leaving/inner/a.txt"), b"a")?;
-        timeline_scanned(state).await?;
-        assert!(names_held(state).await.contains(&"/leaving/inner/a.txt:1".to_string()));
-
-        // A move to another Library copies the tree there and removes the source, which reports the source path as changed.
-        let operation = state.operations.delete_entries(&deletion("photos", &[("/leaving", true)], true)?).await?;
-        assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
-        let held = names_held(state).await;
-        assert!(!held.iter().any(|entry| entry.starts_with("/leaving")), "{held:?}");
-        Ok(())
-    }
-
-    async fn timeline_paths(state: &DaemonState) -> TestResult<Vec<String>> {
-        let page = state
-            .timeline
-            .page(&["photos".to_string()], &omnius_pxna_engine::service::TimelineAnchor::Newest, 1000)
-            .await?;
-        Ok(page.rows.into_iter().map(|listed| listed.row.path).collect())
-    }
-
-    async fn timeline_scanned(state: &DaemonState) -> TestResult {
-        state.names().verified().await;
-        state.timeline.scan("photos")?;
-        // Waits by elapsed time: a Windows runner scans archives far slower and rounds short sleeps up.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
-        loop {
-            let status = state.timeline.status("photos").await?;
-            if !status.running && status.completed_at.is_some() {
+    /// Waits for the range aggregation that follows an operation.
+    async fn wait_timeline(router: &axum::Router, token: &str, expected: impl Fn(&[String]) -> bool) -> TestResult {
+        for _ in 0..200 {
+            if expected(&timeline_paths(router, token).await?) {
                 return Ok(());
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err("timeline scan did not finish".into());
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
+        Err(format!("the timeline is {:?}", timeline_paths(router, token).await?).into())
     }
 
     #[tokio::test]
@@ -594,13 +568,15 @@ pub(crate) mod tests {
         std::fs::create_dir_all(root.join("dst"))?;
         write_7z(&root.join("src/c.7z"), &[("new.png", b"new")])?;
         write_7z(&root.join("dst/c.7z"), &[("old.png", b"old pixel")])?;
-        timeline_scanned(state).await?;
-        assert!(timeline_paths(state).await?.contains(&"/dst/c.7z/old.png".to_string()));
+        let router = router(&fixture);
+        let token = login(&router).await?;
+        aggregate(&router, &token, "photos").await?;
+        assert!(timeline_paths(&router, &token).await?.contains(&"/dst/c.7z/old.png".to_string()));
 
         let request = transfer("photos", &[("/src", true)], json!({"libraryId": "photos", "path": "/dst"}), Some("overwrite"))?;
         let operation = state.operations.copy(&request).await?;
         assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
-        let after = timeline_paths(state).await?;
+        let after = timeline_paths(&router, &token).await?;
         assert!(!after.contains(&"/dst/c.7z/old.png".to_string()), "操作の完了までに旧い archive の Entry を消す: {after:?}");
         Ok(())
     }
@@ -611,22 +587,16 @@ pub(crate) mod tests {
         let state = &fixture.server.state;
         let root = state.conf.libraries[0].path.clone();
         std::fs::write(root.join("dup.png"), b"first")?;
-        timeline_scanned(state).await?;
-        assert!(timeline_paths(state).await?.contains(&"/dup.png".to_string()));
+        let router = router(&fixture);
+        let token = login(&router).await?;
+        aggregate(&router, &token, "photos").await?;
+        assert!(timeline_paths(&router, &token).await?.contains(&"/dup.png".to_string()));
 
         state
             .mutation
             .write("photos", "/dup.png", b"second", omnius_pxna_engine::service::ConflictPolicy::Rename)
             .await?;
-        let mut found = false;
-        for _ in 0..200 {
-            if timeline_paths(state).await?.iter().any(|path| path.starts_with("/dup (")) {
-                found = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        assert!(found, "別名で公開したファイルは範囲の集計で足される");
+        wait_timeline(&router, &token, |paths| paths.iter().any(|path| path.starts_with("/dup ("))).await?;
         Ok(())
     }
 
@@ -637,22 +607,16 @@ pub(crate) mod tests {
         let root = state.conf.libraries[0].path.clone();
         std::fs::write(root.join("photo.png"), b"p")?;
         std::fs::write(root.join("target.txt"), b"t")?;
-        timeline_scanned(state).await?;
-        assert!(timeline_paths(state).await?.contains(&"/photo.png".to_string()));
+        let router = router(&fixture);
+        let token = login(&router).await?;
+        aggregate(&router, &token, "photos").await?;
+        assert!(timeline_paths(&router, &token).await?.contains(&"/photo.png".to_string()));
 
         // 既存の target.txt と衝突するので、`target (1).txt` として公開される。対象外の拡張子なので、タイムラインから消える。
         let request = transfer("photos", &[("/photo.png", false)], json!({"libraryId": "photos", "path": "/target.txt"}), Some("rename"))?;
         assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
         assert!(root.join("target (1).txt").exists());
-        let mut gone = false;
-        for _ in 0..200 {
-            if timeline_paths(state).await?.iter().all(|path| !path.contains("target") && path != "/photo.png") {
-                gone = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        assert!(gone, "範囲の集計が別名の宛先を判定し直す");
+        wait_timeline(&router, &token, |paths| paths.iter().all(|path| !path.contains("target") && path != "/photo.png")).await?;
         Ok(())
     }
 
