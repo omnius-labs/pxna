@@ -56,6 +56,7 @@ enum PendingWrite {
         key: SummaryKey,
         epoch: u64,
     },
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     Barrier(tokio::sync::oneshot::Sender<()>),
 }
@@ -69,6 +70,7 @@ struct PersistenceState {
     clock: Arc<dyn Clock + Send + Sync>,
     epochs: Arc<SummaryEpochs>,
     gate: AsyncMutex<()>,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     started: tokio::sync::Notify,
 }
@@ -98,6 +100,7 @@ impl SummaryPersistence {
             clock,
             epochs,
             gate: AsyncMutex::new(()),
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(test)]
             started: tokio::sync::Notify::new(),
         });
@@ -119,8 +122,10 @@ impl SummaryPersistence {
                 let Some(state) = weak.upgrade() else {
                     break;
                 };
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 state.started.notify_one();
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 if let PendingWrite::Barrier(done) = job {
                     let _ = done.send(());
@@ -189,6 +194,7 @@ impl SummaryPersistence {
         }
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub async fn flush(&self) {
         let (send, receive) = tokio::sync::oneshot::channel();
@@ -323,6 +329,7 @@ impl PersistenceState {
         let (key, epoch) = match &job {
             PendingWrite::Save { snapshot, epoch } => (&snapshot.key, *epoch),
             PendingWrite::Touch { key, epoch } => (key, *epoch),
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(test)]
             PendingWrite::Barrier(_) => unreachable!(),
         };
@@ -378,6 +385,7 @@ impl PersistenceState {
                     .execute(&self.pool)
                     .await?;
             }
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(test)]
             PendingWrite::Barrier(_) => unreachable!(),
         }
@@ -423,6 +431,7 @@ impl PersistenceState {
                 Ok(encoded)
             }
             PendingWrite::Touch { .. } => Ok(Some(Vec::new())),
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(test)]
             PendingWrite::Barrier(_) => unreachable!(),
         }

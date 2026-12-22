@@ -77,6 +77,7 @@ impl LibraryRelativePath {
 pub struct LibraryPathResolver {
     storage: Arc<StorageService>,
     max_nested_depth: usize,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     stat_calls: std::sync::atomic::AtomicUsize,
 }
@@ -86,11 +87,13 @@ impl LibraryPathResolver {
         Self {
             storage,
             max_nested_depth,
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(test)]
             stat_calls: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub async fn resolve(&self, library_root: &Path, relative: &LibraryRelativePath) -> Result<NestedPathBuf> {
         Ok(self.resolve_entry(library_root, relative).await?.path().to_nested_path_buf())
@@ -180,6 +183,7 @@ impl LibraryPathResolver {
     }
 
     async fn stat(&self, path: &Path) -> io::Result<std::fs::Metadata> {
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         self.stat_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         tokio::fs::metadata(path).await

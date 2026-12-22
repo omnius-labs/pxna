@@ -22,8 +22,10 @@ const UNIX_SYMLINK: u32 = 0o120000;
 #[derive(Clone)]
 pub(super) struct SevenZipArchive {
     archive: Arc<Archive>,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     decode_count: Arc<std::sync::atomic::AtomicUsize>,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     decoded_bytes: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -61,8 +63,10 @@ impl SevenZipArchive {
         Ok((
             Self {
                 archive: Arc::new(archive),
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 decode_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 decoded_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             },
@@ -84,6 +88,7 @@ impl SevenZipArchive {
 
     /// block を 1 回 decode し、block に含まれる全 file を `staging_dir` 配下の一時 file として返す。
     pub fn extract(&self, source_path: &Path, block_index: usize, staging_dir: &Path) -> Result<Vec<(String, tempfile::NamedTempFile)>> {
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         self.decode_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if block_index >= self.archive.blocks.len() {
@@ -102,6 +107,7 @@ impl SevenZipArchive {
                 let path = ArchiveEntryPath::normalize(&file.name, kind == FsEntryKind::Dir).map_err(Self::to_callback_error)?;
                 let mut output = tempfile::NamedTempFile::new_in(staging_dir)?;
                 let _copied = std::io::copy(reader, output.as_file_mut())?;
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 self.decoded_bytes.fetch_add(_copied, std::sync::atomic::Ordering::SeqCst);
                 output.as_file_mut().flush()?;
@@ -114,11 +120,13 @@ impl SevenZipArchive {
         Ok(outputs)
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn decode_count(&self) -> usize {
         self.decode_count.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn decoded_bytes(&self) -> u64 {
         self.decoded_bytes.load(std::sync::atomic::Ordering::SeqCst)

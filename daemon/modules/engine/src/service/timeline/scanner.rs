@@ -110,6 +110,7 @@ impl ArchiveNames {
 }
 
 /// Counts, for the tests, the archives read for the timeline and the archives read for the name index alone.
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 #[derive(Default)]
 struct ArchiveReads {
@@ -141,6 +142,7 @@ pub struct TimelineScanner {
     probes: Arc<Semaphore>,
     locks: Mutex<HashMap<String, Arc<TokioMutex<()>>>>,
     slots: Mutex<HashMap<String, Arc<TokioMutex<()>>>>,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     reads: ArchiveReads,
 }
@@ -159,12 +161,14 @@ impl TimelineScanner {
             probes: Arc::new(Semaphore::new(limits.probes)),
             locks: Mutex::new(HashMap::new()),
             slots: Mutex::new(HashMap::new()),
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(test)]
             reads: ArchiveReads::default(),
         }
     }
 
     /// The archives read since the last call, for the timeline and for the name index alone, and starts counting again.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn take_archive_reads(&self) -> (usize, usize) {
         (self.reads.timeline.swap(0, Ordering::Relaxed), self.reads.names.swap(0, Ordering::Relaxed))
@@ -420,6 +424,7 @@ impl TimelineScanner {
     ///
     /// For `ArchiveRead::NamesOnly`, only the nested archives down to `max_nested_depth` are extracted, and the timeline's rows are not touched.
     async fn read_archive(&self, target: &TimelineScan<'_>, candidate: &Candidate, identity: String, read: ArchiveRead) -> Result<()> {
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         match read {
             ArchiveRead::Timeline => self.reads.timeline.fetch_add(1, Ordering::Relaxed),
@@ -637,6 +642,7 @@ impl TimelineScanner {
         })
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     /// 索引が覚えているファイルの値が、今のファイルと違うか。上書きされたファイルの行を、応答の前に消すかを決める。
     /// 索引に行のないファイルと、名前の変更で付け替えた行（値は同じ）は、違わないものとして扱う。

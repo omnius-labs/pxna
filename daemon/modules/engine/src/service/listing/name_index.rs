@@ -235,6 +235,7 @@ impl NameCursor {
         }
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn abort_handle(&self) -> tokio::task::AbortHandle {
         self.task.abort_handle()
@@ -389,6 +390,7 @@ enum Work {
         generation: i64,
     },
     /// Changes nothing; it is done when everything queued before it is. Tests use it to read what aggregation wrote.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     Barrier,
 }
@@ -410,6 +412,7 @@ pub struct NameIndex {
     writer: Option<mpsc::Sender<Write>>,
     health: Arc<Health>,
     /// The check of the file that runs after startup. Tests wait for it.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     verification: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -421,6 +424,7 @@ impl NameIndex {
             db: None,
             writer: None,
             health: Arc::new(Health::new(true, PathBuf::new())),
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(any(test, feature = "test-support"))]
             verification: Mutex::new(None),
         }
@@ -461,12 +465,14 @@ impl NameIndex {
         // Reading every page of a large file takes a while, so the file is checked in the background and the index answers nothing until it
         // has passed. A file that fails stops the index for the process, and the next startup discards it.
         let verification = check.then(|| tokio::spawn(Self::verify(pool.clone(), health.clone())));
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(not(any(test, feature = "test-support")))]
         drop(verification);
         Self {
             db: Some(pool),
             writer: Some(writer),
             health,
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(any(test, feature = "test-support"))]
             verification: Mutex::new(verification),
         }
@@ -490,6 +496,7 @@ impl NameIndex {
     }
 
     /// Runs the integrity check now, for a test that opened the index without it.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub async fn verify_now(&self) {
         if let Some(db) = &self.db {
@@ -498,6 +505,7 @@ impl NameIndex {
     }
 
     /// Waits for the integrity check that startup began.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     pub async fn verified(&self) {
         let handle = self.verification.lock().take();
@@ -568,6 +576,7 @@ impl NameIndex {
     }
 
     /// Stops the index as a failure of the file would. For tests of what happens when it fails while it is read.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn fail_for_test(&self) {
         self.health.settle::<()>(Err(Error::new(ErrorKind::IoError).with_message("injected failure")));
@@ -597,12 +606,14 @@ impl NameIndex {
     }
 
     /// Waits until everything queued so far has been applied. For tests, which read what aggregation wrote without waiting.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     pub async fn flush(&self) {
         self.queue(Work::Barrier, true).await;
     }
 
     /// Every Entry of the Library as `path:kind`, sorted, without the root. For tests of the code that feeds the index.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     pub async fn held(&self, library: &str) -> Vec<String> {
         self.flush().await;
@@ -627,6 +638,7 @@ impl NameIndex {
     }
 
     /// The paths of the Library's folder rows that are an archive or inside one, sorted. For tests of the code that feeds the index.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub async fn marked_folders(&self, library: &str) -> Vec<String> {
         self.flush().await;
@@ -979,6 +991,7 @@ impl NameIndex {
             Work::Usable { library, generation } => Self::write_usable(db, &library, generation).await,
             Work::Begin { library, generation } => Self::write_begin(db, &library, generation).await,
             Work::Children { .. } => Ok(()),
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(any(test, feature = "test-support"))]
             Work::Barrier => Ok(()),
         }

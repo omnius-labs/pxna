@@ -249,6 +249,7 @@ impl TimelineService {
         })
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     /// `library_ids` の Entry を 1 本の並びにしたページ。どれかの Library がなければ `NotFound` にする。
     pub async fn page(&self, library_ids: &[String], anchor: &TimelineAnchor, limit: usize) -> Result<TimelinePage> {
@@ -269,6 +270,7 @@ impl TimelineService {
         snapshot.timeline(library_id, options, &self.index).await
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     /// `library_ids` の月ごとの件数の和。どれかの Library がなければ `NotFound` にする。
     pub async fn months(&self, library_ids: &[String]) -> Result<Vec<(String, u64)>> {
@@ -292,6 +294,7 @@ impl TimelineService {
 
     /// Applies a set of changed paths the way the Timeline observer applies the changes that produce them, for the tests of this service:
     /// the rows of a path that no longer exists, or of a file whose contents changed, are removed, and the paths that exist are aggregated again.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub async fn changed(self: &Arc<Self>, changes: &HashMap<String, Vec<String>>) {
         for (library_id, paths) in changes {

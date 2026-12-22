@@ -121,6 +121,7 @@ impl LibraryChangeDispatcher {
     }
 
     /// The observers in the fixed order in which commits reserve their slots.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn observers(&self) -> Vec<&'static str> {
         self.queues.read().iter().map(|(name, _)| *name).collect()
@@ -334,6 +335,7 @@ struct OperationInner {
 }
 
 impl OperationHandle {
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn id(&self) -> OperationId {
         self.0.id
@@ -387,12 +389,14 @@ impl Drop for OperationInner {
 }
 
 /// A worker held by [`LibraryChangeDispatcher::hold`].
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 pub struct QueueHold {
     gate: Arc<Semaphore>,
     task: JoinHandle<Result<()>>,
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 impl QueueHold {
     /// Lets the worker go on and waits until it has.
@@ -402,6 +406,7 @@ impl QueueHold {
     }
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 impl LibraryChangeDispatcher {
     /// Keeps the worker of `observer` busy until the hold is released, so that what is sent to its queue afterwards waits behind it.

@@ -15,6 +15,7 @@ pub struct ListingSource {
 }
 
 impl ListingSource {
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     /// A Library's listing for the search API.
     pub fn new(library_id: &str, snapshot: Arc<ListingSnapshot>, options: ListOptions) -> Self {

@@ -149,6 +149,7 @@ pub struct TimelineListedRow {
 }
 
 impl TimelineListedRow {
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     pub fn cursor(&self) -> TimelineCursor {
         TimelineCursor {
@@ -228,6 +229,7 @@ pub enum TimelineAnchor {
     Around { library: String, path: String },
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(any(test, feature = "test-support"))]
 /// 新しい順に並べたページと、その前後を読むための cursor。前後に Entry がなければ `None` にする。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,6 +305,7 @@ impl TimelineReading {
         self
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     /// Every row of the Libraries `ids`, of both kinds, the insides of archives included.
     fn of_libraries(ids: &[String]) -> Self {
@@ -596,12 +599,14 @@ impl PathRange {
     }
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 /// 読み出しの対象にする Library の組。空の組は作れない。
 struct TimelineLibraries<'a> {
     ids: &'a [String],
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 impl<'a> TimelineLibraries<'a> {
     fn new(ids: &'a [String]) -> Result<Self> {
@@ -1147,12 +1152,14 @@ ON CONFLICT (library_id, path) DO UPDATE SET
 
     // ---- 読み出し ----
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     /// `libraries` の Entry を 1 本の並びにしたページ。`libraries` は空でない。
     pub async fn page(&self, libraries: &[String], anchor: &TimelineAnchor, limit: usize) -> Result<TimelinePage> {
         self.read(&TimelineReading::of_libraries(libraries), anchor, limit).await
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     /// The page of the rows of `reading`'s locations as one sequence, newest timeline date first, with the Entries of the same timeline date
     /// ordered by Library id and then by path. Locations that overlap list a row once. `reading` has at least one location.
@@ -1206,6 +1213,7 @@ ON CONFLICT (library_id, path) DO UPDATE SET
         Ok(TimelinePage { rows, previous, next })
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     /// `libraries` の月ごとの件数を足し合わせ、新しい月から並べる。`libraries` は空でない。
     pub async fn months(&self, libraries: &[String]) -> Result<Vec<(String, u64)>> {

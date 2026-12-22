@@ -75,8 +75,10 @@ impl LocalEntryReader for MetadataReader {
 impl LocalListingRuntime {
     pub const BATCH_SIZE: usize = 64;
     pub const PARALLEL_BATCHES: usize = 2;
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     const MAX_SCANS: usize = 12;
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     const MAX_WORKERS: usize = 3;
 

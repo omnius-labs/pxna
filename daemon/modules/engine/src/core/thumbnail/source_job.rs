@@ -309,6 +309,7 @@ where
     }
 
     /// The number of sources that have a job. The tests use it to check that finished jobs leave nothing behind.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub(super) fn sources(&self) -> usize {
         self.table.entries.lock().len()

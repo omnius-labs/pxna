@@ -147,6 +147,7 @@ impl ThumbnailCache {
     }
 
     /// Removes the index row of a key, so that a test can make a cached entry missing.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub(super) async fn forget(&self, key: &ThumbnailKey) -> Result<()> {
         sqlx::query("DELETE FROM entries WHERE key = ?1").bind(key.hex()).execute(&self.db).await?;
@@ -155,6 +156,7 @@ impl ThumbnailCache {
 
     /// 枠の容量を 1 件で超える画像は、キャッシュせずに `false` を返す。
     /// The generator stores in batches with `put_many`, so only tests use this single-entry form.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub async fn put(&self, key: &ThumbnailKey, bucket: CacheBucket, image: &CachedImage) -> Result<bool> {
         Ok(self.put_many(&[(key, bucket, image)]).await?[0])

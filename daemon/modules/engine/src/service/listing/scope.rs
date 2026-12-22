@@ -128,6 +128,7 @@ impl Scope {
 }
 
 /// Test helpers: the tests name a location by the compact text `library/path`, which is the Library id and the path as given, the path with its leading `/` or none.
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 impl ScopeLocation {
     /// Splits `value` at its first `/` into the Library id and the path, which is empty when there is none.
@@ -142,6 +143,7 @@ impl ScopeLocation {
     }
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 impl Scope {
     /// A Scope of the locations named by `ScopeLocation::parse`.

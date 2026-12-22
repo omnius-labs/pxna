@@ -77,6 +77,7 @@ pub struct ListOptions {
 }
 
 impl ListOptions {
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_query(query: &FolderQuery) -> Result<Self> {
         Ok(Self {
@@ -98,6 +99,7 @@ impl ListOptions {
     }
 
     /// 検索の条件。隠し Entry は含めず、フォルダ扱いの Entry だけに絞る指定は受け付けない。
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn from_search(query: &SearchQuery) -> Result<Self> {
         let tags = query.tag.iter().map(|tag| tag.as_str()).collect::<Vec<_>>();
@@ -324,11 +326,13 @@ impl ListOptions {
         Ok(limit as usize)
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn paginate(&self, entries: &ListingEntries, snapshot: String) -> FolderPage {
         self.page(entries, &self.sort.indices(entries), snapshot)
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     pub fn page(&self, entries: &ListingEntries, indices: &[usize], snapshot: String) -> FolderPage {
         let kept = self.kept_kinds(entries.read_archives);
@@ -347,6 +351,7 @@ impl ListOptions {
         FolderPage::new(page, total, self.offset, self.selection.snapshot_id(snapshot), entries.truncated)
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     /// Finds the position of the Entry at `path` and cuts the page that holds it at a multiple of `limit`.
     /// The position counts after the conditions are applied, and an Entry outside them gives `None`.
@@ -782,6 +787,7 @@ impl ListingEntries {
         self.indexed
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn from_entries(entries: Vec<Entry>) -> Self {
         Self {
@@ -792,11 +798,13 @@ impl ListingEntries {
         }
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn reading_archives(self) -> Self {
         Self { read_archives: true, ..self }
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn truncated_from_entries(entries: Vec<Entry>) -> Self {
         Self {

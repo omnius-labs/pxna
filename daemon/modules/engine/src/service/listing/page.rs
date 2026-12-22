@@ -3,6 +3,7 @@ use crate::model::{Entry, EntrySummary};
 use crate::prelude::*;
 use serde::{Deserialize, Serialize};
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(any(test, feature = "test-support"))]
 /// One page of the Entries of one folder, cut from its snapshot by `offset`.
 #[derive(Debug, Clone, PartialEq)]
@@ -14,6 +15,7 @@ pub struct FolderPage {
     pub truncated: bool,
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(any(test, feature = "test-support"))]
 impl FolderPage {
     pub fn new(entries: Vec<Entry>, total_count: u64, offset: u64, snapshot: String, truncated: bool) -> Self {
@@ -77,6 +79,7 @@ pub struct SummaryQuery {
 }
 
 /// One page of the name search over several Libraries, which only the tests of the name index read now that `listEntries` is the listing.
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchPage {
@@ -88,6 +91,7 @@ pub struct SearchPage {
     pub indexed: bool,
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 impl SearchPage {
     pub fn new(entries: Vec<SearchItem>, total_count: u64, offset: u64, snapshot: String, truncated_library_ids: Vec<String>, indexed: bool) -> Self {
@@ -102,6 +106,7 @@ impl SearchPage {
     }
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchItem {
@@ -109,6 +114,7 @@ pub struct SearchItem {
     pub entry: Entry,
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 impl SearchItem {
     pub fn new(library_id: String, entry: Entry) -> Self {
@@ -117,6 +123,7 @@ impl SearchItem {
 }
 
 /// The conditions of the name search that the tests of the name index read through.
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -137,6 +144,7 @@ pub struct SearchQuery {
 }
 
 /// The conditions of a listing of one folder that the tests of sorting and filtering read through.
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

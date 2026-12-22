@@ -42,6 +42,7 @@ impl LibraryMutation {
         let task = tokio::spawn(async move {
             let _open = &operation;
             let _lock = shared.commit_lock.lock().await;
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(test)]
             {
                 let gate = shared.gate.lock().take();

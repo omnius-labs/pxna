@@ -33,7 +33,7 @@ Definitions of words are not in this document.
 | [plans.md](./plans.md)                        | Work in progress and dependencies                                                                                                                        |
 | [measurements.md](./measurements.md)          | Measurement records specifying commits and environments, comparison procedures, aggregate values, measurement conditions and limits                      |
 | [reviews.md](./reviews.md)                    | History of reviews and transcription status of findings                                                                                                  |
-| [Rust Coding Conventions](./coding/rust.md)  | The shape of Rust code, the reasons, check methods, how to make exceptions                                                                               |
+| [core-rs docs/coding/rust](https://github.com/omnius-labs/core-rs/tree/main/docs/coding/rust) | Rust structure and testing conventions. `daemon/refs/core-rs` pins the version that applies |
 | [daemon/openapi.yaml](../daemon/openapi.yaml) | API paths, parameters, schemas, status codes                                                                                                             |
 | [daemon/sockets/image.schema.json](../daemon/sockets/image.schema.json) | The messages of the image socket and their value ranges                                                                          |
 | [README.md](../README.md)                     | Setup procedure and dependent packages                                                                                                                   |

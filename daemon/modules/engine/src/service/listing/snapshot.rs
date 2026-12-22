@@ -13,6 +13,7 @@ use futures::{
 use jiff::{SignedDuration, Timestamp};
 use omnius_core_base::clock::Clock;
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(any(test, feature = "test-support"))]
 use crate::service::listing::FolderPage;
 use crate::{
@@ -37,6 +38,7 @@ pub struct ListingInvalidation {
 }
 
 impl ListingInvalidation {
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn for_entry(library: &str, path: &str) -> Result<Self> {
         let mut invalidation = Self::default();
@@ -145,6 +147,7 @@ pub struct ListingSnapshot {
 }
 
 impl ListingSnapshot {
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     pub fn page(&self, options: &ListOptions) -> FolderPage {
         options.page(&self.entries, &self.order(options.sort()), self.id.clone())
@@ -250,6 +253,7 @@ impl ListingSnapshots {
         self.summaries.invalidate(invalidation).await;
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn new(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>) -> Arc<Self> {
         let summaries = SummaryIndex::new(config.clone(), clock.clone());

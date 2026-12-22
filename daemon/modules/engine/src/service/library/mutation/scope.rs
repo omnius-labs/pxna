@@ -39,11 +39,13 @@ struct Shared {
     /// Orders the commits of every Library, which can expose the same directory.
     commit_lock: TokioMutex<()>,
     /// Stops the next commit under the lock, so that a test can act while one is in flight.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     gate: Mutex<Option<Arc<CommitGate>>>,
 }
 
 /// Where the next commit stops: `reached` is told when it holds the lock, and it goes on when a permit is added to `release`.
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 pub(super) struct CommitGate {
     pub reached: tokio::sync::Notify,
@@ -66,6 +68,7 @@ impl LibraryMutationService {
                 storage,
                 dispatcher,
                 commit_lock: TokioMutex::new(()),
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 gate: Mutex::new(None),
             }),
@@ -108,6 +111,7 @@ impl LibraryMutationService {
     }
 
     /// Returns once no commit holds the lock, so that the change of every effect that has happened is in the observer queues.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub async fn wait_for_commits(&self) {
         drop(self.shared.commit_lock.lock().await);
