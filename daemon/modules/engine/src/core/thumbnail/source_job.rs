@@ -307,13 +307,6 @@ where
             entries.remove(source);
         }
     }
-
-    /// The number of sources that have a job. The tests use it to check that finished jobs leave nothing behind.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub(super) fn sources(&self) -> usize {
-        self.table.entries.lock().len()
-    }
 }
 
 #[cfg(test)]
@@ -333,8 +326,13 @@ mod tests {
         values.iter().copied().collect()
     }
 
+    /// Whether source 1 has no job: an item placed now starts one that waits for no other.
+    fn is_idle(jobs: &Jobs) -> bool {
+        jobs.place(&1, &0, 0, WorkClass::Foreground).created.is_some_and(|created| created.previous.is_none())
+    }
+
     #[tokio::test]
-    async fn an_item_joins_the_job_waiting_for_its_slot_test() {
+    async fn an_item_joins_the_job_waiting_for_its_slot() {
         let jobs = Jobs::new();
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
         let created = first.created.as_ref().expect("the first item starts the job");
@@ -346,11 +344,11 @@ mod tests {
         jobs.finish(&1, created.id, ok("done"));
         assert_eq!(*first.handle.wait().await.unwrap(), "done");
         assert_eq!(*second.handle.wait().await.unwrap(), "done");
-        assert_eq!(jobs.sources(), 0, "a finished job leaves nothing behind");
+        assert!(is_idle(&jobs), "a finished job leaves nothing behind");
     }
 
     #[tokio::test]
-    async fn an_item_for_an_image_the_running_job_makes_waits_for_it_test() {
+    async fn an_item_for_an_image_the_running_job_makes_waits_for_it() {
         let jobs = Jobs::new();
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
         let id = first.created.as_ref().unwrap().id;
@@ -363,7 +361,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_item_for_another_image_starts_the_next_job_behind_the_running_one_test() {
+    async fn an_item_for_another_image_starts_the_next_job_behind_the_running_one() {
         let jobs = Jobs::new();
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
         let id = first.created.as_ref().unwrap().id;
@@ -401,7 +399,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_interactive_item_raises_the_class_of_the_waiting_job_test() {
+    async fn an_interactive_item_raises_the_class_of_the_waiting_job() {
         let jobs = Jobs::new();
         let (pool, _held) = full_pool().await;
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
@@ -425,7 +423,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_job_raised_before_its_ticket_is_attached_hands_the_new_class_to_the_ticket_test() {
+    async fn a_job_raised_before_its_ticket_is_attached_hands_the_new_class_to_the_ticket() {
         let jobs = Jobs::new();
         let (pool, _held) = full_pool().await;
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
@@ -441,7 +439,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_waiting_job_with_no_item_left_is_discarded_and_its_ticket_ends_test() {
+    async fn a_waiting_job_with_no_item_left_is_discarded_and_its_ticket_ends() {
         let jobs = Jobs::new();
         let (pool, _held) = full_pool().await;
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
@@ -465,11 +463,11 @@ mod tests {
         assert_eq!(error.kind(), &ErrorKind::Cancelled);
         assert_eq!(pool.waiting(WorkClass::Foreground), 0);
         assert_eq!(jobs.start(&1, id, |_| (keys(&[]), ())), None, "a discarded job does not start");
-        assert_eq!(jobs.sources(), 0);
+        assert!(is_idle(&jobs));
     }
 
     #[tokio::test]
-    async fn a_job_discarded_before_its_ticket_exists_refuses_the_ticket_test() {
+    async fn a_job_discarded_before_its_ticket_exists_refuses_the_ticket() {
         let jobs = Jobs::new();
         let (pool, _held) = full_pool().await;
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
@@ -480,11 +478,11 @@ mod tests {
         assert_eq!(jobs.attach(&1, id, ticket.handle()), None, "the driver sees that the job is gone");
         drop(ticket);
         assert_eq!(pool.waiting(WorkClass::Foreground), 0);
-        assert_eq!(jobs.sources(), 0);
+        assert!(is_idle(&jobs));
     }
 
     #[tokio::test]
-    async fn a_started_job_does_not_end_when_its_items_are_dropped_test() {
+    async fn a_started_job_does_not_end_when_its_items_are_dropped() {
         let jobs = Jobs::new();
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
         let id = first.created.as_ref().unwrap().id;
@@ -498,27 +496,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_job_that_dies_before_it_starts_fails_its_items_test() {
+    async fn a_job_that_dies_before_it_starts_fails_its_items() {
         let jobs = Jobs::new();
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
+        let second = jobs.place(&1, &11, 11, WorkClass::Foreground);
         let id = first.created.as_ref().unwrap().id;
         jobs.finish(&1, id, Err(Arc::new(Error::new(ErrorKind::TaskError).with_internal_message("died"))));
-        let error = first.handle.wait().await.unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::TaskError);
-        assert_eq!(jobs.sources(), 0);
+        for item in [first, second] {
+            assert_eq!(item.handle.wait().await.unwrap_err().kind(), &ErrorKind::TaskError);
+        }
+        assert!(is_idle(&jobs));
     }
 
     #[tokio::test]
-    async fn sources_do_not_share_jobs_test() {
+    async fn sources_do_not_share_jobs() {
         let jobs = Jobs::new();
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
         let other = jobs.place(&2, &10, 10, WorkClass::Foreground);
         assert!(first.created.is_some() && other.created.is_some());
-        assert_eq!(jobs.sources(), 2);
     }
 
     #[tokio::test]
-    async fn the_first_outcome_is_kept_test() {
+    async fn the_first_outcome_is_kept() {
         let done = Done::<String>::new();
         done.publish(ok("first"));
         done.publish(ok("second"));

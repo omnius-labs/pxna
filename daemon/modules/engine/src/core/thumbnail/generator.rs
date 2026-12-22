@@ -121,18 +121,6 @@ struct Inner {
     display_quality: u8,
     pools: WorkPools,
     jobs: Jobs,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    probe: ConversionProbe,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    conversions: std::sync::atomic::AtomicUsize,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    ffmpeg_runs: std::sync::atomic::AtomicUsize,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    heif_dec_runs: std::sync::atomic::AtomicUsize,
 }
 
 /// 要求を、サイズ段階へ切り上げた、キャッシュのキーに含める条件にそろえたもの。
@@ -222,58 +210,6 @@ struct SourceContext {
 /// Source jobs by the source's key. An item carries its plan, and a job's output is read by key.
 type Jobs = SourceJobs<ThumbnailKey, ThumbnailKey, Plan, JobOutput>;
 
-/// What the tests watch of the conversions, and the gate that holds them. A job that has started and reached the gate is decoding its source.
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-struct ConversionProbe {
-    /// How many requests were placed in source jobs.
-    placements: std::sync::atomic::AtomicUsize,
-    /// How many conversions reached the gate.
-    reached: std::sync::atomic::AtomicUsize,
-    /// How many conversions run at this moment, and the most that ran at the same time.
-    active: std::sync::atomic::AtomicUsize,
-    peak: std::sync::atomic::AtomicUsize,
-    /// Conversions pass while it has permits. A test takes them all to hold the conversions that start, and gives them back to let them go.
-    gate: tokio::sync::Semaphore,
-}
-
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-impl ConversionProbe {
-    fn new() -> Self {
-        Self {
-            placements: std::sync::atomic::AtomicUsize::new(0),
-            reached: std::sync::atomic::AtomicUsize::new(0),
-            active: std::sync::atomic::AtomicUsize::new(0),
-            peak: std::sync::atomic::AtomicUsize::new(0),
-            gate: tokio::sync::Semaphore::new(tokio::sync::Semaphore::MAX_PERMITS),
-        }
-    }
-
-    /// Passes the gate and counts the conversion until the returned guard is dropped.
-    async fn enter(&self) -> ConversionGuard<'_> {
-        use std::sync::atomic::Ordering::SeqCst;
-        self.reached.fetch_add(1, SeqCst);
-        // The permit is not kept: the gate only holds conversions while a test has taken every permit.
-        drop(self.gate.acquire().await);
-        let active = self.active.fetch_add(1, SeqCst) + 1;
-        self.peak.fetch_max(active, SeqCst);
-        ConversionGuard(&self.active)
-    }
-}
-
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-struct ConversionGuard<'a>(&'a std::sync::atomic::AtomicUsize);
-
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-impl Drop for ConversionGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 /// Ends the job in the table when its task ends, also when the task panics, so that nothing waits for it forever.
 struct JobGuard {
     jobs: Jobs,
@@ -360,18 +296,6 @@ impl ThumbnailGenerator {
                 display_quality: options.display_quality,
                 pools,
                 jobs: SourceJobs::new(),
-                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-                #[cfg(test)]
-                probe: ConversionProbe::new(),
-                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-                #[cfg(test)]
-                conversions: std::sync::atomic::AtomicUsize::new(0),
-                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-                #[cfg(test)]
-                ffmpeg_runs: std::sync::atomic::AtomicUsize::new(0),
-                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-                #[cfg(test)]
-                heif_dec_runs: std::sync::atomic::AtomicUsize::new(0),
             }),
         })
     }
@@ -430,27 +354,6 @@ impl ThumbnailGenerator {
         .instrument(perf_span!("thumbnail_generation"))
         .await?;
         Ok(plan.thumbnail(image, requested_key.as_ref()))
-    }
-
-    /// 実際に変換した回数。キャッシュと source job が効いているかを、テストが確かめるために使う。
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    fn conversions(&self) -> usize {
-        self.inner.conversions.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// ffmpeg を起動した回数。
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    fn ffmpeg_runs(&self) -> usize {
-        self.inner.ffmpeg_runs.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// heif-dec を起動した回数。
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    fn heif_dec_runs(&self) -> usize {
-        self.inner.heif_dec_runs.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -702,9 +605,6 @@ impl Inner {
         let source_key = context.source.key();
         for _ in 0..MAX_PLACEMENTS {
             let placed = self.jobs.place(&source_key, &wanted, plan.clone(), class);
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            self.probe.placements.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let created = placed.created.is_some();
             if let Some(created) = placed.created {
                 tokio::spawn(self.clone().run_job(context.clone(), source_key.clone(), created).in_current_span());
@@ -806,9 +706,6 @@ impl Inner {
     /// Decodes the file once and makes every image of `specs` from it. The results are aligned with `specs`.
     /// An error is a failure of the file, not of one image: the file could not be read or decoded.
     async fn convert_outputs(&self, target: &ResolvedStoragePath, kind: MediaKind, specs: &[OutputSpec], permit: WorkPermit) -> Result<Vec<Result<CachedImage>>> {
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        let _counted = self.probe.enter().await;
         // 変換が終わるまで、archive 内の file の lease を保つ。
         let file = target.materialize_file(READ_CLASS).instrument(perf_span!("thumbnail_materialize")).await?;
         let results = async {
@@ -830,9 +727,6 @@ impl Inner {
         }
         .instrument(perf_span!("thumbnail_convert"))
         .await?;
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        self.conversions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
         // The conversion is done and its slot went back with the blocking job, so the next generation can start while this one stores.
         Ok(results)
@@ -901,7 +795,7 @@ impl Inner {
         if !specs.iter().any(|spec| spec.shape == OutputShape::Sprite) {
             positions.truncate(1);
         }
-        let frames = self.extract_frames(file, &positions, READ_CLASS).await?;
+        let frames = self.tools.extract_frames(file, &positions, READ_CLASS).await?;
 
         permit
             .run_blocking(move || -> Result<Vec<Result<CachedImage>>> {
@@ -968,28 +862,21 @@ impl Inner {
             .await?
     }
 
-    async fn extract_frames(&self, file: &Path, positions_secs: &[f64], class: WorkClass) -> Result<Vec<Vec<u8>>> {
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        self.ffmpeg_runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.tools.extract_frames(file, positions_secs, class).await
-    }
-
     /// ffmpeg で読む画像をデコードする。HEIC/HEIF/AVIF は PPM、それ以外（JXL、JP2）は PNG を使う。
     /// アルファ付きの HEIC/HEIF/AVIF は heif-dec に回し、ffmpeg が失敗したときも heif-dec で読み直す。
     async fn decode_ffmpeg_image(&self, source: &ResolvedStoragePath, file: &Path, kind: MediaKind, class: WorkClass) -> Result<Vec<u8>> {
         let heif_decodable = kind == MediaKind::HeifImage || Self::is_avif(source);
         if !heif_decodable {
-            return self.extract_image(file, class).await;
+            return self.tools.extract_image(file, class).await;
         }
         if self.has_alpha(source, class).await? {
-            return self.decode_heif(file, class).await;
+            return self.tools.decode_heif(file, class).await;
         }
-        match self.extract_image_pixels(file, class).await {
+        match self.tools.extract_image_pixels(file, class).await {
             Ok(image) => Ok(image),
             Err(error) => {
                 warn!(error = ?error, "ffmpeg failed to decode a HEIF or AVIF image, so heif-dec reads it instead");
-                self.decode_heif(file, class).await
+                self.tools.decode_heif(file, class).await
             }
         }
     }
@@ -1011,28 +898,6 @@ impl Inner {
                 Ok(true)
             }
         }
-    }
-
-    async fn extract_image(&self, file: &Path, class: WorkClass) -> Result<Vec<u8>> {
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        self.ffmpeg_runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.tools.extract_image(file, class).await
-    }
-
-    async fn extract_image_pixels(&self, file: &Path, class: WorkClass) -> Result<Vec<u8>> {
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        self.ffmpeg_runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.tools.extract_image_pixels(file, class).await
-    }
-
-    /// heif-dec で読む。アルファ付きの HEIC/HEIF/AVIF と、ffmpeg が読めなかったときのフォールバックに使う。
-    async fn decode_heif(&self, file: &Path, class: WorkClass) -> Result<Vec<u8>> {
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        self.heif_dec_runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.tools.decode_heif(file, class).await
     }
 
     /// 拡張子が合っていても中身が読めない file は、`UnsupportedType` にする。
@@ -1102,7 +967,7 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Cursor, time::Duration};
+    use std::{io::Cursor, path::PathBuf, time::SystemTime};
 
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
@@ -1122,373 +987,126 @@ mod tests {
         generator: ThumbnailGenerator,
     }
 
-    async fn fixture(options: ThumbnailOptions) -> TestResult<Fixture> {
-        fixture_with_media(options, MediaOptions::default()).await
+    impl Fixture {
+        async fn new() -> TestResult<Self> {
+            Self::open(ThumbnailOptions::default(), MediaOptions::default()).await
+        }
+
+        async fn with_options(options: ThumbnailOptions) -> TestResult<Self> {
+            Self::open(options, MediaOptions::default()).await
+        }
+
+        async fn with_media(media: MediaOptions) -> TestResult<Self> {
+            Self::open(ThumbnailOptions::default(), media).await
+        }
+
+        async fn open(options: ThumbnailOptions, media: MediaOptions) -> TestResult<Self> {
+            let dir = tempfile::tempdir()?;
+            let tsid_provider: Arc<Mutex<dyn omnius_core_base::tsid::TsidProvider + Send + Sync>> =
+                Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
+            let scheduler = Arc::new(WorkScheduler::default());
+            let budget = Arc::new(WorkBudget::new(&scheduler));
+            let pools = WorkPools::new(&scheduler, &WorkOptions::default());
+            let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &dir.path().join("archive-cache"), budget.clone()).await?);
+            let fs = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget.clone())), runtime));
+            let media_info = Arc::new(MediaInfoService::new(media.clone(), options.video_timeout, budget));
+            let generator = ThumbnailGenerator::open(fs, &dir.path().join("thumbnail"), options, media, media_info, pools).await?;
+            Ok(Self { dir, generator })
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+
+        /// Writes a PNG of one color under `name`.
+        fn png(&self, name: &str, width: u32, height: u32) -> TestResult<PathBuf> {
+            let path = self.path(name);
+            std::fs::write(&path, png_bytes(width, height)?)?;
+            Ok(path)
+        }
+
+        async fn generate(&self, path: &Path, request: &ThumbnailRequest) -> Result<Thumbnail> {
+            self.generator.generate(&nested(path), request).await
+        }
+
+        async fn resolve(&self, path: &NestedPath) -> Result<ResolvedStoragePath> {
+            self.generator.inner.fs.resolve_entry(path, WorkClass::Foreground).await
+        }
+
+        async fn source_of(&self, path: &NestedPath) -> TestResult<SourceId> {
+            let resolved = self.resolve(path).await?;
+            let entry = resolved.get_entry(WorkClass::Foreground).await?;
+            Ok(self.generator.inner.source_id(&resolved, &entry).ok_or("the file has no cache key")?)
+        }
+
+        async fn image_info(&self, path: &NestedPath) -> TestResult<crate::service::ImageInfo> {
+            let source = self.resolve(path).await?;
+            match self.generator.inner.media_info.probe(&source, WorkClass::Foreground).await? {
+                MediaInfo::Image(info) => Ok(info),
+                MediaInfo::Video(_) => Err("an image should give image information".into()),
+            }
+        }
+
+        fn companion_keys(&self, source: &SourceId, kind: MediaKind, request: &ThumbnailRequest) -> TestResult<Vec<ThumbnailKey>> {
+            let inner = &self.generator.inner;
+            let plan = inner.plan(request)?;
+            Ok(inner.companion_plans(&plan, kind, source).into_iter().map(|(key, _)| key).collect())
+        }
+
+        /// The bytes of the images in the cache.
+        fn cached_bytes(&self) -> u64 {
+            fn walk(dir: &Path) -> u64 {
+                std::fs::read_dir(dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| match entry.metadata() {
+                        Ok(meta) if meta.is_dir() => walk(&entry.path()),
+                        Ok(meta) => meta.len(),
+                        Err(_) => 0,
+                    })
+                    .sum()
+            }
+            walk(&self.path("thumbnail").join("files"))
+        }
     }
 
-    async fn fixture_with_media(options: ThumbnailOptions, media: MediaOptions) -> TestResult<Fixture> {
-        let dir = tempfile::tempdir()?;
-        let tsid_provider: Arc<Mutex<dyn omnius_core_base::tsid::TsidProvider + Send + Sync>> =
-            Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        let scheduler = Arc::new(WorkScheduler::default());
-        let budget = Arc::new(WorkBudget::new(&scheduler));
-        let pools = WorkPools::new(&scheduler, &WorkOptions::default());
-        let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &dir.path().join("archive-cache"), budget.clone()).await?);
-        let fs = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget.clone())), runtime));
-        let media_info = Arc::new(MediaInfoService::new(media.clone(), options.video_timeout, budget));
-        let generator = ThumbnailGenerator::open(fs, &dir.path().join("thumbnail"), options, media, media_info, pools).await?;
-        Ok(Fixture { dir, generator })
+    /// External tools that do not exist, so that a test fails when the code runs one of them.
+    fn no_tools() -> MediaOptions {
+        MediaOptions {
+            ffmpeg_path: "/nonexistent/ffmpeg".into(),
+            ffprobe_path: "/nonexistent/ffprobe".into(),
+            heif_dec_path: "/nonexistent/heif-dec".into(),
+        }
     }
 
-    fn write_png(path: &Path, width: u32, height: u32) -> TestResult {
+    /// Replaces the content with bytes that no decoder reads, and keeps the length and the modification time, which the cache key is made of.
+    /// From then on, a request succeeds only if the cache serves it.
+    fn make_undecodable(path: &Path) -> TestResult {
+        let meta = std::fs::metadata(path)?;
+        std::fs::write(path, vec![0; meta.len() as usize])?;
+        set_modified(path, meta.modified()?)
+    }
+
+    fn set_modified(path: &Path, modified: SystemTime) -> TestResult {
+        std::fs::File::options().write(true).open(path)?.set_modified(modified)?;
+        Ok(())
+    }
+
+    fn png_bytes(width: u32, height: u32) -> TestResult<Vec<u8>> {
         let mut output = Vec::new();
         RgbaImage::from_pixel(width, height, Rgba([10, 20, 30, 255])).write_to(&mut Cursor::new(&mut output), ImageFormat::Png)?;
-        std::fs::write(path, output)?;
-        Ok(())
+        Ok(output)
     }
 
-    fn request(variant: ThumbnailVariant, width: Option<u32>, height: Option<u32>, format: ImageFormatType, resize: ImageResizeType) -> ThumbnailRequest {
-        ThumbnailRequest {
-            variant,
-            width,
-            height,
-            format,
-            resize,
-            anchor: ImageAnchorPositionType::Center,
-            class: if variant == ThumbnailVariant::Display {
-                WorkClass::Interactive
-            } else {
-                WorkClass::Foreground
-            },
-        }
-    }
-
-    fn thumbnail_request(width: u32, height: u32) -> ThumbnailRequest {
-        request(ThumbnailVariant::Thumbnail, Some(width), Some(height), ImageFormatType::Jpeg, ImageResizeType::Fit)
-    }
-
-    fn nested(path: &Path) -> NestedPathBuf {
-        NestedPathBuf::try_from(path).unwrap()
-    }
-
-    fn size(thumbnail: &Thumbnail) -> TestResult<(u32, u32)> {
-        let image: DynamicImage = ImageConverter::decode(&thumbnail.bytes)?;
-        Ok((image.width(), image.height()))
-    }
-
-    #[tokio::test]
-    async fn rounds_the_box_up_to_the_size_steps_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("wide.png");
-        write_png(&file, 1000, 500)?;
-
-        let fit = fixture.generator.generate(&nested(&file), &thumbnail_request(200, 200)).await?;
-        assert_eq!(size(&fit)?, (256, 128), "200 は 256 に切り上がり、縦横比を保って収まる");
-        assert_eq!(image::guess_format(&fit.bytes)?, ImageFormat::Jpeg);
-
-        let crop = request(ThumbnailVariant::Thumbnail, Some(300), Some(300), ImageFormatType::Png, ImageResizeType::Crop);
-        let cropped = fixture.generator.generate(&nested(&file), &crop).await?;
-        assert_eq!(size(&cropped)?, (512, 512), "300 は 512 に切り上がる");
-        assert_eq!(image::guess_format(&cropped.bytes)?, ImageFormat::Png);
-        assert_eq!(cropped.format, ImageFormatType::Png);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn display_fits_the_long_edge_into_the_display_step_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let large = fixture.dir.path().join("large.png");
-        write_png(&large, 4000, 2000)?;
-        let small = fixture.dir.path().join("small.png");
-        write_png(&small, 800, 400)?;
-
-        let display = |side| request(ThumbnailVariant::Display, side, side, ImageFormatType::Jpeg, ImageResizeType::Crop);
-        assert_eq!(
-            size(&fixture.generator.generate(&nested(&large), &display(Some(2048))).await?)?,
-            (2048, 1024),
-            "長辺が 2048 に収まり、縦横比を保つ"
-        );
-        assert_eq!(
-            size(&fixture.generator.generate(&nested(&large), &display(Some(3000))).await?)?,
-            (4000, 2000),
-            "3000 は 4096 に切り上がり、4000 の長辺はそのまま収まる"
-        );
-        assert_eq!(
-            size(&fixture.generator.generate(&nested(&large), &display(None)).await?)?,
-            (4000, 2000),
-            "幅と高さを指定しなければ、最大の段階へ収める"
-        );
-        assert_eq!(
-            size(&fixture.generator.generate(&nested(&small), &display(Some(2048))).await?)?,
-            (800, 400),
-            "元の画像より大きくしない"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn serves_the_second_request_from_the_cache_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 600, 300)?;
-
-        let first = fixture.generator.generate(&nested(&file), &thumbnail_request(256, 256)).await?;
-        let second = fixture.generator.generate(&nested(&file), &thumbnail_request(256, 256)).await?;
-        assert_eq!(first, second);
-        assert_eq!(fixture.generator.conversions(), 1, "2 回目は変換しない");
-        assert!(first.key.is_some());
-
-        // 段階へ切り上がる前の値が違っても、同じ段階なら同じキャッシュに当たる。
-        fixture.generator.generate(&nested(&file), &thumbnail_request(250, 250)).await?;
-        assert_eq!(fixture.generator.conversions(), 1);
-
-        // 条件が違えば別のキャッシュになる。
-        fixture.generator.generate(&nested(&file), &thumbnail_request(512, 512)).await?;
-        assert_eq!(fixture.generator.conversions(), 2);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn display_uses_its_own_capacity_bucket_test() -> TestResult {
-        // サムネイルの枠を 1 byte にして、そこへ入れようとした画像が捨てられるようにする。
-        let fixture = fixture(ThumbnailOptions {
-            cache_capacity_bytes: 1,
-            ..ThumbnailOptions::default()
-        })
-        .await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 600, 300)?;
-
-        let display = request(ThumbnailVariant::Display, None, None, ImageFormatType::Jpeg, ImageResizeType::Fit);
-        fixture.generator.generate(&nested(&file), &display).await?;
-        fixture.generator.generate(&nested(&file), &display).await?;
-        assert_eq!(fixture.generator.conversions(), 1, "表示用画像は自分の枠に入る");
-
-        fixture.generator.generate(&nested(&file), &thumbnail_request(256, 256)).await?;
-        fixture.generator.generate(&nested(&file), &thumbnail_request(256, 256)).await?;
-        assert_eq!(fixture.generator.conversions(), 3, "サムネイルの枠に入らない画像はキャッシュされない");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn concurrent_requests_convert_once_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 3000, 2000)?;
-
-        let mut tasks = Vec::new();
-        for _ in 0..6 {
-            let (generator, path) = (fixture.generator.clone(), nested(&file));
-            tasks.push(tokio::spawn(async move { generator.generate(&path, &thumbnail_request(256, 256)).await }));
-        }
-        let results = futures::future::try_join_all(tasks).await?.into_iter().collect::<Result<Vec<_>>>()?;
-        assert!(results.windows(2).all(|pair| pair[0] == pair[1]));
-        assert_eq!(fixture.generator.conversions(), 1, "同時に送った同じ要求の変換は 1 回で済む");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_changed_file_gets_a_new_key_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 600, 300)?;
-        let before = fixture.generator.generate(&nested(&file), &thumbnail_request(256, 256)).await?;
-
-        write_png(&file, 300, 600)?;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let after = fixture.generator.generate(&nested(&file), &thumbnail_request(256, 256)).await?;
-
-        assert_ne!(before.key, after.key);
-        assert_eq!(size(&before)?, (256, 128));
-        assert_eq!(size(&after)?, (128, 256));
-        assert_eq!(fixture.generator.conversions(), 2);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_current_key_is_the_key_of_the_image_and_costs_no_conversion_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let generator = &fixture.generator;
-        let album = fixture.dir.path().join("album");
-        std::fs::create_dir_all(&album)?;
-        let file = album.join("1.png");
-        write_png(&file, 600, 300)?;
-        std::fs::write(album.join("note.txt"), b"text")?;
-        let request = thumbnail_request(256, 256);
-        let resolve = |path: std::path::PathBuf| {
-            let fs = generator.inner.fs.clone();
-            async move { fs.resolve_entry(&nested(&path), WorkClass::Foreground).await }
-        };
-
-        let key = generator.current_key(resolve(file.clone()).await?, &request).await?.expect("a file has a key");
-        assert_eq!(generator.conversions(), 0, "the key is found without converting");
-        assert_eq!(generator.inner.pools.cpu.running(WorkClass::Foreground), 0);
-
-        // The key is the one the generated image carries, and a folder gives the key of its representative.
-        let generated = generator.generate(&nested(&file), &request).await?;
-        assert_eq!(generated.key.as_deref(), Some(key.as_str()));
-        assert_eq!(generator.current_key(resolve(album.clone()).await?, &request).await?, Some(key.clone()));
-
-        // A replaced file has another key, and a folder without an image has none to give.
-        write_png(&file, 300, 600)?;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let replaced = generator.current_key(resolve(file.clone()).await?, &request).await?;
-        assert_ne!(replaced, Some(key));
-        let empty = fixture.dir.path().join("empty");
-        std::fs::create_dir_all(&empty)?;
-        let error = generator.current_key(resolve(empty).await?, &request).await.unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::NotFound);
-        assert_eq!(generator.conversions(), 1, "only the generation above converted");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn rejects_invalid_requests_and_unsupported_files_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let png = fixture.dir.path().join("a.png");
-        write_png(&png, 100, 100)?;
-        let text = fixture.dir.path().join("a.txt");
-        std::fs::write(&text, b"text")?;
-        let broken = fixture.dir.path().join("broken.png");
-        std::fs::write(&broken, b"this is not a png")?;
-
-        let invalid = [
-            request(ThumbnailVariant::Thumbnail, Some(100), Some(100), ImageFormatType::Jpeg, ImageResizeType::Pad),
-            request(ThumbnailVariant::Thumbnail, None, None, ImageFormatType::Jpeg, ImageResizeType::Fit),
-            request(ThumbnailVariant::Sprite, Some(100), Some(100), ImageFormatType::Jpeg, ImageResizeType::Fit),
-        ];
-        for request in invalid {
-            let error = fixture.generator.generate(&nested(&png), &request).await.unwrap_err();
-            assert_eq!(*error.kind(), ErrorKind::InvalidInput, "{request:?}");
-        }
-
-        for path in [&text, &broken] {
-            let error = fixture.generator.generate(&nested(path), &thumbnail_request(256, 256)).await.unwrap_err();
-            assert_eq!(*error.kind(), ErrorKind::UnsupportedType, "{path:?}");
-        }
-        assert_eq!(fixture.generator.conversions(), 0);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn thumbnails_inside_an_archive_are_cached_by_the_entry_key_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let mut png = Vec::new();
-        RgbaImage::from_pixel(600, 300, Rgba([10, 20, 30, 255])).write_to(&mut Cursor::new(&mut png), ImageFormat::Png)?;
-        let archive = fixture.dir.path().join("a.7z");
-        let mut writer = sevenz_rust2::ArchiveWriter::create(&archive)?;
-        writer.push_archive_entry(sevenz_rust2::ArchiveEntry::new_file("dir/x.png"), Some(Cursor::new(png)))?;
-        writer.finish()?;
-
-        let mut inside = nested(&archive);
-        inside.push_str("dir/x.png")?;
-        let first = fixture.generator.generate(&inside, &thumbnail_request(256, 256)).await?;
-        let second = fixture.generator.generate(&inside, &thumbnail_request(256, 256)).await?;
-        assert_eq!(size(&first)?, (256, 128));
-        assert_eq!(first, second);
-        assert_eq!(fixture.generator.conversions(), 1);
-        Ok(())
-    }
-
-    /// 滑らかではない画素の PNG を置き、`request` で生成した画像の大きさを返す。
-    async fn encoded_len(options: ThumbnailOptions, request: &ThumbnailRequest) -> TestResult<usize> {
-        let fixture = fixture(options).await?;
-        let file = fixture.dir.path().join("noisy.png");
-        let mut output = Vec::new();
-        RgbaImage::from_fn(256, 256, |x, y| {
+    /// A PNG whose pixels do not compress well, so that the quality and the size change the length of the output.
+    fn write_noisy_png(path: &Path, width: u32, height: u32) -> TestResult {
+        RgbaImage::from_fn(width, height, |x, y| {
             let v = x.wrapping_mul(2654435761).wrapping_add(y.wrapping_mul(40503)) >> 8;
             Rgba([v as u8, (v >> 3) as u8, (v >> 5) as u8, 255])
         })
-        .write_to(&mut Cursor::new(&mut output), ImageFormat::Png)?;
-        std::fs::write(&file, output)?;
-        Ok(fixture.generator.generate(&nested(&file), request).await?.bytes.len())
-    }
-
-    #[tokio::test]
-    async fn quality_changes_the_key_of_lossy_formats_only_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let plan = |format, quality| -> TestResult<Plan> {
-            let request = request(ThumbnailVariant::Thumbnail, Some(200), Some(200), format, ImageResizeType::Fit);
-            let mut plan = fixture.generator.inner.plan(&request)?;
-            plan.convert.quality = quality;
-            Ok(plan)
-        };
-        let source = SourceId::Local {
-            path: "/photos/a.png".to_string(),
-            len: 1,
-            modified_secs: 1,
-            modified_nanos: 0,
-        };
-        let key = |plan: Plan| plan.key(&source, ThumbnailVariant::Thumbnail, MediaKind::Image);
-        for format in [ImageFormatType::Webp, ImageFormatType::Jpeg] {
-            assert_ne!(key(plan(format, 30)?), key(plan(format, 90)?), "{format}");
-            assert_eq!(key(plan(format, 30)?), key(plan(format, 30)?), "{format}");
-        }
-        assert_eq!(key(plan(ImageFormatType::Png, 30)?), key(plan(ImageFormatType::Png, 90)?), "PNG は品質を使わない");
+        .save_with_format(path, ImageFormat::Png)?;
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn quality_and_display_quality_apply_to_their_own_variants_test() -> TestResult {
-        let lens = |options: ThumbnailOptions| async move {
-            let request = |variant| request(variant, Some(256), Some(256), ImageFormatType::Webp, ImageResizeType::Fit);
-            let thumbnail = encoded_len(options.clone(), &request(ThumbnailVariant::Thumbnail)).await?;
-            let display = encoded_len(options, &request(ThumbnailVariant::Display)).await?;
-            TestResult::Ok((thumbnail, display))
-        };
-        let base = lens(ThumbnailOptions::default()).await?;
-        let low_quality = lens(ThumbnailOptions {
-            quality: 20,
-            ..ThumbnailOptions::default()
-        })
-        .await?;
-        let low_display = lens(ThumbnailOptions {
-            display_quality: 20,
-            ..ThumbnailOptions::default()
-        })
-        .await?;
-        assert!(
-            low_quality.0 < base.0 && low_quality.1 == base.1,
-            "quality はサムネイルだけを変える: {base:?} {low_quality:?}"
-        );
-        assert!(
-            low_display.1 < base.1 && low_display.0 == base.0,
-            "display_quality は表示用画像だけを変える: {base:?} {low_display:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_invalid_options_test() {
-        let invalid = [
-            ThumbnailOptions {
-                sizes: vec![],
-                ..ThumbnailOptions::default()
-            },
-            ThumbnailOptions {
-                cache_capacity_bytes: 0,
-                ..ThumbnailOptions::default()
-            },
-            ThumbnailOptions {
-                video_timeout: Duration::ZERO,
-                ..ThumbnailOptions::default()
-            },
-            ThumbnailOptions {
-                format: ImageFormatType::Unknown,
-                ..ThumbnailOptions::default()
-            },
-            ThumbnailOptions {
-                quality: 0,
-                ..ThumbnailOptions::default()
-            },
-            ThumbnailOptions {
-                display_quality: 101,
-                ..ThumbnailOptions::default()
-            },
-        ];
-        for options in invalid {
-            assert_eq!(*options.validate().unwrap_err().kind(), ErrorKind::InvalidInput, "{options:?}");
-        }
     }
 
     fn write_7z(path: &Path, entries: &[(&str, &[u8])]) -> TestResult {
@@ -1500,116 +1118,119 @@ mod tests {
         Ok(())
     }
 
-    fn png_bytes(width: u32, height: u32) -> TestResult<Vec<u8>> {
-        let mut output = Vec::new();
-        RgbaImage::from_pixel(width, height, Rgba([10, 20, 30, 255])).write_to(&mut Cursor::new(&mut output), ImageFormat::Png)?;
-        Ok(output)
-    }
-
-    #[tokio::test]
-    async fn folder_returns_the_first_image_in_natural_order_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let album = fixture.dir.path().join("album");
-        std::fs::create_dir_all(album.join("sub"))?;
-        // 連番は数値として比べるので、最初は 1.png になる。隠し file と、サブフォルダの中は選ばない。
-        write_png(&album.join("10.png"), 100, 100)?;
-        write_png(&album.join("2.png"), 200, 100)?;
-        write_png(&album.join("1.png"), 300, 100)?;
-        write_png(&album.join(".0.png"), 50, 50)?;
-        write_png(&album.join("sub/0.png"), 50, 50)?;
-        std::fs::write(album.join("0.txt"), b"text")?;
-
-        let request = thumbnail_request(512, 512);
-        let representative = fixture.generator.generate(&nested(&album), &request).await?;
-        let first = fixture.generator.generate(&nested(&album.join("1.png")), &request).await?;
-        assert_eq!(representative, first, "代表は 1.png のサムネイルで、キャッシュも共有する");
-        assert_eq!(size(&representative)?, (300, 100));
-        assert_eq!(fixture.generator.conversions(), 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn cached_representative_disappearance_and_replaced_symlink_reselect_once_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let album = fixture.dir.path().join("album");
-        std::fs::create_dir(&album)?;
-        write_png(&album.join("1.png"), 100, 200)?;
-        write_png(&album.join("2.png"), 200, 100)?;
-        let set_old = || filetime::set_file_mtime(&album, filetime::FileTime::from_unix_time(100, 0));
-        set_old()?;
-        let request = thumbnail_request(128, 128);
-        fixture.generator.generate(&nested(&album), &request).await?;
-        assert_eq!(fixture.generator.inner.selection.scan_count(), 1);
-        std::fs::remove_file(album.join("1.png"))?;
-        set_old()?; // 同じ版の cache にある候補が消えた場合も、属性を再確認する。
-        let next = fixture.generator.generate(&nested(&album), &request).await?;
-        assert_eq!(size(&next)?, (128, 64));
-        assert_eq!(fixture.generator.inner.selection.scan_count(), 2);
-        #[cfg(unix)]
-        {
-            std::fs::remove_file(album.join("2.png"))?;
-            std::os::unix::fs::symlink("../target.png", album.join("2.png"))?;
-            write_png(&fixture.dir.path().join("target.png"), 100, 100)?;
-            set_old()?;
-            let error = fixture.generator.generate(&nested(&album), &request).await.err().unwrap();
-            assert_eq!(error.kind(), &ErrorKind::NotFound);
-            assert_eq!(fixture.generator.inner.selection.scan_count(), 3);
+    fn request(variant: ThumbnailVariant, side: Option<u32>, format: ImageFormatType, resize: ImageResizeType) -> ThumbnailRequest {
+        ThumbnailRequest {
+            variant,
+            width: side,
+            height: side,
+            format,
+            resize,
+            anchor: ImageAnchorPositionType::Center,
+            class: if variant == ThumbnailVariant::Display {
+                WorkClass::Interactive
+            } else {
+                WorkClass::Foreground
+            },
         }
-        Ok(())
     }
 
-    #[tokio::test]
-    async fn folder_without_an_image_is_not_found_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let folder = fixture.dir.path().join("docs");
-        std::fs::create_dir_all(folder.join("sub"))?;
-        std::fs::write(folder.join("a.txt"), b"text")?;
-        write_png(&folder.join("sub/a.png"), 100, 100)?;
-
-        let error = fixture.generator.generate(&nested(&folder), &thumbnail_request(256, 256)).await.unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::NotFound, "直下に画像がなければ、サブフォルダの中は見ない");
-        Ok(())
+    /// A JPEG thumbnail. The companions are WebP, so none of them serves this request.
+    fn jpeg(side: u32) -> ThumbnailRequest {
+        request(ThumbnailVariant::Thumbnail, Some(side), ImageFormatType::Jpeg, ImageResizeType::Fit)
     }
 
-    #[tokio::test]
-    async fn archive_and_its_folders_return_a_representative_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let archive = fixture.dir.path().join("book.7z");
-        write_7z(
-            &archive,
-            &[
-                ("cover.png", &png_bytes(400, 200)?),
-                ("readme.txt", b"text"),
-                ("dir/10.png", &png_bytes(100, 100)?),
-                ("dir/2.png", &png_bytes(200, 100)?),
-            ],
-        )?;
-        let request = thumbnail_request(512, 512);
-
-        let root = fixture.generator.generate(&nested(&archive), &request).await?;
-        assert_eq!(size(&root)?, (400, 200), "archive の path は、直下の代表を返す");
-
-        let mut dir = nested(&archive);
-        dir.push_str("dir")?;
-        let inside = fixture.generator.generate(&dir, &request).await?;
-        assert_eq!(size(&inside)?, (200, 100), "archive の内側のフォルダも、自然順の最初の 2.png を返す");
-
-        let scans = fixture.generator.inner.selection.scan_count();
-        assert_eq!(fixture.generator.generate(&nested(&archive), &request).await?, root);
-        assert_eq!(fixture.generator.inner.selection.scan_count(), scans, "同じ archive 版の選択を再利用する");
-        write_7z(&archive, &[("new.png", &png_bytes(120, 90)?)])?;
-        let changed = fixture.generator.generate(&nested(&archive), &request).await?;
-        assert_eq!(size(&changed)?, (120, 90));
-        assert_eq!(fixture.generator.inner.selection.scan_count(), scans + 1);
-
-        let empty = fixture.dir.path().join("only-text.7z");
-        write_7z(&empty, &[("a.txt", b"text")])?;
-        let error = fixture.generator.generate(&nested(&empty), &request).await.unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::NotFound);
-        Ok(())
+    fn jpeg_display() -> ThumbnailRequest {
+        request(ThumbnailVariant::Display, None, ImageFormatType::Jpeg, ImageResizeType::Fit)
     }
 
-    /// ローカルでは ffmpeg のない環境を許すが、CI では動画の検証を必須にする。
+    fn jpeg_sprite(side: u32) -> ThumbnailRequest {
+        request(ThumbnailVariant::Sprite, Some(side), ImageFormatType::Jpeg, ImageResizeType::Fit)
+    }
+
+    /// A thumbnail in the default format, which is the format of the companions.
+    fn webp(side: u32, resize: ImageResizeType) -> ThumbnailRequest {
+        request(ThumbnailVariant::Thumbnail, Some(side), ImageFormatType::Webp, resize)
+    }
+
+    fn webp_display() -> ThumbnailRequest {
+        request(ThumbnailVariant::Display, None, ImageFormatType::Webp, ImageResizeType::Fit)
+    }
+
+    fn nested(path: &Path) -> NestedPathBuf {
+        NestedPathBuf::try_from(path).unwrap()
+    }
+
+    fn inside(archive: &Path, name: &str) -> TestResult<NestedPathBuf> {
+        let mut path = nested(archive);
+        path.push_str(name)?;
+        Ok(path)
+    }
+
+    fn size(thumbnail: &Thumbnail) -> TestResult<(u32, u32)> {
+        let image: DynamicImage = ImageConverter::decode(&thumbnail.bytes)?;
+        Ok((image.width(), image.height()))
+    }
+
+    /// The key of a default-format thumbnail, which is what a companion is.
+    fn companion_key(source: &SourceId, kind: MediaKind, resize: ImageResizeType, side: u32) -> ThumbnailKey {
+        Plan {
+            variant: ThumbnailVariant::Thumbnail,
+            bucket: CacheBucket::Thumbnail,
+            convert: ImageConvertOptions {
+                format_type: ImageFormatType::Webp,
+                quality: 80,
+                resize_type: resize,
+                resampler_type: ImageResamplerType::Lanczos3,
+                anchor_position_type: ImageAnchorPositionType::Center,
+                width: Some(side),
+                height: Some(side),
+            },
+        }
+        .key(source, ThumbnailVariant::Thumbnail, kind)
+    }
+
+    /// An `ffmpeg` that writes a fixed PNG instead of decoding, records each run, and waits while it is held.
+    #[cfg(unix)]
+    struct FakeFfmpeg {
+        dir: tempfile::TempDir,
+    }
+
+    #[cfg(unix)]
+    impl FakeFfmpeg {
+        fn new() -> TestResult<Self> {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let dir = tempfile::tempdir()?;
+            std::fs::write(dir.path().join("image.png"), png_bytes(1000, 500)?)?;
+            let program = dir.path().join("ffmpeg");
+            // The last argument is the output path.
+            let script = "#!/bin/sh\ncd \"${0%/*}\" || exit 1\necho run >> runs\nwhile [ -e held ]; do sleep 0.01; done\nfor output; do :; done\ncp image.png \"$output\"\n";
+            std::fs::write(&program, script)?;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+            Ok(Self { dir })
+        }
+
+        fn media(&self) -> MediaOptions {
+            MediaOptions {
+                ffmpeg_path: self.dir.path().join("ffmpeg"),
+                ..no_tools()
+            }
+        }
+
+        fn hold(&self) -> TestResult {
+            Ok(std::fs::write(self.dir.path().join("held"), b"")?)
+        }
+
+        fn release(&self) -> TestResult {
+            Ok(std::fs::remove_file(self.dir.path().join("held"))?)
+        }
+
+        fn runs(&self) -> usize {
+            std::fs::read_to_string(self.dir.path().join("runs")).map_or(0, |runs| runs.lines().count())
+        }
+    }
+
+    /// A machine without ffmpeg skips the tests of videos. CI requires them.
     fn skip_without_ffmpeg() -> bool {
         let available = ["ffmpeg", "ffprobe"].iter().all(|program| {
             std::process::Command::new(program)
@@ -1641,16 +1262,6 @@ mod tests {
         !listed
     }
 
-    fn write_video(path: &Path, seconds: u32, width: u32, height: u32) -> TestResult {
-        let source = format!("testsrc=duration={seconds}:size={width}x{height}:rate=10");
-        let status = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source, "-c:v", "mpeg4", "-pix_fmt", "yuv420p"])
-            .arg(path)
-            .status()?;
-        assert!(status.success(), "ffmpeg failed to create a test video");
-        Ok(())
-    }
-
     fn skip_without_ffmpeg_encoder(encoder: &str) -> bool {
         if skip_without_ffmpeg() {
             return true;
@@ -1666,323 +1277,8 @@ mod tests {
         !listed
     }
 
-    fn write_video_with_encoder(path: &Path, seconds: u32, width: u32, height: u32, encoder: &str) -> TestResult {
-        let source = format!("testsrc=duration={seconds}:size={width}x{height}:rate=10");
-        let status = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source, "-c:v", encoder, "-b:v", "200k"])
-            .arg(path)
-            .status()?;
-        assert!(status.success(), "ffmpeg failed to create a {encoder} video");
-        Ok(())
-    }
-
-    fn sprite_request(width: u32, height: u32) -> ThumbnailRequest {
-        request(ThumbnailVariant::Sprite, Some(width), Some(height), ImageFormatType::Jpeg, ImageResizeType::Fit)
-    }
-
-    #[tokio::test]
-    async fn video_thumbnail_and_sprite_come_from_one_ffmpeg_run_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let video = fixture.dir.path().join("clip.mp4");
-        write_video(&video, 10, 320, 240)?;
-
-        let sprite = fixture.generator.generate(&nested(&video), &sprite_request(128, 128)).await?;
-        assert_eq!(sprite.frame_count, Some(8));
-        assert_eq!(size(&sprite)?, (8 * 128, 96), "フレームが横に 8 枚並び、各フレームは 128 の枠に縦横比を保って収まる");
-
-        let thumbnail = fixture.generator.generate(&nested(&video), &thumbnail_request(128, 128)).await?;
-        assert_eq!(thumbnail.frame_count, None);
-        assert_eq!(size(&thumbnail)?, (128, 96));
-        assert_eq!(fixture.generator.ffmpeg_runs(), 1, "スプライトシートを作ったときに、サムネイルも入っている");
-        assert_ne!(sprite.key, thumbnail.key);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_vp9_webm_produces_a_thumbnail_test() -> TestResult {
-        if skip_without_ffmpeg_encoder("libvpx-vp9") {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let video = fixture.dir.path().join("clip.webm");
-        write_video_with_encoder(&video, 2, 320, 240, "libvpx-vp9")?;
-        let thumbnail = fixture.generator.generate(&nested(&video), &thumbnail_request(128, 128)).await?;
-        assert_eq!(size(&thumbnail)?, (128, 96));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn media_information_is_shared_and_invalidated_for_local_and_archive_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let video = fixture.dir.path().join("info.mp4");
-        write_video(&video, 3, 160, 120)?;
-        let source = fixture.generator.inner.fs.resolve_entry(&nested(&video), WorkClass::Foreground).await?;
-        let media = &fixture.generator.inner.media_info;
-        let (a, b) = tokio::join!(media.probe_video(&source, WorkClass::Foreground), media.probe_video(&source, WorkClass::Foreground));
-        assert_eq!(a?.duration_secs, b?.duration_secs);
-        assert_eq!(media.probe_count(), 1);
-        fixture.generator.generate(&nested(&video), &thumbnail_request(128, 128)).await?;
-        assert_eq!(media.probe_count(), 1, "thumbnail reuses the playback probe");
-        write_video(&video, 4, 160, 120)?;
-        assert_eq!(media.probe_video(&source, WorkClass::Foreground).await?.duration_secs, 4.0);
-        assert_eq!(media.probe_count(), 2);
-        let archive = fixture.dir.path().join("info.7z");
-        write_7z(&archive, &[("clip.mp4", &std::fs::read(&video)?)])?;
-        let mut inside = nested(&archive);
-        inside.push_str("clip.mp4")?;
-        let source = fixture.generator.inner.fs.resolve_entry(&inside, WorkClass::Foreground).await?;
-        media.probe_video(&source, WorkClass::Foreground).await?;
-        fixture.generator.generate(&inside, &thumbnail_request(128, 128)).await?;
-        assert_eq!(media.probe_count(), 3, "archive media and thumbnail share the same entry key");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn media_information_of_an_image_reads_the_size_and_exif_without_ffmpeg_test() -> TestResult {
-        let fixture = fixture_with_media(
-            ThumbnailOptions::default(),
-            MediaOptions {
-                ffmpeg_path: "/nonexistent/ffmpeg".into(),
-                ffprobe_path: "/nonexistent/ffprobe".into(),
-                heif_dec_path: "/nonexistent/heif-dec".into(),
-            },
-        )
-        .await?;
-        let media = &fixture.generator.inner.media_info;
-        let png = fixture.dir.path().join("wide.PNG");
-        write_png(&png, 40, 20)?;
-        let source = fixture.generator.inner.fs.resolve_entry(&nested(&png), WorkClass::Foreground).await?;
-        let MediaInfo::Image(info) = media.probe(&source, WorkClass::Foreground).await? else {
-            return Err("an image should give image information".into());
-        };
-        assert_eq!((info.content_type.as_str(), info.width, info.height), ("image/png", 40, 20));
-        assert_eq!(info.exif, ImageExif::default());
-        assert_eq!(
-            *media.probe_video(&source, WorkClass::Foreground).await.unwrap_err().kind(),
-            ErrorKind::UnsupportedType,
-            "画像は動画としては読めない"
-        );
-
-        let broken = fixture.dir.path().join("broken.png");
-        std::fs::write(&broken, b"not an image")?;
-        let source = fixture.generator.inner.fs.resolve_entry(&nested(&broken), WorkClass::Foreground).await?;
-        assert_eq!(*media.probe(&source, WorkClass::Foreground).await.unwrap_err().kind(), ErrorKind::UnsupportedType);
-
-        let archive = fixture.dir.path().join("pics.7z");
-        write_7z(&archive, &[("inner.png", &png_bytes(30, 10)?)])?;
-        let mut inside = nested(&archive);
-        inside.push_str("inner.png")?;
-        let source = fixture.generator.inner.fs.resolve_entry(&inside, WorkClass::Foreground).await?;
-        let MediaInfo::Image(info) = media.probe(&source, WorkClass::Foreground).await? else {
-            return Err("an image in an archive should give image information".into());
-        };
-        assert_eq!((info.width, info.height), (30, 10));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn listing_and_media_inspection_share_the_thumbnail_scheduler_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let path = fixture.dir.path().join("image.png");
-        write_png(&path, 64, 48)?;
-        let inner = &fixture.generator.inner;
-        let source = inner.fs.resolve_entry(&nested(&path), WorkClass::Foreground).await?;
-        source.get_listing_entry(WorkClass::Foreground).await?;
-        inner.media_info.probe(&source, WorkClass::Foreground).await?;
-
-        // Each pool exposes the counters of the entire scheduler.
-        assert_eq!(inner.pools.cpu.counts(WorkKind::Listing), (1, 1));
-        assert_eq!(inner.pools.cpu.counts(WorkKind::Inspect), (1, 1));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn media_information_of_an_ffmpeg_image_uses_ffprobe_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        // ffprobe は拡張子ではなく中身で形式を決めるので、PNG の中身を HEIC の名前で置いて、ffprobe の経路を通す。
-        let heic = fixture.dir.path().join("IMG_0001.HEIC");
-        write_png(&heic, 64, 48)?;
-        let source = fixture.generator.inner.fs.resolve_entry(&nested(&heic), WorkClass::Foreground).await?;
-        let MediaInfo::Image(info) = fixture.generator.inner.media_info.probe(&source, WorkClass::Foreground).await? else {
-            return Err("an ffmpeg image should give image information".into());
-        };
-        assert_eq!((info.content_type.as_str(), info.width, info.height), ("image/heic", 64, 48));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_rotation_of_an_ffmpeg_image_is_returned_apart_from_its_stored_size_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        // 符号化された寸法は 64×32 で、`irot` が 90 度と 180 度の AVIF。幅と高さは入れ替えず、回転だけを返す。
-        let rotated: [(&str, &[u8], u16); 2] = [
-            ("rot90.avif", include_bytes!("../../../tests/fixtures/rot90.avif"), 90),
-            ("rot180.avif", include_bytes!("../../../tests/fixtures/rot180.avif"), 180),
-        ];
-        for (name, bytes, _) in rotated {
-            std::fs::write(fixture.dir.path().join(name), bytes)?;
-        }
-        // 確かめた範囲では、ffmpeg 8.1.1 は `irot` を読み、5.1、6.1、7.1 は回転を返さず、デコードでも回さない。
-        // 返す回転は、サムネイルを作るデコードが適用する回転と一致していればよいので、90 度の画像のサムネイルが縦長かで期待値を決める。
-        let (width, height) = size(
-            &fixture
-                .generator
-                .generate(&nested(&fixture.dir.path().join("rot90.avif")), &thumbnail_request(128, 128))
-                .await?,
-        )?;
-        let applies_irot = height > width;
-        for (name, _, rotation) in rotated {
-            let source = fixture
-                .generator
-                .inner
-                .fs
-                .resolve_entry(&nested(&fixture.dir.path().join(name)), WorkClass::Foreground)
-                .await?;
-            let MediaInfo::Image(info) = fixture.generator.inner.media_info.probe(&source, WorkClass::Foreground).await? else {
-                return Err("a rotated AVIF must be recognized as an image".into());
-            };
-            let expected = if applies_irot { rotation } else { 0 };
-            assert_eq!((info.width, info.height, info.rotation), (64, 32, expected), "{name} (applies irot: {applies_irot})");
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn concurrent_thumbnail_and_sprite_share_one_ffmpeg_run_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let video = fixture.dir.path().join("clip.mp4");
-        write_video(&video, 10, 320, 240)?;
-
-        let (path, thumbnail_request, sprite_request) = (nested(&video), thumbnail_request(128, 128), sprite_request(128, 128));
-        let (thumbnail, sprite) = tokio::join!(fixture.generator.generate(&path, &thumbnail_request), fixture.generator.generate(&path, &sprite_request),);
-        assert_eq!(size(&thumbnail?)?, (128, 96));
-        assert_eq!(sprite?.frame_count, Some(8));
-        assert_eq!(fixture.generator.ffmpeg_runs(), 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn conditions_that_differ_need_another_ffmpeg_run_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let video = fixture.dir.path().join("clip.mp4");
-        write_video(&video, 10, 320, 240)?;
-
-        fixture.generator.generate(&nested(&video), &sprite_request(128, 128)).await?;
-        fixture.generator.generate(&nested(&video), &thumbnail_request(256, 256)).await?;
-        assert_eq!(fixture.generator.ffmpeg_runs(), 2, "幅と高さが違うサムネイルは、スプライトシートのキャッシュに当たらない");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn video_inside_an_archive_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let video = fixture.dir.path().join("clip.mp4");
-        write_video(&video, 5, 160, 120)?;
-        let archive = fixture.dir.path().join("videos.7z");
-        write_7z(&archive, &[("dir/clip.mp4", &std::fs::read(&video)?)])?;
-
-        let mut inside = nested(&archive);
-        inside.push_str("dir/clip.mp4")?;
-        let sprite = fixture.generator.generate(&inside, &sprite_request(128, 128)).await?;
-        assert_eq!(sprite.frame_count, Some(8));
-
-        let mut folder = nested(&archive);
-        folder.push_str("dir")?;
-        let representative = fixture.generator.generate(&folder, &sprite_request(128, 128)).await?;
-        assert_eq!(representative, sprite, "フォルダの代表が動画のときも、同じキャッシュに当たる");
-        assert_eq!(fixture.generator.ffmpeg_runs(), 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn display_of_a_video_uses_one_frame_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let video = fixture.dir.path().join("clip.mp4");
-        write_video(&video, 10, 320, 240)?;
-
-        let display = request(ThumbnailVariant::Display, None, None, ImageFormatType::Jpeg, ImageResizeType::Fit);
-        let image = fixture.generator.generate(&nested(&video), &display).await?;
-        assert_eq!(size(&image)?, (320, 240), "表示用画像は元の大きさを超えない");
-        assert_eq!(image.frame_count, None);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_image_that_ffmpeg_reads_is_thumbnailed_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        // ffmpeg で読むと定めた拡張子でも、中身は ffmpeg が内容から判定するので、PNG を JPEG XL の名前で置いて経路を確かめる。
-        let file = fixture.dir.path().join("photo.jxl");
-        write_png(&file, 600, 300)?;
-
-        let thumbnail = fixture.generator.generate(&nested(&file), &thumbnail_request(256, 256)).await?;
-        assert_eq!(size(&thumbnail)?, (256, 128));
-        assert_eq!(fixture.generator.ffmpeg_runs(), 1);
-        assert_eq!(fixture.generator.heif_dec_runs(), 0);
-        Ok(())
-    }
-
-    /// macOS の `sips` が書いた、512×512 のタイル 6 枚で 1280×960 を符号化した HEIC と、その `irot` の角度を 90 度に書き換えた HEIC。
-    /// 作り方は docs/knowledge/ffmpeg-heif-tile-grid.md にある。
-    /// 名前と、組み立てて回転を反映した後の幅と高さを返す。
-    fn write_tiled_heics(dir: &Path) -> TestResult<Vec<(std::path::PathBuf, (u32, u32))>> {
-        let files = [
-            ("grid.heic", include_bytes!("../../../tests/fixtures/grid.heic").as_slice(), (1280, 960)),
-            ("grid-rot90.heic", include_bytes!("../../../tests/fixtures/grid-rot90.heic").as_slice(), (960, 1280)),
-        ];
-        let mut written = Vec::new();
-        for (name, bytes, displayed) in files {
-            let path = dir.join(name);
-            std::fs::write(&path, bytes)?;
-            written.push((path, displayed));
-        }
-        Ok(written)
-    }
-
-    /// PATH にある libheif のデコーダ。1.17 より前の名前の heif-convert も、同じ引数で使える。
-    /// ローカルでは libheif のない環境を許すが、CI では HEIF の検証を必須にする。
-    fn heif_decoder() -> Option<&'static str> {
-        let found = ["heif-dec", "heif-convert"].into_iter().find(|program| {
-            std::process::Command::new(program)
-                .arg("--version")
-                .output()
-                .map(|output| output.status.success())
-                .unwrap_or(false)
-        });
-        if found.is_none() {
-            assert!(std::env::var_os("PXNA_REQUIRE_HEIF_DEC").is_none(), "heif-dec or heif-convert is required in CI");
-            eprintln!("skipped: neither heif-dec nor heif-convert is available on PATH");
-        }
-        found
-    }
-
-    /// PATH にある ffmpeg が指定した版より前なら、確かめずに飛ばす。版を読めない build も飛ばす。
-    /// 確かめた範囲では、タイルを組み立てて読むのは 8.1 と 9.0 で、ffprobe がタイルを束ねた画像の回転を返すのは 9.0 だけである。
+    /// Skips when the ffmpeg on PATH is older than the required major version, or does not tell its version.
+    /// Of the versions checked, 8.1 and 9.0 assemble the tiles of an image, and only the ffprobe of 9.0 returns the rotation of an assembled image.
     fn skip_before_ffmpeg(required: u32) -> bool {
         if skip_without_ffmpeg() {
             return true;
@@ -2003,303 +1299,738 @@ mod tests {
         !supported
     }
 
+    /// The decoder of libheif on PATH. `heif-convert`, its name before 1.17, takes the same arguments.
+    /// A machine without libheif skips the tests of HEIF. CI requires them.
+    fn heif_decoder() -> Option<&'static str> {
+        let found = ["heif-dec", "heif-convert"].into_iter().find(|program| {
+            std::process::Command::new(program)
+                .arg("--version")
+                .output()
+                .map(|output| output.status.success())
+                .unwrap_or(false)
+        });
+        if found.is_none() {
+            assert!(std::env::var_os("PXNA_REQUIRE_HEIF_DEC").is_none(), "heif-dec or heif-convert is required in CI");
+            eprintln!("skipped: neither heif-dec nor heif-convert is available on PATH");
+        }
+        found
+    }
+
+    /// Writes a 320×240 test video.
+    fn write_video(path: &Path, seconds: u32, encoder: &[&str]) -> TestResult {
+        let source = format!("testsrc=duration={seconds}:size=320x240:rate=10");
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source, "-c:v"])
+            .args(encoder)
+            .arg(path)
+            .status()?;
+        assert!(status.success(), "ffmpeg failed to create a test video");
+        Ok(())
+    }
+
+    fn write_mp4(path: &Path, seconds: u32) -> TestResult {
+        write_video(path, seconds, &["mpeg4", "-pix_fmt", "yuv420p"])
+    }
+
+    /// Writes the files, and returns each path with the size of the image after its tiles are assembled and it is rotated.
+    fn write_images(dir: &Path, files: &[(&str, &[u8], (u32, u32))]) -> TestResult<Vec<(PathBuf, (u32, u32))>> {
+        files
+            .iter()
+            .map(|(name, bytes, displayed)| {
+                let path = dir.join(name);
+                std::fs::write(&path, bytes)?;
+                Ok((path, *displayed))
+            })
+            .collect()
+    }
+
+    /// A HEIC that `sips` of macOS wrote, with 1280×960 encoded in six tiles of 512×512, and the same file with its `irot` changed to 90 degrees.
+    /// docs/knowledge/ffmpeg-heif-tile-grid.md describes how to make them.
+    fn write_tiled_heics(dir: &Path) -> TestResult<Vec<(PathBuf, (u32, u32))>> {
+        write_images(
+            dir,
+            &[
+                ("grid.heic", include_bytes!("../../../tests/fixtures/grid.heic"), (1280, 960)),
+                ("grid-rot90.heic", include_bytes!("../../../tests/fixtures/grid-rot90.heic"), (960, 1280)),
+            ],
+        )
+    }
+
+    /// Red images whose left half is opaque and right half is transparent, with and without tiles.
+    fn write_alpha_images(dir: &Path) -> TestResult<Vec<(PathBuf, (u32, u32))>> {
+        write_images(
+            dir,
+            &[
+                ("alpha.heic", include_bytes!("../../../tests/fixtures/alpha.heic"), (512, 512)),
+                ("alpha-grid.heic", include_bytes!("../../../tests/fixtures/alpha-grid.heic"), (1024, 1024)),
+                ("alpha.avif", include_bytes!("../../../tests/fixtures/alpha.avif"), (512, 512)),
+                ("alpha-grid.avif", include_bytes!("../../../tests/fixtures/alpha-grid.avif"), (1024, 1024)),
+            ],
+        )
+    }
+
+    /// The alpha of the left half and of the right half.
+    fn alpha_of_halves(image: &DynamicImage) -> (u8, u8) {
+        let rgba = image.to_rgba8();
+        let (width, middle) = (rgba.width(), rgba.height() / 2);
+        (rgba.get_pixel(width / 4, middle)[3], rgba.get_pixel(width * 3 / 4, middle)[3])
+    }
+
     #[tokio::test]
-    async fn a_tiled_heic_is_decoded_whole_by_ffmpeg_test() -> TestResult {
-        if skip_before_ffmpeg(9) {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let display = request(ThumbnailVariant::Display, None, None, ImageFormatType::Jpeg, ImageResizeType::Fit);
-        for (file, displayed) in write_tiled_heics(fixture.dir.path())? {
-            let image = fixture.generator.generate(&nested(&file), &display).await?;
-            assert_eq!(size(&image)?, displayed, "{}: タイル 1 枚ではなく、組み立てて回転した画像になる", file.display());
-        }
-        assert_eq!(fixture.generator.heif_dec_runs(), 0, "アルファのない HEIC は ffmpeg だけで読む");
-        assert_eq!(fixture.generator.ffmpeg_runs(), 2);
+    async fn rounds_the_box_up_to_the_size_steps() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let file = fixture.png("wide.png", 1000, 500)?;
+
+        let fit = fixture.generate(&file, &jpeg(200)).await?;
+        assert_eq!(size(&fit)?, (256, 128), "200 rounds up to 256, and the image fits in it with its aspect ratio");
+        assert_eq!(image::guess_format(&fit.bytes)?, ImageFormat::Jpeg);
+
+        let crop = request(ThumbnailVariant::Thumbnail, Some(300), ImageFormatType::Png, ImageResizeType::Crop);
+        let cropped = fixture.generate(&file, &crop).await?;
+        assert_eq!(size(&cropped)?, (512, 512), "300 rounds up to 512");
+        assert_eq!(image::guess_format(&cropped.bytes)?, ImageFormat::Png);
+        assert_eq!(cropped.format, ImageFormatType::Png);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_heic_is_read_by_heif_dec_when_ffmpeg_fails_test() -> TestResult {
-        let Some(decoder) = heif_decoder() else {
-            return Ok(());
-        };
-        let media = MediaOptions {
-            ffmpeg_path: "/nonexistent/ffmpeg".into(),
-            heif_dec_path: decoder.into(),
-            ..MediaOptions::default()
-        };
-        let fixture = fixture_with_media(ThumbnailOptions::default(), media).await?;
-        let display = request(ThumbnailVariant::Display, None, None, ImageFormatType::Jpeg, ImageResizeType::Fit);
-        for (file, displayed) in write_tiled_heics(fixture.dir.path())? {
-            let image = fixture.generator.generate(&nested(&file), &display).await?;
-            assert_eq!(size(&image)?, displayed, "{}: ffmpeg が読めないときは heif-dec で読み直す", file.display());
+    async fn display_fits_the_long_edge_into_the_display_step() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let large = fixture.png("large.png", 4000, 2000)?;
+        let small = fixture.png("small.png", 800, 400)?;
+
+        for (file, side, expected, reason) in [
+            (&large, Some(2048), (2048, 1024), "the long edge fits in 2048"),
+            (&large, Some(3000), (4000, 2000), "3000 rounds up to 4096, which holds the image as it is"),
+            (&large, None, (4000, 2000), "without a size, the largest step applies"),
+            (&small, Some(2048), (800, 400), "the image is not enlarged"),
+        ] {
+            let display = request(ThumbnailVariant::Display, side, ImageFormatType::Jpeg, ImageResizeType::Crop);
+            assert_eq!(size(&fixture.generate(file, &display).await?)?, expected, "{reason}");
         }
-        assert_eq!(fixture.generator.heif_dec_runs(), 2);
-        assert_eq!(fixture.generator.ffmpeg_runs(), 2);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_heic_is_read_by_heif_dec_when_the_alpha_probe_fails_test() -> TestResult {
-        let Some(decoder) = heif_decoder() else {
-            return Ok(());
-        };
-        let media = MediaOptions {
-            ffprobe_path: "/nonexistent/ffprobe".into(),
-            heif_dec_path: decoder.into(),
-            ..MediaOptions::default()
-        };
-        let fixture = fixture_with_media(ThumbnailOptions::default(), media).await?;
-        let display = request(ThumbnailVariant::Display, None, None, ImageFormatType::Jpeg, ImageResizeType::Fit);
-        for (file, displayed) in write_tiled_heics(fixture.dir.path())? {
-            let image = fixture.generator.generate(&nested(&file), &display).await?;
-            assert_eq!(size(&image)?, displayed, "{}: アルファの判定に失敗したら heif-dec で読む", file.display());
-        }
-        assert_eq!(fixture.generator.heif_dec_runs(), 2);
-        assert_eq!(fixture.generator.ffmpeg_runs(), 0);
+    async fn serves_a_repeated_request_from_the_cache() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let file = fixture.png("a.png", 600, 300)?;
+        let first = fixture.generate(&file, &jpeg(256)).await?;
+        assert!(first.key.is_some());
+        make_undecodable(&file)?;
+
+        assert_eq!(fixture.generate(&file, &jpeg(256)).await?, first);
+        assert_eq!(fixture.generate(&file, &jpeg(250)).await?, first, "250 rounds up to the same step");
+        let error = fixture.generate(&file, &jpeg(512)).await.unwrap_err();
+        assert_eq!(*error.kind(), ErrorKind::UnsupportedType, "another step is another image, so the file is decoded");
         Ok(())
     }
 
-    /// 赤の左半分が不透明で、右半分が透明な画像。HEIC と AVIF、それぞれタイルなしとタイルありを返す。
-    fn write_alpha_images(dir: &Path) -> TestResult<Vec<(std::path::PathBuf, (u32, u32))>> {
-        let files = [
-            ("alpha.heic", include_bytes!("../../../tests/fixtures/alpha.heic").as_slice(), (512, 512)),
-            ("alpha-grid.heic", include_bytes!("../../../tests/fixtures/alpha-grid.heic").as_slice(), (1024, 1024)),
-            ("alpha.avif", include_bytes!("../../../tests/fixtures/alpha.avif").as_slice(), (512, 512)),
-            ("alpha-grid.avif", include_bytes!("../../../tests/fixtures/alpha-grid.avif").as_slice(), (1024, 1024)),
+    #[tokio::test]
+    async fn display_images_have_a_capacity_of_their_own() -> TestResult {
+        // No thumbnail fits in the bucket of thumbnails.
+        let fixture = Fixture::with_options(ThumbnailOptions {
+            cache_capacity_bytes: 1,
+            ..ThumbnailOptions::default()
+        })
+        .await?;
+        let file = fixture.png("a.png", 600, 300)?;
+        let display = fixture.generate(&file, &jpeg_display()).await?;
+        assert_eq!(
+            size(&fixture.generate(&file, &jpeg(256)).await?)?,
+            (256, 128),
+            "an image that is not cached is still returned"
+        );
+        make_undecodable(&file)?;
+
+        assert_eq!(fixture.generate(&file, &jpeg_display()).await?, display);
+        assert!(fixture.generate(&file, &jpeg(256)).await.is_err(), "the thumbnail was not cached");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_requests_for_one_image_decode_the_file_once() -> TestResult {
+        let ffmpeg = FakeFfmpeg::new()?;
+        let fixture = Fixture::with_media(ffmpeg.media()).await?;
+        let file = fixture.path("a.jxl");
+        std::fs::write(&file, b"ffmpeg is fake")?;
+
+        let request = jpeg(256);
+        let results = futures::future::try_join_all((0..6).map(|_| fixture.generate(&file, &request))).await?;
+        assert!(results.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(ffmpeg.runs(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_gets_a_new_key() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let file = fixture.png("a.png", 600, 300)?;
+        let before = fixture.generate(&file, &jpeg(256)).await?;
+
+        fixture.png("a.png", 300, 600)?;
+        set_modified(&file, SystemTime::now() + Duration::from_secs(10))?;
+        let after = fixture.generate(&file, &jpeg(256)).await?;
+
+        assert_ne!(before.key, after.key);
+        assert_eq!(size(&after)?, (128, 256));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_current_key_is_the_key_of_the_image() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let album = fixture.path("album");
+        std::fs::create_dir(&album)?;
+        std::fs::write(album.join("note.txt"), b"text")?;
+        let file = fixture.png("album/1.png", 600, 300)?;
+        let request = jpeg(256);
+        let current_key = async |path: &Path| fixture.generator.current_key(fixture.resolve(&nested(path)).await?, &request).await;
+
+        let key = current_key(&file).await?.expect("a file has a key");
+        assert_eq!(fixture.generate(&file, &request).await?.key, Some(key.clone()));
+        assert_eq!(current_key(&album).await?, Some(key), "a folder gives the key of its representative");
+
+        let empty = fixture.path("empty");
+        std::fs::create_dir(&empty)?;
+        assert_eq!(*current_key(&empty).await.unwrap_err().kind(), ErrorKind::NotFound);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_current_key_does_not_decode_the_file() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let broken = fixture.path("broken.png");
+        std::fs::write(&broken, b"this is not a png")?;
+        let target = fixture.resolve(&nested(&broken)).await?;
+        assert!(fixture.generator.current_key(target, &jpeg(256)).await?.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_requests() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let png = fixture.png("a.png", 100, 100)?;
+        let invalid = [
+            request(ThumbnailVariant::Thumbnail, Some(100), ImageFormatType::Jpeg, ImageResizeType::Pad),
+            request(ThumbnailVariant::Thumbnail, None, ImageFormatType::Jpeg, ImageResizeType::Fit),
+            jpeg_sprite(100),
         ];
-        let mut written = Vec::new();
-        for (name, bytes, displayed) in files {
-            let path = dir.join(name);
-            std::fs::write(&path, bytes)?;
-            written.push((path, displayed));
+        for request in invalid {
+            let error = fixture.generate(&png, &request).await.unwrap_err();
+            assert_eq!(*error.kind(), ErrorKind::InvalidInput, "{request:?}");
         }
-        Ok(written)
+        Ok(())
     }
 
     #[tokio::test]
-    async fn an_image_with_alpha_is_read_by_heif_dec_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
+    async fn rejects_files_that_cannot_be_decoded() -> TestResult {
+        let fixture = Fixture::new().await?;
+        for name in ["a.txt", "broken.png"] {
+            let path = fixture.path(name);
+            std::fs::write(&path, b"this is not an image")?;
+            let error = fixture.generate(&path, &jpeg(256)).await.unwrap_err();
+            assert_eq!(*error.kind(), ErrorKind::UnsupportedType, "{name}");
         }
-        let Some(decoder) = heif_decoder() else {
-            return Ok(());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_image_inside_an_archive_is_cached_by_the_key_of_its_entry() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let archive = fixture.path("a.7z");
+        write_7z(&archive, &[("dir/x.png", &png_bytes(600, 300)?)])?;
+        let entry = inside(&archive, "dir/x.png")?;
+        let request = webp(1024, ImageResizeType::Crop);
+        assert_eq!(size(&fixture.generator.generate(&entry, &request).await?)?, (1024, 1024));
+
+        // Another image under the key shows that the second request reads the cache and does not decode the entry.
+        let key = companion_key(&fixture.source_of(&entry).await?, MediaKind::Image, ImageResizeType::Crop, 1024);
+        let stored = CachedImage {
+            bytes: Bytes::from_static(b"from the cache"),
+            frame_count: None,
         };
-        let media = MediaOptions {
-            heif_dec_path: decoder.into(),
-            ..MediaOptions::default()
+        fixture.generator.inner.cache.put_many(&[(&key, CacheBucket::Thumbnail, &stored)]).await?;
+        assert_eq!(fixture.generator.generate(&entry, &request).await?.bytes, stored.bytes);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quality_changes_the_key_of_lossy_formats_only() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let source = SourceId::Local {
+            path: "/photos/a.png".to_string(),
+            len: 1,
+            modified_secs: 1,
+            modified_nanos: 0,
         };
-        let fixture = fixture_with_media(ThumbnailOptions::default(), media).await?;
-        let display = request(ThumbnailVariant::Display, None, None, ImageFormatType::Webp, ImageResizeType::Fit);
-        for (file, displayed) in write_alpha_images(fixture.dir.path())? {
-            let image = fixture.generator.generate(&nested(&file), &display).await?;
-            let decoded = ImageConverter::decode(&image.bytes)?;
-            assert_eq!((decoded.width(), decoded.height()), displayed, "{}: 組み立てと回転を反映する", file.display());
-            let rgba = decoded.to_rgba8();
-            assert_eq!(rgba.get_pixel(decoded.width() / 4, decoded.height() / 2)[3], 255, "{}: 不透明な左半分", file.display());
-            assert_eq!(rgba.get_pixel(decoded.width() * 3 / 4, decoded.height() / 2)[3], 0, "{}: 透明な右半分", file.display());
+        let key = |format, quality| -> TestResult<ThumbnailKey> {
+            let mut plan = fixture
+                .generator
+                .inner
+                .plan(&request(ThumbnailVariant::Thumbnail, Some(200), format, ImageResizeType::Fit))?;
+            plan.convert.quality = quality;
+            Ok(plan.key(&source, ThumbnailVariant::Thumbnail, MediaKind::Image))
+        };
+        for (format, differs) in [(ImageFormatType::Webp, true), (ImageFormatType::Jpeg, true), (ImageFormatType::Png, false)] {
+            assert_eq!(key(format, 30)? != key(format, 90)?, differs, "{format}");
         }
-        assert_eq!(fixture.generator.heif_dec_runs(), 4, "アルファ付きは heif-dec に回す");
-        assert_eq!(fixture.generator.ffmpeg_runs(), 0);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_jxl_with_alpha_keeps_it_on_the_ffmpeg_png_path_test() -> TestResult {
-        if skip_without_ffmpeg_decoder("jpegxl") {
-            return Ok(());
+    async fn quality_and_display_quality_apply_to_their_own_variants() -> TestResult {
+        /// The lengths of a thumbnail and of a display image of the same file.
+        async fn lens(options: ThumbnailOptions) -> TestResult<(usize, usize)> {
+            let fixture = Fixture::with_options(options).await?;
+            let file = fixture.path("noisy.png");
+            write_noisy_png(&file, 256, 256)?;
+            let display = request(ThumbnailVariant::Display, Some(256), ImageFormatType::Webp, ImageResizeType::Fit);
+            Ok((
+                fixture.generate(&file, &webp(256, ImageResizeType::Fit)).await?.bytes.len(),
+                fixture.generate(&file, &display).await?.bytes.len(),
+            ))
         }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("alpha.jxl");
-        std::fs::write(&file, include_bytes!("../../../tests/fixtures/alpha.jxl"))?;
-        let display = request(ThumbnailVariant::Display, None, None, ImageFormatType::Webp, ImageResizeType::Fit);
-        let image = fixture.generator.generate(&nested(&file), &display).await?;
-        let decoded = ImageConverter::decode(&image.bytes)?;
-        let rgba = decoded.to_rgba8();
-        assert_eq!((rgba.width(), rgba.height()), (512, 512));
-        assert_eq!(rgba.get_pixel(rgba.width() / 4, rgba.height() / 2)[3], 255, "不透明な左半分");
-        assert_eq!(rgba.get_pixel(rgba.width() * 3 / 4, rgba.height() / 2)[3], 0, "透明な右半分");
-        assert_eq!(fixture.generator.heif_dec_runs(), 0);
-        assert_eq!(fixture.generator.ffmpeg_runs(), 1);
+        let base = lens(ThumbnailOptions::default()).await?;
+        let low_quality = lens(ThumbnailOptions {
+            quality: 20,
+            ..ThumbnailOptions::default()
+        })
+        .await?;
+        let low_display = lens(ThumbnailOptions {
+            display_quality: 20,
+            ..ThumbnailOptions::default()
+        })
+        .await?;
+        assert!(low_quality.0 < base.0 && low_quality.1 == base.1, "quality: {base:?} {low_quality:?}");
+        assert!(low_display.1 < base.1 && low_display.0 == base.0, "display_quality: {base:?} {low_display:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_options() {
+        let valid = ThumbnailOptions::default();
+        let invalid = [
+            ThumbnailOptions { sizes: vec![], ..valid.clone() },
+            ThumbnailOptions {
+                cache_capacity_bytes: 0,
+                ..valid.clone()
+            },
+            ThumbnailOptions {
+                video_timeout: Duration::ZERO,
+                ..valid.clone()
+            },
+            ThumbnailOptions {
+                format: ImageFormatType::Unknown,
+                ..valid.clone()
+            },
+            ThumbnailOptions { quality: 0, ..valid.clone() },
+            ThumbnailOptions { display_quality: 101, ..valid },
+        ];
+        for options in invalid {
+            assert_eq!(*options.validate().unwrap_err().kind(), ErrorKind::InvalidInput, "{options:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_shares_the_image_of_its_first_file_in_natural_order() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let album = fixture.path("album");
+        std::fs::create_dir_all(album.join("sub"))?;
+        std::fs::write(album.join("0.txt"), b"text")?;
+        for (name, width) in [("10.png", 100), ("2.png", 200), ("1.png", 300), (".0.png", 50), ("sub/0.png", 50)] {
+            fixture.png(&format!("album/{name}"), width, 100)?;
+        }
+
+        let representative = fixture.generate(&album, &jpeg(512)).await?;
+        assert_eq!(size(&representative)?, (300, 100));
+        assert_eq!(representative, fixture.generate(&album.join("1.png"), &jpeg(512)).await?, "the key is the same too");
         Ok(())
     }
 
     #[tokio::test]
-    async fn an_avif_is_thumbnailed_through_ppm_test() -> TestResult {
+    async fn a_held_representative_that_is_gone_is_selected_again() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let album = fixture.path("album");
+        std::fs::create_dir(&album)?;
+        fixture.png("album/1.png", 100, 200)?;
+        fixture.png("album/2.png", 200, 100)?;
+        // The folder keeps its modification time, so the held selection still looks current.
+        let keep_version = || filetime::set_file_mtime(&album, filetime::FileTime::from_unix_time(100, 0));
+        keep_version()?;
+        assert_eq!(size(&fixture.generate(&album, &jpeg(128)).await?)?, (64, 128));
+
+        std::fs::remove_file(album.join("1.png"))?;
+        keep_version()?;
+        assert_eq!(size(&fixture.generate(&album, &jpeg(128)).await?)?, (128, 64));
+
+        #[cfg(unix)]
+        {
+            fixture.png("target.png", 100, 100)?;
+            std::fs::remove_file(album.join("2.png"))?;
+            std::os::unix::fs::symlink("../target.png", album.join("2.png"))?;
+            keep_version()?;
+            let error = fixture.generate(&album, &jpeg(128)).await.unwrap_err();
+            assert_eq!(*error.kind(), ErrorKind::NotFound, "a link is not a representative");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_folder_without_an_image_of_its_own_is_not_found() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let folder = fixture.path("docs");
+        std::fs::create_dir_all(folder.join("sub"))?;
+        std::fs::write(folder.join("a.txt"), b"text")?;
+        fixture.png("docs/sub/a.png", 100, 100)?;
+
+        let error = fixture.generate(&folder, &jpeg(256)).await.unwrap_err();
+        assert_eq!(*error.kind(), ErrorKind::NotFound);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_archive_and_the_folders_in_it_return_a_representative() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let archive = fixture.path("book.7z");
+        write_7z(
+            &archive,
+            &[
+                ("cover.png", &png_bytes(400, 200)?),
+                ("readme.txt", b"text"),
+                ("dir/10.png", &png_bytes(100, 100)?),
+                ("dir/2.png", &png_bytes(200, 100)?),
+            ],
+        )?;
+        assert_eq!(size(&fixture.generate(&archive, &jpeg(512)).await?)?, (400, 200));
+        let folder = fixture.generator.generate(&inside(&archive, "dir")?, &jpeg(512)).await?;
+        assert_eq!(size(&folder)?, (200, 100));
+
+        write_7z(&archive, &[("new.png", &png_bytes(120, 90)?)])?;
+        assert_eq!(size(&fixture.generate(&archive, &jpeg(512)).await?)?, (120, 90), "a replaced archive is read again");
+
+        write_7z(&archive, &[("a.txt", b"text")])?;
+        let error = fixture.generate(&archive, &jpeg(512)).await.unwrap_err();
+        assert_eq!(*error.kind(), ErrorKind::NotFound);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_sprite_run_also_makes_the_thumbnail_of_the_video() -> TestResult {
         if skip_without_ffmpeg() {
             return Ok(());
         }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("blue.avif");
-        std::fs::write(&file, include_bytes!("../../../tests/fixtures/blue.avif"))?;
-        let thumbnail = fixture.generator.generate(&nested(&file), &thumbnail_request(256, 256)).await?;
-        assert_eq!(size(&thumbnail)?, (64, 32), "元の画像より大きくはしない");
-        assert_eq!(fixture.generator.heif_dec_runs(), 0, "アルファのない AVIF は ffmpeg の PPM だけで読む");
-        assert_eq!(fixture.generator.ffmpeg_runs(), 1);
+        let fixture = Fixture::new().await?;
+        let video = fixture.path("clip.mp4");
+        write_mp4(&video, 10)?;
+
+        let sprite = fixture.generate(&video, &jpeg_sprite(128)).await?;
+        assert_eq!(sprite.frame_count, Some(8));
+        assert_eq!(size(&sprite)?, (8 * 128, 96), "eight frames in a row, each fitting in 128 with its aspect ratio");
+        make_undecodable(&video)?;
+
+        let thumbnail = fixture.generate(&video, &jpeg(128)).await?;
+        assert_eq!(thumbnail.frame_count, None);
+        assert_eq!(size(&thumbnail)?, (128, 96));
+        assert_ne!(sprite.key, thumbnail.key);
         Ok(())
     }
 
     #[tokio::test]
-    async fn media_information_of_a_tiled_heic_is_the_assembled_size_test() -> TestResult {
-        if skip_before_ffmpeg(9) {
+    async fn a_vp9_webm_produces_a_thumbnail() -> TestResult {
+        if skip_without_ffmpeg_encoder("libvpx-vp9") {
             return Ok(());
         }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let expected = [(1280, 960, 0), (1280, 960, 90)];
-        for ((file, _), expected) in write_tiled_heics(fixture.dir.path())?.into_iter().zip(expected) {
-            let source = fixture.generator.inner.fs.resolve_entry(&nested(&file), WorkClass::Foreground).await?;
-            let MediaInfo::Image(info) = fixture.generator.inner.media_info.probe(&source, WorkClass::Foreground).await? else {
-                return Err("a HEIC must be recognized as an image".into());
-            };
-            assert_eq!(
-                (info.width, info.height, info.rotation),
-                expected,
-                "{}: 幅と高さは入れ替えず、回転を別に返す",
-                file.display()
-            );
-            assert_eq!(info.content_type, "image/heic");
-        }
+        let fixture = Fixture::new().await?;
+        let video = fixture.path("clip.webm");
+        write_video(&video, 2, &["libvpx-vp9", "-b:v", "200k"])?;
+        assert_eq!(size(&fixture.generate(&video, &jpeg(128)).await?)?, (128, 96));
         Ok(())
     }
 
     #[tokio::test]
-    async fn supported_image_formats_keep_their_thumbnail_paths_test() -> TestResult {
+    async fn media_information_is_held_until_the_file_changes() -> TestResult {
         if skip_without_ffmpeg() {
             return Ok(());
         }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
+        let fixture = Fixture::new().await?;
+        let video = fixture.path("info.mp4");
+        let media = &fixture.generator.inner.media_info;
+        write_mp4(&video, 3)?;
+        let source = fixture.resolve(&nested(&video)).await?;
+        assert_eq!(media.probe_video(&source, WorkClass::Foreground).await?.duration_secs, 3.0);
+
+        make_undecodable(&video)?;
+        assert_eq!(media.probe_video(&source, WorkClass::Foreground).await?.duration_secs, 3.0, "ffprobe does not run again");
+
+        write_mp4(&video, 4)?;
+        assert_eq!(media.probe_video(&source, WorkClass::Foreground).await?.duration_secs, 4.0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn media_information_of_an_image_needs_no_external_tool() -> TestResult {
+        let fixture = Fixture::with_media(no_tools()).await?;
+        let png = nested(&fixture.png("wide.PNG", 40, 20)?);
+        let info = fixture.image_info(&png).await?;
+        assert_eq!((info.content_type.as_str(), info.width, info.height), ("image/png", 40, 20));
+        assert_eq!(info.exif, ImageExif::default());
+
+        let archive = fixture.path("pics.7z");
+        write_7z(&archive, &[("inner.png", &png_bytes(30, 10)?)])?;
+        let info = fixture.image_info(&inside(&archive, "inner.png")?).await?;
+        assert_eq!((info.width, info.height), (30, 10));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn media_information_rejects_a_broken_image_and_an_image_read_as_a_video() -> TestResult {
+        let fixture = Fixture::with_media(no_tools()).await?;
+        let media = &fixture.generator.inner.media_info;
+        let broken = fixture.path("broken.png");
+        std::fs::write(&broken, b"not an image")?;
+        let broken = fixture.resolve(&nested(&broken)).await?;
+        assert_eq!(*media.probe(&broken, WorkClass::Foreground).await.unwrap_err().kind(), ErrorKind::UnsupportedType);
+
+        let png = fixture.resolve(&nested(&fixture.png("a.png", 40, 20)?)).await?;
+        assert_eq!(*media.probe_video(&png, WorkClass::Foreground).await.unwrap_err().kind(), ErrorKind::UnsupportedType);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn media_information_of_an_ffmpeg_image_comes_from_ffprobe() -> TestResult {
+        if skip_without_ffmpeg() {
+            return Ok(());
+        }
+        let fixture = Fixture::new().await?;
+        // ffprobe goes by the content and not by the extension, so a PNG under these names takes the path of ffprobe.
+        for (name, content_type) in [("IMG_0001.HEIC", "image/heic"), ("photo.avif", "image/avif")] {
+            let info = fixture.image_info(&nested(&fixture.png(name, 64, 48)?)).await?;
+            assert_eq!((info.content_type.as_str(), info.width, info.height), (content_type, 64, 48));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_rotation_of_an_ffmpeg_image_is_returned_apart_from_its_stored_size() -> TestResult {
+        if skip_without_ffmpeg() {
+            return Ok(());
+        }
+        let fixture = Fixture::new().await?;
+        // AVIF images of 64×32 with an `irot` of 90 and 180 degrees.
+        let rotated: [(&str, &[u8], u16); 2] = [
+            ("rot90.avif", include_bytes!("../../../tests/fixtures/rot90.avif"), 90),
+            ("rot180.avif", include_bytes!("../../../tests/fixtures/rot180.avif"), 180),
+        ];
+        for (name, bytes, _) in rotated {
+            std::fs::write(fixture.path(name), bytes)?;
+        }
+        // Of the versions checked, ffmpeg 8.1.1 reads `irot`, and 5.1, 6.1, and 7.1 neither return the rotation nor apply it when they decode.
+        // The returned rotation only has to match what the decode of a thumbnail applies, so the shape of the 90 degree thumbnail decides what to expect.
+        let (width, height) = size(&fixture.generate(&fixture.path("rot90.avif"), &jpeg(128)).await?)?;
+        let applies_irot = height > width;
+        for (name, _, rotation) in rotated {
+            let info = fixture.image_info(&nested(&fixture.path(name))).await?;
+            let expected = if applies_irot { rotation } else { 0 };
+            assert_eq!((info.width, info.height, info.rotation), (64, 32, expected), "{name} (applies irot: {applies_irot})");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_video_inside_an_archive_is_the_representative_of_its_folder() -> TestResult {
+        if skip_without_ffmpeg() {
+            return Ok(());
+        }
+        let fixture = Fixture::new().await?;
+        let video = fixture.path("clip.mp4");
+        write_mp4(&video, 5)?;
+        let archive = fixture.path("videos.7z");
+        write_7z(&archive, &[("dir/clip.mp4", &std::fs::read(&video)?)])?;
+
+        let sprite = fixture.generator.generate(&inside(&archive, "dir/clip.mp4")?, &jpeg_sprite(128)).await?;
+        assert_eq!(sprite.frame_count, Some(8));
+        let representative = fixture.generator.generate(&inside(&archive, "dir")?, &jpeg_sprite(128)).await?;
+        assert_eq!(representative, sprite);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn display_of_a_video_is_one_frame_of_its_own_size() -> TestResult {
+        if skip_without_ffmpeg() {
+            return Ok(());
+        }
+        let fixture = Fixture::new().await?;
+        let video = fixture.path("clip.mp4");
+        write_mp4(&video, 10)?;
+        let image = fixture.generate(&video, &jpeg_display()).await?;
+        assert_eq!(size(&image)?, (320, 240));
+        assert_eq!(image.frame_count, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn formats_that_the_daemon_decodes_need_no_external_tool() -> TestResult {
+        let fixture = Fixture::with_media(no_tools()).await?;
         for (extension, format) in [("png", ImageFormat::Png), ("jpeg", ImageFormat::Jpeg), ("webp", ImageFormat::WebP)] {
-            let file = fixture.dir.path().join(format!("photo.{extension}"));
+            let file = fixture.path(&format!("photo.{extension}"));
             DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 32, Rgba([10, 20, 30, 255])))
                 .to_rgb8()
                 .save_with_format(&file, format)?;
-            let thumbnail = fixture.generator.generate(&nested(&file), &thumbnail_request(128, 128)).await?;
-            assert_eq!(size(&thumbnail)?, (64, 32));
+            assert_eq!(size(&fixture.generate(&file, &jpeg(128)).await?)?, (64, 32), "{extension}");
         }
-        assert_eq!(fixture.generator.ffmpeg_runs(), 0);
-
-        let avif = fixture.dir.path().join("photo.avif");
-        std::fs::write(&avif, include_bytes!("../../../tests/fixtures/blue.avif"))?;
-        let source = fixture.generator.inner.fs.resolve_entry(&nested(&avif), WorkClass::Foreground).await?;
-        let MediaInfo::Image(info) = fixture.generator.inner.media_info.probe(&source, WorkClass::Foreground).await? else {
-            return Err("AVIF must be recognized as an image".into());
-        };
-        assert_eq!((info.width, info.height, info.rotation), (64, 32, 0));
-        assert_eq!(info.content_type, "image/avif");
-        let thumbnail = fixture.generator.generate(&nested(&avif), &thumbnail_request(128, 128)).await?;
-        assert_eq!(size(&thumbnail)?, (64, 32));
-        assert_eq!(fixture.generator.ffmpeg_runs(), 1);
         Ok(())
     }
 
     #[tokio::test]
-    async fn content_that_ffmpeg_cannot_read_is_unsupported_test() -> TestResult {
+    async fn images_without_alpha_are_decoded_by_ffmpeg_alone() -> TestResult {
         if skip_without_ffmpeg() {
             return Ok(());
         }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let fake = fixture.dir.path().join("fake.mp4");
-        std::fs::write(&fake, b"this is not a video")?;
+        let fixture = Fixture::with_media(MediaOptions {
+            heif_dec_path: "/nonexistent/heif-dec".into(),
+            ..MediaOptions::default()
+        })
+        .await?;
+        // ffmpeg goes by the content and not by the extension, so a PNG under the name of a JPEG XL takes the path of ffmpeg.
+        let jxl = fixture.png("photo.jxl", 64, 32)?;
+        let avif = fixture.path("blue.avif");
+        std::fs::write(&avif, include_bytes!("../../../tests/fixtures/blue.avif"))?;
+        for file in [jxl, avif] {
+            assert_eq!(size(&fixture.generate(&file, &jpeg(256)).await?)?, (64, 32), "{}", file.display());
+        }
+        Ok(())
+    }
 
-        let error = fixture.generator.generate(&nested(&fake), &thumbnail_request(128, 128)).await.unwrap_err();
+    #[tokio::test]
+    async fn a_tiled_heic_is_decoded_whole_by_ffmpeg_alone() -> TestResult {
+        if skip_before_ffmpeg(9) {
+            return Ok(());
+        }
+        let fixture = Fixture::with_media(MediaOptions {
+            heif_dec_path: "/nonexistent/heif-dec".into(),
+            ..MediaOptions::default()
+        })
+        .await?;
+        for (file, displayed) in write_tiled_heics(fixture.dir.path())? {
+            assert_eq!(size(&fixture.generate(&file, &jpeg_display()).await?)?, displayed, "{}", file.display());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_heic_is_read_by_heif_dec_when_ffmpeg_fails() -> TestResult {
+        let Some(decoder) = heif_decoder() else {
+            return Ok(());
+        };
+        let fixture = Fixture::with_media(MediaOptions {
+            ffmpeg_path: "/nonexistent/ffmpeg".into(),
+            heif_dec_path: decoder.into(),
+            ..MediaOptions::default()
+        })
+        .await?;
+        for (file, displayed) in write_tiled_heics(fixture.dir.path())? {
+            assert_eq!(size(&fixture.generate(&file, &jpeg_display()).await?)?, displayed, "{}", file.display());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_image_keeps_its_alpha_even_when_the_alpha_cannot_be_probed() -> TestResult {
+        if skip_without_ffmpeg() {
+            return Ok(());
+        }
+        let Some(decoder) = heif_decoder() else {
+            return Ok(());
+        };
+        // ffmpeg drops the alpha of these images, so a transparent half shows that heif-dec read them.
+        for ffprobe in ["ffprobe", "/nonexistent/ffprobe"] {
+            let fixture = Fixture::with_media(MediaOptions {
+                ffprobe_path: ffprobe.into(),
+                heif_dec_path: decoder.into(),
+                ..MediaOptions::default()
+            })
+            .await?;
+            for (file, displayed) in write_alpha_images(fixture.dir.path())? {
+                let image = ImageConverter::decode(&fixture.generate(&file, &webp_display()).await?.bytes)?;
+                assert_eq!((image.width(), image.height()), displayed, "{}, {ffprobe}", file.display());
+                assert_eq!(alpha_of_halves(&image), (255, 0), "{}, {ffprobe}", file.display());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_jxl_keeps_its_alpha_through_ffmpeg() -> TestResult {
+        if skip_without_ffmpeg_decoder("jpegxl") {
+            return Ok(());
+        }
+        let fixture = Fixture::new().await?;
+        let file = fixture.path("alpha.jxl");
+        std::fs::write(&file, include_bytes!("../../../tests/fixtures/alpha.jxl"))?;
+        let image = ImageConverter::decode(&fixture.generate(&file, &webp_display()).await?.bytes)?;
+        assert_eq!((image.width(), image.height()), (512, 512));
+        assert_eq!(alpha_of_halves(&image), (255, 0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn media_information_of_a_tiled_heic_is_the_assembled_size() -> TestResult {
+        if skip_before_ffmpeg(9) {
+            return Ok(());
+        }
+        let fixture = Fixture::new().await?;
+        for ((file, _), rotation) in write_tiled_heics(fixture.dir.path())?.into_iter().zip([0, 90]) {
+            let info = fixture.image_info(&nested(&file)).await?;
+            assert_eq!((info.width, info.height, info.rotation), (1280, 960, rotation), "{}", file.display());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn content_that_ffmpeg_cannot_read_is_unsupported() -> TestResult {
+        if skip_without_ffmpeg() {
+            return Ok(());
+        }
+        let fixture = Fixture::new().await?;
+        let fake = fixture.path("fake.mp4");
+        std::fs::write(&fake, b"this is not a video")?;
+        let error = fixture.generate(&fake, &jpeg(128)).await.unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::UnsupportedType);
         Ok(())
     }
 
     #[tokio::test]
-    async fn an_ffmpeg_run_past_the_deadline_times_out_test() -> TestResult {
+    async fn an_ffmpeg_run_past_the_deadline_times_out() -> TestResult {
         if skip_without_ffmpeg() {
             return Ok(());
         }
-        let options = ThumbnailOptions {
+        let fixture = Fixture::with_options(ThumbnailOptions {
             video_timeout: Duration::from_nanos(1),
             ..ThumbnailOptions::default()
-        };
-        let fixture = fixture(options).await?;
-        let video = fixture.dir.path().join("clip.mp4");
-        write_video(&video, 5, 160, 120)?;
-
-        let error = fixture.generator.generate(&nested(&video), &thumbnail_request(128, 128)).await.unwrap_err();
+        })
+        .await?;
+        let video = fixture.path("clip.mp4");
+        write_mp4(&video, 5)?;
+        let error = fixture.generate(&video, &jpeg(128)).await.unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::Timeout);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_missing_ffmpeg_is_an_environment_error_test() -> TestResult {
-        let media = MediaOptions {
-            ffmpeg_path: "/nonexistent/ffmpeg".into(),
-            ffprobe_path: "/nonexistent/ffprobe".into(),
-            heif_dec_path: "/nonexistent/heif-dec".into(),
-        };
-        let fixture = fixture_with_media(ThumbnailOptions::default(), media).await?;
-        let video = fixture.dir.path().join("clip.mp4");
+    async fn a_missing_ffmpeg_is_an_environment_error() -> TestResult {
+        let fixture = Fixture::with_media(no_tools()).await?;
+        let video = fixture.path("clip.mp4");
         std::fs::write(&video, b"anything")?;
-        let png = fixture.dir.path().join("a.png");
-        write_png(&png, 100, 100)?;
-
-        let error = fixture.generator.generate(&nested(&video), &thumbnail_request(128, 128)).await.unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::UnexpectedError, "実行ファイルがないのは、利用者のファイルの問題ではない");
-        fixture.generator.generate(&nested(&png), &thumbnail_request(128, 128)).await?;
+        let error = fixture.generate(&video, &jpeg(128)).await.unwrap_err();
+        assert_eq!(*error.kind(), ErrorKind::UnexpectedError, "the file of the user is not at fault");
         Ok(())
-    }
-
-    // The tests below pin the companions: the thumbnails that one decode also produces. They request WebP, because the configured default
-    // format is WebP and a companion never matches a request for another format.
-
-    fn webp(variant: ThumbnailVariant, side: u32, resize: ImageResizeType) -> ThumbnailRequest {
-        request(variant, Some(side), Some(side), ImageFormatType::Webp, resize)
-    }
-
-    fn webp_display() -> ThumbnailRequest {
-        request(ThumbnailVariant::Display, None, None, ImageFormatType::Webp, ImageResizeType::Fit)
-    }
-
-    fn write_noisy_png(path: &Path, width: u32, height: u32) -> TestResult {
-        let mut output = Vec::new();
-        RgbaImage::from_fn(width, height, |x, y| {
-            let v = x.wrapping_mul(2654435761).wrapping_add(y.wrapping_mul(40503)) >> 8;
-            Rgba([v as u8, (v >> 3) as u8, (v >> 5) as u8, 255])
-        })
-        .write_to(&mut Cursor::new(&mut output), ImageFormat::Png)?;
-        std::fs::write(path, output)?;
-        Ok(())
-    }
-
-    async fn source_of(fixture: &Fixture, file: &Path) -> TestResult<SourceId> {
-        let inner = &fixture.generator.inner;
-        let resolved = inner.fs.resolve_entry(&nested(file), WorkClass::Foreground).await?;
-        let entry = resolved.get_entry(WorkClass::Foreground).await?;
-        Ok(inner.source_id(&resolved, &entry).ok_or("the file has no cache key")?)
-    }
-
-    /// The key of a default-format thumbnail, which is what a companion is.
-    fn companion_key(source: &SourceId, kind: MediaKind, resize: ImageResizeType, side: u32) -> ThumbnailKey {
-        Plan {
-            variant: ThumbnailVariant::Thumbnail,
-            bucket: CacheBucket::Thumbnail,
-            convert: ImageConvertOptions {
-                format_type: ImageFormatType::Webp,
-                quality: 80,
-                resize_type: resize,
-                resampler_type: ImageResamplerType::Lanczos3,
-                anchor_position_type: ImageAnchorPositionType::Center,
-                width: Some(side),
-                height: Some(side),
-            },
-        }
-        .key(source, ThumbnailVariant::Thumbnail, kind)
-    }
-
-    fn companion_keys_of(fixture: &Fixture, source: &SourceId, kind: MediaKind, request: &ThumbnailRequest) -> TestResult<Vec<ThumbnailKey>> {
-        let inner = &fixture.generator.inner;
-        let plan = inner.plan(request)?;
-        Ok(inner.companion_plans(&plan, kind, source).into_iter().map(|(key, _)| key).collect())
     }
 
     #[tokio::test]
-    async fn videos_and_images_use_separate_external_process_pools_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
+    async fn videos_and_images_use_separate_external_process_pools() -> TestResult {
+        let fixture = Fixture::new().await?;
         let inner = &fixture.generator.inner;
         let _held = inner.pools.process_video.ticket(WorkClass::Foreground).acquire().await;
         assert!(
@@ -2312,648 +2043,264 @@ mod tests {
         Ok(())
     }
 
+    // A companion is a thumbnail that the decode for another request also produces.
+
     #[tokio::test]
-    async fn companion_plans_cover_the_filmstrip_sizes_and_the_other_shape_test() -> TestResult {
+    async fn companions_cover_the_filmstrip_sizes_and_the_other_shape() -> TestResult {
         use ImageResizeType::{Crop, Fit};
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
-        let source = source_of(&fixture, &file).await?;
-        let key = |resize, side| companion_key(&source, MediaKind::Image, resize, side);
+        let fixture = Fixture::new().await?;
+        let source = fixture.source_of(&nested(&fixture.png("a.png", 1000, 500)?)).await?;
+        let image = |resize, side| companion_key(&source, MediaKind::Image, resize, side);
+        let video = |resize, side| companion_key(&source, MediaKind::Video, resize, side);
+        let filmstrip = [image(Crop, 128), image(Fit, 128), image(Crop, 256), image(Fit, 256), image(Crop, 512), image(Fit, 512)];
 
-        let filmstrip = [key(Crop, 128), key(Fit, 128), key(Crop, 256), key(Fit, 256), key(Crop, 512), key(Fit, 512)];
-        let listing = companion_keys_of(&fixture, &source, MediaKind::Image, &webp(ThumbnailVariant::Thumbnail, 1024, Crop))?;
-        assert_eq!(
-            listing,
-            [filmstrip.as_slice(), &[key(Fit, 1024)]].concat(),
-            "the smallest three steps in both shapes and the other shape at 1024"
-        );
-        assert_eq!(listing.iter().collect::<HashSet<_>>().len(), listing.len(), "the keys are unique");
-
-        let display = companion_keys_of(&fixture, &source, MediaKind::Image, &webp_display())?;
-        assert_eq!(display, filmstrip, "a display request has only the smallest three steps in both shapes");
-
-        let at_the_smallest = companion_keys_of(&fixture, &source, MediaKind::Image, &webp(ThumbnailVariant::Thumbnail, 128, Crop))?;
-        assert_eq!(
-            at_the_smallest,
-            filmstrip[1..],
-            "the primary key is removed, and so is the other shape that is already a filmstrip size"
-        );
-        assert!(!at_the_smallest.contains(&key(Crop, 128)));
-
-        assert!(!listing.contains(&key(Crop, 1024)), "the primary key is not in the companions");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn companion_plans_of_a_sprite_leave_out_the_thumbnail_it_makes_and_never_the_sprite_key_test() -> TestResult {
-        use ImageResizeType::{Crop, Fit};
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
-        let source = source_of(&fixture, &file).await?;
-        let key = |resize, side| companion_key(&source, MediaKind::Video, resize, side);
-
-        let request = webp(ThumbnailVariant::Sprite, 128, Fit);
-        let keys = companion_keys_of(&fixture, &source, MediaKind::Video, &request)?;
-        assert_eq!(keys, [key(Crop, 128), key(Crop, 256), key(Fit, 256), key(Crop, 512), key(Fit, 512)]);
-        let plan = fixture.generator.inner.plan(&request)?;
-        assert!(!keys.contains(&plan.key(&source, ThumbnailVariant::Sprite, MediaKind::Video)));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn switching_the_shape_is_served_from_the_cache_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
-
-        let crop = fixture
-            .generator
-            .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Crop))
-            .await?;
-        assert_eq!(size(&crop)?, (512, 512));
-        assert_eq!(fixture.generator.conversions(), 1);
-
-        let fit = fixture
-            .generator
-            .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Fit))
-            .await?;
-        assert_eq!(size(&fit)?, (512, 256));
-        assert_eq!(fixture.generator.conversions(), 1, "the other shape was made from the same decode");
-
-        let direct = self::fixture(ThumbnailOptions::default()).await?;
-        let other = direct.dir.path().join("a.png");
-        write_png(&other, 1000, 500)?;
-        let expected = direct
-            .generator
-            .generate(&nested(&other), &webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Fit))
-            .await?;
-        assert_eq!(fit.bytes, expected.bytes, "the companion is the same image as a direct request");
-        assert_eq!(fit.format, ImageFormatType::Webp);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_filmstrip_request_hits_after_a_listing_request_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 3000, 2000)?;
-
-        let listing = fixture
-            .generator
-            .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, 1024, ImageResizeType::Crop))
-            .await?;
-        assert_eq!(size(&listing)?, (1024, 1024));
-        for side in [128, 256, 512] {
-            let thumbnail = fixture
-                .generator
-                .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, side, ImageResizeType::Crop))
-                .await?;
-            assert_eq!(size(&thumbnail)?, (side, side));
+        for (kind, request, expected) in [
+            (MediaKind::Image, webp(1024, Crop), [filmstrip.as_slice(), &[image(Fit, 1024)]].concat()),
+            (MediaKind::Image, webp_display(), filmstrip.to_vec()),
+            // The requested image is not a companion of itself, and its other shape is already one of the filmstrip.
+            (MediaKind::Image, webp(128, Crop), filmstrip[1..].to_vec()),
+            // The run for a sprite sheet makes the thumbnail of the same size as a requested image.
+            (
+                MediaKind::Video,
+                request(ThumbnailVariant::Sprite, Some(128), ImageFormatType::Webp, Fit),
+                vec![video(Crop, 128), video(Crop, 256), video(Fit, 256), video(Crop, 512), video(Fit, 512)],
+            ),
+        ] {
+            assert_eq!(fixture.companion_keys(&source, kind, &request)?, expected, "{request:?}");
         }
-        assert_eq!(fixture.generator.conversions(), 1);
-        assert_eq!((fixture.generator.ffmpeg_runs(), fixture.generator.heif_dec_runs()), (0, 0));
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_display_request_warms_the_companions_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 3000, 2000)?;
+    async fn one_job_makes_the_images_of_all_its_requests_and_their_companions() -> TestResult {
+        use ImageResizeType::{Crop, Fit};
+        let fixture = Fixture::new().await?;
+        let inner = &fixture.generator.inner;
+        let file = nested(&fixture.png("a.png", 1000, 500)?);
+        let context = SourceContext {
+            target: fixture.resolve(&file).await?,
+            kind: MediaKind::Image,
+            source: fixture.source_of(&file).await?,
+        };
+        let key = |resize, side| companion_key(&context.source, MediaKind::Image, resize, side);
 
-        fixture.generator.generate(&nested(&file), &webp_display()).await?;
-        for resize in [ImageResizeType::Crop, ImageResizeType::Fit] {
+        // 1024 is not a companion of 128, and 128 is one of 1024.
+        let (keys, specs) = inner.plan_job(&context, &[inner.plan(&webp(128, Crop))?, inner.plan(&webp(1024, Crop))?]);
+        let expected = [128, 256, 512, 1024].into_iter().flat_map(|side| [key(Crop, side), key(Fit, side)]).collect::<HashSet<_>>();
+        assert_eq!(keys, expected);
+        assert_eq!(specs.len(), expected.len(), "no image is made twice");
+        let requested = specs.iter().filter(|spec| spec.requested).map(|spec| spec.key.clone().unwrap()).collect::<Vec<_>>();
+        assert_eq!(requested, [key(Crop, 128), key(Crop, 1024)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_companion_is_the_same_image_as_a_direct_request() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let file = fixture.png("a.png", 1000, 500)?;
+        assert_eq!(size(&fixture.generate(&file, &webp(512, ImageResizeType::Crop)).await?)?, (512, 512));
+        make_undecodable(&file)?;
+        let companion = fixture.generate(&file, &webp(512, ImageResizeType::Fit)).await?;
+        assert_eq!(size(&companion)?, (512, 256));
+
+        let direct = Fixture::new().await?;
+        let file = direct.png("a.png", 1000, 500)?;
+        assert_eq!(companion.bytes, direct.generate(&file, &webp(512, ImageResizeType::Fit)).await?.bytes);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn one_decode_serves_the_filmstrip() -> TestResult {
+        let fixture = Fixture::new().await?;
+        for (name, request) in [("listing.png", webp(1024, ImageResizeType::Crop)), ("display.png", webp_display())] {
+            let file = fixture.png(name, 1500, 1000)?;
+            fixture.generate(&file, &request).await?;
+            make_undecodable(&file)?;
             for side in [128, 256, 512] {
-                fixture.generator.generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, side, resize)).await?;
+                let thumbnail = fixture.generate(&file, &webp(side, ImageResizeType::Crop)).await?;
+                assert_eq!(size(&thumbnail)?, (side, side), "{name}");
             }
         }
-        assert_eq!(fixture.generator.conversions(), 1, "the filmstrip is warmed by the display image's decode");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_ffmpeg_run_serves_an_image_and_its_companions_only() -> TestResult {
+        let ffmpeg = FakeFfmpeg::new()?;
+        let fixture = Fixture::with_media(ffmpeg.media()).await?;
+        let file = fixture.path("a.jxl");
+        std::fs::write(&file, b"ffmpeg is fake")?;
+        for (side, resize, expected) in [
+            (512, ImageResizeType::Crop, (512, 512)),
+            (512, ImageResizeType::Fit, (512, 256)),
+            (128, ImageResizeType::Crop, (128, 128)),
+        ] {
+            assert_eq!(size(&fixture.generate(&file, &webp(side, resize)).await?)?, expected);
+            assert_eq!(ffmpeg.runs(), 1, "{expected:?}");
+        }
+        fixture.generate(&file, &jpeg(256)).await?;
+        assert_eq!(ffmpeg.runs(), 2, "another format is not a companion");
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_primary_cache_hit_does_not_decode_for_companions_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
-        let request = webp(ThumbnailVariant::Thumbnail, 1024, ImageResizeType::Crop);
-
-        fixture.generator.generate(&nested(&file), &request).await?;
-        let source = source_of(&fixture, &file).await?;
-        // Forget one companion so that a request for the primary would have a reason to decode again.
-        let forgotten = companion_key(&source, MediaKind::Image, ImageResizeType::Crop, 128);
-        fixture.generator.inner.cache.forget(&forgotten).await?;
-        assert!(!fixture.generator.inner.cache.contains(&forgotten).await?);
-
-        fixture.generator.generate(&nested(&file), &request).await?;
-        assert_eq!(fixture.generator.conversions(), 1, "the primary hit returns without generating companions");
-        assert!(!fixture.generator.inner.cache.contains(&forgotten).await?);
+    async fn one_ffmpeg_run_serves_the_filmstrip_of_a_video() -> TestResult {
+        if skip_without_ffmpeg() {
+            return Ok(());
+        }
+        let fixture = Fixture::new().await?;
+        let sprite = request(ThumbnailVariant::Sprite, Some(128), ImageFormatType::Webp, ImageResizeType::Fit);
+        for (name, request, frames) in [("thumbnail.mp4", webp(128, ImageResizeType::Crop), None), ("sprite.mp4", sprite, Some(8))] {
+            let video = fixture.path(name);
+            write_mp4(&video, 10)?;
+            assert_eq!(fixture.generate(&video, &request).await?.frame_count, frames, "{name}");
+            make_undecodable(&video)?;
+            for (side, resize, expected) in [
+                (128, ImageResizeType::Crop, (128, 128)),
+                (128, ImageResizeType::Fit, (128, 96)),
+                (512, ImageResizeType::Crop, (512, 512)),
+            ] {
+                assert_eq!(size(&fixture.generate(&video, &webp(side, resize)).await?)?, expected, "{name}");
+            }
+        }
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_cached_companion_is_not_made_again_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
-        let source = source_of(&fixture, &file).await?;
-
-        let sentinel = CachedImage {
+    async fn a_cached_companion_is_not_made_again() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let file = fixture.png("a.png", 1000, 500)?;
+        let source = fixture.source_of(&nested(&file)).await?;
+        let cache = &fixture.generator.inner.cache;
+        let stored = CachedImage {
             bytes: Bytes::from_static(b"already cached"),
             frame_count: None,
         };
         let cached = companion_key(&source, MediaKind::Image, ImageResizeType::Crop, 256);
-        fixture.generator.inner.cache.put(&cached, CacheBucket::Thumbnail, &sentinel).await?;
+        cache.put_many(&[(&cached, CacheBucket::Thumbnail, &stored)]).await?;
 
-        fixture
-            .generator
-            .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, 1024, ImageResizeType::Crop))
-            .await?;
-        assert_eq!(
-            fixture.generator.inner.cache.get(&cached).await?,
-            Some(sentinel),
-            "the cached companion is neither encoded nor overwritten"
-        );
-        let fresh = companion_key(&source, MediaKind::Image, ImageResizeType::Fit, 256);
-        assert!(fixture.generator.inner.cache.contains(&fresh).await?, "the companions that were missing are made");
+        fixture.generate(&file, &webp(1024, ImageResizeType::Crop)).await?;
+        assert_eq!(cache.get(&cached).await?, Some(stored));
+        let missing = companion_key(&source, MediaKind::Image, ImageResizeType::Fit, 256);
+        assert!(cache.contains(&missing).await?, "the companions that were missing are made");
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_companion_that_fails_to_convert_is_dropped_and_the_primary_survives_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
-        let source = source_of(&fixture, &file).await?;
+    async fn a_companion_that_fails_to_convert_is_dropped_and_the_primary_survives() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let file = fixture.png("a.png", 1000, 500)?;
+        let source = fixture.source_of(&nested(&file)).await?;
         let inner = &fixture.generator.inner;
-        let plan = inner.plan(&webp(ThumbnailVariant::Thumbnail, 256, ImageResizeType::Crop))?;
-
-        let mut companions = inner.companion_plans(&plan, MediaKind::Image, &source);
-        let valid = companions.len();
+        let plan = inner.plan(&webp(256, ImageResizeType::Crop))?;
+        let mut specs = inner.requested_specs(&plan, MediaKind::Image, Some(&source));
         // JPEG has no transparency, so it cannot be combined with a pad.
-        let invalid = ImageConvertOptions {
-            format_type: ImageFormatType::Jpeg,
-            resize_type: ImageResizeType::Pad,
-            ..companions[0].1.clone()
-        };
-        companions.insert(0, (companion_key(&source, MediaKind::Image, ImageResizeType::Manual, 64), invalid));
-
-        let companion = |(key, convert): (ThumbnailKey, ImageConvertOptions)| OutputSpec {
-            key: Some(key),
-            convert,
+        specs.push(OutputSpec {
+            key: Some(companion_key(&source, MediaKind::Image, ImageResizeType::Manual, 64)),
+            convert: ImageConvertOptions {
+                format_type: ImageFormatType::Jpeg,
+                resize_type: ImageResizeType::Pad,
+                ..plan.convert.clone()
+            },
             shape: OutputShape::Single,
             bucket: CacheBucket::Thumbnail,
             requested: false,
-        };
-        let mut specs = inner.requested_specs(&plan, MediaKind::Image, Some(&source));
-        specs.extend(companions.into_iter().map(companion));
+        });
+
         let permit = inner.pools.cpu.ticket(WorkClass::Foreground).acquire().await?;
         let results = inner.convert_many(permit, std::fs::read(&file)?, specs.clone()).await?;
-        assert_eq!(results.len(), specs.len(), "the results are aligned with the specs");
-        let primary = results[0].as_ref().expect("the primary is made");
-        assert_eq!(image::guess_format(&primary.bytes)?, ImageFormat::WebP);
-        assert!(results[1].is_err(), "the invalid companion fails to convert");
-
-        // The job drops the failed companion and keeps the primary.
+        assert!(results[0].is_ok() && results[1].is_err(), "the results are aligned with the specs");
         let output = JobOutput::collect(&specs, results);
-        assert_eq!(output.images.len(), 1 + valid, "only the invalid companion is dropped");
+        assert_eq!(output.images.keys().collect::<Vec<_>>(), [specs[0].key.as_ref().unwrap()]);
         assert!(output.errors.is_empty());
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_primary_that_fails_to_decode_fails_the_request_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("broken.png");
-        std::fs::write(&file, b"not a png")?;
-        let error = fixture
-            .generator
-            .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, 256, ImageResizeType::Crop))
-            .await
-            .unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::UnsupportedType);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_bucket_that_cannot_hold_any_entry_still_returns_the_primary_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions {
-            cache_capacity_bytes: 1,
-            ..ThumbnailOptions::default()
-        })
-        .await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
-
-        let thumbnail = fixture
-            .generator
-            .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Crop))
-            .await?;
-        assert_eq!(size(&thumbnail)?, (512, 512));
-        Ok(())
-    }
-
-    fn cached_bytes(root: &Path) -> u64 {
-        fn walk(dir: &Path) -> u64 {
-            std::fs::read_dir(dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|entry| match entry.metadata() {
-                    Ok(meta) if meta.is_dir() => walk(&entry.path()),
-                    Ok(meta) => meta.len(),
-                    Err(_) => 0,
-                })
-                .sum()
-        }
-        walk(&root.join("files"))
-    }
-
-    #[tokio::test]
-    async fn a_small_bucket_keeps_the_primary_and_evicts_companions_test() -> TestResult {
-        let request = webp(ThumbnailVariant::Thumbnail, 1024, ImageResizeType::Crop);
+    async fn a_small_bucket_keeps_the_primary_and_evicts_companions() -> TestResult {
+        let request = webp(1024, ImageResizeType::Crop);
 
         // Measure the bytes of the primary and of all the companions with a bucket that holds everything.
-        let measured = fixture(ThumbnailOptions::default()).await?;
-        let file = measured.dir.path().join("a.png");
+        let measured = Fixture::new().await?;
+        let file = measured.path("a.png");
         write_noisy_png(&file, 1500, 1200)?;
-        let primary = measured.generator.generate(&nested(&file), &request).await?.bytes.len() as u64;
-        let all = cached_bytes(&measured.dir.path().join("thumbnail"));
-        let companions = all - primary;
-        assert!(companions > 0);
+        let primary = measured.generate(&file, &request).await?.bytes.len() as u64;
+        let all = measured.cached_bytes();
+        assert!(all > primary);
 
         // The primary fits, and all the companions together do not.
-        let capacity = primary + companions / 2;
-        let small = fixture(ThumbnailOptions {
+        let capacity = primary + (all - primary) / 2;
+        let small = Fixture::with_options(ThumbnailOptions {
             cache_capacity_bytes: capacity,
             ..ThumbnailOptions::default()
         })
         .await?;
-        let other = small.dir.path().join("a.png");
-        write_noisy_png(&other, 1500, 1200)?;
-        let first = small.generator.generate(&nested(&other), &request).await?;
-        assert_eq!(first.bytes.len() as u64, primary);
-        let stored = cached_bytes(&small.dir.path().join("thumbnail"));
-        assert!(stored <= capacity && stored < all, "the bucket evicted companions: {stored} of {all}, capacity {capacity}");
-
-        let second = small.generator.generate(&nested(&other), &request).await?;
-        assert_eq!(second, first);
-        assert_eq!(small.generator.conversions(), 1, "the primary stayed in the cache");
+        let file = small.path("a.png");
+        write_noisy_png(&file, 1500, 1200)?;
+        let first = small.generate(&file, &request).await?;
+        assert!(small.cached_bytes() <= capacity);
+        make_undecodable(&file)?;
+        assert_eq!(
+            small.generate(&file, &request).await?,
+            first,
+            "the primary is served without making the evicted companions again"
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_failing_store_does_not_fail_the_response_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
+    async fn a_failing_store_does_not_fail_the_response() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let file = fixture.png("a.png", 1000, 500)?;
         // Every store writes through the staging directory first.
-        std::fs::remove_dir_all(fixture.dir.path().join("thumbnail").join("staging"))?;
-
-        let thumbnail = fixture
-            .generator
-            .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Crop))
-            .await?;
-        assert_eq!(size(&thumbnail)?, (512, 512));
-        assert_eq!(image::guess_format(&thumbnail.bytes)?, ImageFormat::WebP);
+        std::fs::remove_dir_all(fixture.path("thumbnail").join("staging"))?;
+        assert_eq!(size(&fixture.generate(&file, &webp(512, ImageResizeType::Crop)).await?)?, (512, 512));
         Ok(())
     }
 
-    // The tests of source jobs wait on the counters of `ConversionProbe` and on the pool, not on time,
-    // so a slow machine only makes them slower.
-    async fn until(condition: impl Fn() -> bool) {
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while !condition() {
+    /// Protects against losing finished work to a race: the viewer moves on and cuts its requests while the file is decoded.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_started_job_stores_its_images_after_its_requests_were_cut() -> TestResult {
+        let ffmpeg = FakeFfmpeg::new()?;
+        ffmpeg.hold()?;
+        let fixture = Fixture::with_media(ffmpeg.media()).await?;
+        let file = fixture.path("a.jxl");
+        std::fs::write(&file, b"ffmpeg is fake")?;
+        let key = companion_key(&fixture.source_of(&nested(&file)).await?, MediaKind::FfmpegImage, ImageResizeType::Crop, 512);
+
+        let request = webp(512, ImageResizeType::Crop);
+        let started = async {
+            while ffmpeg.runs() == 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-        })
-        .await
-        .expect("the condition was not reached in time");
-    }
-
-    /// Takes every slot of a pool, so that the jobs that ask for it wait.
-    /// The shared slots go first: Foreground does not start while Interactive runs, so it could not take them after the reserved slot.
-    async fn hold_all(pool: &crate::core::work::WorkPriorityPool) -> Vec<WorkPermit> {
-        let limits = pool.limits();
-        let mut held = Vec::new();
-        for _ in 0..limits.shared {
-            held.push(pool.ticket(WorkClass::Foreground).acquire().await.unwrap());
+        };
+        tokio::select! {
+            result = fixture.generate(&file, &request) => return Err(format!("the held decode ended: {result:?}").into()),
+            () = started => {}
         }
-        for _ in 0..limits.interactive {
-            held.push(pool.ticket(WorkClass::Interactive).acquire().await.unwrap());
-        }
-        held
-    }
+        ffmpeg.release()?;
 
-    fn placements(fixture: &Fixture) -> usize {
-        fixture.generator.inner.probe.placements.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// How many conversions reached the gate, that is, how many jobs started to decode.
-    fn reached(fixture: &Fixture) -> usize {
-        fixture.generator.inner.probe.reached.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    fn peak(fixture: &Fixture) -> usize {
-        fixture.generator.inner.probe.peak.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Holds the conversions that start from now on at the gate.
-    fn close_the_gate(fixture: &Fixture) {
-        fixture.generator.inner.probe.gate.forget_permits(tokio::sync::Semaphore::MAX_PERMITS);
-    }
-
-    fn open_the_gate(fixture: &Fixture) {
-        fixture.generator.inner.probe.gate.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
-    }
-
-    fn spawn_generate(fixture: &Fixture, file: &Path, request: ThumbnailRequest) -> tokio::task::JoinHandle<Result<Thumbnail>> {
-        let generator = fixture.generator.clone();
-        let path = nested(file);
-        tokio::spawn(async move { generator.generate(&path, &request).await })
-    }
-
-    #[tokio::test]
-    async fn requests_for_two_sizes_that_wait_for_a_slot_share_one_job_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1200, 800)?;
-        let held = hold_all(&fixture.generator.inner.pools.cpu).await;
-
-        // 1024 is not a companion of 512, so only a job that holds both requests can make both from one decode.
-        let large = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 1024, ImageResizeType::Crop));
-        let small = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 128, ImageResizeType::Crop));
-        until(|| placements(&fixture) == 2).await;
-        drop(held);
-
-        assert_eq!(size(&large.await??)?, (1024, 1024));
-        assert_eq!(size(&small.await??)?, (128, 128));
-        assert_eq!(fixture.generator.conversions(), 1);
-        until(|| fixture.generator.inner.jobs.sources() == 0).await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_request_for_a_companion_of_the_running_job_waits_for_it_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1200, 800)?;
-        close_the_gate(&fixture);
-
-        let large = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Crop));
-        until(|| reached(&fixture) == 1).await;
-        // 128 `crop` is a companion of the running job, which has fixed what it makes.
-        let small = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 128, ImageResizeType::Crop));
-        until(|| placements(&fixture) == 2).await;
-        assert_eq!(reached(&fixture), 1, "the second request did not start a decode of its own");
-        open_the_gate(&fixture);
-
-        assert_eq!(size(&large.await??)?, (512, 512));
-        assert_eq!(size(&small.await??)?, (128, 128));
-        assert_eq!(fixture.generator.conversions(), 1);
-        assert_eq!(peak(&fixture), 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn other_sizes_and_display_images_wait_for_the_running_job_and_then_share_the_next_one_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1200, 800)?;
-        close_the_gate(&fixture);
-
-        let first = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Crop));
-        until(|| reached(&fixture) == 1).await;
-        // 1024 is not a companion of the running job, and a display image is not one either.
-        let other_size = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 1024, ImageResizeType::Crop));
-        let display = spawn_generate(&fixture, &file, webp_display());
-        until(|| placements(&fixture) == 3).await;
-        assert_eq!(reached(&fixture), 1, "the source is decoded by one job at a time");
-        open_the_gate(&fixture);
-
-        assert_eq!(size(&first.await??)?, (512, 512));
-        assert_eq!(size(&other_size.await??)?, (1024, 1024));
-        assert_eq!(image::guess_format(&display.await??.bytes)?, ImageFormat::WebP);
-        assert_eq!(fixture.generator.conversions(), 2, "the running job, and one job for the two requests that waited");
-        assert_eq!(peak(&fixture), 1, "two conversions of one source never ran at the same time");
-        until(|| fixture.generator.inner.jobs.sources() == 0).await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_interactive_request_moves_its_waiting_job_ahead_of_an_older_foreground_job_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let (older, newer) = (fixture.dir.path().join("a.png"), fixture.dir.path().join("b.png"));
-        write_png(&older, 1000, 500)?;
-        write_png(&newer, 1000, 500)?;
-        let inner = &fixture.generator.inner;
-        let pool = &inner.pools.cpu;
-        let mut held = hold_all(pool).await;
-        close_the_gate(&fixture);
-
-        // Both jobs wait as Foreground, the older one first.
-        let older_task = spawn_generate(&fixture, &older, webp(ThumbnailVariant::Thumbnail, 256, ImageResizeType::Crop));
-        until(|| pool.waiting(WorkClass::Foreground) == 1).await;
-        let newer_task = spawn_generate(&fixture, &newer, webp(ThumbnailVariant::Thumbnail, 256, ImageResizeType::Crop));
-        until(|| pool.waiting(WorkClass::Foreground) == 2).await;
-        // The display image of the newer file joins its waiting job, which then asks for its slot as Interactive.
-        let display = spawn_generate(&fixture, &newer, webp_display());
-        until(|| pool.waiting(WorkClass::Interactive) == 1 && pool.waiting(WorkClass::Foreground) == 1).await;
-
-        // One shared slot frees up. It goes to the Interactive job, not to the Foreground job that has waited longer.
-        drop(held.remove(0));
-        until(|| reached(&fixture) == 1).await;
-        assert_eq!(pool.running(WorkClass::Interactive), 2, "the held slot and the newer file's job");
-        assert_eq!(pool.waiting(WorkClass::Foreground), 1, "the older file's job still waits");
-        assert!(!older_task.is_finished());
-
-        open_the_gate(&fixture);
-        drop(held);
-        assert_eq!(size(&newer_task.await??)?, (256, 256));
-        assert_eq!(image::guess_format(&display.await??.bytes)?, ImageFormat::WebP);
-        assert_eq!(size(&older_task.await??)?, (256, 256));
-        assert_eq!(fixture.generator.conversions(), 2);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_waiting_job_whose_requests_were_all_cut_starts_nothing_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
-        let pool = &fixture.generator.inner.pools.cpu;
-        let held = hold_all(pool).await;
-
-        let first = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Crop));
-        let second = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 128, ImageResizeType::Crop));
-        until(|| placements(&fixture) == 2 && pool.waiting(WorkClass::Foreground) == 1).await;
-        first.abort();
-        assert!(first.await.unwrap_err().is_cancelled());
-        assert_eq!(fixture.generator.inner.jobs.sources(), 1, "the second request still waits in the job");
-        second.abort();
-        assert!(second.await.unwrap_err().is_cancelled());
-
-        until(|| fixture.generator.inner.jobs.sources() == 0 && pool.waiting(WorkClass::Foreground) == 0).await;
-        drop(held);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(reached(&fixture), 0);
-        assert_eq!(fixture.generator.conversions(), 0);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_job_that_started_stores_its_images_when_its_requests_were_all_cut_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
-        let source = source_of(&fixture, &file).await?;
-        close_the_gate(&fixture);
-
-        let task = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Crop));
-        until(|| reached(&fixture) == 1).await;
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        open_the_gate(&fixture);
-
-        let primary = companion_key(&source, MediaKind::Image, ImageResizeType::Crop, 512);
-        until(|| fixture.generator.conversions() == 1).await;
-        // The store follows the conversion.
         tokio::time::timeout(Duration::from_secs(30), async {
-            while !fixture.generator.inner.cache.contains(&primary).await.unwrap_or(false) {
+            while !fixture.generator.inner.cache.contains(&key).await.unwrap_or(false) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await?;
-        until(|| fixture.generator.inner.jobs.sources() == 0).await;
+        assert_eq!(ffmpeg.runs(), 1);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_file_without_a_cache_key_is_generated_for_its_request_alone_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("a.png");
-        write_png(&file, 1000, 500)?;
+    async fn an_image_without_a_cache_key_is_returned_and_not_stored() -> TestResult {
+        let fixture = Fixture::new().await?;
         let inner = &fixture.generator.inner;
-        let target = inner.fs.resolve_entry(&nested(&file), WorkClass::Foreground).await?;
-        let plan = inner.plan(&webp(ThumbnailVariant::Thumbnail, 256, ImageResizeType::Crop))?;
-
-        let image = inner.clone().generate_alone(&target, MediaKind::Image, &plan, WorkClass::Foreground).await?;
+        let target = fixture.resolve(&nested(&fixture.png("a.png", 1000, 500)?)).await?;
+        let plan = inner.plan(&webp(256, ImageResizeType::Crop))?;
+        let image = inner.generate_alone(&target, MediaKind::Image, &plan, WorkClass::Foreground).await?;
         assert_eq!(image::guess_format(&image.bytes)?, ImageFormat::WebP);
-        assert_eq!(cached_bytes(&fixture.dir.path().join("thumbnail")), 0, "an image without a key is not stored");
-
-        // If the request is cut while it waits for a slot, nothing is generated.
-        let held = hold_all(&inner.pools.cpu).await;
-        let waiting = {
-            let (inner, target, plan) = (inner.clone(), target.clone(), plan.clone());
-            tokio::spawn(async move { inner.generate_alone(&target, MediaKind::Image, &plan, WorkClass::Foreground).await })
-        };
-        until(|| inner.pools.cpu.waiting(WorkClass::Foreground) == 1).await;
-        waiting.abort();
-        assert!(waiting.await.unwrap_err().is_cancelled());
-        until(|| inner.pools.cpu.waiting(WorkClass::Foreground) == 0).await;
-        drop(held);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(fixture.generator.conversions(), 1, "only the first request was converted");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_source_that_cannot_be_decoded_fails_every_request_for_it_test() -> TestResult {
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("broken.png");
-        std::fs::write(&file, b"not a png")?;
-        let held = hold_all(&fixture.generator.inner.pools.cpu).await;
-
-        let first = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Crop));
-        let second = spawn_generate(&fixture, &file, webp(ThumbnailVariant::Thumbnail, 1024, ImageResizeType::Crop));
-        until(|| placements(&fixture) == 2).await;
-        drop(held);
-
-        for task in [first, second] {
-            assert_eq!(*task.await?.unwrap_err().kind(), ErrorKind::UnsupportedType);
-        }
-        until(|| fixture.generator.inner.jobs.sources() == 0).await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_ffmpeg_image_fans_out_from_one_ffmpeg_run_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let file = fixture.dir.path().join("photo.jxl");
-        write_png(&file, 1000, 500)?;
-
-        fixture
-            .generator
-            .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Crop))
-            .await?;
-        let fit = fixture
-            .generator
-            .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Fit))
-            .await?;
-        fixture
-            .generator
-            .generate(&nested(&file), &webp(ThumbnailVariant::Thumbnail, 128, ImageResizeType::Crop))
-            .await?;
-        assert_eq!(size(&fit)?, (512, 256));
-        assert_eq!(fixture.generator.conversions(), 1);
-        assert_eq!(fixture.generator.ffmpeg_runs(), 1, "the companions do not run ffmpeg again");
-        assert_eq!(fixture.generator.heif_dec_runs(), 0);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_video_fans_out_from_the_first_frame_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let video = fixture.dir.path().join("clip.mp4");
-        write_video(&video, 10, 320, 240)?;
-
-        let crop = fixture
-            .generator
-            .generate(&nested(&video), &webp(ThumbnailVariant::Thumbnail, 128, ImageResizeType::Crop))
-            .await?;
-        assert_eq!(size(&crop)?, (128, 128));
-        let fit = fixture
-            .generator
-            .generate(&nested(&video), &webp(ThumbnailVariant::Thumbnail, 128, ImageResizeType::Fit))
-            .await?;
-        assert_eq!(size(&fit)?, (128, 96));
-        let large = fixture
-            .generator
-            .generate(&nested(&video), &webp(ThumbnailVariant::Thumbnail, 512, ImageResizeType::Crop))
-            .await?;
-        assert_eq!(size(&large)?, (512, 512));
-        assert_eq!(fixture.generator.ffmpeg_runs(), 1, "the other shape and the filmstrip sizes come from the same run");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_video_sprite_warms_the_same_companions_and_keeps_its_frames_test() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = fixture(ThumbnailOptions::default()).await?;
-        let video = fixture.dir.path().join("clip.mp4");
-        write_video(&video, 10, 320, 240)?;
-
-        let sprite = fixture
-            .generator
-            .generate(&nested(&video), &webp(ThumbnailVariant::Sprite, 128, ImageResizeType::Fit))
-            .await?;
-        assert_eq!(sprite.frame_count, Some(8));
-        assert_eq!(size(&sprite)?, (8 * 128, 96));
-        for (side, resize) in [(128, ImageResizeType::Crop), (256, ImageResizeType::Fit), (512, ImageResizeType::Crop)] {
-            fixture.generator.generate(&nested(&video), &webp(ThumbnailVariant::Thumbnail, side, resize)).await?;
-        }
-        assert_eq!(fixture.generator.ffmpeg_runs(), 1);
-        assert_eq!(fixture.generator.conversions(), 1);
+        assert_eq!(fixture.cached_bytes(), 0);
         Ok(())
     }
 }
