@@ -5,6 +5,8 @@ mod message;
 mod route;
 mod sockets;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 
 pub use route::*;

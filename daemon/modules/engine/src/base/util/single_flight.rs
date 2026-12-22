@@ -140,13 +140,6 @@ where
         self.flights.lock().retain(|key, _| !matches(key));
     }
 
-    /// 実行中の flight の数。完了した flight が残らないことを、テストが確かめるために使う。
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub(crate) fn in_flight(&self) -> usize {
-        self.flights.lock().len()
-    }
-
     /// `Error` は clone できないため、待機者ごとに kind と message を写した値を作る。
     fn clone_error(error: &Error) -> Error {
         let message = error.message().map(str::to_string).unwrap_or_else(|| error.kind().to_string());
@@ -156,213 +149,155 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::atomic::{AtomicUsize, Ordering},
-        time::Duration,
-    };
+    use std::{pin::pin, time::Duration};
+
+    use futures::poll;
+    use testresult::TestResult;
+    use tokio::sync::oneshot;
 
     use super::*;
 
-    #[tokio::test]
-    async fn concurrent_requests_share_one_run_test() {
-        let flights = Arc::new(SingleFlight::<u32, u32>::new());
-        let runs = Arc::new(AtomicUsize::new(0));
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: Duration = Duration::from_secs(30);
 
-        let mut tasks = Vec::new();
-        for _ in 0..4 {
-            let flights = flights.clone();
-            let runs = runs.clone();
-            tasks.push(tokio::spawn(async move {
-                flights
-                    .run(1, async move {
-                        runs.fetch_add(1, Ordering::SeqCst);
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        Ok(7)
-                    })
-                    .await
-            }));
-        }
-        for task in tasks {
-            assert_eq!(*task.await.unwrap().unwrap(), 7);
-        }
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    fn flights() -> SingleFlight<u32, u32> {
+        SingleFlight::new()
+    }
 
-        // 完了後の要求は新しく走る。
-        let runs_after = runs.clone();
-        flights
-            .run(1, async move {
-                runs_after.fetch_add(1, Ordering::SeqCst);
-                Ok(8)
-            })
-            .await
-            .unwrap();
-        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    /// Work that ends with `value` once the returned sender is used.
+    fn held(value: u32) -> (oneshot::Sender<()>, impl Future<Output = Result<u32>> + Send + 'static) {
+        let (release, released) = oneshot::channel();
+        let work = async move {
+            released.await.ok();
+            Ok(value)
+        };
+        (release, work)
+    }
+
+    async fn value(run: impl Future<Output = Result<Arc<u32>>>) -> TestResult<u32> {
+        Ok(*tokio::time::timeout(HANG, run).await??)
     }
 
     #[tokio::test]
-    async fn a_forgotten_flight_leaves_its_successor_registered_when_it_ends_test() {
-        let flights = Arc::new(SingleFlight::<u32, u32>::new());
-        let (release_first, first_gate) = tokio::sync::oneshot::channel::<()>();
-        let (release_second, second_gate) = tokio::sync::oneshot::channel::<()>();
-        let first = {
-            let flights = flights.clone();
-            tokio::spawn(async move {
-                flights
-                    .run(1, async move {
-                        first_gate.await.ok();
-                        Ok(1)
-                    })
-                    .await
-            })
-        };
-        while flights.in_flight() == 0 {
-            tokio::task::yield_now().await;
-        }
+    async fn requests_at_once_share_one_run_and_a_later_one_starts_anew() -> TestResult {
+        let flights = flights();
+        let (release, work) = held(1);
+        let mut first = pin!(flights.run(1, work));
+        assert!(poll!(first.as_mut()).is_pending());
+        let mut second = pin!(flights.run(1, async { Ok(2) }));
+        assert!(poll!(second.as_mut()).is_pending());
+        assert_eq!(value(flights.run(2, async { Ok(3) })).await?, 3, "another key has a run of its own");
 
+        release.send(()).ok();
+        assert_eq!((value(first).await?, value(second).await?), (1, 1));
+        assert_eq!(value(flights.run(1, async { Ok(4) })).await?, 4, "a result is not kept");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_run_leaves_its_successor_registered_when_it_ends() -> TestResult {
+        let flights = flights();
+        let (release_first, work) = held(1);
+        let mut first = pin!(flights.run(1, work));
+        assert!(poll!(first.as_mut()).is_pending());
         flights.forget(|key| *key == 1);
-        assert_eq!(flights.in_flight(), 0, "the registration is gone while its work still runs");
-        let second = {
-            let flights = flights.clone();
-            tokio::spawn(async move {
-                flights
-                    .run(1, async move {
-                        second_gate.await.ok();
-                        Ok(2)
-                    })
-                    .await
-            })
-        };
-        while flights.in_flight() == 0 {
-            tokio::task::yield_now().await;
-        }
+        let (release_second, work) = held(2);
+        let mut second = pin!(flights.run(1, work));
+        assert!(poll!(second.as_mut()).is_pending());
 
         release_first.send(()).ok();
-        assert_eq!(*first.await.unwrap().unwrap(), 1);
-        assert_eq!(flights.in_flight(), 1, "the flight that ended does not remove the one registered after it");
+        assert_eq!(value(first).await?, 1);
+        let mut third = pin!(flights.run(1, async { Ok(3) }));
+        assert!(poll!(third.as_mut()).is_pending());
         release_second.send(()).ok();
-        assert_eq!(*second.await.unwrap().unwrap(), 2);
-        assert_eq!(flights.in_flight(), 0);
+        assert_eq!(
+            (value(second).await?, value(third).await?),
+            (2, 2),
+            "a request joins the run that replaced the forgotten one"
+        );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn waiters_receive_error_kind_test() {
-        let flights = SingleFlight::<u32, u32>::new();
-        let error = flights
-            .run(1, async { Err(Error::new(ErrorKind::InvalidFormat).with_internal_message("broken")) })
-            .await
-            .unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::InvalidFormat);
-        assert_eq!(error.message(), Some("broken"));
+    async fn every_waiter_receives_the_kind_and_the_message_of_the_error() -> TestResult {
+        let flights = flights();
+        let failed = || flights.run(1, async { Err(Error::new(ErrorKind::InvalidFormat).with_internal_message("broken")) });
+        let (first, second) = tokio::time::timeout(HANG, async { tokio::join!(failed(), failed()) }).await?;
+        for error in [first.unwrap_err(), second.unwrap_err()] {
+            assert_eq!((error.kind(), error.message()), (&ErrorKind::InvalidFormat, Some("broken")));
+        }
+        Ok(())
     }
 
     #[tokio::test]
-    async fn dropped_request_waiting_for_the_gate_starts_nothing_test() {
-        let flights = Arc::new(SingleFlight::<u32, u32>::new());
-        let runs = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(tokio::sync::Semaphore::new(0));
-
-        let task = {
-            let (flights, runs, gate) = (flights.clone(), runs.clone(), gate.clone());
-            tokio::spawn(async move {
-                let acquire = async move { gate.acquire_owned().await.map_err(|error| Error::from_error(error, ErrorKind::TaskError)) };
-                flights
-                    .run_gated(1, acquire, move |_permit| async move {
-                        runs.fetch_add(1, Ordering::SeqCst);
-                        Ok(1)
-                    })
-                    .await
-            })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        task.abort();
-        let _ = task.await;
-
-        gate.add_permits(1);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(runs.load(Ordering::SeqCst), 0, "gate を待つ間に drop された要求は処理を始めない");
-    }
-
-    #[tokio::test]
-    async fn request_joins_a_flight_started_while_waiting_for_the_gate_test() {
-        let flights = Arc::new(SingleFlight::<u32, u32>::new());
-        let runs = Arc::new(AtomicUsize::new(0));
-        let (release, released) = tokio::sync::oneshot::channel::<()>();
-
-        // 先に始まった処理が、解放されるまで終わらない。
-        let first = {
-            let (flights, runs) = (flights.clone(), runs.clone());
-            tokio::spawn(async move {
-                flights
-                    .run(1, async move {
-                        runs.fetch_add(1, Ordering::SeqCst);
-                        let _ = released.await;
-                        Ok(7)
-                    })
-                    .await
-            })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        let second = {
-            let (flights, runs) = (flights.clone(), runs.clone());
-            tokio::spawn(async move {
-                flights
-                    .run_gated(1, async { Ok(()) }, move |()| async move {
-                        runs.fetch_add(1, Ordering::SeqCst);
-                        Ok(8)
-                    })
-                    .await
-            })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        release.send(()).unwrap();
-
-        assert_eq!(*first.await.unwrap().unwrap(), 7);
-        assert_eq!(*second.await.unwrap().unwrap(), 7, "実行中の処理があれば、その結果を待つ");
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn completed_flight_is_removed_even_if_every_waiter_was_dropped_test() {
-        let flights = Arc::new(SingleFlight::<u32, u32>::new());
-        let (release, released) = tokio::sync::oneshot::channel::<()>();
-
-        let task = {
-            let flights = flights.clone();
-            tokio::spawn(async move {
-                flights
-                    .run(1, async move {
-                        let _ = released.await;
-                        Ok(7)
-                    })
-                    .await
-            })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(flights.in_flight(), 1);
-
-        // 唯一の待機者が cancel された後に処理が終わっても、結果を保持した flight が残らない。
-        task.abort();
-        let _ = task.await;
-        release.send(()).unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(flights.in_flight(), 0);
-    }
-
-    #[tokio::test]
-    async fn panicking_flight_is_removed_test() {
-        let flights = SingleFlight::<u32, u32>::new();
-        let error = flights
-            .run(1, async {
-                let zero = 0;
-                if zero == 0 {
-                    panic!("boom");
-                }
+    async fn a_request_dropped_at_the_gate_starts_nothing() -> TestResult {
+        let flights = flights();
+        let (open, gate) = oneshot::channel::<()>();
+        let (started, start) = oneshot::channel();
+        {
+            let pass = async { gate.await.map_err(|error| Error::from_error(error, ErrorKind::TaskError)) };
+            let mut request = pin!(flights.run_gated(1, pass, |()| async move {
+                started.send(()).ok();
                 Ok(1)
-            })
-            .await
-            .unwrap_err();
+            }));
+            assert!(poll!(request.as_mut()).is_pending());
+        }
+        assert!(open.send(()).is_err(), "nobody waits at the gate");
+        assert!(tokio::time::timeout(HANG, start).await?.is_err(), "the work is dropped without a start");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_joins_a_run_that_started_while_it_waited_at_the_gate() -> TestResult {
+        let flights = flights();
+        let (open, gate) = oneshot::channel::<()>();
+        let pass = async { gate.await.map_err(|error| Error::from_error(error, ErrorKind::TaskError)) };
+        let mut waiting = pin!(flights.run_gated(1, pass, |()| async { Ok(8) }));
+        assert!(poll!(waiting.as_mut()).is_pending());
+        let (release, work) = held(7);
+        let mut running = pin!(flights.run(1, work));
+        assert!(poll!(running.as_mut()).is_pending());
+
+        open.send(()).ok();
+        assert!(poll!(waiting.as_mut()).is_pending());
+        release.send(()).ok();
+        assert_eq!((value(waiting).await?, value(running).await?), (7, 7));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_waiters_are_all_gone_ends_and_leaves_no_result() -> TestResult {
+        let flights = flights();
+        let (release, released) = oneshot::channel::<()>();
+        let (ending, ended) = oneshot::channel();
+        {
+            let mut only = pin!(flights.run(1, async move {
+                released.await.ok();
+                ending.send(()).ok();
+                Ok(1)
+            }));
+            assert!(poll!(only.as_mut()).is_pending());
+        }
+        release.send(()).ok();
+        tokio::time::timeout(HANG, ended).await??;
+        // The task that ran the work leaves the list right after it, so a request may still meet it once.
+        tokio::time::timeout(HANG, async {
+            while *flights.run(1, async { Ok(2) }).await? != 2 {
+                tokio::task::yield_now().await;
+            }
+            Ok::<_, Error>(())
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_run_that_panicked_fails_its_waiter_and_the_next_request_starts_anew() -> TestResult {
+        let flights = flights();
+        let failed = flights.run(1, async { panic!("the work is told to fail") });
+        let error = tokio::time::timeout(HANG, failed).await?.unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::TaskError);
-        assert_eq!(flights.in_flight(), 0);
+        assert_eq!(value(flights.run(1, async { Ok(2) })).await?, 2);
+        Ok(())
     }
 }

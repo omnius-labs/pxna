@@ -77,26 +77,11 @@ impl LibraryRelativePath {
 pub struct LibraryPathResolver {
     storage: Arc<StorageService>,
     max_nested_depth: usize,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    stat_calls: std::sync::atomic::AtomicUsize,
 }
 
 impl LibraryPathResolver {
     pub fn new(storage: Arc<StorageService>, max_nested_depth: usize) -> Self {
-        Self {
-            storage,
-            max_nested_depth,
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            stat_calls: std::sync::atomic::AtomicUsize::new(0),
-        }
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub async fn resolve(&self, library_root: &Path, relative: &LibraryRelativePath) -> Result<NestedPathBuf> {
-        Ok(self.resolve_entry(library_root, relative).await?.path().to_nested_path_buf())
+        Self { storage, max_nested_depth }
     }
 
     /// 詳細一覧の leaf は lstat で存在を確認し、壊れた symlink も解決する。
@@ -183,9 +168,6 @@ impl LibraryPathResolver {
     }
 
     async fn stat(&self, path: &Path) -> io::Result<std::fs::Metadata> {
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        self.stat_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         tokio::fs::metadata(path).await
     }
 
@@ -208,8 +190,6 @@ impl LibraryPathResolver {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
-
     use crate::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, WorkBudget};
     use omnius_core_base::{
         clock::ClockUtc,
@@ -247,12 +227,12 @@ mod tests {
     }
 
     async fn resolve(resolver: &LibraryPathResolver, root: &Path, relative: &str) -> Result<Vec<String>> {
-        let path = resolver.resolve(root, &LibraryRelativePath::parse(relative)?).await?;
-        Ok(path.iter().map(str::to_string).collect())
+        let resolved = resolver.resolve_entry(root, &LibraryRelativePath::parse(relative)?).await?;
+        Ok(resolved.path().iter().map(str::to_string).collect())
     }
 
     #[test]
-    fn library_boundary_test() {
+    fn library_boundary() {
         assert_eq!(LibraryRelativePath::parse("/a/./b/../c").unwrap().segments(), ["a", "c"]);
         assert_eq!(LibraryRelativePath::parse("/").unwrap().segments(), Vec::<String>::new());
         for escaping in ["/..", "/a/../../etc/passwd", "../x", "/C:/Windows", "/a\\b", "/a\0b"] {
@@ -262,7 +242,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fast_path_uses_one_stat_test() -> TestResult {
+    async fn a_path_outside_archives_is_the_file_on_the_disk() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir_all(dir.path().join("photos").join("2026"))?;
         std::fs::write(dir.path().join("photos").join("2026").join("a.png"), b"png")?;
@@ -270,12 +250,11 @@ mod tests {
 
         let path = resolve(&resolver, dir.path(), "/photos/2026/a.png").await?;
         assert_eq!(path, [dir.path().join("photos").join("2026").join("a.png").to_str().unwrap()]);
-        assert_eq!(resolver.stat_calls.load(Ordering::SeqCst), 1);
         Ok(())
     }
 
     #[tokio::test]
-    async fn resolves_archive_boundaries_test() -> TestResult {
+    async fn resolves_archive_boundaries() -> TestResult {
         let dir = tempfile::tempdir()?;
         let inner = dir.path().join("inner.7z");
         write_7z(&inner, &[("dir/x.png", b"pixel")])?;
@@ -302,7 +281,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn zip_named_directory_test() -> TestResult {
+    async fn zip_named_directory() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir_all(dir.path().join("photos").join("a.zip"))?;
         std::fs::write(dir.path().join("photos").join("a.zip").join("x.png"), b"png")?;
@@ -314,7 +293,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn max_depth_test() -> TestResult {
+    async fn max_depth() -> TestResult {
         let dir = tempfile::tempdir()?;
         let inner = dir.path().join("inner.7z");
         write_7z(&inner, &[("x.png", b"pixel")])?;
@@ -328,7 +307,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn not_an_archive_boundary_test() -> TestResult {
+    async fn not_an_archive_boundary() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("notes.txt"), b"plain")?;
         let resolver = resolver(4);

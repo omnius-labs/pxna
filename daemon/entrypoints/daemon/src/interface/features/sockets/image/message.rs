@@ -120,7 +120,7 @@ pub struct FrameHeader {
     pub total: u64,
 }
 
-/// Writes and reads the binary frame: a 4-byte big-endian length, the header as JSON of that length, and the chunk.
+/// Writes the binary frame: a 4-byte big-endian length, the header as JSON of that length, and the chunk.
 pub struct FrameCodec;
 
 impl FrameCodec {
@@ -132,16 +132,6 @@ impl FrameCodec {
         frame.extend_from_slice(&header);
         frame.extend_from_slice(chunk);
         Ok(frame)
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn decode(frame: &[u8]) -> Result<(FrameHeader, &[u8])> {
-        let invalid = || Error::new(ErrorKind::InvalidFormat).with_message("a frame is shorter than its header says");
-        let length = u32::from_be_bytes(frame.get(..4).ok_or_else(invalid)?.try_into()?) as usize;
-        let header = frame.get(4..4 + length).ok_or_else(invalid)?;
-        let header = serde_json::from_slice(header).map_err(|error| Error::from_error(error, ErrorKind::InvalidFormat))?;
-        Ok((header, &frame[4 + length..]))
     }
 }
 
@@ -177,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn the_messages_the_daemon_serializes_match_the_schema_test() -> TestResult {
+    fn the_messages_the_daemon_serializes_match_the_schema() -> TestResult {
         let want = ClientMessage::Want { items: vec![item()] };
         let minimal = ClientMessage::Want {
             items: vec![WantedItem {
@@ -242,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_and_the_types_refuse_the_same_messages_test() {
+    fn the_schema_and_the_types_refuse_the_same_messages() {
         let bad_messages = [
             json!({ "type": "want" }),
             json!({ "type": "want", "items": [{ "id": 1, "libraryId": "a", "path": "/x", "kind": "thumbnail", "class": "visible" }] }),
@@ -269,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn an_item_may_change_its_class_order_and_etag_only_test() {
+    fn an_item_may_change_its_class_order_and_etag_only() {
         let item = item();
         let moved = WantedItem {
             class: RequestClass::Prefetch,
@@ -298,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_round_trips_through_its_length_and_header_test() -> TestResult {
+    fn a_frame_is_the_length_of_its_header_the_header_and_the_chunk() -> TestResult {
         let header = FrameHeader {
             id: 3,
             etag: None,
@@ -307,12 +297,9 @@ mod tests {
             offset: 10,
             total: 14,
         };
-        let frame = FrameCodec::encode(&header, b"data")?;
-        let (decoded, chunk) = FrameCodec::decode(&frame)?;
-        assert_eq!(decoded, header);
-        assert_eq!(chunk, b"data");
-        assert!(FrameCodec::decode(&frame[..3]).is_err());
-        assert!(FrameCodec::decode(&frame[..6]).is_err());
+        let json = br#"{"id":3,"etag":null,"contentType":"image/png","frameCount":null,"offset":10,"total":14}"#;
+        let expected = [&(json.len() as u32).to_be_bytes()[..], json, b"data"].concat();
+        assert_eq!(FrameCodec::encode(&header, b"data")?, expected);
         Ok(())
     }
 }

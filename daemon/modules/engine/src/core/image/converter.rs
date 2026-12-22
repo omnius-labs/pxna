@@ -30,18 +30,6 @@ pub struct ImageConvertOptions {
 pub struct ImageConverter;
 
 impl ImageConverter {
-    /// Decodes, resizes, and encodes in one call. The generator decodes once and fans out with `resize_ref`, so only tests use this.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn convert(input: &[u8], opts: &ImageConvertOptions) -> Result<Vec<u8>> {
-        Self::validate(opts)?;
-        let span = perf_span!("image_convert", input_bytes = input.len(), format = ?opts.format_type, output_bytes = Empty).entered();
-        let image = Self::resize(Self::decode(input)?, opts)?;
-        let output = Self::encode(&image, opts.format_type, opts.quality)?;
-        span.record("output_bytes", output.len());
-        Ok(output)
-    }
-
     /// EXIF の向きを反映して読む。反映しないと、縦に撮った写真が横向きのまま並ぶ。
     pub fn decode(input: &[u8]) -> Result<DynamicImage> {
         let span = perf_span!("image_decode", width = Empty, height = Empty).entered();
@@ -242,25 +230,31 @@ mod tests {
         Ok(output)
     }
 
+    /// Makes one output of `input`, in the order in which the generator calls the steps.
+    fn convert(input: &[u8], opts: &ImageConvertOptions) -> Result<Vec<u8>> {
+        ImageConverter::validate(opts)?;
+        ImageConverter::encode(&ImageConverter::resize(ImageConverter::decode(input)?, opts)?, opts.format_type, opts.quality)
+    }
+
     fn size(bytes: &[u8]) -> TestResult<(u32, u32)> {
         let image = ImageConverter::decode(bytes)?;
         Ok((image.width(), image.height()))
     }
 
     #[test]
-    fn fit_keeps_the_aspect_ratio_and_never_enlarges_test() -> TestResult {
+    fn fit_keeps_the_aspect_ratio_and_never_enlarges() -> TestResult {
         let wide = png(400, 200, Rgba([10, 20, 30, 255]))?;
-        let shrunk = ImageConverter::convert(&wide, &options(ImageResizeType::Fit, ImageFormatType::Png, Some(100), Some(100)))?;
+        let shrunk = convert(&wide, &options(ImageResizeType::Fit, ImageFormatType::Png, Some(100), Some(100)))?;
         assert_eq!(size(&shrunk)?, (100, 50));
 
         let small = png(40, 20, Rgba([10, 20, 30, 255]))?;
-        let kept = ImageConverter::convert(&small, &options(ImageResizeType::Fit, ImageFormatType::Png, Some(1024), Some(1024)))?;
-        assert_eq!(size(&kept)?, (40, 20), "元の画像より大きくしない");
+        let kept = convert(&small, &options(ImageResizeType::Fit, ImageFormatType::Png, Some(1024), Some(1024)))?;
+        assert_eq!(size(&kept)?, (40, 20), "an image is never enlarged");
         Ok(())
     }
 
     #[test]
-    fn resize_ref_matches_resize_and_keeps_the_source_test() -> TestResult {
+    fn resize_ref_matches_resize_and_keeps_the_source() -> TestResult {
         let source = ImageConverter::decode(&png(400, 200, Rgba([10, 20, 30, 255]))?)?;
         for resize_type in [ImageResizeType::Crop, ImageResizeType::Fit, ImageResizeType::Pad, ImageResizeType::Manual] {
             let opts = options(resize_type, ImageFormatType::Png, Some(100), Some(100));
@@ -283,51 +277,51 @@ mod tests {
     }
 
     #[test]
-    fn crop_pad_and_manual_fill_the_box_test() -> TestResult {
+    fn crop_pad_and_manual_fill_the_box() -> TestResult {
         let wide = png(400, 200, Rgba([10, 20, 30, 255]))?;
         for resize_type in [ImageResizeType::Crop, ImageResizeType::Pad, ImageResizeType::Manual] {
-            let converted = ImageConverter::convert(&wide, &options(resize_type, ImageFormatType::Png, Some(100), Some(100)))?;
+            let converted = convert(&wide, &options(resize_type, ImageFormatType::Png, Some(100), Some(100)))?;
             assert_eq!(size(&converted)?, (100, 100), "{resize_type}");
         }
 
-        let padded = ImageConverter::decode(&ImageConverter::convert(&wide, &options(ImageResizeType::Pad, ImageFormatType::Png, Some(100), Some(100)))?)?.to_rgba8();
-        assert_eq!(padded.get_pixel(50, 0)[3], 0, "上の余白は透明");
-        assert_eq!(padded.get_pixel(50, 50)[3], 255, "中央の画像は不透明");
+        let padded = ImageConverter::decode(&convert(&wide, &options(ImageResizeType::Pad, ImageFormatType::Png, Some(100), Some(100)))?)?.to_rgba8();
+        assert_eq!(padded.get_pixel(50, 0)[3], 0, "the padding above is transparent");
+        assert_eq!(padded.get_pixel(50, 50)[3], 255, "the image in the middle is opaque");
         Ok(())
     }
 
     #[test]
-    fn a_single_dimension_keeps_the_aspect_ratio_test() -> TestResult {
+    fn a_single_dimension_keeps_the_aspect_ratio() -> TestResult {
         let wide = png(400, 200, Rgba([10, 20, 30, 255]))?;
-        let converted = ImageConverter::convert(&wide, &options(ImageResizeType::Manual, ImageFormatType::Png, Some(100), None))?;
+        let converted = convert(&wide, &options(ImageResizeType::Manual, ImageFormatType::Png, Some(100), None))?;
         assert_eq!(size(&converted)?, (100, 50));
         Ok(())
     }
 
     #[test]
-    fn encodes_the_requested_format_test() -> TestResult {
+    fn encodes_the_requested_format() -> TestResult {
         let source = png(40, 20, Rgba([10, 20, 30, 255]))?;
-        let jpeg = ImageConverter::convert(&source, &options(ImageResizeType::Fit, ImageFormatType::Jpeg, Some(40), Some(40)))?;
+        let jpeg = convert(&source, &options(ImageResizeType::Fit, ImageFormatType::Jpeg, Some(40), Some(40)))?;
         assert_eq!(image::guess_format(&jpeg)?, ImageFormat::Jpeg);
-        let png = ImageConverter::convert(&source, &options(ImageResizeType::Fit, ImageFormatType::Png, Some(40), Some(40)))?;
+        let png = convert(&source, &options(ImageResizeType::Fit, ImageFormatType::Png, Some(40), Some(40)))?;
         assert_eq!(image::guess_format(&png)?, ImageFormat::Png);
         Ok(())
     }
 
     #[test]
-    fn encodes_webp_and_keeps_the_transparent_padding_test() -> TestResult {
+    fn encodes_webp_and_keeps_the_transparent_padding() -> TestResult {
         let wide = png(400, 200, Rgba([10, 20, 30, 255]))?;
-        let webp = ImageConverter::convert(&wide, &options(ImageResizeType::Pad, ImageFormatType::Webp, Some(100), Some(100)))?;
+        let webp = convert(&wide, &options(ImageResizeType::Pad, ImageFormatType::Webp, Some(100), Some(100)))?;
         assert_eq!(image::guess_format(&webp)?, ImageFormat::WebP);
         let padded = ImageConverter::decode(&webp)?.to_rgba8();
         assert_eq!((padded.width(), padded.height()), (100, 100));
-        assert_eq!(padded.get_pixel(50, 0)[3], 0, "上の余白は透明");
-        assert_eq!(padded.get_pixel(50, 50)[3], 255, "中央の画像は不透明");
+        assert_eq!(padded.get_pixel(50, 0)[3], 0, "the padding above is transparent");
+        assert_eq!(padded.get_pixel(50, 50)[3], 255, "the image in the middle is opaque");
         Ok(())
     }
 
     #[test]
-    fn quality_changes_the_size_of_lossy_formats_only_test() -> TestResult {
+    fn quality_changes_the_size_of_lossy_formats_only() -> TestResult {
         let noisy = {
             let mut output = Vec::new();
             RgbaImage::from_fn(128, 128, |x, y| {
@@ -337,31 +331,31 @@ mod tests {
             .write_to(&mut Cursor::new(&mut output), ImageFormat::Png)?;
             output
         };
-        let convert = |format_type, quality| {
+        let output = |format_type, quality| {
             let opts = ImageConvertOptions {
                 quality,
                 ..options(ImageResizeType::Fit, format_type, Some(128), Some(128))
             };
-            ImageConverter::convert(&noisy, &opts)
+            convert(&noisy, &opts)
         };
         for format_type in [ImageFormatType::Webp, ImageFormatType::Jpeg] {
-            assert!(convert(format_type, 30)?.len() < convert(format_type, 90)?.len(), "{format_type}");
+            assert!(output(format_type, 30)?.len() < output(format_type, 90)?.len(), "{format_type}");
         }
-        assert_eq!(convert(ImageFormatType::Png, 30)?, convert(ImageFormatType::Png, 90)?, "PNG は品質を使わない");
+        assert_eq!(output(ImageFormatType::Png, 30)?, output(ImageFormatType::Png, 90)?, "PNG ignores the quality");
         Ok(())
     }
 
     #[test]
-    fn flattens_transparency_on_white_for_jpeg_test() -> TestResult {
+    fn flattens_transparency_on_white_for_jpeg() -> TestResult {
         let transparent = png(20, 20, Rgba([0, 0, 0, 0]))?;
-        let jpeg = ImageConverter::convert(&transparent, &options(ImageResizeType::Fit, ImageFormatType::Jpeg, Some(20), Some(20)))?;
+        let jpeg = convert(&transparent, &options(ImageResizeType::Fit, ImageFormatType::Jpeg, Some(20), Some(20)))?;
         let pixel = ImageConverter::decode(&jpeg)?.to_rgb8().get_pixel(10, 10).0;
-        assert!(pixel.iter().all(|channel| *channel > 250), "透明は白になる: {pixel:?}");
+        assert!(pixel.iter().all(|channel| *channel > 250), "transparency becomes white: {pixel:?}");
         Ok(())
     }
 
     #[test]
-    fn rejects_invalid_options_test() -> TestResult {
+    fn rejects_invalid_options() -> TestResult {
         let source = png(40, 20, Rgba([10, 20, 30, 255]))?;
         let cases = [
             options(ImageResizeType::Pad, ImageFormatType::Jpeg, Some(10), Some(10)),
@@ -379,12 +373,12 @@ mod tests {
             },
         ];
         for opts in cases {
-            assert_eq!(*ImageConverter::convert(&source, &opts).unwrap_err().kind(), ErrorKind::InvalidInput, "{opts:?}");
+            assert_eq!(*convert(&source, &opts).unwrap_err().kind(), ErrorKind::InvalidInput, "{opts:?}");
         }
         Ok(())
     }
 
-    /// EXIF の向きだけを持つ JPEG を作る。向き 6 は、右へ 90 度回して表示する。
+    /// Makes a JPEG whose EXIF holds only an orientation. Orientation 6 is shown turned 90 degrees to the right.
     fn jpeg_with_orientation(width: u32, height: u32, orientation: u8) -> TestResult<Vec<u8>> {
         let mut jpeg = Vec::new();
         JpegEncoder::new(&mut jpeg).encode_image(&DynamicImage::ImageRgb8(image::RgbImage::new(width, height)))?;
@@ -403,9 +397,9 @@ mod tests {
     }
 
     #[test]
-    fn applies_the_exif_orientation_test() -> TestResult {
+    fn applies_the_exif_orientation() -> TestResult {
         assert_eq!(size(&jpeg_with_orientation(40, 20, 1)?)?, (40, 20));
-        assert_eq!(size(&jpeg_with_orientation(40, 20, 6)?)?, (20, 40), "向き 6 は縦横が入れ替わる");
+        assert_eq!(size(&jpeg_with_orientation(40, 20, 6)?)?, (20, 40), "orientation 6 swaps the width and the height");
         Ok(())
     }
 }

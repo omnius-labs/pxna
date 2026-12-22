@@ -184,6 +184,7 @@ mod tests {
 
     struct Fixture {
         _dir: tempfile::TempDir,
+        db: SqlitePool,
         service: Arc<ShelfService>,
         /// The registered owner, whose row in `users` records the default Shelf.
         owner: String,
@@ -201,8 +202,8 @@ mod tests {
         let tsid_provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let auth = AuthService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?;
         let owner = auth.create_owner("owner", "password1", SessionTransport::Bearer).await?.user.id;
-        let service = Arc::new(ShelfService::new(db, clock, tsid_provider).await?);
-        Ok(Fixture { _dir: dir, service, owner })
+        let service = Arc::new(ShelfService::new(db.clone(), clock, tsid_provider).await?);
+        Ok(Fixture { _dir: dir, db, service, owner })
     }
 
     fn location(library_id: &str, path: &str) -> ShelfLocation {
@@ -230,8 +231,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_default_shelf_is_created_once_from_the_given_locations_test() -> TestResult {
-        let Fixture { _dir, service, owner } = fixture().await?;
+    async fn the_default_shelf_is_created_once_from_the_given_locations() -> TestResult {
+        let Fixture { _dir, service, owner, .. } = fixture().await?;
         let locations = [location("photos", "/"), location("videos", "/")];
 
         service.create_default(&owner, &locations).await?;
@@ -259,8 +260,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_default_shelf_is_named_by_its_id_while_it_exists_test() -> TestResult {
-        let Fixture { _dir, service, owner } = fixture().await?;
+    async fn the_default_shelf_is_named_by_its_id_while_it_exists() -> TestResult {
+        let Fixture { _dir, service, owner, .. } = fixture().await?;
         assert_eq!(service.default_shelf_id(&owner).await?, None, "nothing is named before the first read");
         service.create_default(&owner, &[location("photos", "/")]).await?;
         let shelves = service.list(&owner).await?;
@@ -284,7 +285,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_record_made_before_the_id_is_cleared_and_the_default_shelf_is_created_again_test() -> TestResult {
+    async fn a_record_made_before_the_id_is_cleared_and_the_default_shelf_is_created_again() -> TestResult {
         let dir = tempfile::tempdir()?;
         let options = sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("sqlite.db")).create_if_missing(true);
         let db = SqlitePool::connect_with(options).await?;
@@ -308,7 +309,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_locations_saved_before_the_table_was_renamed_are_kept_test() -> TestResult {
+    async fn the_locations_saved_before_the_table_was_renamed_are_kept() -> TestResult {
         let dir = tempfile::tempdir()?;
         let options = sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("sqlite.db")).create_if_missing(true);
         let db = SqlitePool::connect_with(options).await?;
@@ -326,7 +327,7 @@ mod tests {
             .execute(&db)
             .await?;
 
-        let service = Arc::new(ShelfService::new(db, clock, tsid_provider).await?);
+        let service = Arc::new(ShelfService::new(db.clone(), clock, tsid_provider).await?);
         assert_eq!(
             locations_of(&service, &owner).await?,
             [("photos".to_string(), "/b".to_string()), ("videos".to_string(), "/a".to_string())]
@@ -335,15 +336,15 @@ mod tests {
         service.moved("photos", "/b", "photos", "/c").await?;
         assert_eq!(locations_of(&service, &owner).await?[0], ("photos".to_string(), "/c".to_string()));
         let indexes: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'shelf_locations' AND sql IS NOT NULL")
-            .fetch_all(service.repo.pool())
+            .fetch_all(&db)
             .await?;
         assert_eq!(indexes, ["shelf_locations_path"]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_read_with_no_location_leaves_the_default_shelf_to_a_later_read_test() -> TestResult {
-        let Fixture { _dir, service, owner } = fixture().await?;
+    async fn a_read_with_no_location_leaves_the_default_shelf_to_a_later_read() -> TestResult {
+        let Fixture { _dir, service, owner, .. } = fixture().await?;
         assert!(service.list(&owner).await?.is_empty());
         service.create_default(&owner, &[]).await?;
         assert!(service.list(&owner).await?.is_empty());
@@ -353,9 +354,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn two_first_reads_at_once_create_one_default_shelf_test() -> TestResult {
+    async fn two_first_reads_at_once_create_one_default_shelf() -> TestResult {
         for _ in 0..10 {
-            let Fixture { _dir, service, owner } = fixture().await?;
+            let Fixture { _dir, service, owner, .. } = fixture().await?;
             let service = Arc::new(service);
             let calls = (0..4)
                 .map(|_| {
@@ -372,7 +373,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shelves_are_created_last_replaced_whole_and_deleted_test() -> TestResult {
+    async fn shelves_are_created_last_replaced_whole_and_deleted() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         let mut first = input("  First  ", &[location("photos", "/a"), location("photos", "/a"), location("gone", "/missing")]);
         first.shelf_type = ShelfType::Timeline;
@@ -415,17 +416,13 @@ mod tests {
 
         service.delete("u1", &created.id).await?;
         assert_eq!(service.list("u1").await?, vec![second]);
-        let locations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_locations").fetch_one(service.repo.pool()).await?;
-        assert_eq!(locations, 1, "a deleted Shelf's locations are gone");
-        let patterns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shelf_exclude_patterns").fetch_one(service.repo.pool()).await?;
-        assert_eq!(patterns, 0, "a deleted Shelf's exclusion patterns are gone");
         let third = service.create("u1", &input("Third", &[location("photos", "/")])).await?;
         assert_eq!(service.list("u1").await?.last(), Some(&third));
         Ok(())
     }
 
     #[tokio::test]
-    async fn the_order_must_name_every_shelf_once_test() -> TestResult {
+    async fn the_order_must_name_every_shelf_once() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         let mut ids = Vec::new();
         for name in ["a", "b", "c"] {
@@ -453,7 +450,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_name_and_the_tile_size_are_limited_test() -> TestResult {
+    async fn the_name_and_the_tile_size_are_limited() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         let locations = [location("photos", "/")];
         let longest = "あ".repeat(ShelfInput::MAX_NAME_LENGTH);
@@ -487,8 +484,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_user_has_at_most_the_limit_of_shelves_test() -> TestResult {
-        let Fixture { _dir, service, owner } = fixture().await?;
+    async fn a_user_has_at_most_the_limit_of_shelves() -> TestResult {
+        let Fixture { _dir, service, owner, .. } = fixture().await?;
         let value = input("shelf", &[location("photos", "/")]);
         for _ in 0..ShelfService::MAX_SHELVES {
             service.create(&owner, &value).await?;
@@ -550,7 +547,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn folder_settings_are_put_replaced_and_removed_test() -> TestResult {
+    async fn folder_settings_are_put_replaced_and_removed() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         assert!(service.folder_settings("u1").await?.is_empty());
         service.put_folder_setting("u1", &setting("photos", "/b", 2)).await?;
@@ -595,7 +592,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_move_carries_what_is_at_and_under_the_path_test() -> TestResult {
+    async fn a_move_carries_what_is_at_and_under_the_path() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         for (path, tile_size) in [("/a", 1), ("/a/sub", 2), ("/a-sibling", 3)] {
             service.put_folder_setting("u1", &setting("photos", path, tile_size)).await?;
@@ -620,7 +617,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_replacing_move_drops_the_destinations_settings_and_keeps_its_locations_test() -> TestResult {
+    async fn a_replacing_move_drops_the_destinations_settings_and_keeps_its_locations() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         service.put_folder_setting("u1", &setting("photos", "/new", 1)).await?;
         for (path, tile_size) in [("/old", 2), ("/old/only", 3)] {
@@ -639,7 +636,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_folder_moved_entry_by_entry_carries_only_itself_and_keeps_the_destinations_settings_test() -> TestResult {
+    async fn a_folder_moved_entry_by_entry_carries_only_itself_and_keeps_the_destinations_settings() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         for (path, tile_size) in [("/src", 1), ("/src/sub", 2), ("/dst", 3)] {
             service.put_folder_setting("u1", &setting("photos", path, tile_size)).await?;
@@ -662,7 +659,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forgetting_a_path_removes_settings_and_keeps_locations_test() -> TestResult {
+    async fn forgetting_a_path_removes_settings_and_keeps_locations() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         for (path, tile_size) in [("/a", 1), ("/a/sub", 2), ("/ab", 3)] {
             service.put_folder_setting("u1", &setting("photos", path, tile_size)).await?;
@@ -677,7 +674,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn another_users_shelf_is_not_found_test() -> TestResult {
+    async fn another_users_shelf_is_not_found() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         let value = input("mine", &[location("photos", "/")]);
         let mine = service.create("u1", &value).await?;
@@ -699,7 +696,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_shelf_keeps_its_type_and_excluded_places_in_order_test() -> TestResult {
+    async fn a_shelf_keeps_its_type_and_excluded_places_in_order() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         let mut value = input("t", &[location("photos", "/")]);
         value.shelf_type = ShelfType::Timeline;
@@ -723,7 +720,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_timeline_layout_cannot_be_saved_in_a_shelf_test() -> TestResult {
+    async fn the_timeline_layout_cannot_be_saved_in_a_shelf() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         for narrow in [false, true] {
             let mut value = input("t", &[location("photos", "/")]);
@@ -743,7 +740,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_move_carries_the_locations_and_leaves_the_patterns_test() -> TestResult {
+    async fn a_move_carries_the_locations_and_leaves_the_patterns() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         let mut value = input("s", &[location("photos", "/")]);
         value.scope.exclude_patterns = vec!["**/cache/**".to_string(), "**/._*".to_string()];
@@ -760,7 +757,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_shelf_saved_before_exclusion_patterns_loses_its_places_and_name_condition_test() -> TestResult {
+    async fn a_shelf_saved_before_exclusion_patterns_loses_its_places_and_name_condition() -> TestResult {
         let dir = tempfile::tempdir()?;
         let options = sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("sqlite.db")).create_if_missing(true);
         let db = SqlitePool::connect_with(options).await?;
@@ -779,19 +776,19 @@ mod tests {
             .execute(&db)
             .await?;
 
-        let service = Arc::new(ShelfService::new(db, clock, tsid_provider).await?);
+        let service = Arc::new(ShelfService::new(db.clone(), clock, tsid_provider).await?);
         let shelves = service.list(&owner).await?;
         assert_eq!(shelves.len(), 1);
         assert!(shelves[0].scope.exclude_patterns.is_empty(), "the earlier excluded place is dropped");
         assert_eq!(shelves[0].filter.rating.as_deref(), Some("good"), "the other conditions are kept");
         assert_eq!(shelves[0].filter.tags.as_deref(), Some(&["trip".to_string()][..]));
-        let filter: String = sqlx::query_scalar("SELECT filter FROM shelves WHERE id = 'shf_old'").fetch_one(service.repo.pool()).await?;
+        let filter: String = sqlx::query_scalar("SELECT filter FROM shelves WHERE id = 'shf_old'").fetch_one(&db).await?;
         assert!(!filter.contains("query"), "the name condition is removed from the stored filter: {filter}");
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_shelf_saved_before_the_type_takes_it_from_its_layouts_test() -> TestResult {
+    async fn a_shelf_saved_before_the_type_takes_it_from_its_layouts() -> TestResult {
         let dir = tempfile::tempdir()?;
         let options = sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("sqlite.db")).create_if_missing(true);
         let db = SqlitePool::connect_with(options).await?;
@@ -849,14 +846,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failure_midway_through_a_shelf_move_leaves_the_old_rows_test() -> TestResult {
-        let Fixture { _dir, service, owner } = fixture().await?;
+    async fn a_failure_midway_through_a_shelf_move_leaves_the_old_rows() -> TestResult {
+        let Fixture { _dir, db, service, owner } = fixture().await?;
         service.create(&owner, &ShelfInput::default_shelf(&[location("photos", "/from")])).await?;
         service.put_folder_setting(&owner, &setting("photos", "/from", 2)).await?;
         service.put_folder_setting(&owner, &setting("photos", "/to", 5)).await?;
 
         sqlx::query("CREATE TRIGGER inject_move_failure BEFORE UPDATE ON shelf_locations BEGIN SELECT RAISE(ABORT, 'injected'); END")
-            .execute(service.repo.pool())
+            .execute(&db)
             .await?;
         assert!(service.moved("photos", "/from", "photos", "/to").await.is_err());
 

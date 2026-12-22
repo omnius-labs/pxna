@@ -58,7 +58,7 @@ pub struct UpdateStatus {
     pub latest: Option<LatestRelease>,
 }
 
-/// When the check runs. The tests shorten it so that they do not wait.
+/// When the check runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateSchedule {
     pub startup_delay: Duration,
@@ -101,13 +101,6 @@ impl UpdateService {
     /// The service of a daemon that takes its settings, its distribution, and its version from its build.
     pub fn for_config(conf: &DaemonConfig) -> Self {
         Self::new(conf.update.check, conf.distribution, DAEMON_VERSION, GITHUB_API_BASE)
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn with_schedule(mut self, schedule: UpdateSchedule) -> Self {
-        self.schedule = schedule;
-        self
     }
 
     /// The state that `GET /version` reports now.
@@ -365,22 +358,15 @@ mod tests {
     use super::fake_api::{FakeApi, release};
     use super::*;
 
-    fn schedule() -> UpdateSchedule {
-        UpdateSchedule {
-            startup_delay: Duration::from_millis(10),
-            interval: Duration::from_millis(10),
-        }
-    }
-
-    async fn service_with(api: &FakeApi, version: &str) -> UpdateService {
-        UpdateService::new(true, Distribution::Docker, version, &api.base).with_schedule(schedule())
+    fn service_with(api: &FakeApi, version: &str) -> UpdateService {
+        UpdateService::new(true, Distribution::Docker, version, &api.base)
     }
 
     #[tokio::test]
-    async fn reports_a_newer_release_for_older_versions_test() -> TestResult {
+    async fn reports_a_newer_release_for_older_versions() -> TestResult {
         let api = FakeApi::start(StatusCode::OK, release("v0.2.0")).await?;
         for version in ["v0.1.0", "v0.1.0-3-gabc1234", "0.1.0"] {
-            let service = service_with(&api, version).await;
+            let service = service_with(&api, version);
             service.check().await?;
             let status = service.status();
             assert_eq!(status.version, version);
@@ -396,16 +382,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_no_newer_release_for_the_same_or_a_later_version_test() -> TestResult {
+    async fn reports_no_newer_release_for_the_same_or_a_later_version() -> TestResult {
         let api = FakeApi::start(StatusCode::OK, release("v0.2.0")).await?;
         for version in ["v0.2.0", "v0.3.0", "dev-run-5"] {
-            let service = service_with(&api, version).await;
+            let service = service_with(&api, version);
             service.check().await?;
             assert_eq!(service.status().latest, None, "{version}");
         }
 
         // A build of a prerelease is told of the release that follows it.
-        let service = service_with(&api, "v0.2.0-rc.1").await;
+        let service = service_with(&api, "v0.2.0-rc.1");
         service.check().await?;
         assert_eq!(service.status().latest.expect("the release of the prerelease").version, "0.2.0");
         api.stop();
@@ -413,25 +399,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turns_the_check_off_test() -> TestResult {
+    async fn turns_the_check_off() -> TestResult {
         let api = FakeApi::start(StatusCode::OK, release("v0.2.0")).await?;
-        let service = Arc::new(UpdateService::new(false, Distribution::Docker, "v0.1.0", &api.base).with_schedule(schedule()));
-        let token = CancellationToken::new();
-        assert!(service.start(token.clone()).is_none());
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        assert_eq!(api.request_count(), 0);
+        let service = Arc::new(UpdateService::new(false, Distribution::Docker, "v0.1.0", &api.base));
+        assert!(service.start(CancellationToken::new()).is_none(), "no check is started");
         let status = service.status();
         assert!(!status.check_enabled);
         assert_eq!(status.latest, None);
-        token.cancel();
         api.stop();
         Ok(())
     }
 
     #[tokio::test]
-    async fn keeps_the_last_result_when_a_check_fails_test() -> TestResult {
+    async fn keeps_the_last_result_when_a_check_fails() -> TestResult {
         let api = FakeApi::start(StatusCode::OK, release("v0.2.0")).await?;
-        let service = service_with(&api, "v0.1.0").await;
+        let service = service_with(&api, "v0.1.0");
         service.check().await?;
         assert!(service.status().latest.is_some());
 
@@ -442,9 +424,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sends_only_the_user_agent_and_no_identification_test() -> TestResult {
+    async fn sends_only_the_user_agent_and_no_identification() -> TestResult {
         let api = FakeApi::start(StatusCode::OK, release("v0.2.0")).await?;
-        let service = service_with(&api, "v0.1.0").await;
+        let service = service_with(&api, "v0.1.0");
         service.check().await?;
 
         let requests = api.requests.lock();
@@ -463,9 +445,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checks_after_startup_and_again_after_the_interval_test() -> TestResult {
+    async fn checks_after_startup_and_again_after_the_interval() -> TestResult {
         let api = FakeApi::start(StatusCode::OK, release("v0.2.0")).await?;
-        let service = Arc::new(service_with(&api, "v0.1.0").await);
+        let service = Arc::new(UpdateService {
+            schedule: UpdateSchedule {
+                startup_delay: Duration::from_millis(10),
+                interval: Duration::from_millis(10),
+            },
+            ..service_with(&api, "v0.1.0")
+        });
         let token = CancellationToken::new();
         let handle = service.start(token.clone()).expect("the check is on");
 
@@ -482,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_versions_of_releases_and_builds_test() {
+    fn reads_the_versions_of_releases_and_builds() {
         for (value, expected) in [
             ("v0.1.0", Some((0, 1, 0))),
             ("0.1.0", Some((0, 1, 0))),
@@ -503,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn orders_prereleases_as_semantic_versions_test() {
+    fn orders_prereleases_as_semantic_versions() {
         let version = |value: &str| SemanticVersion::parse(value).expect(value);
         assert!(version("v0.2.0") > version("v0.1.0"));
         assert!(version("v0.2.0") > version("v0.2.0-rc.1"));

@@ -623,7 +623,7 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
-    use crate::interface::server::tests::fixture;
+    use crate::interface::{features::sockets::image::test_support::read_frame, server::tests::fixture};
 
     fn item(id: u64, class: RequestClass, order: f64) -> WantedItem {
         WantedItem {
@@ -682,7 +682,7 @@ mod tests {
         let Some(Message::Binary(frame)) = run.next_message() else {
             return None;
         };
-        let (header, chunk) = FrameCodec::decode(&frame).expect("a frame the connection wrote is readable");
+        let (header, chunk) = read_frame(&frame).expect("a frame the connection wrote is readable");
         Some((header.id, header.offset, chunk.len()))
     }
 
@@ -698,7 +698,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_image_leaves_in_chunks_and_a_more_urgent_image_goes_between_them_test() -> TestResult {
+    async fn an_image_leaves_in_chunks_and_a_more_urgent_image_goes_between_them() -> TestResult {
         let mut run = run_with(ImageSocketLimits {
             chunk_bytes: 4,
             ..ImageSocketLimits::default()
@@ -722,7 +722,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_order_within_a_class_and_the_arrival_decide_between_equal_images_test() -> TestResult {
+    async fn the_order_within_a_class_and_the_arrival_decide_between_equal_images() -> TestResult {
         let mut run = run_with(ImageSocketLimits::default()).await?;
         run.want(vec![
             item(1, RequestClass::Visible, 5.0),
@@ -739,14 +739,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_header_carries_the_etag_content_type_and_frame_count_test() -> TestResult {
+    async fn the_header_carries_the_etag_content_type_and_frame_count() -> TestResult {
         let mut run = run_with(ImageSocketLimits::default()).await?;
         run.want(vec![item(1, RequestClass::Visible, 0.0)]).map_err(|closing| closing.reason)?;
         finish(&mut run, 1, image(3));
         let Some(Message::Binary(frame)) = run.next_message() else {
             panic!("a frame is ready");
         };
-        let (header, chunk) = FrameCodec::decode(&frame)?;
+        let (header, chunk) = read_frame(&frame)?;
         assert_eq!(
             header,
             FrameHeader {
@@ -763,7 +763,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn items_go_to_generation_by_class_and_order_within_their_budgets_test() -> TestResult {
+    async fn items_go_to_generation_by_class_and_order_within_their_budgets() -> TestResult {
         let mut run = run_with(ImageSocketLimits {
             max_generating: 2,
             ..ImageSocketLimits::default()
@@ -789,7 +789,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn images_that_wait_to_be_sent_hold_back_new_generations_test() -> TestResult {
+    async fn images_that_wait_to_be_sent_hold_back_new_generations() -> TestResult {
         let mut run = run_with(ImageSocketLimits {
             max_unsent_bytes: 10,
             chunk_bytes: 8,
@@ -814,7 +814,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dropping_an_item_takes_it_out_wherever_it_is_test() -> TestResult {
+    async fn dropping_an_item_takes_it_out_wherever_it_is() -> TestResult {
         let mut run = run_with(ImageSocketLimits::default()).await?;
         run.want(vec![
             item(1, RequestClass::Visible, 0.0),
@@ -837,7 +837,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_want_is_checked_against_the_contract_and_the_limits_test() -> TestResult {
+    async fn a_want_is_checked_against_the_contract_and_the_limits() -> TestResult {
         let mut run = run_with(ImageSocketLimits {
             max_items: 2,
             ..ImageSocketLimits::default()

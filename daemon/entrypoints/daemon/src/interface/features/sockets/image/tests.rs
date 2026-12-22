@@ -19,7 +19,10 @@ use omnius_pxna_engine::{
     service::{ArchiveOptions, ThumbnailOptions, WorkClass, WorkPermit},
 };
 
-use super::message::{FrameCodec, FrameHeader, ServerMessage};
+use super::{
+    message::{FrameHeader, ServerMessage},
+    test_support::read_frame,
+};
 use crate::{
     interface::features::sockets::image::{ImageSocketLimits, ImageSockets},
     interface::server::tests::*,
@@ -212,7 +215,7 @@ impl Wire {
                 Some(Err(_)) => return Ok(Event::Closed(None)),
                 Some(Ok(tungstenite::Message::Text(text))) => return Ok(Event::Text(serde_json::from_str(text.as_str())?)),
                 Some(Ok(tungstenite::Message::Binary(frame))) => {
-                    let (header, chunk) = FrameCodec::decode(&frame)?;
+                    let (header, chunk) = read_frame(&frame)?;
                     return Ok(Event::Frame(header, chunk.to_vec()));
                 }
                 Some(Ok(tungstenite::Message::Ping(_))) => return Ok(Event::Ping),

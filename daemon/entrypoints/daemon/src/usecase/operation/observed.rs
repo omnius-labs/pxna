@@ -61,7 +61,7 @@ impl World {
     }
 
     async fn rate(&self, library: &str, path: &str) -> TestResult {
-        Ok(self.state.rating_tags.seed_rating(USER, library, path, Some(Rating::Good)).await?)
+        Ok(self.state.rating_tags.set_rating(USER, library, path, Some(Rating::Good)).await?)
     }
 
     async fn rated(&self, library: &str, path: &str) -> TestResult<bool> {
@@ -149,7 +149,7 @@ impl World {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             let operation = self.state.operations.get(&operation.id)?;
-            if operation.status.is_finished() {
+            if !matches!(operation.status, OperationStatus::Pending | OperationStatus::Running) {
                 return Ok(operation);
             }
             assert!(tokio::time::Instant::now() < deadline, "the operation did not finish");
@@ -159,7 +159,7 @@ impl World {
 }
 
 #[tokio::test]
-async fn mutation_observers_creating_parents_clears_the_settings_left_at_the_folders_it_makes_test() -> TestResult {
+async fn mutation_observers_creating_parents_clears_the_settings_left_at_the_folders_it_makes() -> TestResult {
     let world = World::new().await?;
     // A folder that was removed earlier left its setting behind, in both Libraries that have this root.
     world.set_tile("test", "/a", 1).await?;
@@ -180,34 +180,34 @@ async fn mutation_observers_creating_parents_clears_the_settings_left_at_the_fol
 }
 
 #[tokio::test]
-async fn mutation_observers_a_copy_over_a_file_clears_the_marks_and_settings_of_what_it_replaced_test() -> TestResult {
+async fn mutation_observers_a_copy_over_a_file_clears_the_marks_and_settings_of_what_it_replaced() -> TestResult {
     let world = World::new().await?;
-    world.write("test", "pack.zip", b"old")?;
-    world.write("test", "new.zip", b"new")?;
-    world.write("test", "other.zip", b"unrelated")?;
+    world.write("test", "pack.jpg", b"old")?;
+    world.write("test", "new.jpg", b"new")?;
+    world.write("test", "other.jpg", b"unrelated")?;
     for library in ["test", "same"] {
-        world.rate(library, "/pack.zip").await?;
-        world.set_tile(library, "/pack.zip", 4).await?;
+        world.rate(library, "/pack.jpg").await?;
+        world.set_tile(library, "/pack.jpg", 4).await?;
     }
-    world.rate("test", "/other.zip").await?;
-    world.locate(&[("same", "/pack.zip")]).await?;
+    world.rate("test", "/other.jpg").await?;
+    world.locate(&[("same", "/pack.jpg")]).await?;
 
-    let request = World::transfer(&[("test", "/new.zip", false)], json!({"libraryId": "test", "path": "/pack.zip"}), "overwrite")?;
+    let request = World::transfer(&[("test", "/new.jpg", false)], json!({"libraryId": "test", "path": "/pack.jpg"}), "overwrite")?;
     let operation = world.finished(world.state.operations.copy(&request).await?).await?;
 
     assert_eq!(operation.status, OperationStatus::Succeeded);
-    assert_eq!(std::fs::read(world.root.join("pack.zip"))?, b"new");
+    assert_eq!(std::fs::read(world.root.join("pack.jpg"))?, b"new");
     for library in ["test", "same"] {
-        assert!(!world.rated(library, "/pack.zip").await?, "{library}: the marks belonged to the replaced contents");
+        assert!(!world.rated(library, "/pack.jpg").await?, "{library}: the marks belonged to the replaced contents");
     }
-    assert!(world.rated("test", "/other.zip").await?);
+    assert!(world.rated("test", "/other.jpg").await?);
     assert!(world.tiles().await?.is_empty(), "so did the folder settings at that path, in both views");
-    assert_eq!(world.locations().await?, ["same:/pack.zip"], "a location is kept");
+    assert_eq!(world.locations().await?, ["same:/pack.jpg"], "a location is kept");
     Ok(())
 }
 
 #[tokio::test]
-async fn mutation_observers_a_merge_carries_the_children_and_keeps_what_the_destination_has_test() -> TestResult {
+async fn mutation_observers_a_merge_carries_the_children_and_keeps_what_the_destination_has() -> TestResult {
     let world = World::new().await?;
     world.write("test", "src/a.jpg", b"a")?;
     world.write("test", "src/sub/b.jpg", b"b")?;
@@ -243,7 +243,7 @@ async fn mutation_observers_a_merge_carries_the_children_and_keeps_what_the_dest
 }
 
 #[tokio::test]
-async fn mutation_observers_renaming_a_folder_carries_everything_under_it_test() -> TestResult {
+async fn mutation_observers_renaming_a_folder_carries_everything_under_it() -> TestResult {
     let world = World::new().await?;
     world.write("test", "folder/a.jpg", b"a")?;
     world.write("test", "folder/deep/b.jpg", b"b")?;
@@ -272,7 +272,7 @@ async fn mutation_observers_renaming_a_folder_carries_everything_under_it_test()
 }
 
 #[tokio::test]
-async fn mutation_observers_a_move_out_of_a_read_only_nested_library_forgets_what_it_held_and_keeps_its_locations_test() -> TestResult {
+async fn mutation_observers_a_move_out_of_a_read_only_nested_library_forgets_what_it_held_and_keeps_its_locations() -> TestResult {
     let world = World::new().await?;
     world.write("test", "ro/dir/a.jpg", b"a")?;
     for (library, path) in [("test", "/ro/dir/a.jpg"), ("same", "/ro/dir/a.jpg"), ("ro", "/dir/a.jpg")] {
@@ -303,7 +303,7 @@ async fn mutation_observers_a_move_out_of_a_read_only_nested_library_forgets_wha
 
 #[cfg(unix)]
 #[tokio::test]
-async fn mutation_observers_a_partial_move_across_libraries_carries_what_moved_and_keeps_what_stayed_test() -> TestResult {
+async fn mutation_observers_a_partial_move_across_libraries_carries_what_moved_and_keeps_what_stayed() -> TestResult {
     let world = World::new().await?;
     world.write("test", "data/x.jpg", b"x")?;
     world.write("test", "data/y.jpg", b"y")?;
@@ -338,7 +338,7 @@ async fn mutation_observers_a_partial_move_across_libraries_carries_what_moved_a
 }
 
 #[tokio::test]
-async fn mutation_observers_a_deletion_reaches_every_library_that_sees_the_same_file_test() -> TestResult {
+async fn mutation_observers_a_deletion_reaches_every_library_that_sees_the_same_file() -> TestResult {
     let world = World::new().await?;
     world.write("test", "inner/z.jpg", b"z")?;
     world.write("test", "ro/q.jpg", b"q")?;

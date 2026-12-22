@@ -227,10 +227,4 @@ CREATE INDEX entry_tags_tag ON entry_tags (tag_id);
             .fetch_all(&self.db)
             .await?)
     }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn pool(&self) -> &SqlitePool {
-        &self.db
-    }
 }

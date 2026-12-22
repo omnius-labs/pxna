@@ -7,8 +7,6 @@ license = { workspace = true }
 
 [features]
 stable-test = []
-# Exposes the internal handles that the daemon's tests read.
-test-support = []
 
 [dependencies]
 omnius-core-base = { workspace = true }
