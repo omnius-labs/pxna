@@ -246,7 +246,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_an_existing_image_or_video_can_be_rated_test() -> TestResult {
+    async fn only_an_existing_image_or_video_can_be_rated() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         let token = login(&router).await?;
@@ -256,6 +256,8 @@ mod tests {
         assert_eq!(text.status, StatusCode::BAD_REQUEST);
         let missing = send(&router, Method::PUT, &format!("{RATING}?path=/missing.png"), headers, Some(json!({"rating": "good"}))).await?;
         assert_eq!(missing.status, StatusCode::NOT_FOUND);
+        let unread = send(&router, Method::GET, &format!("{RATING}?path=/missing.png"), headers, None).await?;
+        assert_eq!(unread.status, StatusCode::NOT_FOUND);
         let folder = send(&router, Method::PUT, &format!("{RATING}?path=/"), headers, Some(json!({"rating": "good"}))).await?;
         assert_eq!(folder.status, StatusCode::BAD_REQUEST);
         Ok(())
@@ -369,173 +371,6 @@ mod tests {
         assert_eq!(read.body, json!({"tags": ["keep"]}));
         let words = send(&router, Method::GET, "/api/v1/tags/words", headers, None).await?;
         assert_eq!(words.body, json!({"tags": ["keep"]}));
-        Ok(())
-    }
-
-    /// 評価とタグを付けた画像を `path` に置く。
-    async fn marked(fixture: &Fixture, router: &axum::Router, headers: &[(&str, &str)], path: &str) -> TestResult {
-        let local = fixture._dir.path().join("library").join(path.trim_start_matches('/'));
-        std::fs::create_dir_all(local.parent().ok_or("no parent")?)?;
-        std::fs::write(local, b"pixel")?;
-        send(router, Method::PUT, &format!("{RATING}?path={path}"), headers, Some(json!({"rating": "good"}))).await?;
-        send(router, Method::PUT, &format!("{TAGS}?path={path}"), headers, Some(json!({"tags": ["trip"]}))).await?;
-        Ok(())
-    }
-
-    async fn rating_of(router: &axum::Router, headers: &[(&str, &str)], path: &str) -> TestResult<(StatusCode, serde_json::Value)> {
-        let response = send(router, Method::GET, &format!("{RATING}?path={path}"), headers, None).await?;
-        Ok((response.status, response.body))
-    }
-
-    #[tokio::test]
-    async fn renaming_and_moving_a_file_carries_its_rating_and_tags_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        let token = login(&router).await?;
-        let headers = &[("authorization", token.as_str())];
-        marked(&fixture, &router, headers, "/p.png").await?;
-
-        let renamed = send(
-            &router,
-            Method::POST,
-            "/api/v1/entries/move",
-            headers,
-            Some(json!({"sources": [{"libraryId": "photos", "path": "/p.png", "view": "file"}], "destination": {"libraryId": "photos", "path": "/q.png"}})),
-        )
-        .await?;
-        assert_eq!(renamed.status, StatusCode::ACCEPTED);
-        assert_eq!(renamed.body["operation"]["status"], "succeeded");
-        assert_eq!(rating_of(&router, headers, "/q.png").await?.1, json!({"rating": "good"}));
-        let tags = send(&router, Method::GET, &format!("{TAGS}?path=/q.png"), headers, None).await?;
-        assert_eq!(tags.body, json!({"tags": ["trip"]}));
-        assert_eq!(rating_of(&router, headers, "/p.png").await?.0, StatusCode::NOT_FOUND);
-        assert!(
-            fixture
-                .server
-                .state
-                .rating_tags
-                .rated_paths(&user_id(&router, headers).await?, "photos", omnius_pxna_engine::model::Rating::Good)
-                .await?
-                .contains("/q.png")
-        );
-
-        send(&router, Method::POST, "/api/v1/libraries/photos/entries/folders", headers, Some(json!({"path": "/moved"}))).await?;
-        let moved = send(
-            &router,
-            Method::POST,
-            "/api/v1/entries/move",
-            headers,
-            Some(json!({"sources": [{"libraryId": "photos", "path": "/q.png", "view": "file"}], "destination": {"libraryId": "photos", "path": "/moved/q.png"}})),
-        )
-        .await?;
-        assert_eq!(moved.status, StatusCode::ACCEPTED);
-        assert_eq!(moved.body["operation"]["status"], "succeeded");
-        assert_eq!(rating_of(&router, headers, "/moved/q.png").await?.1, json!({"rating": "good"}));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn renaming_a_folder_carries_the_marks_of_what_is_inside_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        let token = login(&router).await?;
-        let headers = &[("authorization", token.as_str())];
-        marked(&fixture, &router, headers, "/album/p.png").await?;
-        marked(&fixture, &router, headers, "/album2/p.png").await?;
-
-        let renamed = send(
-            &router,
-            Method::POST,
-            "/api/v1/entries/move",
-            headers,
-            Some(json!({"sources": [{"libraryId": "photos", "path": "/album", "view": "folder"}], "destination": {"libraryId": "photos", "path": "/trip"}})),
-        )
-        .await?;
-        assert_eq!(renamed.status, StatusCode::ACCEPTED);
-        assert_eq!(renamed.body["operation"]["status"], "succeeded");
-        assert_eq!(rating_of(&router, headers, "/trip/p.png").await?.1, json!({"rating": "good"}));
-        assert_eq!(
-            rating_of(&router, headers, "/album2/p.png").await?.1,
-            json!({"rating": "good"}),
-            "名前が前方一致するだけのフォルダは動かない"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn deleting_a_file_or_folder_forgets_its_marks_but_a_copy_does_not_inherit_them_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        let token = login(&router).await?;
-        let headers = &[("authorization", token.as_str())];
-        marked(&fixture, &router, headers, "/p.png").await?;
-        marked(&fixture, &router, headers, "/dir/q.png").await?;
-        let user = user_id(&router, headers).await?;
-
-        let copied = send(
-            &router,
-            Method::POST,
-            "/api/v1/entries/copy",
-            headers,
-            Some(json!({"sources": [{"libraryId": "photos", "path": "/p.png", "view": "file"}], "destination": {"libraryId": "photos", "path": "/copy.png"}})),
-        )
-        .await?;
-        assert_eq!(copied.status, StatusCode::ACCEPTED);
-        let operation = copied.body["operation"]["id"].as_str().ok_or("operation id is missing")?;
-        assert_eq!(
-            wait_operation(&fixture.server.state, operation).await?.status,
-            crate::usecase::operation::OperationStatus::Succeeded
-        );
-        assert_eq!(
-            rating_of(&router, headers, "/copy.png").await?.1,
-            json!({"rating": "none"}),
-            "コピーは別の Entry で、評価を引き継がない"
-        );
-        assert_eq!(rating_of(&router, headers, "/p.png").await?.1, json!({"rating": "good"}));
-
-        let deleted = send(
-            &router,
-            Method::POST,
-            "/api/v1/entries/delete",
-            headers,
-            Some(json!({"targets": [{"libraryId": "photos", "path": "/p.png", "view": "file"}]})),
-        )
-        .await?;
-        assert_eq!(deleted.status, StatusCode::ACCEPTED);
-        assert_eq!(deleted.body["operation"]["status"], "succeeded");
-        let marks = &fixture.server.state.rating_tags;
-        assert!(!marks.all_rated_paths(&user, "photos").await?.contains("/p.png"));
-        assert!(marks.tagged_paths(&user, "photos", "trip").await?.iter().all(|path| path != "/p.png"));
-
-        let folder = send(
-            &router,
-            Method::POST,
-            "/api/v1/entries/delete",
-            headers,
-            Some(json!({"targets": [{"libraryId": "photos", "path": "/dir", "view": "folder"}], "recursive": true})),
-        )
-        .await?;
-        assert!(folder.status.is_success(), "{}", folder.status);
-        gone(marks, &user, "/dir/q.png").await?;
-        assert!(marks.tags(&user).await?.contains(&"trip".to_string()), "語彙は残る");
-        Ok(())
-    }
-
-    /// ログイン中のユーザの識別子。保存した行を `RatingTagService` から直接確かめるのに使う。
-    async fn user_id(router: &axum::Router, headers: &[(&str, &str)]) -> TestResult<String> {
-        let me = send(router, Method::GET, "/api/v1/auth/session", headers, None).await?;
-        Ok(me.body["user"]["id"].as_str().ok_or("user id is missing")?.to_string())
-    }
-
-    /// 非同期の操作が終わって行が消えるまで待つ。
-    async fn gone(marks: &omnius_pxna_engine::service::RatingTagService, user: &str, path: &str) -> TestResult {
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while marks.all_rated_paths(user, "photos").await?.contains(path) {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            TestResult::Ok(())
-        })
-        .await??;
         Ok(())
     }
 

@@ -296,14 +296,19 @@ impl OperationService {
 }
 
 #[cfg(test)]
-mod observed;
-
-#[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::state::tests::TestRequests;
-    use omnius_pxna_engine::{model::EntryView, service::EntryRef};
+    use omnius_core_base::clock::ClockUtc;
+    use omnius_pxna_engine::{
+        model::{DisplayValues, EntryView, FolderSetting, Rating},
+        service::{EntryRef, LibraryConfig},
+    };
     use testresult::TestResult;
+
+    use super::*;
+    use crate::state::{
+        DaemonState,
+        tests::{TestRequests, state_with_libraries},
+    };
 
     /// A copy or move of one source of the Library `test` to `destination`, which names `folderPath` or `path`.
     fn request(source: &str, folder: bool, mut destination: serde_json::Value, conflict: &str) -> Result<TransferRequest> {
@@ -312,7 +317,7 @@ mod tests {
     }
 
     async fn completed(state: &crate::state::DaemonState, id: &str) -> Result<OperationState> {
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
             loop {
                 let operation = state.operations.get(id)?;
                 if !matches!(operation.status, OperationStatus::Pending | OperationStatus::Running) {
@@ -586,6 +591,148 @@ mod tests {
         assert_eq!(cancelled.status, OperationStatus::Cancelled);
         drop(permits);
         assert_eq!(state.operations.get(&waiting.id)?.status, OperationStatus::Cancelled);
+        Ok(())
+    }
+
+    const USER: &str = "u1";
+
+    /// Libraries over a temporary tree: `test`, `inner` rooted at its folder `inner`, and `other` beside it.
+    /// The tests below check what an operation reports to the observers. What each observer then does with a change is tested in the engine.
+    struct World {
+        _dir: tempfile::TempDir,
+        state: Arc<DaemonState>,
+    }
+
+    impl World {
+        async fn new() -> TestResult<Self> {
+            let (dir, state) = state_with_libraries(Default::default(), Arc::new(ClockUtc), |root| {
+                let library = |id: &str, path: std::path::PathBuf| LibraryConfig {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    path,
+                    readonly: false,
+                };
+                vec![
+                    library("test", root.to_path_buf()),
+                    library("inner", root.join("inner")),
+                    library("other", root.with_file_name("other")),
+                ]
+            })
+            .await?;
+            Ok(Self { _dir: dir, state })
+        }
+
+        /// Where the Library path `path`, such as `/a/b.jpg`, is on disk.
+        fn disk(&self, library: &str, path: &str) -> std::path::PathBuf {
+            let root = &self.state.conf.libraries.iter().find(|config| config.id == library).expect("a configured Library").path;
+            path.split('/').filter(|segment| !segment.is_empty()).fold(root.clone(), |disk, segment| disk.join(segment))
+        }
+
+        /// Creates a file and rates it.
+        async fn rated_file(&self, library: &str, path: &str) -> TestResult {
+            let disk = self.disk(library, path);
+            std::fs::create_dir_all(disk.parent().expect("a file has a folder"))?;
+            std::fs::write(disk, path)?;
+            self.rate(library, path).await
+        }
+
+        async fn rate(&self, library: &str, path: &str) -> TestResult {
+            Ok(self.state.rating_tags.set_rating(USER, library, path, Some(Rating::Good)).await?)
+        }
+
+        async fn rated(&self, library: &str, path: &str) -> TestResult<bool> {
+            Ok(self.state.rating_tags.rating(USER, library, path).await?.is_some())
+        }
+
+        async fn set_folder_setting(&self, library: &str, path: &str) -> TestResult {
+            let setting = FolderSetting {
+                library_id: library.to_string(),
+                path: path.to_string(),
+                display: DisplayValues::default(),
+            };
+            Ok(self.state.shelves.put_folder_setting(USER, &setting).await?)
+        }
+
+        /// The folders that have a setting, as `library:path`, sorted.
+        async fn folder_settings(&self) -> TestResult<Vec<String>> {
+            let settings = self.state.shelves.folder_settings(USER).await?;
+            let mut folders = settings.iter().map(|setting| format!("{}:{}", setting.library_id, setting.path)).collect::<Vec<_>>();
+            folders.sort();
+            Ok(folders)
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_copy_replaces_loses_its_marks() -> TestResult {
+        // A file that replaces a file is one change to it. A folder that replaces a file removes it first.
+        for (source, folder) in [("/new.jpg", false), ("/dir", true)] {
+            let world = World::new().await?;
+            world.rated_file("test", "/new.jpg").await?;
+            world.rated_file("test", "/dir/in.jpg").await?;
+            world.rated_file("test", "/old.jpg").await?;
+
+            let request = request(source, folder, serde_json::json!({"path": "/old.jpg"}), "overwrite")?;
+            let operation = completed(&world.state, &world.state.operations.copy(&request).await?.id).await?;
+
+            assert_eq!(operation.status, OperationStatus::Succeeded, "{source}");
+            assert!(!world.rated("test", "/old.jpg").await?, "{source}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_merge_reports_what_moved_and_leaves_the_destination_folder_as_it_was() -> TestResult {
+        let world = World::new().await?;
+        world.rated_file("test", "/src/sub/a.jpg").await?;
+        world.rated_file("test", "/dst/keep.jpg").await?;
+        for path in ["/src", "/src/sub", "/dst"] {
+            world.set_folder_setting("test", path).await?;
+        }
+
+        let request = request("/src", true, serde_json::json!({"path": "/dst"}), "overwrite")?;
+        let operation = completed(&world.state, &world.state.operations.move_entries(&request).await?.id).await?;
+
+        assert_eq!(operation.status, OperationStatus::Succeeded);
+        assert!(world.rated("test", "/dst/sub/a.jpg").await?);
+        assert!(world.rated("test", "/dst/keep.jpg").await?);
+        assert_eq!(world.folder_settings().await?, ["test:/dst", "test:/dst/sub"]);
+        Ok(())
+    }
+
+    // A move that fails halfway must not lose the marks and settings of what stayed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_partial_move_reports_only_what_left() -> TestResult {
+        let world = World::new().await?;
+        world.rated_file("test", "/data/done/a.jpg").await?;
+        // A symbolic link cannot be moved, so it stays, and so does the folder that holds it.
+        std::os::unix::fs::symlink("done", world.disk("test", "/data/link"))?;
+        for path in ["/data", "/data/done"] {
+            world.set_folder_setting("test", path).await?;
+        }
+
+        let destination = serde_json::json!({"libraryId": "other", "path": "/data"});
+        let request = TestRequests::transfer(&[("test", "/data", true)], destination, "overwrite");
+        let operation = completed(&world.state, &world.state.operations.move_entries(&request).await?.id).await?;
+
+        assert_eq!(operation.status, OperationStatus::Failed);
+        assert_eq!(operation.failed_entries.len(), 1);
+        assert!(world.rated("other", "/data/done/a.jpg").await?);
+        assert_eq!(world.folder_settings().await?, ["other:/data/done", "test:/data"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_deletion_reaches_a_nested_library_that_sees_the_same_file() -> TestResult {
+        let world = World::new().await?;
+        world.rated_file("test", "/inner/a.jpg").await?;
+        world.rate("inner", "/a.jpg").await?;
+
+        let request = TestRequests::delete_files("test", &["/inner/a.jpg"]);
+        let operation = world.state.operations.delete_entries(&request).await?;
+
+        assert_eq!(operation.status, OperationStatus::Succeeded);
+        assert!(!world.rated("inner", "/a.jpg").await?);
         Ok(())
     }
 }

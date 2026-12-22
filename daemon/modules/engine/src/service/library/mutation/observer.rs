@@ -210,23 +210,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutation_observers_rating_tag_forgets_a_deleted_entry_in_every_view() -> TestResult {
-        let (fixture, views) = (Fixture::new().await?, Views::new());
-        for (library, path) in [("sub", "/x.jpg"), ("data", "/sub/x.jpg"), ("same", "/sub/x.jpg"), ("data", "/x.jpg")] {
-            fixture.rate(library, path, Rating::Good).await?;
-        }
+    async fn a_deleted_or_replaced_file_loses_its_marks_in_every_view() -> TestResult {
+        let views = Views::new();
+        for (change, at) in [
+            ("deleted", LibraryChange::FileDeleted(views.at("data", "/srv/data/sub/x.jpg"))),
+            ("replaced", LibraryChange::FileModified(views.at("data", "/srv/data/sub/x.jpg"))),
+        ] {
+            let fixture = Fixture::new().await?;
+            for (library, path) in [("sub", "/x.jpg"), ("data", "/sub/x.jpg"), ("same", "/sub/x.jpg"), ("data", "/x.jpg")] {
+                fixture.rate(library, path, Rating::Good).await?;
+            }
 
-        let mut observer = RatingTagObserver::new(fixture.rating_tags.clone());
-        observer.on_change(&mut (), &LibraryChange::FileDeleted(views.at("data", "/srv/data/sub/x.jpg"))).await;
+            RatingTagObserver::new(fixture.rating_tags.clone()).on_change(&mut (), &at).await;
 
-        for (library, path) in [("sub", "/x.jpg"), ("data", "/sub/x.jpg"), ("same", "/sub/x.jpg")] {
-            assert_eq!(fixture.rating(library, path).await?, None, "{library}:{path}");
+            for (library, path) in [("sub", "/x.jpg"), ("data", "/sub/x.jpg"), ("same", "/sub/x.jpg")] {
+                assert_eq!(fixture.rating(library, path).await?, None, "{change}: {library}:{path}");
+            }
+            assert_eq!(
+                fixture.rating("data", "/x.jpg").await?,
+                Some(Rating::Good),
+                "{change}: a sibling that shares only a name is unrelated"
+            );
         }
-        assert_eq!(
-            fixture.rating("data", "/x.jpg").await?,
-            Some(Rating::Good),
-            "a sibling that shares only a name is unrelated"
-        );
         Ok(())
     }
 
@@ -387,6 +392,27 @@ mod tests {
             Fixture::rows(&[("data", "/dst", 3), ("data", "/src/child", 2)]),
             "the merged destination keeps its own settings, and the children carry theirs as their own changes"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_folder_setting_is_cleared_where_an_entry_is_created_replaced_or_removed() -> TestResult {
+        let views = Views::new();
+        let at = || views.at("data", "/srv/data/a");
+        for change in [
+            LibraryChange::FileCreated(at()),
+            LibraryChange::FileModified(at()),
+            LibraryChange::FileDeleted(at()),
+            LibraryChange::FolderCreated(at()),
+        ] {
+            let fixture = Fixture::new().await?;
+            fixture.set_tile("data", "/a", 1).await?;
+            fixture.set_tile("same", "/a", 2).await?;
+
+            ShelfObserver::new(fixture.shelves.clone()).on_change(&mut (), &change).await;
+
+            assert!(fixture.tiles().await?.is_empty(), "{change:?}");
+        }
         Ok(())
     }
 

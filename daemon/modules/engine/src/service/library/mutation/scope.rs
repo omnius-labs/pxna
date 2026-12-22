@@ -470,15 +470,37 @@ mod tests {
                 let a = scope.publish(LIBRARY, &fixture.path("new.txt"), vacant, ConflictPolicy::Overwrite).await?;
                 let b = scope.publish(LIBRARY, &fixture.path("old.txt"), replaced, ConflictPolicy::Overwrite).await?;
                 let c = scope.publish(LIBRARY, &fixture.path("old.txt"), aliased, ConflictPolicy::Rename).await?;
+                scope
+                    .rename(LIBRARY, &fixture.path("new.txt"), LIBRARY, &fixture.path("old.txt"), ConflictPolicy::Overwrite, false)
+                    .await?;
                 Ok((a, b, c))
             })
             .await?;
 
-        assert_eq!(fixture.recorded(), ["FileCreated /new.txt", "FileModified /old.txt", "FileCreated /old (1).txt"]);
+        assert_eq!(
+            fixture.recorded(),
+            [
+                "FileCreated /new.txt",
+                "FileModified /old.txt",
+                "FileCreated /old (1).txt",
+                "Moved /new.txt -> /old.txt (replaced)"
+            ]
+        );
         assert!(
             matches!(published.2, Publish::Published { ref dst, replaced: false } if dst.ends_with("old (1).txt")),
             "the actual name is the one recorded"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn creating_a_folder_with_its_parents_records_each_folder_it_makes() -> TestResult {
+        let fixture = Fixture::new().await?;
+        std::fs::create_dir(fixture.path("a"))?;
+
+        tokio::time::timeout(HANG, fixture.service.create_folder(LIBRARY, "/a/b/c", true)).await??;
+
+        assert_eq!(fixture.recorded(), ["FolderCreated /a/b", "FolderCreated /a/b/c"]);
         Ok(())
     }
 

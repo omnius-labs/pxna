@@ -439,7 +439,6 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
-    use crate::usecase::operation::OperationStatus;
     use crate::{config::DaemonConfig, interface::server::tests::*, state::DaemonState};
     use omnius_pxna_engine::service::DatabaseBootstrap;
     use omnius_pxna_engine::service::MAX_EXCLUDE_PATTERNS;
@@ -493,58 +492,6 @@ mod tests {
             assert_eq!(response.status, StatusCode::OK, "{}", response.body);
             Ok(response.body["settings"].clone())
         }
-    }
-
-    #[tokio::test]
-    async fn a_copy_over_an_archive_or_a_file_clears_the_folder_settings_at_its_path_test() -> TestResult {
-        let client = Client::new().await?;
-        let state = &client.fixture.server.state;
-        let root = state.conf.libraries[0].path.clone();
-        std::fs::create_dir_all(root.join("photos/dir"))?;
-        std::fs::write(root.join("photos/dir/in.txt"), b"in")?;
-        std::fs::write(root.join("photos/target.txt"), b"old")?;
-        std::fs::write(root.join("photos/keep.txt"), b"keep")?;
-        for path in ["/photos/a.7z", "/photos/target.txt", "/photos/keep.txt"] {
-            let response = client
-                .send(
-                    Method::PUT,
-                    &setting_uri("photos", path),
-                    Some(json!({"display": {"wide": {"view": "list", "tileSize": 1}}})),
-                )
-                .await?;
-            assert_eq!(response.status, StatusCode::OK, "{path}: {}", response.body);
-        }
-        let paths = |settings: &Value| {
-            settings
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|setting| setting["path"].as_str().map(str::to_string))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(paths(&client.folder_settings().await?).len(), 3);
-
-        // A file copied over an archive, and a folder copied over a file, each replace what stood at their destination.
-        for (source, folder, destination) in [("/photos/notes.txt", false, "/photos/a.7z"), ("/photos/dir", true, "/photos/target.txt")] {
-            let body = json!({
-                "sources": [{"libraryId": "photos", "path": source, "view": if folder { "folder" } else { "file" }}],
-                "destination": {"libraryId": "photos", "path": destination},
-                "conflict": "overwrite",
-            });
-            let started = client.send(Method::POST, "/entries/copy", Some(body)).await?;
-            assert!(started.status.is_success(), "{}", started.body);
-            let id = started.body["operation"]["id"].as_str().ok_or("the operation has no id")?.to_string();
-            assert_eq!(wait_operation(state, &id).await?.status, OperationStatus::Succeeded);
-        }
-
-        assert_eq!(std::fs::read(root.join("photos/a.7z"))?, b"plain", "the archive was replaced by the file");
-        assert_eq!(std::fs::read(root.join("photos/target.txt/in.txt"))?, b"in", "the file was replaced by the folder");
-        assert_eq!(
-            paths(&client.folder_settings().await?),
-            ["/photos/keep.txt"],
-            "only the settings of paths that nothing replaced are left"
-        );
-        Ok(())
     }
 
     fn shelf(name: &str) -> Value {
@@ -897,265 +844,6 @@ mod tests {
         Ok(())
     }
 
-    /// The Libraries `photos` and `videos`, both writable, with a Shelf and folder settings that name folders and archives of them.
-    struct Tree {
-        client: Client,
-        photos: PathBuf,
-        videos: PathBuf,
-    }
-
-    impl Tree {
-        /// Makes the files and folders under `photos`, then saves settings of tile size 1, 2, ... for `settings` and a Shelf that locations at `locations`.
-        async fn new(files: &[&str], settings: &[(&str, &str)], locations: &[(&str, &str)]) -> TestResult<Self> {
-            let mut client = Client::new().await?;
-            client.restart(|conf| conf.libraries[1].readonly = false).await?;
-            let libraries = &client.fixture.server.state.conf.libraries;
-            let (photos, videos) = (libraries[0].path.clone(), libraries[1].path.clone());
-            for file in files {
-                let path = photos.join(file);
-                std::fs::create_dir_all(path.parent().ok_or("parent")?)?;
-                std::fs::write(path, file.as_bytes())?;
-            }
-            let tree = Self { client, photos, videos };
-            for (index, (library_id, path)) in settings.iter().enumerate() {
-                tree.save_setting(library_id, path, index + 1).await?;
-            }
-            let locations = locations.iter().map(|(library_id, path)| place(library_id, path)).collect::<Vec<_>>();
-            // The default Shelf is left uncreated, so the only Shelf is this one.
-            tree.client
-                .create(json!({"name": "s", "type": "normal", "scope": {"locations": locations, "excludePatterns": []}}))
-                .await?;
-            Ok(tree)
-        }
-
-        async fn save_setting(&self, library_id: &str, path: &str, tile_size: usize) -> TestResult {
-            let body = json!({"display": {"wide": {"tileSize": tile_size}}});
-            let response = self.client.send(Method::PUT, &setting_uri(library_id, path), Some(body)).await?;
-            assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-            Ok(())
-        }
-
-        /// Sends `POST /entries/{command}`, and waits for its Operation to finish.
-        async fn mutate(&self, command: &str, body: Value) -> TestResult {
-            let response = self.client.send(Method::POST, &format!("/entries/{command}"), Some(body)).await?;
-            assert_eq!(response.status, StatusCode::ACCEPTED, "{command}: {}", response.body);
-            let id = response.body["operation"]["id"].as_str().ok_or("operation id")?;
-            wait_operation(&self.client.fixture.server.state, id).await?;
-            Ok(())
-        }
-
-        /// The folder settings as their Library, path, and tile size.
-        async fn settings(&self) -> TestResult<Vec<(String, String, u64)>> {
-            Ok(self
-                .client
-                .folder_settings()
-                .await?
-                .as_array()
-                .ok_or("settings")?
-                .iter()
-                .map(|setting| {
-                    (
-                        setting["libraryId"].as_str().unwrap_or_default().to_string(),
-                        setting["path"].as_str().unwrap_or_default().to_string(),
-                        setting["display"]["wide"]["tileSize"].as_u64().unwrap_or_default(),
-                    )
-                })
-                .collect())
-        }
-
-        async fn locations(&self) -> TestResult<Vec<(String, String)>> {
-            let response = self.client.send(Method::GET, "/shelves", None).await?;
-            let shelf = response.body["shelves"][0].clone();
-            assert_eq!(shelf["name"], "s", "{}", response.body);
-            Ok(shelf["scope"]["locations"]
-                .as_array()
-                .ok_or("locations")?
-                .iter()
-                .map(|location| {
-                    (
-                        location["libraryId"].as_str().unwrap_or_default().to_string(),
-                        location["path"].as_str().unwrap_or_default().to_string(),
-                    )
-                })
-                .collect())
-        }
-    }
-
-    fn rows(values: &[(&str, &str, u64)]) -> Vec<(String, String, u64)> {
-        values
-            .iter()
-            .map(|(library_id, path, tile_size)| (library_id.to_string(), path.to_string(), *tile_size))
-            .collect()
-    }
-
-    fn places(values: &[(&str, &str)]) -> Vec<(String, String)> {
-        values.iter().map(|(library_id, path)| (library_id.to_string(), path.to_string())).collect()
-    }
-
-    #[tokio::test]
-    async fn settings_and_locations_follow_a_rename_and_a_move_within_a_library_test() -> TestResult {
-        let at = [("photos", "/a"), ("photos", "/a/sub"), ("photos", "/ab")];
-        let tree = Tree::new(&["a/sub/x.png", "ab/y.png", "into/z.png"], &at, &at).await?;
-
-        tree.mutate(
-            "move",
-            json!({"sources": [{"libraryId": "photos", "path": "/a", "view": "folder"}], "destination": {"libraryId": "photos", "path": "/b"}}),
-        )
-        .await?;
-        assert_eq!(tree.settings().await?, rows(&[("photos", "/ab", 3), ("photos", "/b", 1), ("photos", "/b/sub", 2)]));
-        assert_eq!(tree.locations().await?, places(&[("photos", "/b"), ("photos", "/b/sub"), ("photos", "/ab")]));
-
-        tree.mutate(
-            "move",
-            json!({"sources": [{"libraryId": "photos", "path": "/b", "view": "folder"}], "destination": {"libraryId": "photos", "folderPath": "/into"}}),
-        )
-        .await?;
-        assert_eq!(
-            tree.settings().await?,
-            rows(&[("photos", "/ab", 3), ("photos", "/into/b", 1), ("photos", "/into/b/sub", 2)])
-        );
-        assert_eq!(tree.locations().await?, places(&[("photos", "/into/b"), ("photos", "/into/b/sub"), ("photos", "/ab")]));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn settings_and_locations_follow_a_move_across_libraries_test() -> TestResult {
-        let at = [("photos", "/a"), ("photos", "/a/sub"), ("photos", "/a/empty"), ("photos", "/a/pack.7z/dir")];
-        let tree = Tree::new(&["a/sub/x.png"], &at, &at).await?;
-        std::fs::create_dir_all(tree.photos.join("a/empty"))?;
-        std::fs::copy(&tree.client.fixture.archive, tree.photos.join("a/pack.7z"))?;
-        // Settings left at the destination by a folder removed outside Pxna do not apply to the folder moved there.
-        tree.save_setting("videos", "/a/gone", 5).await?;
-
-        tree.mutate(
-            "move",
-            json!({"sources": [{"libraryId": "photos", "path": "/a", "view": "folder"}], "destination": {"libraryId": "videos", "path": "/a"}}),
-        )
-        .await?;
-        assert!(tree.videos.join("a/sub/x.png").is_file());
-        assert_eq!(
-            tree.settings().await?,
-            rows(&[("videos", "/a", 1), ("videos", "/a/empty", 3), ("videos", "/a/pack.7z/dir", 4), ("videos", "/a/sub", 2)])
-        );
-        assert_eq!(
-            tree.locations().await?,
-            places(&[("videos", "/a"), ("videos", "/a/sub"), ("videos", "/a/empty"), ("videos", "/a/pack.7z/dir")])
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn settings_and_locations_follow_a_move_of_several_folders_test() -> TestResult {
-        let at = [("photos", "/a"), ("photos", "/b")];
-        let tree = Tree::new(&["a/x.png", "b/y.png", "into/z.png"], &at, &at).await?;
-
-        tree.mutate("move", json!({"sources": [{"libraryId": "photos", "path": "/a", "view": "folder"}, {"libraryId": "photos", "path": "/b", "view": "folder"}], "destination": {"libraryId": "photos", "folderPath": "/into"}})).await?;
-        assert_eq!(tree.settings().await?, rows(&[("photos", "/into/a", 1), ("photos", "/into/b", 2)]));
-        assert_eq!(tree.locations().await?, places(&[("photos", "/into/a"), ("photos", "/into/b")]));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_folder_moved_into_an_existing_folder_leaves_its_settings_test() -> TestResult {
-        for conflict_target_has_settings in [true, false] {
-            let at = [("photos", "/src"), ("photos", "/src/sub")];
-            let tree = Tree::new(&["src/sub/x.png", "src/y.png", "dst/z.png"], &at, &at).await?;
-            if conflict_target_has_settings {
-                tree.save_setting("photos", "/dst", 5).await?;
-            }
-
-            tree.mutate(
-                "move",
-                json!({"sources": [{"libraryId": "photos", "path": "/src", "view": "folder"}], "destination": {"libraryId": "photos", "path": "/dst"}, "conflict": "overwrite"}),
-            )
-            .await?;
-            assert!(tree.photos.join("dst/sub/x.png").is_file() && !tree.photos.join("src").exists());
-            let kept = if conflict_target_has_settings { 5 } else { 1 };
-            assert_eq!(tree.settings().await?, rows(&[("photos", "/dst", kept), ("photos", "/dst/sub", 2)]));
-            assert_eq!(tree.locations().await?, places(&[("photos", "/dst"), ("photos", "/dst/sub")]));
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_skipped_folder_keeps_its_settings_test() -> TestResult {
-        let at = [("photos", "/a"), ("photos", "/b")];
-        let tree = Tree::new(&["a/x.png", "b/y.png", "into/a/z.png"], &at, &at).await?;
-
-        tree.mutate("move", json!({"sources": [{"libraryId": "photos", "path": "/a", "view": "folder"}, {"libraryId": "photos", "path": "/b", "view": "folder"}], "destination": {"libraryId": "photos", "folderPath": "/into"}, "conflict": "skip"}))
-            .await?;
-        assert!(tree.photos.join("a/x.png").is_file() && tree.photos.join("into/b/y.png").is_file());
-        assert_eq!(tree.settings().await?, rows(&[("photos", "/a", 1), ("photos", "/into/b", 2)]));
-        assert_eq!(tree.locations().await?, places(&[("photos", "/a"), ("photos", "/into/b")]));
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_folder_left_by_a_failed_entry_keeps_its_settings_while_what_left_it_follows_test() -> TestResult {
-        let at = [("photos", "/a"), ("photos", "/a/done"), ("photos", "/a/kept")];
-        let tree = Tree::new(&["a/done/x.png", "a/kept/y.png"], &at, &at).await?;
-        // A symbolic link cannot be traversed, so it fails and holds `kept` and `a` at the source.
-        std::os::unix::fs::symlink("y.png", tree.photos.join("a/kept/link"))?;
-
-        tree.mutate(
-            "move",
-            json!({"sources": [{"libraryId": "photos", "path": "/a", "view": "folder"}], "destination": {"libraryId": "videos", "path": "/a"}}),
-        )
-        .await?;
-        assert!(tree.photos.join("a/kept").is_dir() && !tree.photos.join("a/done").exists());
-        assert!(tree.videos.join("a/kept/y.png").is_file());
-        assert_eq!(tree.settings().await?, rows(&[("photos", "/a", 1), ("photos", "/a/kept", 3), ("videos", "/a/done", 2)]));
-        assert_eq!(tree.locations().await?, places(&[("photos", "/a"), ("videos", "/a/done"), ("photos", "/a/kept")]));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_move_that_replaces_an_archive_drops_its_settings_and_keeps_its_locations_and_excluded_places_test() -> TestResult {
-        // A file takes the place of one archive, and a folder moved entry by entry takes the place of another.
-        let tree = Tree::new(
-            &["new.7z", "pack.7z/x.png", "into/pack.7z"],
-            &[
-                ("photos", "/photos/a.7z/dir"),
-                ("photos", "/into/pack.7z/inside"),
-                ("photos", "/new.7z"),
-                ("photos", "/pack.7z"),
-            ],
-            &[("photos", "/photos/a.7z"), ("photos", "/into/pack.7z"), ("photos", "/new.7z")],
-        )
-        .await?;
-        std::fs::create_dir_all(tree.photos.join("other"))?;
-
-        tree.mutate("move", json!({"sources": [{"libraryId": "photos", "path": "/new.7z", "view": "file"}], "destination": {"libraryId": "photos", "path": "/photos/a.7z"}, "conflict": "overwrite"}))
-            .await?;
-        tree.mutate(
-            "move",
-            json!({"sources": [{"libraryId": "photos", "path": "/pack.7z", "view": "folder"}, {"libraryId": "photos", "path": "/other", "view": "folder"}], "destination": {"libraryId": "photos", "folderPath": "/into"}, "conflict": "overwrite"}),
-        )
-        .await?;
-        assert!(tree.photos.join("into/pack.7z/x.png").is_file());
-        assert_eq!(tree.settings().await?, rows(&[("photos", "/into/pack.7z", 4), ("photos", "/photos/a.7z", 3)]));
-        assert_eq!(
-            tree.locations().await?,
-            places(&[("photos", "/photos/a.7z"), ("photos", "/into/pack.7z"), ("photos", "/photos/a.7z")])
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_delete_removes_settings_and_keeps_locations_and_excluded_places_test() -> TestResult {
-        let at = [("photos", "/a"), ("photos", "/a/sub"), ("photos", "/b"), ("photos", "/ab")];
-        let tree = Tree::new(&["a/sub/x.png", "ab/y.png"], &at, &at).await?;
-        std::fs::create_dir_all(tree.photos.join("b"))?;
-
-        tree.mutate("delete", json!({"targets": [{"libraryId": "photos", "path": "/a", "view": "folder"}], "recursive": true}))
-            .await?;
-        tree.mutate("delete", json!({"targets": [{"libraryId": "photos", "path": "/b", "view": "folder"}]})).await?;
-        assert_eq!(tree.settings().await?, rows(&[("photos", "/ab", 4)]));
-        assert_eq!(tree.locations().await?, places(&at));
-        Ok(())
-    }
-
     #[tokio::test]
     async fn the_timeline_layout_is_refused_in_a_shelf_and_a_type_is_required_test() -> TestResult {
         let client = Client::new().await?;
@@ -1180,10 +868,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_listing_leaves_out_the_excluded_places_of_a_shelf_scope_test() -> TestResult {
-        let tree = Tree::new(&["a/one.png", "a/cache/two.png", "b/three.png"], &[], &[("photos", "/")]).await?;
+    async fn a_listing_leaves_out_the_excluded_places_of_a_shelf_scope() -> TestResult {
+        let client = Client::new().await?;
+        let photos = client.fixture.server.state.conf.libraries[0].path.clone();
+        let (a, b) = (photos.join("a"), photos.join("b"));
+        for path in [a.join("one.png"), a.join("cache").join("two.png"), b.join("three.png")] {
+            std::fs::create_dir_all(path.parent().ok_or("parent")?)?;
+            std::fs::write(path, b"image")?;
+        }
         let scope = json!({"locations": [place("photos", "/a"), place("photos", "/b")], "excludePatterns": ["**/a/cache/**"], "recursive": true});
-        let listed = tree.client.send(Method::POST, "/entries", Some(json!({"scope": scope}))).await?;
+        let listed = client.send(Method::POST, "/entries", Some(json!({"scope": scope}))).await?;
         assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
         let found = listed.body["items"]
             .as_array()
@@ -1194,14 +888,14 @@ mod tests {
         assert_eq!(found, ["/a/one.png", "/b/three.png"]);
         assert_eq!(listed.body["page"]["totalCount"], 2);
 
-        let months = tree.client.send(Method::POST, "/entries/months", Some(json!({"scope": scope}))).await?;
+        let months = client.send(Method::POST, "/entries/months", Some(json!({"scope": scope}))).await?;
         assert_eq!(months.status, StatusCode::OK, "{}", months.body);
         let total: u64 = months.body["months"].as_array().ok_or("months")?.iter().filter_map(|month| month["count"].as_u64()).sum();
         assert!(total <= 2, "the months count none of the excluded place: {}", months.body);
 
         let bad = json!({"locations": [place("photos", "/")], "excludePatterns": ["["]});
         for path in ["/entries", "/entries/months"] {
-            let response = tree.client.send(Method::POST, path, Some(json!({"scope": bad}))).await?;
+            let response = client.send(Method::POST, path, Some(json!({"scope": bad}))).await?;
             assert_eq!(response.status, StatusCode::BAD_REQUEST, "{path}");
         }
         Ok(())
