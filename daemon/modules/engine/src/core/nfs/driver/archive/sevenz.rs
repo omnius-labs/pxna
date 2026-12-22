@@ -22,12 +22,6 @@ const UNIX_SYMLINK: u32 = 0o120000;
 #[derive(Clone)]
 pub(super) struct SevenZipArchive {
     archive: Arc<Archive>,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    decode_count: Arc<std::sync::atomic::AtomicUsize>,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    decoded_bytes: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SevenZipArchive {
@@ -60,18 +54,7 @@ impl SevenZipArchive {
             entries.push(ArchiveEntry::new(normalized, kind, file.size, modified, block_id));
         }
         let index = ArchiveIndex::build(entries, options.max_entry_count)?;
-        Ok((
-            Self {
-                archive: Arc::new(archive),
-                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-                #[cfg(test)]
-                decode_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-                #[cfg(test)]
-                decoded_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            },
-            index,
-        ))
+        Ok((Self { archive: Arc::new(archive) }, index))
     }
 
     pub fn block_size(&self, block_index: usize) -> Result<u64> {
@@ -88,9 +71,6 @@ impl SevenZipArchive {
 
     /// block を 1 回 decode し、block に含まれる全 file を `staging_dir` 配下の一時 file として返す。
     pub fn extract(&self, source_path: &Path, block_index: usize, staging_dir: &Path) -> Result<Vec<(String, tempfile::NamedTempFile)>> {
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        self.decode_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if block_index >= self.archive.blocks.len() {
             return Err(ArchiveError::invalid_format(format!("7z block index is out of range: {block_index}")));
         }
@@ -106,10 +86,7 @@ impl SevenZipArchive {
                 let kind = Self::classify(file).map_err(Self::to_callback_error)?;
                 let path = ArchiveEntryPath::normalize(&file.name, kind == FsEntryKind::Dir).map_err(Self::to_callback_error)?;
                 let mut output = tempfile::NamedTempFile::new_in(staging_dir)?;
-                let _copied = std::io::copy(reader, output.as_file_mut())?;
-                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-                #[cfg(test)]
-                self.decoded_bytes.fetch_add(_copied, std::sync::atomic::Ordering::SeqCst);
+                std::io::copy(reader, output.as_file_mut())?;
                 output.as_file_mut().flush()?;
                 output.as_file().sync_all()?;
                 outputs.push((path, output));
@@ -118,18 +95,6 @@ impl SevenZipArchive {
             .map_err(Self::map_error)?;
 
         Ok(outputs)
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn decode_count(&self) -> usize {
-        self.decode_count.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn decoded_bytes(&self) -> u64 {
-        self.decoded_bytes.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -183,7 +148,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifies_symlink_and_special_entry_test() {
+    fn classifies_a_symlink_and_rejects_a_special_entry() {
         let mut link = sevenz_rust2::ArchiveEntry::new_file("link");
         link.has_windows_attributes = true;
         link.windows_attributes = FILE_ATTRIBUTE_UNIX_EXTENSION | ((UNIX_SYMLINK | 0o777) << 16);
@@ -196,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn adapter_keeps_sevenz_error_as_source_test() {
+    fn keeps_the_error_of_sevenz_as_the_source() {
         let error = SevenZipArchive::map_error(sevenz_rust2::Error::Unsupported("test".into()));
 
         assert_eq!(error.kind(), &ErrorKind::UnsupportedType);

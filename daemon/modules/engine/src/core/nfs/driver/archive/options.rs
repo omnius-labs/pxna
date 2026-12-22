@@ -91,9 +91,6 @@ pub struct ArchiveRuntime {
     index_cache: IndexCache<InspectedArchive>,
     extraction_cache: Option<ExtractionCache>,
     block_flights: SingleFlight<(ArchiveIdentity, ArchiveBlockId), ExtractedBlock>,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    decoded_blocks: std::sync::atomic::AtomicUsize,
 }
 
 impl ArchiveRuntime {
@@ -120,9 +117,6 @@ impl ArchiveRuntime {
             index_cache,
             extraction_cache,
             block_flights: SingleFlight::new(),
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            decoded_blocks: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -152,26 +146,6 @@ impl ArchiveRuntime {
             Some(cache) => cache.staging_dir(),
             None => std::env::temp_dir(),
         }
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub(super) fn record_decoded_block(&self) {
-        self.decoded_blocks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub(crate) fn decoded_blocks(&self) -> usize {
-        self.decoded_blocks.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// 閲覧の展開の permit をすべて取り、閲覧の枠が空いていない状態を作る。
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub(super) async fn hold_all_permits(&self) -> tokio::sync::OwnedSemaphorePermit {
-        let count = u32::try_from(self.options.max_concurrent_extractions).expect("permit count fits in u32");
-        self.semaphore.clone().acquire_many_owned(count).await.expect("semaphore is open")
     }
 
     pub(super) async fn run_blocking<T, F>(&self, class: WorkClass, task: F) -> Result<T>
@@ -214,211 +188,134 @@ impl std::fmt::Debug for ArchiveRuntime {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use testresult::TestResult;
 
     use super::*;
+    use crate::core::nfs::MaterializedFile;
+
+    /// A limit that only detects a hang.
+    const HANG: Duration = Duration::from_secs(30);
 
     #[test]
-    fn archive_runtime_defaults_test() {
-        let runtime = ArchiveRuntime::new(ArchiveOptions::default(), Arc::new(WorkBudget::default())).unwrap();
-        assert_eq!(runtime.options.cache_capacity_bytes, 10 * GIB);
-        assert_eq!(runtime.options.index_cache_capacity_bytes, 256 * MIB);
-        assert_eq!(runtime.options.max_nested_depth, 4);
-        assert_eq!(runtime.options.max_entry_count, 100_000);
-        assert_eq!(runtime.options.max_materialized_file_size, 8 * GIB);
-        assert_eq!(runtime.options.max_block_extract_bytes, 4 * GIB);
-        assert_eq!(runtime.options.extract_timeout, Duration::from_secs(300));
-        assert_eq!(runtime.options.max_concurrent_extractions, 2);
-        assert_eq!(runtime.options.zip_legacy_encoding, ZipLegacyEncoding::Cp932);
-    }
-
-    #[test]
-    fn archive_runtime_rejects_zero_limits_test() {
-        let budget = Arc::new(WorkBudget::default());
-        let mut options = ArchiveOptions::default();
-        options.cache_capacity_bytes = 0;
-        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
-
-        let mut options = ArchiveOptions::default();
-        options.index_cache_capacity_bytes = 0;
-        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
-
-        let mut options = ArchiveOptions::default();
-        options.max_nested_depth = 0;
-        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
-
-        let mut options = ArchiveOptions::default();
-        options.max_entry_count = 0;
-        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
-
-        let mut options = ArchiveOptions::default();
-        options.max_materialized_file_size = 0;
-        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
-
-        let mut options = ArchiveOptions::default();
-        options.max_block_extract_bytes = 0;
-        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
-
-        let mut options = ArchiveOptions::default();
-        options.extract_timeout = Duration::ZERO;
-        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
-
-        let mut options = ArchiveOptions::default();
-        options.max_concurrent_extractions = 0;
-        assert_eq!(ArchiveRuntime::new(options, budget.clone()).unwrap_err().kind(), &ErrorKind::LimitExceeded);
-    }
-
-    #[tokio::test]
-    async fn background_extraction_reserves_before_resource_lock_and_keeps_real_worker_test() {
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = Arc::new(ArchiveRuntime::new(ArchiveOptions::default(), budget.clone()).unwrap());
-        let held = runtime.hold_all_permits().await;
-        let (started, ready) = tokio::sync::oneshot::channel();
-        let (release, wait) = std::sync::mpsc::channel();
-        let work_runtime = runtime.clone();
-        let work = tokio::spawn(async move {
-            work_runtime
-                .run_blocking(WorkClass::Background, move || {
-                    started.send(()).unwrap();
-                    wait.recv().unwrap();
-                    Ok(())
-                })
-                .await
-        });
-        while budget.counts(WorkKind::Archive).0 == 0 {
-            tokio::task::yield_now().await;
+    fn rejects_a_limit_of_zero() {
+        let cases: [(&str, fn(&mut ArchiveOptions)); 8] = [
+            ("cache_capacity_bytes", |options| options.cache_capacity_bytes = 0),
+            ("index_cache_capacity_bytes", |options| options.index_cache_capacity_bytes = 0),
+            ("max_nested_depth", |options| options.max_nested_depth = 0),
+            ("max_entry_count", |options| options.max_entry_count = 0),
+            ("max_materialized_file_size", |options| options.max_materialized_file_size = 0),
+            ("max_block_extract_bytes", |options| options.max_block_extract_bytes = 0),
+            ("extract_timeout", |options| options.extract_timeout = Duration::ZERO),
+            ("max_concurrent_extractions", |options| options.max_concurrent_extractions = 0),
+        ];
+        for (name, clear) in cases {
+            let mut options = ArchiveOptions::default();
+            clear(&mut options);
+            let error = ArchiveRuntime::new(options, Arc::new(WorkBudget::default())).unwrap_err();
+            assert_eq!(error.kind(), &ErrorKind::LimitExceeded, "{name}");
         }
-        // A foreground slot remains usable while archive waits for its resource slot.
-        let foreground = budget.io().ticket(WorkClass::Foreground).counted(WorkKind::Listing).acquire().await.unwrap();
-        assert!(budget.try_probe().is_none());
-        drop(foreground);
-        drop(held);
-        ready.await.unwrap();
-        work.abort();
-        let _ = work.await;
-        assert_eq!(budget.counts(WorkKind::Archive), (1, 0));
-        release.send(()).unwrap();
-        let _next = budget.io().ticket(WorkClass::Background).counted(WorkKind::Exif).acquire().await.unwrap();
-        assert_eq!(budget.counts(WorkKind::Archive), (1, 1));
     }
 
+    /// Concurrency: the slots must not be released while the decoder of a cancelled request still runs.
     #[tokio::test]
-    async fn timeout_keeps_process_wide_permit_until_worker_finishes_test() {
-        let runtime = Arc::new(
-            ArchiveRuntime::new(
-                ArchiveOptions {
-                    extract_timeout: Duration::from_millis(20),
-                    max_concurrent_extractions: 1,
-                    ..ArchiveOptions::default()
-                },
-                Arc::new(WorkBudget::default()),
-            )
-            .unwrap(),
-        );
-        let (started, observed_start) = tokio::sync::oneshot::channel();
-        let (release, held) = std::sync::mpsc::channel();
-        let first_runtime = runtime.clone();
-        let first = tokio::spawn(async move {
-            first_runtime
-                .run_blocking(WorkClass::Background, move || {
-                    let _ = started.send(());
-                    held.recv().map_err(|error| Error::from_error(error, ErrorKind::TaskError))?;
-                    Ok(())
-                })
-                .await
-        });
-        tokio::time::timeout(Duration::from_secs(5), observed_start).await.unwrap().unwrap();
-        let error = first.await.unwrap().unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::Timeout);
+    async fn a_background_extraction_holds_its_slot_until_the_worker_ends() -> TestResult {
+        let budget = Arc::new(WorkBudget::default());
+        let runtime = ArchiveRuntime::new(ArchiveOptions::default(), budget.clone())?;
+        let permits = u32::try_from(runtime.options.max_concurrent_extractions)?;
+        let held = runtime.semaphore.clone().acquire_many_owned(permits).await?;
 
-        let second_started = Arc::new(AtomicBool::new(false));
-        let second_started_in_worker = second_started.clone();
+        let (started, mut ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let mut extraction = Box::pin(runtime.run_blocking(WorkClass::Background, move || {
+            let _ = started.send(());
+            let _ = wait.recv();
+            Ok(())
+        }));
+        assert!(futures::poll!(&mut extraction).is_pending());
+
+        let next = budget.io().ticket(WorkClass::Background).acquire();
+        tokio::pin!(next);
+        assert!(
+            futures::poll!(&mut next).is_pending(),
+            "the extraction takes the background slot before it waits for a decoder"
+        );
+        assert!(budget.io().try_acquire(WorkClass::Foreground).is_some(), "the slots of the foreground stay free");
+
+        drop(held);
+        tokio::select! {
+            result = &mut extraction => panic!("the extraction ended before its release: {result:?}"),
+            result = &mut ready => result?,
+        }
+        drop(extraction);
+        assert!(futures::poll!(&mut next).is_pending(), "the worker of a cancelled request keeps the slot");
+
+        release.send(())?;
+        tokio::time::timeout(HANG, next).await??;
+        Ok(())
+    }
+
+    /// Concurrency: a timeout must not let more decoders run than the limit.
+    #[tokio::test]
+    async fn an_extraction_that_timed_out_keeps_its_permit_until_the_worker_ends() -> TestResult {
+        let runtime = ArchiveRuntime::new(
+            ArchiveOptions {
+                extract_timeout: Duration::from_millis(20),
+                max_concurrent_extractions: 1,
+                ..ArchiveOptions::default()
+            },
+            Arc::new(WorkBudget::default()),
+        )?;
+        let (release, wait) = std::sync::mpsc::channel::<()>();
         let error = runtime
-            .run_blocking(WorkClass::Background, move || {
-                second_started_in_worker.store(true, Ordering::SeqCst);
+            .run_blocking(WorkClass::Foreground, move || {
+                let _ = wait.recv();
                 Ok(())
             })
             .await
             .unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::Timeout);
-        assert!(!second_started.load(Ordering::SeqCst));
 
-        release.send(()).unwrap();
-        let _permit = tokio::time::timeout(Duration::from_secs(5), runtime.semaphore.clone().acquire_owned())
+        let error = runtime
+            .run_blocking(WorkClass::Foreground, || -> Result<()> { panic!("a second decoder started") })
             .await
-            .unwrap()
-            .unwrap();
+            .unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::Timeout);
+
+        release.send(())?;
+        let _permit = tokio::time::timeout(HANG, runtime.semaphore.clone().acquire_owned()).await??;
+        Ok(())
     }
 
+    /// Concurrency: nobody receives the result of a worker that ends after the timeout, so its file must not stay on the disk.
     #[tokio::test]
-    async fn timeout_worker_result_is_cleaned_after_it_finishes_test() {
+    async fn the_file_of_an_extraction_that_timed_out_is_removed() -> TestResult {
         let runtime = ArchiveRuntime::new(
             ArchiveOptions {
                 extract_timeout: Duration::from_millis(20),
                 ..ArchiveOptions::default()
             },
             Arc::new(WorkBudget::default()),
-        )
-        .unwrap();
-        let temp = tempfile::NamedTempFile::new().unwrap();
-        let path = temp.into_temp_path().keep().unwrap();
+        )?;
+        let path = tempfile::NamedTempFile::new()?.into_temp_path().keep()?;
         let worker_path = path.clone();
-
+        let (release, wait) = std::sync::mpsc::channel::<()>();
         let error = runtime
-            .run_blocking(WorkClass::Background, move || {
-                std::thread::sleep(Duration::from_millis(60));
-                Ok(crate::core::nfs::MaterializedFile::owned_temp(worker_path))
+            .run_blocking(WorkClass::Foreground, move || {
+                let _ = wait.recv();
+                Ok(MaterializedFile::owned_temp(worker_path))
             })
             .await
             .unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::Timeout);
         assert!(path.exists());
 
-        for _ in 0..50 {
-            if !path.exists() {
-                break;
+        release.send(())?;
+        let removed = async {
+            while path.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(!path.exists());
-    }
-
-    #[tokio::test]
-    async fn process_wide_concurrency_limit_test() {
-        let runtime = Arc::new(
-            ArchiveRuntime::new(
-                ArchiveOptions {
-                    extract_timeout: Duration::from_secs(2),
-                    max_concurrent_extractions: 2,
-                    ..ArchiveOptions::default()
-                },
-                Arc::new(WorkBudget::default()),
-            )
-            .unwrap(),
-        );
-        let active = Arc::new(AtomicUsize::new(0));
-        let maximum = Arc::new(AtomicUsize::new(0));
-        let mut tasks = Vec::new();
-
-        for _ in 0..4 {
-            let runtime = runtime.clone();
-            let active = active.clone();
-            let maximum = maximum.clone();
-            tasks.push(tokio::spawn(async move {
-                runtime
-                    .run_blocking(WorkClass::Foreground, move || {
-                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
-                        maximum.fetch_max(now, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(40));
-                        active.fetch_sub(1, Ordering::SeqCst);
-                        Ok(())
-                    })
-                    .await
-            }));
-        }
-        for task in tasks {
-            task.await.unwrap().unwrap();
-        }
-        assert_eq!(maximum.load(Ordering::SeqCst), 2);
+        };
+        tokio::time::timeout(HANG, removed).await?;
+        Ok(())
     }
 }

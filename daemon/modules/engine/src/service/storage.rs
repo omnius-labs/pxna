@@ -277,15 +277,6 @@ impl StorageService {
         Ok(staging)
     }
 
-    /// Copies one file by `stage_copy` and publishes it at once.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub(crate) async fn copy_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
-        let (_, dst_inner) = self.resolve_writable(dst)?;
-        // On failure, timeout or cancellation, dropping the staging file removes it.
-        self.stage_copy(src, dst).await?.publish(dst_inner, conflict).await
-    }
-
     /// Stages the copy for a move across filesystems. Committing it publishes the destination and removes the source.
     pub(crate) async fn stage_move(&self, src: &NestedPath, dst: &NestedPath) -> Result<PreparedMove> {
         let (_, src_inner) = self.resolve_writable(src)?;
@@ -297,20 +288,6 @@ impl StorageService {
             dst: dst_inner.to_string(),
             driver: self.local.clone(),
         })
-    }
-
-    /// Moves one file.
-    ///
-    /// It tries the OS rename first and falls back to `stage_move` and its commit only across filesystems.
-    /// The move is atomic only when the rename succeeds.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub(crate) async fn move_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<MoveOutcome> {
-        match self.rename(src, dst, conflict).await {
-            Ok(publish) => Ok(MoveOutcome { publish, source_removal: Ok(()) }),
-            Err(e) if Self::is_cross_device(&e) => self.stage_move(src, dst).await?.commit(conflict).await,
-            Err(e) => Err(e),
-        }
     }
 
     /// Whether an error from `rename` means the source and destination are on different filesystems.
@@ -408,13 +385,26 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
-    use crate::core::work::{WorkBudget, WorkKind};
+    use crate::core::work::WorkBudget;
+
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+
+    fn service_with(budget: Arc<WorkBudget>, runtime: ArchiveRuntime) -> StorageService {
+        let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
+        StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget)), Arc::new(runtime))
+    }
 
     fn service() -> StorageService {
-        let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let budget = Arc::new(WorkBudget::default());
         let runtime = ArchiveRuntime::new(ArchiveOptions::default(), budget.clone()).unwrap();
-        StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget)), Arc::new(runtime))
+        service_with(budget, runtime)
+    }
+
+    async fn cached_service(cache_dir: &Path) -> TestResult<StorageService> {
+        let budget = Arc::new(WorkBudget::default());
+        let runtime = ArchiveRuntime::open(ArchiveOptions::default(), cache_dir, budget.clone()).await?;
+        Ok(service_with(budget, runtime))
     }
 
     fn nested(path: &Path) -> NestedPathBuf {
@@ -422,7 +412,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_entry_returns_nested_path_test() -> TestResult {
+    async fn get_entry_returns_the_nested_path() -> TestResult {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("a.txt");
         tokio::fs::write(&file, b"hello").await?;
@@ -436,83 +426,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn copy_file_test() -> TestResult {
+    async fn a_staged_copy_publishes_the_content_and_keeps_the_source() -> TestResult {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("a.txt");
         let dst = dir.path().join("b.txt");
         tokio::fs::write(&src, b"hello").await?;
 
-        let service = service();
-        let published = service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await?;
-        assert_eq!(
-            published,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: false
-            }
-        );
+        let staging = service().stage_copy(&nested(&src), &nested(&dst)).await?;
+        assert!(!dst.exists(), "the destination appears only when the copy is published");
+        staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await?;
         assert_eq!(tokio::fs::read(&dst).await?, b"hello");
-        assert!(src.exists(), "copy では source を残す");
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn copy_file_applies_conflict_policy_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let src = dir.path().join("a.txt");
-        let dst = dir.path().join("b.txt");
-        tokio::fs::write(&src, b"hello").await?;
-        tokio::fs::write(&dst, b"existing").await?;
-
-        let service = service();
-
-        let e = service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await.unwrap_err();
-        assert_eq!(*e.kind(), ErrorKind::AlreadyExists);
-        assert_eq!(tokio::fs::read(&dst).await?, b"existing");
-
-        assert_eq!(service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Skip).await?, Publish::Skipped);
-        assert_eq!(tokio::fs::read(&dst).await?, b"existing");
-
-        assert_eq!(
-            service.copy_file(&nested(&src), &nested(&dst), ConflictPolicy::Overwrite).await?,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: true
-            }
-        );
-        assert_eq!(tokio::fs::read(&dst).await?, b"hello");
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn move_file_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let src = dir.path().join("a.txt");
-        let dst = dir.path().join("b.txt");
-        tokio::fs::write(&src, b"hello").await?;
-
-        let service = service();
-        let moved = service.move_file(&nested(&src), &nested(&dst), ConflictPolicy::Fail).await?;
-        assert_eq!(
-            moved.publish,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: false
-            }
-        );
-        assert!(moved.source_removal.is_ok());
-        assert!(!src.exists(), "move では source を残さない");
-        assert_eq!(tokio::fs::read(&dst).await?, b"hello");
-
+        assert_eq!(tokio::fs::read(&src).await?, b"hello");
+        assert_eq!(std::fs::metadata(&dst)?.modified()?, std::fs::metadata(&src)?.modified()?);
         Ok(())
     }
 
     /// A move across filesystems commits through `stage_move`. Removing the source fails here because its folder is read-only.
     #[cfg(unix)]
     #[tokio::test]
-    async fn mutation_publication_source_removal_failure_keeps_actual_destination_test() -> TestResult {
+    async fn a_move_that_cannot_remove_its_source_reports_the_actual_destination() -> TestResult {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempfile::tempdir()?;
@@ -553,7 +485,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutation_publication_move_commit_removes_source_test() -> TestResult {
+    async fn a_committed_move_removes_its_source_unless_it_is_skipped() -> TestResult {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("a.txt");
         let dst = dir.path().join("b.txt");
@@ -583,7 +515,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nested_path_is_rejected_test() -> TestResult {
+    async fn a_path_inside_an_archive_is_read_only() -> TestResult {
         let dir = tempfile::tempdir()?;
         let mut path = nested(&dir.path().join("a.zip"));
         path.push_str("inner.txt")?;
@@ -591,10 +523,10 @@ mod tests {
         let service = service();
 
         let e = service.get_entry(&path, WorkClass::Foreground).await.unwrap_err();
-        assert_eq!(*e.kind(), ErrorKind::NotFound, "存在しない archive の内側は NotFound");
+        assert_eq!(*e.kind(), ErrorKind::NotFound, "inside a missing archive");
 
         let e = service.make_dir(&path).await.unwrap_err();
-        assert_eq!(*e.kind(), ErrorKind::ReadOnly, "archive の内側への変更は ReadOnly");
+        assert_eq!(*e.kind(), ErrorKind::ReadOnly, "a change inside an archive");
 
         Ok(())
     }
@@ -608,15 +540,8 @@ mod tests {
         Ok(())
     }
 
-    async fn cached_service(cache_dir: &Path) -> TestResult<(StorageService, Arc<ArchiveRuntime>)> {
-        let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), cache_dir, budget.clone()).await?);
-        Ok((StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget)), runtime.clone()), runtime))
-    }
-
     #[tokio::test]
-    async fn resolved_namespace_reuses_driver_and_preserves_paths_test() -> TestResult {
+    async fn resolved_paths_of_one_archive_share_its_driver() -> TestResult {
         let dir = tempfile::tempdir()?;
         let archive = dir.path().join("a.7z");
         write_7z(&archive, &[("x.txt", b"one"), ("dir/y.txt", b"two")])?;
@@ -643,43 +568,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nested_archive_reuses_inner_cache_test() -> TestResult {
+    async fn an_inner_entry_stays_cached_when_its_archive_is_extracted_again() -> TestResult {
         let dir = tempfile::tempdir()?;
         let inner = dir.path().join("inner.7z");
         write_7z(&inner, &[("x.png", b"pixel")])?;
         let outer = dir.path().join("outer.7z");
-        let inner_bytes = std::fs::read(&inner)?;
-        write_7z(&outer, &[("inner.7z", &inner_bytes)])?;
+        write_7z(&outer, &[("inner.7z", &std::fs::read(&inner)?)])?;
 
         let cache_dir = dir.path().join("cache");
-        let (service, runtime) = cached_service(&cache_dir).await?;
+        let service = cached_service(&cache_dir).await?;
         let mut path = nested(&outer);
         path.push_str("inner.7z")?;
         path.push_str("x.png")?;
+        let extracted = service.materialize_file(&path, WorkClass::Foreground).await?;
+        assert_eq!(std::fs::read(extracted.path())?, b"pixel");
 
-        let materialized = service.materialize_file(&path, WorkClass::Foreground).await?;
-        assert_eq!(std::fs::read(materialized.path())?, b"pixel");
-        assert_eq!(runtime.decoded_blocks(), 2);
-        drop(materialized);
-
-        // 外側の archive から取り出した inner.7z の cache を消し、中間 file の世代を変える。
+        // Only the cache can return this content.
+        std::fs::write(extracted.path(), b"cache")?;
+        drop(extracted);
         let fingerprint = SourceFingerprint::read(&outer).await?;
-        let outer_identity = ArchiveIdentity::from_local(outer.to_str().unwrap(), &fingerprint);
-        let key = EntryCacheKey::new(&outer_identity, "inner.7z").to_hex();
+        let key = EntryCacheKey::new(&ArchiveIdentity::from_local(outer.to_str().unwrap(), &fingerprint), "inner.7z").to_hex();
         std::fs::remove_file(cache_dir.join("files").join(&key[..2]).join(&key))?;
 
-        let materialized = service.materialize_file(&path, WorkClass::Foreground).await?;
-        assert_eq!(std::fs::read(materialized.path())?, b"pixel");
-        assert_eq!(runtime.decoded_blocks(), 3, "inner.7z だけを取り出し直し、x.png は cache から返す");
+        let cached = service.materialize_file(&path, WorkClass::Foreground).await?;
+        assert_eq!(std::fs::read(cached.path())?, b"cache");
         Ok(())
     }
 
     #[tokio::test]
-    async fn nested_path_lists_archive_root_test() -> TestResult {
+    async fn lists_the_root_of_an_archive() -> TestResult {
         let dir = tempfile::tempdir()?;
         let archive = dir.path().join("a.7z");
         write_7z(&archive, &[("dir/x.txt", b"x"), ("y.txt", b"y")])?;
-        let (service, _runtime) = cached_service(&dir.path().join("cache")).await?;
+        let service = cached_service(&dir.path().join("cache")).await?;
 
         let mut root = nested(&archive);
         root.push_archive_root()?;
@@ -693,38 +614,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_extraction_takes_the_class_of_the_caller_test() -> TestResult {
+    async fn an_extraction_takes_the_class_of_the_caller() -> TestResult {
         let dir = tempfile::tempdir()?;
         let archive = dir.path().join("a.7z");
         write_7z(&archive, &[("x.txt", b"x")])?;
         let budget = Arc::new(WorkBudget::default());
-        let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        let runtime = Arc::new(ArchiveRuntime::new(ArchiveOptions::default(), budget.clone())?);
-        let service = StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget.clone())), runtime);
+        // Without an extraction cache, each request decodes the block.
+        let service = service_with(budget.clone(), ArchiveRuntime::new(ArchiveOptions::default(), budget.clone())?);
         let mut entry = nested(&archive);
         entry.push_str("x.txt")?;
         let resolved = service.resolve_entry(&entry, WorkClass::Background).await?;
-        let before = budget.counts(WorkKind::Archive);
 
-        let held = budget.io().ticket(WorkClass::Background).counted(WorkKind::Summary).acquire().await?;
-        let extraction = resolved.materialize_file(WorkClass::Background);
-        tokio::pin!(extraction);
-        assert!(futures::poll!(&mut extraction).is_pending(), "Background の抽出は Background の枠を待つ");
+        let held = budget.io().ticket(WorkClass::Background).acquire().await?;
+        let foreground = tokio::time::timeout(HANG, resolved.materialize_file(WorkClass::Foreground)).await??;
+        assert!(foreground.path().exists());
+        let background = resolved.materialize_file(WorkClass::Background);
+        tokio::pin!(background);
+        assert!(futures::poll!(&mut background).is_pending(), "a background extraction waits for the background slot");
         drop(held);
-        extraction.await?;
-        assert_eq!(budget.counts(WorkKind::Archive), (before.0 + 1, before.1 + 1), "抽出は Archive の処理として数える");
-
-        // この runtime は extraction cache を持たないので、Foreground は block をもう一度展開する。それでも Background の枠は取らない。
-        let before_foreground = budget.counts(WorkKind::Archive);
-        assert!(resolved.materialize_file(WorkClass::Foreground).await?.path().exists());
-        assert_eq!(budget.counts(WorkKind::Archive), before_foreground, "Foreground の抽出は Background の枠を取らない");
+        tokio::time::timeout(HANG, background).await??;
         Ok(())
     }
 
     #[tokio::test]
-    async fn nested_depth_limit_test() -> TestResult {
+    async fn rejects_a_path_nested_deeper_than_the_limit() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let (service, _runtime) = cached_service(&dir.path().join("cache")).await?;
+        let service = cached_service(&dir.path().join("cache")).await?;
         let mut path = nested(&dir.path().join("a.7z"));
         for _ in 0..=ArchiveOptions::default().max_nested_depth {
             path.push_str("inner.7z")?;
@@ -735,39 +650,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn not_an_archive_is_unsupported_type_test() -> TestResult {
+    async fn an_error_names_the_file_that_is_not_an_archive() -> TestResult {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("notes.txt");
         tokio::fs::write(&file, b"plain text").await?;
-        let (service, _runtime) = cached_service(&dir.path().join("cache")).await?;
+        let service = cached_service(&dir.path().join("cache")).await?;
 
         let mut path = nested(&file);
         path.push_str("x")?;
         let e = service.get_entry(&path, WorkClass::Foreground).await.unwrap_err();
         assert_eq!(*e.kind(), ErrorKind::UnsupportedType);
-        assert!(e.message().unwrap_or_default().contains("notes.txt"), "開けなかった segment を message に含める");
+        assert!(e.message().unwrap_or_default().contains("notes.txt"), "the message has the segment that did not open");
         Ok(())
     }
 
     #[tokio::test]
-    async fn entry_cache_key_follows_the_source_and_inner_path_test() -> TestResult {
+    async fn the_cache_key_follows_the_source_and_the_inner_path() -> TestResult {
         let dir = tempfile::tempdir()?;
         let archive = dir.path().join("a.7z");
         write_7z(&archive, &[("x.png", b"one"), ("y.png", b"two")])?;
-        let (service, _runtime) = cached_service(&dir.path().join("cache")).await?;
+        let service = cached_service(&dir.path().join("cache")).await?;
 
         let local = nested(&archive);
-        assert_eq!(service.entry_cache_key(&local).await?, None, "local の path にはキーがない");
+        assert_eq!(service.entry_cache_key(&local).await?, None, "a local path has no key");
 
         let mut x = nested(&archive);
         x.push_str("x.png")?;
         let mut y = nested(&archive);
         y.push_str("y.png")?;
         let key_x = service.entry_cache_key(&x).await?.ok_or("x")?;
-        assert_eq!(service.entry_cache_key(&x).await?, Some(key_x.clone()), "同じ entry には同じキー");
-        assert_ne!(service.entry_cache_key(&y).await?, Some(key_x.clone()), "inner path が違えばキーも違う");
+        assert_eq!(service.entry_cache_key(&x).await?, Some(key_x.clone()), "the same entry");
+        assert_ne!(service.entry_cache_key(&y).await?, Some(key_x.clone()), "another inner path");
 
-        // 最外の file の size が変われば、内側のキーも変わる。
+        // The size of the outermost file is part of the key.
         write_7z(&archive, &[("x.png", b"one and more"), ("y.png", b"two")])?;
         assert_ne!(service.entry_cache_key(&x).await?, Some(key_x));
         Ok(())

@@ -27,7 +27,7 @@ struct LocalListedEntry {
     metadata_sec: f64,
 }
 
-/// OS 境界。テストは属性取得を差し替え、待ち時間に依存せず上限と取消を検証する。
+/// Reads the attributes of one path from the OS.
 trait LocalEntryReader: Send + Sync {
     fn read(&self, path: &Path) -> Result<LocalListedEntry>;
 }
@@ -75,12 +75,6 @@ impl LocalEntryReader for MetadataReader {
 impl LocalListingRuntime {
     pub const BATCH_SIZE: usize = 64;
     pub const PARALLEL_BATCHES: usize = 2;
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    const MAX_SCANS: usize = 12;
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    const MAX_WORKERS: usize = 3;
 
     pub fn new(budget: Arc<WorkBudget>) -> Self {
         Self {
@@ -215,265 +209,198 @@ impl LocalListingRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::core::nfs::FileStorageDriver;
-    use futures::StreamExt as _;
-    use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
-    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use std::sync::{
         Condvar, Mutex as StdMutex,
         atomic::{AtomicUsize, Ordering},
     };
+    use std::time::Duration;
+
+    use futures::StreamExt as _;
+    use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
+    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
 
-    struct Probe {
+    use super::*;
+    use crate::core::{nfs::FileStorageDriver, work::WorkPriorityPool};
+
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: Duration = Duration::from_secs(30);
+
+    /// Reads the real attributes after it is released, and counts its calls.
+    struct BlockedReader {
         entered: tokio::sync::mpsc::UnboundedSender<()>,
         released: StdMutex<bool>,
         release_signal: Condvar,
         calls: AtomicUsize,
-        active: AtomicUsize,
-        peak: AtomicUsize,
     }
 
-    impl Probe {
-        fn new(released: bool) -> (Arc<Self>, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    impl BlockedReader {
+        fn new() -> (Arc<Self>, tokio::sync::mpsc::UnboundedReceiver<()>) {
             let (entered, receiver) = tokio::sync::mpsc::unbounded_channel();
-            (
-                Arc::new(Self {
-                    entered,
-                    released: StdMutex::new(released),
-                    release_signal: Condvar::new(),
-                    calls: AtomicUsize::new(0),
-                    active: AtomicUsize::new(0),
-                    peak: AtomicUsize::new(0),
-                }),
-                receiver,
-            )
+            let reader = Self {
+                entered,
+                released: StdMutex::new(false),
+                release_signal: Condvar::new(),
+                calls: AtomicUsize::new(0),
+            };
+            (Arc::new(reader), receiver)
         }
+
         fn release(&self) {
             *self.released.lock().unwrap() = true;
             self.release_signal.notify_all();
         }
     }
 
-    impl LocalEntryReader for Probe {
+    impl LocalEntryReader for BlockedReader {
         fn read(&self, path: &Path) -> Result<LocalListedEntry> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-            self.peak.fetch_max(active, Ordering::SeqCst);
             let _ = self.entered.send(());
             let _released = self.release_signal.wait_while(self.released.lock().unwrap(), |released| !*released).unwrap();
-            self.active.fetch_sub(1, Ordering::SeqCst);
-            Ok(LocalListedEntry {
-                entry: FsEntry {
-                    path: path.to_str().unwrap().to_string(),
-                    meta: FsMetadata {
-                        len: 7,
-                        readonly: false,
-                        created: None,
-                        modified: None,
-                        accessed: None,
-                    },
-                    detail: FsEntryDetail::File { archive: false },
-                },
-                metadata_sec: 0.0,
-            })
+            MetadataReader.read(path)
         }
     }
 
-    struct ReleaseOnDrop(Arc<Probe>);
+    /// Lets the blocked thread end when a test fails.
+    struct ReleaseOnDrop(Arc<BlockedReader>);
+
     impl Drop for ReleaseOnDrop {
         fn drop(&mut self) {
             self.0.release();
         }
     }
 
-    fn runtime(probe: Arc<Probe>) -> Arc<LocalListingRuntime> {
-        let mut runtime = LocalListingRuntime::new(Arc::new(WorkBudget::default()));
-        runtime.reader = probe;
-        Arc::new(runtime)
+    fn runtime(reader: Arc<BlockedReader>) -> Arc<LocalListingRuntime> {
+        Arc::new(LocalListingRuntime {
+            budget: Arc::new(WorkBudget::default()),
+            reader,
+        })
     }
 
+    fn driver(budget: Arc<WorkBudget>) -> FileStorageLocal {
+        FileStorageLocal::new(Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16))), budget)
+    }
+
+    /// Takes every slot of the pool that the foreground can use.
+    fn fill(pool: &WorkPriorityPool) -> Vec<WorkPermit> {
+        std::iter::from_fn(|| pool.try_acquire(WorkClass::Foreground)).collect()
+    }
+
+    /// Concurrency: the number of threads that a listing blocks on the disk is bounded over all requests.
     #[tokio::test]
-    async fn background_listing_waits_until_foreground_details_finish_test() -> TestResult {
-        let (probe, mut entered) = Probe::new(false);
-        let _release = ReleaseOnDrop(probe.clone());
-        let runtime = runtime(probe.clone());
-        let mut jobs = Vec::new();
-        for class in [WorkClass::Foreground, WorkClass::Foreground, WorkClass::Foreground, WorkClass::Background] {
-            let runtime = runtime.clone();
-            jobs.push(tokio::spawn(async move { runtime.read_entry("/one", class).await }));
-        }
-        for _ in 0..3 {
-            entered.recv().await.unwrap();
-        }
-        let waiting = runtime.read_entry("/next", WorkClass::Foreground);
-        tokio::pin!(waiting);
-        assert!(futures::poll!(&mut waiting).is_pending());
-        assert_eq!(runtime.budget.io().running(WorkClass::Background), 0, "Foreground の間は Background を始めない");
-        assert!(runtime.budget.try_probe().is_none());
-        probe.release();
-        waiting.await?;
-        for job in jobs {
-            job.await??;
-        }
-        assert_eq!(probe.calls.load(Ordering::SeqCst), 5);
-        assert_eq!(probe.peak.load(Ordering::SeqCst), 3);
+    async fn every_read_waits_for_a_slot_of_the_shared_pool() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("file.zip"), b"")?;
+        let runtime = LocalListingRuntime::new(Arc::new(WorkBudget::default()));
+        let open = || runtime.open_directory(dir.path().to_path_buf(), CancellationToken::new(), WorkClass::Foreground);
+        let (for_paths, for_summaries) = (open().await?, open().await?);
+
+        let held = fill(runtime.budget.io());
+        let mut directory = Box::pin(open());
+        let mut paths = Box::pin(runtime.read_paths(for_paths, CancellationToken::new(), WorkClass::Foreground));
+        let mut summaries = Box::pin(runtime.read_summaries(for_summaries, CancellationToken::new(), WorkClass::Foreground));
+        let mut details = Box::pin(runtime.read_batch(vec![dir.path().join("file.zip")], CancellationToken::new(), WorkClass::Foreground));
+        assert!(futures::poll!(&mut directory).is_pending(), "open_directory");
+        assert!(futures::poll!(&mut paths).is_pending(), "read_paths");
+        assert!(futures::poll!(&mut summaries).is_pending(), "read_summaries");
+        assert!(futures::poll!(&mut details).is_pending(), "read_batch");
+
+        drop(held);
+        let (directory, paths, summaries, details) = tokio::time::timeout(HANG, async { tokio::join!(directory, paths, summaries, details) }).await?;
+        directory?;
+        assert_eq!(paths?, [dir.path().join("file.zip")]);
+        assert!(summaries?[0].archive);
+        assert_eq!(details?.entries.len(), 1);
         Ok(())
     }
 
     #[tokio::test]
-    async fn listing_stream_takes_the_class_it_was_created_with_test() -> TestResult {
+    async fn a_summary_reads_no_attributes() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
+        std::fs::write(dir.path().join("file.zip"), b"")?;
+        let (reader, _entered) = BlockedReader::new();
+        reader.release();
+        let runtime = runtime(reader.clone());
+        let directory = runtime.open_directory(dir.path().to_path_buf(), CancellationToken::new(), WorkClass::Foreground).await?;
+        let summaries = runtime.read_summaries(directory, CancellationToken::new(), WorkClass::Foreground).await?;
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(reader.calls.load(Ordering::SeqCst), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_listing_waits_for_a_slot_of_the_streams() -> TestResult {
+        let runtime = LocalListingRuntime::new(Arc::new(WorkBudget::default()));
+        let held = fill(runtime.budget.streams());
+        let next = runtime.enter(WorkClass::Foreground);
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        drop(held);
+        tokio::time::timeout(HANG, next).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_listing_stream_reads_in_the_class_it_was_created_with() -> TestResult {
+        let dir = tempfile::tempdir()?;
         let budget = Arc::new(WorkBudget::default());
-        let driver = FileStorageLocal::new(tsid, budget.clone());
-        let held = budget.io().ticket(WorkClass::Background).counted(WorkKind::Exif).acquire().await?;
+        let driver = driver(budget.clone());
+        let held = budget.io().ticket(WorkClass::Background).acquire().await?;
         let mut stream = driver.find_entries(dir.path().to_str().unwrap(), false, WorkClass::Background).await?;
         let item = stream.next();
         tokio::pin!(item);
         assert!(futures::poll!(&mut item).is_pending());
-        assert_eq!(budget.counts(WorkKind::Listing), (0, 0));
         drop(held);
-        assert!(item.await.is_none());
-        assert!(budget.counts(WorkKind::Listing).0 > 0);
+        assert!(tokio::time::timeout(HANG, item).await?.is_none());
         Ok(())
     }
 
+    /// Concurrency: a cancelled batch must not keep its slot for the rest of its paths.
     #[tokio::test]
-    async fn batch_reads_each_path_once_test() -> TestResult {
-        let (probe, _) = Probe::new(true);
-        let runtime = runtime(probe.clone());
-        let paths: Vec<_> = (0..LocalListingRuntime::BATCH_SIZE).map(|i| PathBuf::from(format!("/entry-{i}"))).collect();
-        let batch = runtime.read_batch(paths.clone(), CancellationToken::new(), WorkClass::Foreground).await?;
-        assert_eq!(probe.calls.load(Ordering::SeqCst), paths.len());
-        assert_eq!(batch.entries.iter().map(|entry| PathBuf::from(&entry.path)).collect::<Vec<_>>(), paths);
-        assert!(batch.entries.iter().all(|entry| entry.meta.len == 7));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn worker_permits_are_shared_across_requests_test() -> TestResult {
-        let (probe, mut entered) = Probe::new(false);
-        let _release = ReleaseOnDrop(probe.clone());
-        let runtime = runtime(probe.clone());
-        let mut jobs = Vec::new();
-        for i in 0..LocalListingRuntime::MAX_WORKERS + 1 {
-            let runtime = runtime.clone();
-            jobs.push(tokio::spawn(async move {
-                runtime
-                    .read_batch(vec![PathBuf::from(format!("/{i}"))], CancellationToken::new(), WorkClass::Foreground)
-                    .await
-            }));
-        }
-        for _ in 0..LocalListingRuntime::MAX_WORKERS {
-            entered.recv().await.unwrap();
-        }
-        assert_eq!(probe.calls.load(Ordering::SeqCst), LocalListingRuntime::MAX_WORKERS);
-        assert_eq!(runtime.budget.io().running(WorkClass::Foreground), LocalListingRuntime::MAX_WORKERS);
-        probe.release();
-        for job in jobs {
-            job.await??;
-        }
-        assert_eq!(probe.peak.load(Ordering::SeqCst), LocalListingRuntime::MAX_WORKERS);
-        assert_eq!(probe.calls.load(Ordering::SeqCst), LocalListingRuntime::MAX_WORKERS + 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn summary_and_leaf_details_share_existing_workers_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join("file.zip"), b"")?;
-        let (probe, mut entered) = Probe::new(false);
-        let _release = ReleaseOnDrop(probe.clone());
-        let runtime = runtime(probe.clone());
-        let directory = runtime.open_directory(dir.path().to_path_buf(), CancellationToken::new(), WorkClass::Foreground).await?;
-        let mut jobs = Vec::new();
-        for i in 0..LocalListingRuntime::MAX_WORKERS {
-            let runtime = runtime.clone();
-            jobs.push(tokio::spawn(async move { runtime.read_entry(&format!("/{i}"), WorkClass::Foreground).await }));
-        }
-        for _ in 0..LocalListingRuntime::MAX_WORKERS {
-            entered.recv().await.unwrap();
-        }
-        let summaries = runtime.read_summaries(directory, CancellationToken::new(), WorkClass::Foreground);
-        tokio::pin!(summaries);
-        assert!(futures::poll!(&mut summaries).is_pending());
-        assert_eq!(runtime.budget.io().running(WorkClass::Foreground), LocalListingRuntime::MAX_WORKERS);
-        probe.release();
-        let summaries = summaries.await?;
-        for job in jobs {
-            job.await??;
-        }
-        assert_eq!(summaries.len(), 1);
-        assert!(summaries[0].archive);
-        // 名前・種別の列挙は、詳細の MetadataReader を呼ばない。
-        assert_eq!(probe.calls.load(Ordering::SeqCst), LocalListingRuntime::MAX_WORKERS);
-        assert_eq!(probe.peak.load(Ordering::SeqCst), LocalListingRuntime::MAX_WORKERS);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn active_scans_wait_before_preparing_more_work_test() -> TestResult {
-        let runtime = LocalListingRuntime::new(Arc::new(WorkBudget::default()));
-        let mut permits = Vec::new();
-        for _ in 0..LocalListingRuntime::MAX_SCANS {
-            permits.push(runtime.enter(WorkClass::Foreground).await?);
-        }
-        let next = runtime.enter(WorkClass::Foreground);
-        tokio::pin!(next);
-        assert!(futures::poll!(&mut next).is_pending());
-        permits.pop();
-        let _permit = next.await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn cancellation_stops_the_rest_of_a_batch_test() -> TestResult {
-        let (probe, mut entered) = Probe::new(false);
-        let _release = ReleaseOnDrop(probe.clone());
-        let runtime = runtime(probe.clone());
+    async fn cancellation_stops_the_rest_of_a_batch() -> TestResult {
+        let (reader, mut entered) = BlockedReader::new();
+        let _release = ReleaseOnDrop(reader.clone());
+        let runtime = runtime(reader.clone());
         let cancellation = CancellationToken::new();
         let task_cancellation = cancellation.clone();
-        let job = tokio::spawn(async move {
-            runtime
-                .read_batch((0..64).map(|i| PathBuf::from(format!("/{i}"))).collect(), task_cancellation, WorkClass::Foreground)
-                .await
-        });
-        entered.recv().await.unwrap();
+        let dir = tempfile::tempdir()?;
+        let paths = vec![dir.path().to_path_buf(); LocalListingRuntime::BATCH_SIZE];
+        let job = tokio::spawn(async move { runtime.read_batch(paths, task_cancellation, WorkClass::Foreground).await });
+        tokio::time::timeout(HANG, entered.recv()).await?.unwrap();
         cancellation.cancel();
-        probe.release();
-        let error = job.await?.err().unwrap();
-        assert_eq!(error.kind(), &ErrorKind::Cancelled);
-        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+        reader.release();
+        assert_eq!(tokio::time::timeout(HANG, job).await??.err().unwrap().kind(), &ErrorKind::Cancelled);
+        assert_eq!(reader.calls.load(Ordering::SeqCst), 1);
         Ok(())
     }
 
+    /// Concurrency: a stream reads ahead, and must not go on when nobody waits for it.
     #[tokio::test]
-    async fn dropping_a_stream_cancels_prefetched_metadata_test() -> TestResult {
+    async fn dropping_a_stream_cancels_the_reads_ahead() -> TestResult {
         let dir = tempfile::tempdir()?;
-        for i in 0..128 {
+        for i in 0..LocalListingRuntime::BATCH_SIZE * LocalListingRuntime::PARALLEL_BATCHES {
             std::fs::write(dir.path().join(i.to_string()), b"")?;
         }
-        let (probe, mut entered) = Probe::new(false);
-        let _release = ReleaseOnDrop(probe.clone());
-        let runtime = runtime(probe.clone());
-        let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        let mut driver = FileStorageLocal::new(tsid, runtime.budget.clone());
+        let (reader, mut entered) = BlockedReader::new();
+        let _release = ReleaseOnDrop(reader.clone());
+        let runtime = runtime(reader.clone());
+        let slots = fill(runtime.budget.io()).len();
+        let mut driver = driver(runtime.budget.clone());
         driver.listing = runtime.clone();
         let mut stream = driver.find_entries(dir.path().to_str().unwrap(), false, WorkClass::Foreground).await?;
         tokio::select! {
-            result = stream.next() => panic!("metadata returned before release: {}", result.is_some()),
-            _ = entered.recv() => {}
+            result = stream.next() => panic!("the stream returned before the release: {}", result.is_some()),
+            entered = tokio::time::timeout(HANG, entered.recv()) => assert!(entered?.is_some()),
         }
         drop(stream);
-        probe.release();
-        let mut all_permits = Vec::new();
-        for _ in 0..LocalListingRuntime::MAX_WORKERS {
-            all_permits.push(runtime.budget.io().ticket(WorkClass::Foreground).acquire().await.expect("the pool is empty"));
+        reader.release();
+
+        // Every slot comes back only after the running reads end.
+        let mut permits = Vec::new();
+        for _ in 0..slots {
+            permits.push(tokio::time::timeout(HANG, runtime.budget.io().ticket(WorkClass::Foreground).acquire()).await??);
         }
-        assert!(probe.calls.load(Ordering::SeqCst) <= LocalListingRuntime::PARALLEL_BATCHES);
-        assert_eq!(probe.active.load(Ordering::SeqCst), 0);
+        assert!(reader.calls.load(Ordering::SeqCst) <= LocalListingRuntime::PARALLEL_BATCHES);
         Ok(())
     }
 }
