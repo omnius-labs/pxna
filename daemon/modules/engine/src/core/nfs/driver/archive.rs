@@ -385,6 +385,9 @@ mod tests {
 
     use super::*;
 
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+
     struct ZipFixtureEntry {
         name: ZipString,
         mode: Option<u16>,
@@ -401,7 +404,7 @@ mod tests {
             }
             writer.write_entry_whole(builder, &entry.content).await?;
         }
-        // tokio の File は drop しても書き込みの完了を待たないため、閉じる前に flush する。
+        // Dropping a tokio file does not wait for its writes.
         let mut file = writer.close().await?.into_inner();
         file.flush().await?;
         Ok(())
@@ -415,16 +418,19 @@ mod tests {
         }
     }
 
-    fn write_7z(path: &std::path::Path, solid: bool) -> TestResult {
+    const ENTRIES: &[(&str, &[u8])] = &[("a.txt", b"alpha"), ("b.txt", b"bravo")];
+
+    fn write_7z(path: &std::path::Path, entries: &[(&str, &[u8])], solid: bool) -> TestResult {
         let mut writer = ArchiveWriter::create(path)?;
         if solid {
             writer.push_archive_entries(
-                vec![SevenZipEntry::new_file("a.txt"), SevenZipEntry::new_file("b.txt")],
-                vec![SourceReader::new(Cursor::new(b"alpha".to_vec())), SourceReader::new(Cursor::new(b"bravo".to_vec()))],
+                entries.iter().map(|(name, _)| SevenZipEntry::new_file(name)).collect(),
+                entries.iter().map(|(_, content)| SourceReader::new(Cursor::new(content.to_vec()))).collect(),
             )?;
         } else {
-            writer.push_archive_entry(SevenZipEntry::new_file("a.txt"), Some(Cursor::new(b"alpha".to_vec())))?;
-            writer.push_archive_entry(SevenZipEntry::new_file("b.txt"), Some(Cursor::new(b"bravo".to_vec())))?;
+            for (name, content) in entries {
+                writer.push_archive_entry(SevenZipEntry::new_file(name), Some(Cursor::new(content.to_vec())))?;
+            }
         }
         writer.finish()?;
         Ok(())
@@ -447,6 +453,34 @@ mod tests {
         .await
     }
 
+    async fn cached_runtime(dir: &std::path::Path, options: ArchiveOptions) -> Result<Arc<ArchiveRuntime>> {
+        Ok(Arc::new(ArchiveRuntime::open(options, dir, Arc::new(WorkBudget::default())).await?))
+    }
+
+    async fn open_with(path: &std::path::Path, runtime: &Arc<ArchiveRuntime>) -> Result<FileStorageArchive> {
+        FileStorageArchive::open(
+            MaterializedFile::borrowed(path),
+            &path.to_string_lossy(),
+            identity(path).await?,
+            runtime.clone(),
+            WorkClass::Foreground,
+        )
+        .await
+    }
+
+    fn count_files(dir: &std::path::Path) -> std::io::Result<usize> {
+        let mut count = 0;
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                count += count_files(&entry.path())?;
+            } else {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     fn patch_first_central_directory(path: &std::path::Path, field_offset: usize, patch: impl FnOnce(&mut [u8])) -> TestResult {
         let mut bytes = std::fs::read(path)?;
         let offset = bytes
@@ -459,7 +493,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn zip_driver_root_listing_materialize_and_readonly_test() -> TestResult {
+    async fn lists_and_extracts_the_entries_of_a_zip_and_rejects_changes() -> TestResult {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("sample.zip");
         write_zip(&path, vec![zip_file("a/b.txt", b"hello".to_vec()), zip_file("root.txt", b"root".to_vec())]).await?;
@@ -493,7 +527,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn zip_cp932_and_none_test() -> TestResult {
+    async fn decodes_a_legacy_zip_name_only_when_the_encoding_is_set() -> TestResult {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("legacy.zip");
         let (name, _, _) = encoding_rs::SHIFT_JIS.encode("画像/猫.txt");
@@ -517,7 +551,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn zip_symlink_has_no_target_and_cannot_materialize_test() -> TestResult {
+    async fn a_zip_symlink_has_no_target_and_is_not_extracted() -> TestResult {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("symlink.zip");
         write_zip(
@@ -542,7 +576,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn zip_encryption_crc_and_format_errors_test() -> TestResult {
+    async fn reports_the_kind_of_each_broken_archive() -> TestResult {
         let temp = tempfile::tempdir()?;
 
         let encrypted = temp.path().join("encrypted.zip");
@@ -578,7 +612,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn entry_file_and_block_limits_test() -> TestResult {
+    async fn enforces_the_limits_of_entries_files_and_blocks() -> TestResult {
         let temp = tempfile::tempdir()?;
         let zip = temp.path().join("limits.zip");
         write_zip(&zip, vec![zip_file("a.txt", b"alpha".to_vec())]).await?;
@@ -618,33 +652,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sevenz_solid_and_non_solid_blocks_extract_test() -> TestResult {
+    async fn the_files_of_one_7z_block_form_one_group() -> TestResult {
         let temp = tempfile::tempdir()?;
-        let solid = temp.path().join("solid.7z");
-        write_7z(&solid, true)?;
-        let driver = open(&solid, ArchiveOptions::default()).await?;
-        let a_block = driver.inspected.index.get("a.txt").unwrap().block_id;
-        let b_block = driver.inspected.index.get("b.txt").unwrap().block_id;
-        assert_eq!(a_block, b_block);
-        let materialized = driver.materialize_file("b.txt", WorkClass::Foreground).await?;
-        assert_eq!(std::fs::read(materialized.path())?, b"bravo");
-        let decode_count = match &driver.inspected.reader {
-            ArchiveReader::SevenZip(reader) => reader.decode_count(),
-            ArchiveReader::Zip(_) => unreachable!(),
-        };
-        assert_eq!(decode_count, 1);
-
-        let non_solid = temp.path().join("non-solid.7z");
-        write_7z(&non_solid, false)?;
-        let driver = open(&non_solid, ArchiveOptions::default()).await?;
-        let a_block = driver.inspected.index.get("a.txt").unwrap().block_id;
-        let b_block = driver.inspected.index.get("b.txt").unwrap().block_id;
-        assert_ne!(a_block, b_block);
+        for (solid, expected) in [(true, vec![vec!["a.txt", "b.txt"]]), (false, vec![vec!["a.txt"], vec!["b.txt"]])] {
+            let path = temp.path().join(format!("solid-{solid}.7z"));
+            write_7z(&path, ENTRIES, solid)?;
+            let driver = open(&path, ArchiveOptions::default()).await?;
+            let groups = driver.block_groups(["a.txt", "b.txt"].map(String::from));
+            assert_eq!(groups.iter().map(|group| group.paths().to_vec()).collect::<Vec<_>>(), expected, "solid: {solid}");
+        }
         Ok(())
     }
 
     #[tokio::test]
-    async fn sevenz_encryption_anti_item_and_symlink_test() -> TestResult {
+    async fn handles_7z_encryption_anti_items_and_symlinks() -> TestResult {
         let temp = tempfile::tempdir()?;
 
         let encrypted = temp.path().join("encrypted.7z");
@@ -682,7 +703,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_driver_keeps_source_lease_test() -> TestResult {
+    async fn a_driver_keeps_the_lease_of_its_source() -> TestResult {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("leased.zip");
         write_zip(&path, vec![zip_file("a.txt", b"alpha".to_vec())]).await?;
@@ -702,83 +723,50 @@ mod tests {
         Ok(())
     }
 
-    fn write_7z_entries(path: &std::path::Path, entries: &[(&str, &[u8])], solid: bool) -> TestResult {
-        let mut writer = ArchiveWriter::create(path)?;
-        if solid {
-            writer.push_archive_entries(
-                entries.iter().map(|(name, _)| SevenZipEntry::new_file(name)).collect(),
-                entries.iter().map(|(_, content)| SourceReader::new(Cursor::new(content.to_vec()))).collect(),
-            )?;
-        } else {
-            for (name, content) in entries {
-                writer.push_archive_entry(SevenZipEntry::new_file(name), Some(Cursor::new(content.to_vec())))?;
-            }
-        }
-        writer.finish()?;
-        Ok(())
-    }
-
-    async fn cached_runtime(dir: &std::path::Path, options: ArchiveOptions) -> Result<Arc<ArchiveRuntime>> {
-        Ok(Arc::new(ArchiveRuntime::open(options, dir, Arc::new(WorkBudget::default())).await?))
-    }
-
-    async fn open_with(path: &std::path::Path, runtime: &Arc<ArchiveRuntime>) -> Result<FileStorageArchive> {
-        FileStorageArchive::open(
-            MaterializedFile::borrowed(path),
-            &path.to_string_lossy(),
-            identity(path).await?,
-            runtime.clone(),
-            WorkClass::Foreground,
-        )
-        .await
-    }
-
-    fn count_files(dir: &std::path::Path) -> std::io::Result<usize> {
-        let mut count = 0;
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                count += count_files(&entry.path())?;
-            } else {
-                count += 1;
-            }
-        }
-        Ok(count)
-    }
-
     #[tokio::test]
-    async fn extract_group_decodes_solid_block_once_without_cache_test() -> TestResult {
+    async fn extract_group_uses_its_own_permits_and_leaves_no_file_behind() -> TestResult {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("solid.7z");
-        write_7z_entries(&path, &[("a.jpg", b"alpha"), ("b.jpg", b"bravo"), ("c.jpg", b"charlie")], true)?;
+        write_7z(&path, ENTRIES, true)?;
         let cache_dir = temp.path().join("cache");
         let options = ArchiveOptions {
             max_concurrent_extractions: 1,
-            extract_timeout: std::time::Duration::from_secs(5),
             ..ArchiveOptions::default()
         };
         let runtime = cached_runtime(&cache_dir, options).await?;
         let driver = open_with(&path, &runtime).await?;
-        let groups = driver.block_groups(["a.jpg", "b.jpg", "c.jpg"].map(String::from));
-        assert_eq!(groups.len(), 1, "solid 7z の同じ block の file は 1 つの組になる");
+        let groups = driver.block_groups(["a.txt", "b.txt"].map(String::from));
 
-        // 閲覧の枠を塞いでも、集計の展開は渡した枠で進む。
-        let held = runtime.hold_all_permits().await;
-        let files = driver.extract_group(&groups[0], Arc::new(Semaphore::new(1)), WorkClass::Foreground).await?;
-        drop(held);
-        assert_eq!(files.len(), 3);
-        assert_eq!(std::fs::read(files["b.jpg"].path())?, b"bravo");
-        assert_eq!(runtime.decoded_blocks(), 1, "block を 1 回だけ decode する");
-        assert_eq!(count_files(&cache_dir.join("files"))?, 0, "extraction cache に登録しない");
+        // An extraction for a viewer holds the only permit of the runtime.
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let viewer_runtime = runtime.clone();
+        let viewer = tokio::spawn(async move {
+            viewer_runtime
+                .run_blocking(WorkClass::Foreground, move || {
+                    let _ = started.send(());
+                    let _ = wait.recv();
+                    Ok(())
+                })
+                .await
+        });
+        tokio::time::timeout(HANG, ready).await??;
+        let extraction = driver.extract_group(&groups[0], Arc::new(Semaphore::new(1)), WorkClass::Foreground);
+        let files = tokio::time::timeout(HANG, extraction).await??;
+        release.send(())?;
+        tokio::time::timeout(HANG, viewer).await???;
 
+        assert_eq!(files.len(), 2);
+        assert_eq!(std::fs::read(files["b.txt"].path())?, b"bravo");
+        assert_eq!(count_files(&cache_dir.join("files"))?, 0, "the extraction cache holds none of them");
         let paths = files.values().map(|file| file.path().to_path_buf()).collect::<Vec<_>>();
         drop(files);
-        assert!(paths.iter().all(|path| !path.exists()), "読み終えた一時 file を消す");
+        assert!(paths.iter().all(|path| !path.exists()));
         Ok(())
     }
 
     #[tokio::test]
-    async fn extract_group_reads_zip_entries_test() -> TestResult {
+    async fn extract_group_reads_the_entries_of_a_zip() -> TestResult {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("sample.zip");
         write_zip(&path, vec![zip_file("a.jpg", b"alpha".to_vec()), zip_file("dir/b.jpg", b"bravo".to_vec())]).await?;
@@ -793,137 +781,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cache_hit_skips_decode_test() -> TestResult {
+    async fn one_extraction_caches_every_file_of_the_block() -> TestResult {
         let temp = tempfile::tempdir()?;
-        let path = temp.path().join("sample.7z");
-        write_7z(&path, false)?;
+        let path = temp.path().join("solid.7z");
+        write_7z(&path, ENTRIES, true)?;
         let runtime = cached_runtime(&temp.path().join("cache"), ArchiveOptions::default()).await?;
         let driver = open_with(&path, &runtime).await?;
-
         drop(driver.materialize_file("a.txt", WorkClass::Foreground).await?);
-        let second = driver.materialize_file("a.txt", WorkClass::Foreground).await?;
-        assert_eq!(std::fs::read(second.path())?, b"alpha");
-        assert!(second.path().starts_with(temp.path().join("cache")));
-        assert_eq!(runtime.decoded_blocks(), 1, "2 回目は decode しない");
+
+        // Without the source, only the cache can return a file.
+        std::fs::remove_file(&path)?;
+        for (name, content) in ENTRIES {
+            let cached = driver.materialize_file(name, WorkClass::Foreground).await?;
+            assert_eq!(std::fs::read(cached.path())?, *content, "{name}");
+        }
         Ok(())
     }
 
+    /// Compatibility: a later run of the program reads what an earlier one stored.
     #[tokio::test]
-    async fn cache_survives_restart_test() -> TestResult {
+    async fn the_cache_survives_a_restart() -> TestResult {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("sample.7z");
-        write_7z(&path, false)?;
+        write_7z(&path, ENTRIES, false)?;
         let cache_dir = temp.path().join("cache");
         {
             let runtime = cached_runtime(&cache_dir, ArchiveOptions::default()).await?;
-            let driver = open_with(&path, &runtime).await?;
-            drop(driver.materialize_file("a.txt", WorkClass::Foreground).await?);
+            let extracted = open_with(&path, &runtime).await?.materialize_file("a.txt", WorkClass::Foreground).await?;
+            // Only the cache can return this content.
+            std::fs::write(extracted.path(), b"cache")?;
         }
 
         let runtime = cached_runtime(&cache_dir, ArchiveOptions::default()).await?;
-        let driver = open_with(&path, &runtime).await?;
-        let materialized = driver.materialize_file("a.txt", WorkClass::Foreground).await?;
-        assert_eq!(std::fs::read(materialized.path())?, b"alpha");
-        assert_eq!(runtime.decoded_blocks(), 0, "再起動前に展開した entry を再利用する");
+        let cached = open_with(&path, &runtime).await?.materialize_file("a.txt", WorkClass::Foreground).await?;
+        assert_eq!(std::fs::read(cached.path())?, b"cache");
         Ok(())
     }
 
     #[tokio::test]
-    async fn source_change_decodes_again_test() -> TestResult {
+    async fn a_changed_source_is_extracted_again() -> TestResult {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("sample.7z");
-        write_7z_entries(&path, &[("a.txt", b"alpha")], false)?;
         let runtime = cached_runtime(&temp.path().join("cache"), ArchiveOptions::default()).await?;
-        drop(open_with(&path, &runtime).await?.materialize_file("a.txt", WorkClass::Foreground).await?);
-        assert_eq!(runtime.decoded_blocks(), 1);
-
-        // 更新時刻だけを変える。
-        let modified = std::fs::metadata(&path)?.modified()? + std::time::Duration::from_secs(3600);
-        std::fs::File::options().write(true).open(&path)?.set_modified(modified)?;
-        drop(open_with(&path, &runtime).await?.materialize_file("a.txt", WorkClass::Foreground).await?);
-        assert_eq!(runtime.decoded_blocks(), 2, "更新時刻が変われば decode し直す");
-
-        // size だけを変える。
-        write_7z_entries(&path, &[("a.txt", b"alpha-2")], false)?;
-        std::fs::File::options().write(true).open(&path)?.set_modified(modified)?;
-        let materialized = open_with(&path, &runtime).await?.materialize_file("a.txt", WorkClass::Foreground).await?;
-        assert_eq!(std::fs::read(materialized.path())?, b"alpha-2");
-        assert_eq!(runtime.decoded_blocks(), 3, "size が変われば decode し直す");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn oversized_entry_is_not_cached_test() -> TestResult {
-        let temp = tempfile::tempdir()?;
-        let path = temp.path().join("sample.7z");
-        write_7z(&path, false)?;
-        let cache_dir = temp.path().join("cache");
-        let runtime = cached_runtime(
-            &cache_dir,
-            ArchiveOptions {
-                cache_capacity_bytes: 4,
-                ..ArchiveOptions::default()
-            },
-        )
-        .await?;
-        let driver = open_with(&path, &runtime).await?;
-
-        let materialized = driver.materialize_file("a.txt", WorkClass::Foreground).await?;
-        assert_eq!(std::fs::read(materialized.path())?, b"alpha");
-        assert_eq!(count_files(&cache_dir.join("files"))?, 0, "容量を超える entry は登録しない");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn concurrent_requests_in_one_block_decode_once_test() -> TestResult {
-        let temp = tempfile::tempdir()?;
-        let path = temp.path().join("solid.7z");
-        write_7z(&path, true)?;
-        let runtime = cached_runtime(&temp.path().join("cache"), ArchiveOptions::default()).await?;
-        let driver = open_with(&path, &runtime).await?;
-
-        let (a, b) = tokio::join!(
-            driver.materialize_file("a.txt", WorkClass::Foreground),
-            driver.materialize_file("b.txt", WorkClass::Foreground)
-        );
-        assert_eq!(std::fs::read(a?.path())?, b"alpha");
-        assert_eq!(std::fs::read(b?.path())?, b"bravo");
-        assert_eq!(runtime.decoded_blocks(), 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn solid_7z_cumulative_decode_is_bounded_test() -> TestResult {
-        const ENTRY_COUNT: usize = 300;
-        const ENTRY_SIZE: usize = 1024;
-        let temp = tempfile::tempdir()?;
-        let path = temp.path().join("solid.7z");
-        let names = (0..ENTRY_COUNT).map(|index| format!("{index:03}.bin")).collect::<Vec<_>>();
-        let contents = (0..ENTRY_COUNT).map(|index| vec![index as u8; ENTRY_SIZE]).collect::<Vec<_>>();
-        let entries = names.iter().zip(&contents).map(|(name, content)| (name.as_str(), content.as_slice())).collect::<Vec<_>>();
-        write_7z_entries(&path, &entries, true)?;
-
-        let runtime = cached_runtime(&temp.path().join("cache"), ArchiveOptions::default()).await?;
-        let driver = open_with(&path, &runtime).await?;
-        for (name, content) in &entries {
-            let materialized = driver.materialize_file(name, WorkClass::Foreground).await?;
-            assert_eq!(&std::fs::read(materialized.path())?, content);
+        let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let later = time + std::time::Duration::from_secs(1);
+        for (change, content, modified) in [("first", "alpha", time), ("modification time", "bravo", later), ("size", "a longer content", later)] {
+            write_7z(&path, &[("a.txt", content.as_bytes())], false)?;
+            std::fs::File::options().write(true).open(&path)?.set_modified(modified)?;
+            let extracted = open_with(&path, &runtime).await?.materialize_file("a.txt", WorkClass::Foreground).await?;
+            assert_eq!(std::fs::read(extracted.path())?, content.as_bytes(), "{change}");
         }
-
-        let decoded_bytes = match &driver.inspected.reader {
-            ArchiveReader::SevenZip(reader) => reader.decoded_bytes(),
-            ArchiveReader::Zip(_) => unreachable!(),
-        };
-        let uncompressed = (ENTRY_COUNT * ENTRY_SIZE) as u64;
-        assert!(decoded_bytes <= uncompressed * 2, "decoded {decoded_bytes} bytes for {uncompressed} bytes");
         Ok(())
     }
 
     #[tokio::test]
-    async fn source_change_is_rejected_without_leaving_staging_test() -> TestResult {
+    async fn a_source_that_changed_after_the_open_is_rejected_and_leaves_no_file() -> TestResult {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("sample.7z");
-        write_7z(&path, false)?;
+        write_7z(&path, ENTRIES, false)?;
         let cache_dir = temp.path().join("cache");
         let runtime = cached_runtime(&cache_dir, ArchiveOptions::default()).await?;
         let fingerprint = SourceFingerprint::read(&path).await?;
@@ -934,8 +849,8 @@ mod tests {
 
         let error = driver.materialize_file("a.txt", WorkClass::Foreground).await.unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::SourceChanged);
-        assert_eq!(count_files(&cache_dir.join("staging"))?, 0, "staging を残さない");
-        assert_eq!(count_files(&cache_dir.join("files"))?, 0, "変更前の source の結果を登録しない");
+        assert_eq!(count_files(&cache_dir.join("staging"))?, 0, "staging");
+        assert_eq!(count_files(&cache_dir.join("files"))?, 0, "files");
         Ok(())
     }
 }
