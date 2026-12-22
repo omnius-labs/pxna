@@ -109,15 +109,6 @@ impl ArchiveNames {
     }
 }
 
-/// Counts, for the tests, the archives read for the timeline and the archives read for the name index alone.
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-#[derive(Default)]
-struct ArchiveReads {
-    timeline: std::sync::atomic::AtomicUsize,
-    names: std::sync::atomic::AtomicUsize,
-}
-
 /// 開いている archive と、その中の Entry の Library 相対パスの接頭辞、日時の最後の手がかり。
 struct OpenArchive {
     archive: FileStorageArchive,
@@ -142,9 +133,6 @@ pub struct TimelineScanner {
     probes: Arc<Semaphore>,
     locks: Mutex<HashMap<String, Arc<TokioMutex<()>>>>,
     slots: Mutex<HashMap<String, Arc<TokioMutex<()>>>>,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    reads: ArchiveReads,
 }
 
 impl TimelineScanner {
@@ -161,17 +149,7 @@ impl TimelineScanner {
             probes: Arc::new(Semaphore::new(limits.probes)),
             locks: Mutex::new(HashMap::new()),
             slots: Mutex::new(HashMap::new()),
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            reads: ArchiveReads::default(),
         }
-    }
-
-    /// The archives read since the last call, for the timeline and for the name index alone, and starts counting again.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn take_archive_reads(&self) -> (usize, usize) {
-        (self.reads.timeline.swap(0, Ordering::Relaxed), self.reads.names.swap(0, Ordering::Relaxed))
     }
 
     /// Library ごとの排他。集計の書き込みと、daemon 自身の変更の反映が使う。
@@ -424,12 +402,6 @@ impl TimelineScanner {
     ///
     /// For `ArchiveRead::NamesOnly`, only the nested archives down to `max_nested_depth` are extracted, and the timeline's rows are not touched.
     async fn read_archive(&self, target: &TimelineScan<'_>, candidate: &Candidate, identity: String, read: ArchiveRead) -> Result<()> {
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        match read {
-            ArchiveRead::Timeline => self.reads.timeline.fetch_add(1, Ordering::Relaxed),
-            ArchiveRead::NamesOnly => self.reads.names.fetch_add(1, Ordering::Relaxed),
-        };
         let for_timeline = read == ArchiveRead::Timeline;
         let file = (candidate.relative.clone(), TimelineFileVersion::Archive(identity.clone()));
         let local = candidate.local.to_string_lossy().into_owned();
@@ -642,19 +614,6 @@ impl TimelineScanner {
         })
     }
 
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    /// 索引が覚えているファイルの値が、今のファイルと違うか。上書きされたファイルの行を、応答の前に消すかを決める。
-    /// 索引に行のないファイルと、名前の変更で付け替えた行（値は同じ）は、違わないものとして扱う。
-    pub async fn is_replaced(&self, library: &LibraryConfig, relative: &str) -> Result<bool> {
-        let recorded = self.index.versions(&library.id, &[relative.to_string()]).await?;
-        let Some(recorded) = recorded.get(relative) else {
-            return Ok(false);
-        };
-        let archive = matches!(recorded, TimelineFileVersion::Archive(_));
-        Ok(Self::file_version(&Self::local_path(library, relative), archive).await.as_ref() != Some(recorded))
-    }
-
     /// 更新時刻を持たない filesystem では 0 にする。
     fn nanos(time: Option<Timestamp>) -> i64 {
         time.and_then(|time| i64::try_from(time.as_nanosecond()).ok()).unwrap_or(0)
@@ -712,7 +671,7 @@ impl TimelineScanner {
 }
 
 #[cfg(test)]
-mod budget_tests {
+mod tests {
     use super::*;
     use crate::service::{ArchiveRuntime, LocalStorageDriver, MediaOptions};
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
@@ -720,7 +679,7 @@ mod budget_tests {
     use testresult::TestResult;
 
     #[tokio::test]
-    async fn exif_and_probe_production_paths_share_background_budget_test() -> TestResult {
+    async fn exif_reads_and_probes_share_the_background_budget() -> TestResult {
         let dir = tempfile::tempdir()?;
         let budget = Arc::new(WorkBudget::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
@@ -771,7 +730,7 @@ mod budget_tests {
     }
 
     #[tokio::test]
-    async fn local_enumeration_runs_on_the_background_budget_test() -> TestResult {
+    async fn a_local_listing_runs_on_the_background_budget() -> TestResult {
         let dir = tempfile::tempdir()?;
         let folder = dir.path().join("photos");
         std::fs::create_dir(&folder)?;
@@ -799,21 +758,21 @@ mod budget_tests {
         let held = budget.io().ticket(WorkClass::Background).counted(WorkKind::Summary).acquire().await?;
         let entries = scanner.entries(&folder);
         tokio::pin!(entries);
-        // metadata の取得を越えさせ、io の枠を待つところまで進める。Foreground なら枠は空いているので、ここで Ready になる。
+        // Goes past the read of the metadata to the wait for an io slot. A foreground listing would find a free slot and be ready here.
         let mut queued = false;
         for _ in 0..200 {
-            assert!(futures::poll!(&mut entries).is_pending(), "枠を保持している間は列挙を終えない");
+            assert!(futures::poll!(&mut entries).is_pending(), "the listing does not end while the slot is held");
             if budget.io().waiting(WorkClass::Background) == 1 {
                 queued = true;
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        assert!(queued, "列挙は Background の枠を Background として待つ");
-        assert_eq!(budget.io().counts(WorkKind::Listing), (0, 0), "枠を得るまで数えない");
+        assert!(queued, "the listing waits for a background slot in the background class");
+        assert_eq!(budget.io().counts(WorkKind::Listing), (0, 0), "it is not counted before it has a slot");
         drop(held);
         let entries = entries.await?;
-        assert!(entries.iter().any(|entry| entry.path.ends_with("a.jpg")), "列挙は Background の枠を得てから終わる");
+        assert!(entries.iter().any(|entry| entry.path.ends_with("a.jpg")), "the listing ends once it has a background slot");
         Ok(())
     }
 }

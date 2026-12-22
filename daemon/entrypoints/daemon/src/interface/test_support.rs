@@ -146,6 +146,38 @@ mod support {
         Ok(format!("Bearer {token}"))
     }
 
+    /// Creates the first user and returns its bearer token.
+    pub(crate) async fn login(router: &axum::Router) -> TestResult<String> {
+        let setup = send(router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "bearer")).await?;
+        bearer(&setup)
+    }
+
+    /// Runs a full aggregation of `library`, and waits until the index answers a listing with a condition, which it does not before its file has been checked.
+    pub(crate) async fn aggregate(router: &axum::Router, token: &str, library: &str) -> TestResult {
+        let auth = [("authorization", token)];
+        let scan = send(router, Method::POST, "/api/v1/timeline/scans", &auth, Some(json!({"libraryIds": [library]}))).await?;
+        assert_eq!(scan.status, StatusCode::ACCEPTED, "{}", scan.body);
+        let listing = json!({
+            "scope": {"locations": [{"libraryId": library, "path": "/"}], "recursive": true, "insideArchives": false},
+            "filter": {"query": "x"},
+            "page": {"kind": "offset", "limit": 1},
+        });
+        // Waits by elapsed time: a Windows runner scans archives far slower and rounds short sleeps up.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        while tokio::time::Instant::now() < deadline {
+            let status = send(router, Method::GET, &format!("/api/v1/timeline/status?libraryIds={library}"), &auth, None).await?;
+            let status = &status.body["libraries"][0];
+            if status["running"] == false && status.get("completedAt").is_some() {
+                let listed = send(router, Method::POST, "/api/v1/entries", &auth, Some(listing.clone())).await?;
+                if listed.body["warnings"]["walkedLocations"] == json!([]) {
+                    return Ok(());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        Err(format!("the index of {library} does not answer").into())
+    }
+
     pub(crate) fn write_7z(path: &Path, entries: &[(&str, &[u8])]) -> TestResult {
         let mut writer = sevenz_rust2::ArchiveWriter::create(path)?;
         for (name, content) in entries {

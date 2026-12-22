@@ -234,12 +234,6 @@ impl NameCursor {
             None => Ok(None),
         }
     }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn abort_handle(&self) -> tokio::task::AbortHandle {
-        self.task.abort_handle()
-    }
 }
 
 impl Drop for NameCursor {
@@ -389,10 +383,6 @@ enum Work {
         library: String,
         generation: i64,
     },
-    /// Changes nothing; it is done when everything queued before it is. Tests use it to read what aggregation wrote.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    Barrier,
 }
 
 struct Write {
@@ -411,10 +401,6 @@ pub struct NameIndex {
     db: Option<SqlitePool>,
     writer: Option<mpsc::Sender<Write>>,
     health: Arc<Health>,
-    /// The check of the file that runs after startup. Tests wait for it.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    verification: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl NameIndex {
@@ -424,19 +410,12 @@ impl NameIndex {
             db: None,
             writer: None,
             health: Arc::new(Health::new(true, PathBuf::new())),
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(any(test, feature = "test-support"))]
-            verification: Mutex::new(None),
         }
     }
 
     /// Opens the file under `dir`. A file that is corrupt, of another format, or marked broken is discarded first.
     /// If it still cannot be opened, the returned index is disabled so that everything else can start.
     pub(crate) async fn open(dir: &Path) -> Self {
-        Self::open_with(dir, true).await
-    }
-
-    async fn open_with(dir: &Path, check: bool) -> Self {
         if let Err(error) = tokio::fs::create_dir_all(dir).await {
             warn!(?error, "name index unavailable; searching by walking");
             return Self::disabled();
@@ -464,17 +443,11 @@ impl NameIndex {
         tokio::spawn(Self::write_loop(pool.clone(), health.clone(), receiver));
         // Reading every page of a large file takes a while, so the file is checked in the background and the index answers nothing until it
         // has passed. A file that fails stops the index for the process, and the next startup discards it.
-        let verification = check.then(|| tokio::spawn(Self::verify(pool.clone(), health.clone())));
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(not(any(test, feature = "test-support")))]
-        drop(verification);
+        tokio::spawn(Self::verify(pool.clone(), health.clone()));
         Self {
             db: Some(pool),
             writer: Some(writer),
             health,
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(any(test, feature = "test-support"))]
-            verification: Mutex::new(verification),
         }
     }
 
@@ -493,25 +466,6 @@ impl NameIndex {
             health.verified.store(true, Ordering::Release);
         }
         health.checked.send_replace(true);
-    }
-
-    /// Runs the integrity check now, for a test that opened the index without it.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub async fn verify_now(&self) {
-        if let Some(db) = &self.db {
-            Self::verify(db.clone(), self.health.clone()).await;
-        }
-    }
-
-    /// Waits for the integrity check that startup began.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn verified(&self) {
-        let handle = self.verification.lock().take();
-        if let Some(handle) = handle {
-            let _ = handle.await;
-        }
     }
 
     async fn discard(dir: &Path) {
@@ -575,13 +529,6 @@ impl NameIndex {
         self.is_usable(library).await
     }
 
-    /// Stops the index as a failure of the file would. For tests of what happens when it fails while it is read.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn fail_for_test(&self) {
-        self.health.settle::<()>(Err(Error::new(ErrorKind::IoError).with_message("injected failure")));
-    }
-
     /// Like `settle` for a read: the answer is not trusted either when the index failed while the read was running, such as in the writer.
     fn settle_read<T>(&self, result: Result<T>) -> Option<T> {
         self.health.settle(result).filter(|_| !self.health.is_disabled())
@@ -603,53 +550,6 @@ impl NameIndex {
         } else {
             let _ = writer.send(Write { work, done: None }).await;
         }
-    }
-
-    /// Waits until everything queued so far has been applied. For tests, which read what aggregation wrote without waiting.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn flush(&self) {
-        self.queue(Work::Barrier, true).await;
-    }
-
-    /// Every Entry of the Library as `path:kind`, sorted, without the root. For tests of the code that feeds the index.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn held(&self, library: &str) -> Vec<String> {
-        self.flush().await;
-        let db = self.db.as_ref().expect("the index is open");
-        let rows = sqlx::query("SELECT f.path AS folder, e.name AS name, e.kind AS kind FROM name_entries e JOIN name_folders f ON e.parent_id = f.id WHERE f.library_id = ?")
-            .bind(library)
-            .fetch_all(db)
-            .await
-            .expect("the index can be read");
-        let mut held = rows
-            .iter()
-            .map(|row| {
-                format!(
-                    "{}:{}",
-                    EntryPath::join(&row.get::<String, _>("folder"), &row.get::<String, _>("name")),
-                    row.get::<i64, _>("kind")
-                )
-            })
-            .collect::<Vec<_>>();
-        held.sort();
-        held
-    }
-
-    /// The paths of the Library's folder rows that are an archive or inside one, sorted. For tests of the code that feeds the index.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub async fn marked_folders(&self, library: &str) -> Vec<String> {
-        self.flush().await;
-        let db = self.db.as_ref().expect("the index is open");
-        let mut paths: Vec<String> = sqlx::query_scalar("SELECT path FROM name_folders WHERE library_id = ? AND archive = 1")
-            .bind(library)
-            .fetch_all(db)
-            .await
-            .expect("the index can be read");
-        paths.sort();
-        paths
     }
 
     // ---- State ----
@@ -798,7 +698,7 @@ impl NameIndex {
     ///
     /// Children missing from `children` are not deleted here: a later `sweep` deletes what no aggregation saw,
     /// so an Entry that appeared after this folder was enumerated is not lost.
-    /// This returns when the change is queued; `sweep` and `flush` wait for it to be applied.
+    /// This returns when the change is queued; `sweep` waits for it to be applied.
     pub(crate) async fn replace_children(&self, library: &str, parent: &str, children: &[NameRow], generation: i64) {
         let work = Work::Children {
             library: library.to_string(),
@@ -991,9 +891,6 @@ impl NameIndex {
             Work::Usable { library, generation } => Self::write_usable(db, &library, generation).await,
             Work::Begin { library, generation } => Self::write_begin(db, &library, generation).await,
             Work::Children { .. } => Ok(()),
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(any(test, feature = "test-support"))]
-            Work::Barrier => Ok(()),
         }
     }
 
@@ -1548,6 +1445,8 @@ mod tests {
 
     use super::*;
 
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
     const LIB: &str = "photos";
 
     fn files(names: &[&str]) -> Vec<NameRow> {
@@ -1561,7 +1460,7 @@ mod tests {
     async fn open(dir: &tempfile::TempDir) -> NameIndex {
         let index = NameIndex::open(&dir.path().join("listing")).await;
         // The index answers only after its integrity check.
-        index.verified().await;
+        tokio::time::timeout(HANG, index.is_usable_checked(LIB)).await.expect("the check ends");
         index
     }
 
@@ -1569,12 +1468,29 @@ mod tests {
         index.db.as_ref().expect("the index is open")
     }
 
+    /// Waits until the changes queued so far are applied. Removing from a Library that the index does not know changes nothing.
+    async fn wait_written(index: &NameIndex) {
+        tokio::time::timeout(HANG, index.remove("unknown", "/nothing")).await.expect("the writer goes on");
+    }
+
+    /// Every Entry of the Library as `path:kind`, without the root.
     async fn held(index: &NameIndex, library: &str) -> TestResult<BTreeSet<String>> {
-        Ok(index.held(library).await.into_iter().collect())
+        wait_written(index).await;
+        let rows = sqlx::query("SELECT f.path AS folder, e.name AS name, e.kind AS kind FROM name_entries e JOIN name_folders f ON e.parent_id = f.id WHERE f.library_id = ?")
+            .bind(library)
+            .fetch_all(pool(index))
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let path = EntryPath::join(&row.get::<String, _>("folder"), &row.get::<String, _>("name"));
+                format!("{path}:{}", row.get::<i64, _>("kind"))
+            })
+            .collect())
     }
 
     async fn matches(index: &NameIndex, term: &str) -> TestResult<Vec<String>> {
-        index.flush().await;
+        wait_written(index).await;
         let rows = sqlx::query(
             "SELECT f.path AS folder, e.name AS name FROM name_fts t JOIN name_entries e ON e.id = t.rowid JOIN name_folders f ON f.id = e.parent_id WHERE name_fts MATCH ? ORDER BY e.id",
         )
@@ -1592,7 +1508,7 @@ mod tests {
     }
 
     async fn count(index: &NameIndex, table: &str) -> TestResult<i64> {
-        index.flush().await;
+        wait_written(index).await;
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
             .fetch_one(pool(index))
             .await?)
@@ -1614,7 +1530,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn children_are_held_with_their_kinds_and_normalized_names_test() -> TestResult {
+    async fn children_are_held_with_their_kinds_and_normalized_names() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index
@@ -1646,7 +1562,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_folder_the_index_does_not_know_is_created_with_the_folders_above_it_test() -> TestResult {
+    async fn a_folder_the_index_does_not_know_is_created_with_the_folders_above_it() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/a/b/c", &files(&["deep.txt"]), 1).await;
@@ -1658,7 +1574,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rewrite_keeps_what_it_does_not_list_until_the_sweep_test() -> TestResult {
+    async fn a_rewrite_keeps_what_it_does_not_list_until_the_sweep() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &[files(&["keep.txt", "gone.txt"]), folders(&["old"])].concat(), 1).await;
@@ -1673,7 +1589,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_older_generation_does_not_lower_a_stamp_test() -> TestResult {
+    async fn an_older_generation_does_not_lower_a_stamp() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &files(&["a.txt"]), 5).await;
@@ -1686,7 +1602,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_scoped_sweep_stays_inside_its_scope_test() -> TestResult {
+    async fn a_scoped_sweep_stays_inside_its_scope() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &folders(&["a", "ab"]), 1).await;
@@ -1699,7 +1615,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_swept_folder_takes_everything_under_it_test() -> TestResult {
+    async fn a_swept_folder_takes_everything_under_it() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &folders(&["gone", "stay"]), 1).await;
@@ -1715,7 +1631,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keep_protects_a_folder_that_could_not_be_read_test() -> TestResult {
+    async fn keep_protects_a_folder_that_could_not_be_read() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &folders(&["locked"]), 1).await;
@@ -1728,7 +1644,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remove_deletes_the_path_and_everything_under_it_but_not_a_sibling_with_the_same_prefix_test() -> TestResult {
+    async fn remove_deletes_the_path_and_everything_under_it_but_not_a_sibling_with_the_same_prefix() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &[folders(&["a", "ab"]), files(&["a.txt"])].concat(), 1).await;
@@ -1745,7 +1661,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rename_moves_an_entry_and_the_paths_under_it_test() -> TestResult {
+    async fn rename_moves_an_entry_and_the_paths_under_it() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &[folders(&["a", "ab", "dest"])].concat(), 1).await;
@@ -1775,7 +1691,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rename_replaces_what_was_at_the_destination_test() -> TestResult {
+    async fn rename_replaces_what_was_at_the_destination() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &folders(&["src", "dst"]), 1).await;
@@ -1787,7 +1703,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rename_of_an_entry_the_index_does_not_hold_changes_nothing_test() -> TestResult {
+    async fn rename_of_an_entry_the_index_does_not_hold_changes_nothing() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
@@ -1801,7 +1717,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_replaced_by_a_folder_and_back_changes_kind_test() -> TestResult {
+    async fn a_file_replaced_by_a_folder_and_back_changes_kind() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &files(&["thing"]), 1).await;
@@ -1814,7 +1730,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn libraries_are_kept_apart_test() -> TestResult {
+    async fn libraries_are_kept_apart() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children("one", "/", &files(&["a.txt"]), 1).await;
@@ -1829,7 +1745,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn usability_is_recorded_per_library_and_survives_a_restart_test() -> TestResult {
+    async fn usability_is_recorded_per_library_and_survives_a_restart() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         assert!(!index.is_usable(LIB).await);
@@ -1843,7 +1759,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_corrupt_file_is_discarded_and_the_next_aggregation_rebuilds_it_test() -> TestResult {
+    async fn a_corrupt_file_is_discarded_and_the_next_aggregation_rebuilds_it() -> TestResult {
         let dir = tempfile::tempdir()?;
         let listing = dir.path().join("listing");
         tokio::fs::create_dir_all(&listing).await?;
@@ -1859,7 +1775,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_of_another_format_is_discarded_test() -> TestResult {
+    async fn a_file_of_another_format_is_discarded() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
@@ -1874,7 +1790,7 @@ mod tests {
 
     /// The paths of the folder rows that are an archive or inside one.
     async fn marked(index: &NameIndex, library: &str) -> TestResult<BTreeSet<String>> {
-        index.flush().await;
+        wait_written(index).await;
         let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM name_folders WHERE library_id = ? AND archive = 1")
             .bind(library)
             .fetch_all(pool(index))
@@ -1925,7 +1841,7 @@ mod tests {
     }
 
     async fn searched(index: &NameIndex, location: &str, terms: &[&str], kinds: EntryKinds, inside_archives: bool) -> TestResult<BTreeSet<String>> {
-        index.flush().await;
+        wait_written(index).await;
         let mut cursor = index
             .search(NameQuery {
                 library: LIB.to_string(),
@@ -1950,7 +1866,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_search_returns_the_insides_of_archives_only_when_they_are_read_test() -> TestResult {
+    async fn a_search_returns_the_insides_of_archives_only_when_they_are_read() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         library_with_archives(&index).await;
@@ -1990,7 +1906,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_search_returns_only_the_kinds_asked_for_test() -> TestResult {
+    async fn a_search_returns_only_the_kinds_asked_for() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         library_with_archives(&index).await;
@@ -2021,7 +1937,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lookup_by_path_takes_the_kinds_and_the_insides_into_account_test() -> TestResult {
+    async fn a_lookup_by_path_takes_the_kinds_and_the_insides_into_account() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         library_with_archives(&index).await;
@@ -2053,12 +1969,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_of_format_1_is_discarded_and_a_file_of_format_2_is_created_test() -> TestResult {
+    async fn a_file_of_format_1_is_discarded_and_a_file_of_format_2_is_created() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
         index.mark_usable(LIB, 1).await;
-        index.flush().await;
+        wait_written(&index).await;
         let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(pool(&index)).await?;
         assert_eq!(version, 2);
         sqlx::query("PRAGMA user_version = 1").execute(pool(&index)).await?;
@@ -2078,7 +1994,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_archive_keeps_its_kind_and_has_a_folder_row_test() -> TestResult {
+    async fn an_archive_keeps_its_kind_and_has_a_folder_row() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index
@@ -2113,7 +2029,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replace_archive_replaces_the_rows_under_an_archive_and_sets_its_record_test() -> TestResult {
+    async fn replace_archive_replaces_the_rows_under_an_archive_and_sets_its_record() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &[archives(&["pack.zip"]), folders(&["plain"])].concat(), 1).await;
@@ -2179,7 +2095,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_record_of_an_archive_is_read_set_and_forgotten_test() -> TestResult {
+    async fn the_record_of_an_archive_is_read_set_and_forgotten() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &archives(&["a.zip", "b.zip"]), 1).await;
@@ -2202,7 +2118,7 @@ mod tests {
 
     /// The paths of the archives the index holds a record of.
     async fn records(index: &NameIndex, library: &str) -> TestResult<BTreeSet<String>> {
-        index.flush().await;
+        wait_written(index).await;
         let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM name_archives WHERE library_id = ?")
             .bind(library)
             .fetch_all(pool(index))
@@ -2219,7 +2135,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleting_an_archive_or_a_folder_that_holds_one_removes_its_rows_and_record_test() -> TestResult {
+    async fn deleting_an_archive_or_a_folder_that_holds_one_removes_its_rows_and_record() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &folders(&["shelf"]), 1).await;
@@ -2253,7 +2169,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sweep_removes_the_rows_and_record_of_an_archive_it_did_not_see_test() -> TestResult {
+    async fn a_sweep_removes_the_rows_and_record_of_an_archive_it_did_not_see() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         hold_archive(&index, "/gone.zip", "g", &["g.txt"]).await;
@@ -2269,7 +2185,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn changing_the_kind_of_an_archive_removes_its_rows_and_record_test() -> TestResult {
+    async fn changing_the_kind_of_an_archive_removes_its_rows_and_record() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         hold_archive(&index, "/a.zip", "a", &["a.txt"]).await;
@@ -2284,7 +2200,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_move_to_a_hidden_name_removes_the_rows_and_record_of_an_archive_test() -> TestResult {
+    async fn a_move_to_a_hidden_name_removes_the_rows_and_record_of_an_archive() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         hold_archive(&index, "/a.zip", "a", &["a.txt"]).await;
@@ -2298,7 +2214,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rename_moves_the_rows_marks_and_records_of_archives_test() -> TestResult {
+    async fn rename_moves_the_rows_marks_and_records_of_archives() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &folders(&["shelf", "dest"]), 1).await;
@@ -2358,7 +2274,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_moved_archive_survives_the_sweep_of_a_running_aggregation_test() -> TestResult {
+    async fn a_moved_archive_survives_the_sweep_of_a_running_aggregation() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         hold_archive(&index, "/a.zip", "a", &["a.txt"]).await;
@@ -2378,7 +2294,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_stops_the_index_for_the_process_and_the_next_startup_discards_it_test() -> TestResult {
+    async fn an_error_stops_the_index_for_the_process_and_the_next_startup_discards_it() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
@@ -2387,7 +2303,7 @@ mod tests {
         // An I/O error while running: the pool can no longer be used.
         pool(&index).close().await;
         index.replace_children(LIB, "/", &files(&["b.txt"]), 2).await;
-        index.flush().await;
+        wait_written(&index).await;
         assert!(!index.is_usable(LIB).await, "the index stops answering");
         index.replace_children(LIB, "/", &files(&["c.txt"]), 3).await;
         assert!(dir.path().join("listing").join(BROKEN_MARKER_NAME).exists());
@@ -2400,7 +2316,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_entry_renamed_to_a_hidden_path_leaves_the_index_test() -> TestResult {
+    async fn an_entry_renamed_to_a_hidden_path_leaves_the_index() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index
@@ -2417,7 +2333,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_full_aggregation_whose_generation_went_back_starts_the_index_again_test() -> TestResult {
+    async fn a_full_aggregation_whose_generation_went_back_starts_the_index_again() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.begin_scan(LIB, 4).await;
@@ -2439,7 +2355,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_search_stops_when_its_cursor_is_dropped_test() -> TestResult {
+    async fn a_search_stops_when_its_cursor_is_dropped() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         let names = (0..3000).map(|number| format!("match_{number:04}.txt")).collect::<Vec<_>>();
@@ -2457,7 +2373,7 @@ mod tests {
         let mut cursor = index.search(query()).expect("the index can search");
         let first = cursor.next().await?.expect("there are matches");
         assert_eq!(first.len(), SEARCH_BATCH);
-        let task = cursor.abort_handle();
+        let task = cursor.task.abort_handle();
         drop(cursor);
         for _ in 0..200 {
             if task.is_finished() {
@@ -2478,7 +2394,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_structurally_corrupt_file_stops_the_index_and_is_discarded_next_time_test() -> TestResult {
+    async fn a_structurally_corrupt_file_stops_the_index_and_is_discarded_next_time() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         let rows = (0..2000).map(|number| NameRow::new(&format!("entry_{number:05}.txt"), NameKind::File)).collect::<Vec<_>>();
@@ -2503,7 +2419,6 @@ mod tests {
         }
 
         let corrupt = open(&dir).await;
-        corrupt.verified().await;
         assert!(!corrupt.is_usable(LIB).await, "the index stops answering");
         assert!(dir.path().join("listing").join(BROKEN_MARKER_NAME).exists());
         // Windows cannot remove the file while a connection from this pool is still open.
@@ -2511,7 +2426,6 @@ mod tests {
         drop(corrupt);
 
         let rebuilt = open(&dir).await;
-        rebuilt.verified().await;
         assert!(!rebuilt.is_usable(LIB).await, "a Library waits for a full aggregation again");
         assert!(held(&rebuilt, LIB).await?.is_empty());
         rebuilt.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
@@ -2520,11 +2434,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_index_answers_nothing_until_its_file_has_been_checked_test() -> TestResult {
+    async fn the_index_answers_nothing_until_its_file_has_been_checked() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let index = NameIndex::open_with(&dir.path().join("listing"), false).await;
+        let index = open(&dir).await;
         index.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
         index.mark_usable(LIB, 1).await;
+        pool(&index).close().await;
         let query = || NameQuery {
             library: LIB.to_string(),
             location: "/".to_string(),
@@ -2532,12 +2447,13 @@ mod tests {
             kinds: EntryKinds::all(),
             inside_archives: false,
         };
-        assert!(!index.is_usable(LIB).await, "an unchecked file is not trusted");
+        // The check runs in a task of its own, which does not start before this test waits.
+        let index = NameIndex::open(&dir.path().join("listing")).await;
+        assert!(!index.is_serving() && !index.is_usable(LIB).await, "an unchecked file is not trusted");
         assert!(index.search(query()).is_none());
         assert!(index.lookup(LIB, &["/a.txt".to_string()], &[], EntryKinds::all(), false).await.is_none());
 
-        index.verify_now().await;
-        assert!(index.is_usable(LIB).await);
+        assert!(tokio::time::timeout(HANG, index.is_usable_checked(LIB)).await?);
         assert!(index.search(query()).is_some());
         assert_eq!(
             index.lookup(LIB, &["/a.txt".to_string()], &[], EntryKinds::all(), false).await.map(|hits| hits.len()),
@@ -2547,7 +2463,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_entry_moved_during_a_full_aggregation_survives_its_sweep_test() -> TestResult {
+    async fn an_entry_moved_during_a_full_aggregation_survives_its_sweep() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.begin_scan(LIB, 1).await;
@@ -2576,7 +2492,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_entry_moved_into_a_folder_the_index_did_not_hold_survives_the_sweep_test() -> TestResult {
+    async fn an_entry_moved_into_a_folder_the_index_did_not_hold_survives_the_sweep() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
         index.begin_scan(LIB, 1).await;
@@ -2596,7 +2512,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_disabled_index_ignores_everything_test() -> TestResult {
+    async fn a_disabled_index_ignores_everything() -> TestResult {
         let index = NameIndex::disabled();
         index.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
         index.upsert(LIB, "/b.txt", NameKind::File, 1).await;
@@ -2609,7 +2525,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_directory_that_cannot_be_created_gives_a_disabled_index_test() -> TestResult {
+    async fn a_directory_that_cannot_be_created_gives_a_disabled_index() -> TestResult {
         let dir = tempfile::tempdir()?;
         let blocker = dir.path().join("blocker");
         tokio::fs::write(&blocker, b"a file where the directory should be").await?;

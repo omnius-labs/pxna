@@ -659,15 +659,10 @@ mod tests {
     use serde_json::{Value, json};
     use testresult::TestResult;
 
-    use crate::{interface::server::tests::*, state::DaemonState};
+    use crate::interface::server::tests::*;
     use omnius_pxna_engine::service::ListingConfig;
 
     const ENTRIES: &str = "/api/v1/entries";
-
-    async fn login(router: &axum::Router) -> TestResult<String> {
-        let setup = send(router, http::Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "bearer")).await?;
-        bearer(&setup)
-    }
 
     /// The Library and the path of every Entry of a page, as `library:path`.
     fn listed(body: &Value) -> TestResult<Vec<String>> {
@@ -774,20 +769,6 @@ mod tests {
 
     async fn get(router: &axum::Router, token: &str, spec: &str) -> TestResult<HttpResponse> {
         send(router, http::Method::POST, ENTRIES, &[("authorization", token)], Some(body_of(spec))).await
-    }
-
-    /// Runs a full aggregation of `library` and waits for it, which makes its name index usable.
-    async fn aggregate(state: &DaemonState, library: &str) -> TestResult {
-        state.names().verified().await;
-        state.timeline.scan(library)?;
-        for _ in 0..400 {
-            let status = state.timeline.status(library).await?;
-            if !status.running && status.completed_at.is_some() {
-                return Ok(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        Err("the aggregation did not finish".into())
     }
 
     /// The test Libraries are `photos`, whose root holds the folder `photos` with `a.7z`, `outer.7z`, and `notes.txt`, and `videos`, which is empty.
@@ -926,7 +907,6 @@ mod tests {
         std::fs::write(root.join("photos/plain.png"), b"x")?;
         let router = router(&fixture);
         let token = login(&router).await?;
-        let state = fixture.server.state.clone();
 
         // Before the aggregation a walk under a local folder reads no archive, so the archives are files, and the location is named as walked.
         let before = get(&router, &token, "location=photos/photos&recursive=true&insideArchives=true&limit=100").await?;
@@ -938,7 +918,7 @@ mod tests {
         );
         assert_eq!(strings(&before.body, "walkedLocations"), ["photos/photos"]);
 
-        aggregate(&state, "photos").await?;
+        aggregate(&router, &token, "photos").await?;
         let inside = get(&router, &token, "location=photos/photos&recursive=true&insideArchives=true&limit=100").await?;
         let mut found = listed(&inside.body)?;
         found.sort();
@@ -983,7 +963,6 @@ mod tests {
         write_pairs(&fixture)?;
         let router = router(&fixture);
         let token = login(&router).await?;
-        let state = fixture.server.state.clone();
         let base = get(&router, &token, "location=photos/x&recursive=true&limit=100").await?;
         assert_eq!(base.body["page"]["totalCount"], 3);
 
@@ -1015,7 +994,7 @@ mod tests {
         assert_eq!(flat.body["page"]["totalCount"], 5);
 
         // A location inside an archive is covered by a recursive location above it only with the insides, which the index answers once it is usable.
-        aggregate(&state, "photos").await?;
+        aggregate(&router, &token, "photos").await?;
         let root = get(&router, &token, "location=photos&recursive=true&limit=1000").await?;
         let with_archive = get(&router, &token, "location=photos&location=photos/photos/a.7z&recursive=true&limit=1000").await?;
         let inside_only = get(&router, &token, "location=photos/photos/a.7z&recursive=true&limit=1000").await?;
@@ -1115,7 +1094,6 @@ mod tests {
         std::fs::write(dir.join("videos/sun.mp4"), b"x")?;
         let router = router(&fixture);
         let token = login(&router).await?;
-        let state = fixture.server.state.clone();
 
         // The index of `photos` is not usable, so its location is walked, and the walk is cut off at the limit.
         let before = get(&router, &token, "location=photos/big&location=videos&query=sun&recursive=true&limit=100").await?;
@@ -1126,8 +1104,8 @@ mod tests {
         // A walk that is the intended answer is not named, and neither is a location answered by the index.
         let plain = get(&router, &token, "location=photos/big&recursive=true&limit=100").await?;
         assert!(strings(&plain.body, "walkedLocations").is_empty());
-        aggregate(&state, "photos").await?;
-        aggregate(&state, "videos").await?;
+        aggregate(&router, &token, "photos").await?;
+        aggregate(&router, &token, "videos").await?;
         let after = get(&router, &token, "location=photos/big&location=videos&query=sun&recursive=true&limit=100").await?;
         assert!(strings(&after.body, "walkedLocations").is_empty());
         assert_eq!(strings(&after.body, "cutOffLocations"), ["photos/big"], "the limit counts the matches of the index too");
@@ -1619,12 +1597,16 @@ mod tests {
         Ok(())
     }
 
-    async fn aggregated_fixture() -> TestResult<Fixture> {
+    /// The dated files behind a router, with a token and an index that answers.
+    async fn aggregated_fixture() -> TestResult<(Fixture, axum::Router, String)> {
         let fixture = fixture(ArchiveOptions::default()).await?;
         write_dated_files(&fixture)?;
-        aggregate(&fixture.server.state, "photos").await?;
-        aggregate(&fixture.server.state, "videos").await?;
-        Ok(fixture)
+        let router = router(&fixture);
+        let token = login(&router).await?;
+        for library in ["photos", "videos"] {
+            aggregate(&router, &token, library).await?;
+        }
+        Ok((fixture, router, token))
     }
 
     const TIMELINE: &str = "sort=timeline_date&limit=100";
@@ -1698,9 +1680,7 @@ mod tests {
 
     #[tokio::test]
     async fn timeline_date_order_reads_two_libraries_by_cursor_month_and_around_test() -> TestResult {
-        let fixture = aggregated_fixture().await?;
-        let router = router(&fixture);
-        let token = login(&router).await?;
+        let (_fixture, router, token) = aggregated_fixture().await?;
 
         let all = get(&router, &token, &format!("{BOTH}&{TIMELINE}")).await?;
         assert_eq!(all.status, StatusCode::OK, "{}", all.body);
@@ -1748,9 +1728,7 @@ mod tests {
 
     #[tokio::test]
     async fn timeline_date_order_reads_folders_archives_and_direct_children_test() -> TestResult {
-        let fixture = aggregated_fixture().await?;
-        let router = router(&fixture);
-        let token = login(&router).await?;
+        let (_fixture, router, token) = aggregated_fixture().await?;
         let list = |query: &'static str| {
             let (router, token) = (router.clone(), token.clone());
             async move {
@@ -1835,7 +1813,6 @@ mod tests {
         write_dated(&dir.join("videos/sun.mp4"), 1, (2024, 3, 1))?;
         let router = router(&fixture);
         let token = login(&router).await?;
-        let state = fixture.server.state.clone();
 
         // The index of `photos` is not usable and nothing is aggregated, so the matches are found by a walk and have no timeline date yet.
         let query = "location=photos/big&location=videos&query=sun&recursive=true";
@@ -1850,8 +1827,8 @@ mod tests {
         );
         assert!(month_counts(&months(&router, &token, query).await?.body).is_empty());
 
-        aggregate(&state, "photos").await?;
-        aggregate(&state, "videos").await?;
+        aggregate(&router, &token, "photos").await?;
+        aggregate(&router, &token, "videos").await?;
         let after = get(&router, &token, &format!("{query}&{TIMELINE}")).await?;
         assert!(strings(&after.body, "walkedLocations").is_empty());
         assert_eq!(strings(&after.body, "cutOffLocations"), ["photos/big"]);
@@ -1913,9 +1890,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_months_equal_the_pages_over_every_scope_and_filter_test() -> TestResult {
-        let fixture = aggregated_fixture().await?;
-        let router = router(&fixture);
-        let token = login(&router).await?;
+        let (_fixture, router, token) = aggregated_fixture().await?;
         let mut checked = 0;
         for locations in [
             "location=photos&location=videos",
@@ -1956,9 +1931,7 @@ mod tests {
 
     #[tokio::test]
     async fn timeline_date_order_rejects_what_it_does_not_accept_test() -> TestResult {
-        let fixture = aggregated_fixture().await?;
-        let router = router(&fixture);
-        let token = login(&router).await?;
+        let (_fixture, router, token) = aggregated_fixture().await?;
         let cursor = "2024-03-15T12:00:00photos/photos/p1.png";
         for query in [
             "order=asc",

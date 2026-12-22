@@ -346,6 +346,11 @@ mod tests {
     use crate::service::listing::{FilterRequest, ListRequest, Place, ScopeRequest};
     use crate::service::{Engine, EngineConfig, LibraryConfig, ListingConfig, listing::tests::write_nested_archives};
 
+    /// More Entries than any fixture of this module has.
+    const MAX_ENTRIES: usize = 1000;
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+
     /// The daemon over two Libraries, `photos` at `dir/library` and `videos` at `dir/videos`, and where they are.
     struct Fixture {
         dir: tempfile::TempDir,
@@ -406,11 +411,11 @@ mod tests {
 
     /// Runs a full aggregation of `library` and waits for it, which makes its name index usable.
     async fn aggregate(state: &Engine, library: &str) -> TestResult {
-        state.names.verified().await;
+        tokio::time::timeout(HANG, state.timeline.names.is_usable_checked(library)).await?;
         state.timeline.scan(library)?;
         for _ in 0..400 {
             let status = state.timeline.status(library).await?;
-            if !status.running && status.completed_at.is_some() {
+            if !status.running && status.completed_at.is_some() && state.timeline.names.is_usable(library).await {
                 return Ok(());
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -493,6 +498,7 @@ mod tests {
         assert_eq!(page.previous, None);
         loop {
             seen.extend(listed(&page));
+            assert!(seen.len() <= MAX_ENTRIES, "the pages repeat: {seen:?}");
             dates.extend(page.entries.iter().map(|found| found.date.text()));
             let Some(next) = page.next.clone() else { break };
             page = self::page(state, locations, options, &TimelineAnchor::After(next), limit).await?;
@@ -517,6 +523,7 @@ mod tests {
             let mut current = listed(&page);
             current.extend(back);
             back = current;
+            assert!(back.len() <= MAX_ENTRIES, "the pages repeat: {back:?}");
             let Some(previous) = page.previous.clone() else { break };
             page = self::page(state, locations, options, &TimelineAnchor::Before(previous), limit).await?;
         }
@@ -905,6 +912,7 @@ mod tests {
         let mut page = timeline.page(scope, &HashMap::new(), options, &TimelineAnchor::Newest, limit).await?;
         loop {
             seen.extend(listed(&page));
+            assert!(seen.len() <= MAX_ENTRIES, "the pages repeat: {seen:?}");
             for found in &page.entries {
                 let month = found.date.text()[..7].to_string();
                 match months.last_mut() {
