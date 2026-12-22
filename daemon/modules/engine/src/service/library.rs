@@ -22,12 +22,6 @@ use crate::{
     },
 };
 
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(any(test, feature = "test-support"))]
-use crate::service::listing::FolderPage;
-#[cfg(test)]
-use crate::service::listing::{SearchPage, SearchResults, SearchSource};
-
 mod children;
 pub use children::{ChildProbe, ChildProbeCache};
 mod config;
@@ -93,20 +87,6 @@ impl LibraryBrowser {
         EntryConverter::new(&library.path).convert(&entry)
     }
 
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn list_folder_entries(&self, library_id: &str, path: &str, options: &ListOptions) -> Result<FolderPage> {
-        Ok(self.snapshot(library_id, path, options).await?.page(options))
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    /// Library ごとの一覧を並べ方の順にまとめる。`libraries` は要求の順の Library の id と、その Library の評価とタグで引いた条件の組である。
-    /// 起点の `path` は Library が 1 つのときだけ指定でき、複数のときは各 Library のルートから探す。
-    pub async fn search_entries(&self, libraries: Vec<(String, ListOptions)>, path: &str, options: &ListOptions) -> Result<SearchPage> {
-        Ok(self.search_results(libraries, path).await?.page(options))
-    }
-
     /// The page of `options` of the Entries of the locations of `scope`, merged in the order of the sort. `selections` holds, by Library id, the rating and tag selection
     /// that `options`' rating and tag conditions came to for the requesting user in that Library.
     pub async fn list_entries(&self, scope: &Scope, selections: &HashMap<String, MarkSelection>, options: &ListOptions) -> Result<ScopeListing> {
@@ -146,7 +126,7 @@ impl LibraryBrowser {
                 .with_excludes(location.excludes().clone());
             let path = location.location().path().absolute();
             let snapshot = self.snapshot_of(library, &path, location.folder().clone(), location.entry(), &options).await?;
-            Ok::<_, Error>(ListingSource::for_location(
+            Ok::<_, Error>(ListingSource::new(
                 location.location().clone(),
                 snapshot,
                 options,
@@ -154,28 +134,6 @@ impl LibraryBrowser {
             ))
         }))
         .await
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    async fn search_results(&self, libraries: Vec<(String, ListOptions)>, path: &str) -> Result<SearchResults> {
-        let mut seen = HashSet::new();
-        for (library_id, _) in &libraries {
-            self.library(library_id)?;
-            if !seen.insert(library_id.as_str()) {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("duplicate library id: {library_id}")));
-            }
-        }
-        if libraries.len() > 1 && !LibraryRelativePath::parse(path)?.segments().is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("path can be given only with one library"));
-        }
-        let snapshots = futures::future::try_join_all(libraries.iter().map(|(library_id, options)| self.snapshot(library_id, path, options))).await?;
-        let sources = libraries
-            .into_iter()
-            .zip(snapshots)
-            .map(|((library_id, options), snapshot)| SearchSource::new(&library_id, snapshot, options))
-            .collect();
-        Ok(SearchResults::new(sources))
     }
 
     pub async fn list_folder_summaries(&self, library_id: &str, path: &str, options: &SummaryOptions) -> Result<SummaryPage> {
@@ -297,14 +255,6 @@ impl LibraryBrowser {
 }
 
 impl LibraryBrowser {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    async fn snapshot(&self, library_id: &str, path: &str, options: &ListOptions) -> Result<Arc<ListingSnapshot>> {
-        let library = self.library(library_id)?;
-        let (folder, entry) = self.resolve_folder(library, path).await?;
-        self.snapshot_of(library, path, folder, &entry, options).await
-    }
-
     /// The snapshot of the listing of the folder `folder`, which is what `path` of `library` resolved to.
     async fn snapshot_of(&self, library: &LibraryConfig, path: &str, folder: ResolvedStoragePath, entry: &NestedFsEntry, options: &ListOptions) -> Result<Arc<ListingSnapshot>> {
         let library_id = library.id.as_str();
@@ -464,7 +414,11 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
-    use crate::service::{Engine, library::mutation::tests::state, listing::tests::write_nested_archives};
+    use crate::service::{
+        Engine,
+        library::mutation::tests::state,
+        listing::test_support::{Conditions, scope, values, write_nested_archives},
+    };
 
     /// A Library with the folders `a`, `a/b`, and `c`, a plain file, and `pack.7z`, which holds `dir` and the archive `nested.7z`.
     async fn library() -> TestResult<(tempfile::TempDir, Arc<Engine>)> {
@@ -477,27 +431,15 @@ mod tests {
         Ok((dir, state))
     }
 
-    /// The locations that remain and the locations that are missing, by location value, for a Scope of `values`.
-    async fn resolved(state: &Engine, values: &[&str], recursive: bool, inside_archives: bool) -> TestResult<(Vec<String>, Vec<String>)> {
-        let values = values.iter().map(|value| value.to_string()).collect::<Vec<_>>();
-        let resolved = state.library.resolve_scope(&Scope::parse(&values, recursive, inside_archives)?).await?;
-        Ok((
-            resolved.locations().iter().map(|location| location.location().value()).collect(),
-            resolved.missing().iter().map(ScopeLocation::value).collect(),
-        ))
-    }
-
-    /// The locations as the text they were parsed from.
-    fn values(locations: &[ScopeLocation]) -> Vec<String> {
-        locations.iter().map(ScopeLocation::value).collect()
-    }
-
-    fn strings(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| value.to_string()).collect()
+    /// The locations that remain and the locations that are missing, for a Scope of `locations`.
+    async fn resolved(state: &Engine, locations: &[&str], recursive: bool, inside_archives: bool) -> TestResult<(Vec<String>, Vec<String>)> {
+        let resolved = state.library.resolve_scope(&scope(locations, recursive, inside_archives)).await?;
+        let remaining = resolved.locations().iter().map(|location| location.location().clone()).collect::<Vec<_>>();
+        Ok((values(&remaining), values(resolved.missing())))
     }
 
     #[tokio::test]
-    async fn the_three_kinds_of_missing_location_are_named_and_the_others_resolve_test() -> TestResult {
+    async fn the_three_kinds_of_missing_location_are_named_and_the_others_resolve() -> TestResult {
         let (_dir, state) = library().await?;
         let (locations, missing) = resolved(&state, &["unknown/a", "test/a", "test/gone", "test/file.txt", "test/pack.7z/gone", "test"], false, false).await?;
         assert_eq!(locations, ["test/a", "test"]);
@@ -506,11 +448,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_location_whose_path_passes_through_a_plain_file_is_missing_test() -> TestResult {
+    async fn a_location_whose_path_passes_through_a_plain_file_is_missing() -> TestResult {
         let (_dir, state) = library().await?;
-        // The resolution fails with `UnsupportedType` there, and the folder listing APIs keep failing with it.
-        let options = crate::service::listing::ListOptions::from_query(&crate::service::listing::tests::query(None, None))?;
-        let error = state.library.list_folder_entries("test", "/file.txt/x", &options).await.unwrap_err();
+        // Resolving the folder fails with `UnsupportedType` there.
+        let error = state.library.get_folder("test", "/file.txt/x").await.unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::UnsupportedType);
         let (locations, missing) = resolved(&state, &["test/a", "test/file.txt/x", "test/file.txt/x/y", "test/c"], true, false).await?;
         assert_eq!(locations, ["test/a", "test/c"]);
@@ -518,14 +459,13 @@ mod tests {
         // An archive that cannot be opened is not a plain file, so its location, and a location inside it, still fail the request.
         std::fs::write(state.conf.libraries[0].path.join("broken.7z"), b"not an archive")?;
         for value in ["test/broken.7z", "test/broken.7z/x"] {
-            let scope = Scope::parse(&strings(&[value]), true, false)?;
-            assert!(state.library.resolve_scope(&scope).await.is_err(), "{value}");
+            assert!(state.library.resolve_scope(&scope(&[value], true, false)).await.is_err(), "{value}");
         }
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_scope_with_every_location_missing_has_no_location_and_names_them_all_test() -> TestResult {
+    async fn a_scope_with_every_location_missing_has_no_location_and_names_them_all() -> TestResult {
         let (_dir, state) = library().await?;
         let (locations, missing) = resolved(&state, &["test/gone", "unknown", "test/file.txt"], true, true).await?;
         assert!(locations.is_empty());
@@ -534,7 +474,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_location_covers_nothing_and_is_named_though_a_location_covers_its_path_test() -> TestResult {
+    async fn a_missing_location_covers_nothing_and_is_named_though_a_location_covers_its_path() -> TestResult {
         let (_dir, state) = library().await?;
         let (locations, missing) = resolved(&state, &["test/a/b", "test/a/gone/deeper", "test/a"], true, false).await?;
         assert_eq!(locations, ["test/a"]);
@@ -546,7 +486,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn locations_that_another_location_covers_are_dropped_test() -> TestResult {
+    async fn locations_that_another_location_covers_are_dropped() -> TestResult {
         let (_dir, state) = library().await?;
         // The covering location keeps its own position, and an identical location is kept at its first place.
         let (locations, _) = resolved(&state, &["test/a/b", "test/c", "test/a", "test/a/b/", "test/c"], true, false).await?;
@@ -563,7 +503,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_recursion_only_the_same_location_is_dropped_test() -> TestResult {
+    async fn without_recursion_only_the_same_location_is_dropped() -> TestResult {
         let (_dir, state) = library().await?;
         let (locations, _) = resolved(&state, &["test", "test/a", "test", "test/a/b", "test/a"], false, false).await?;
         assert_eq!(locations, ["test", "test/a", "test/a/b"]);
@@ -573,7 +513,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_archive_location_and_a_location_inside_one_are_covered_only_with_the_insides_test() -> TestResult {
+    async fn an_archive_location_and_a_location_inside_one_are_covered_only_with_the_insides() -> TestResult {
         let (_dir, state) = library().await?;
         let values = ["test", "test/pack.7z", "test/pack.7z/dir", "test/pack.7z/nested.7z", "test/a"];
         // Without the insides the root lists the archive as one Entry, so the archive location adds what is inside it, and a location inside the archive is covered
@@ -597,26 +537,11 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn an_error_that_is_not_a_missing_location_fails_the_request_test() -> TestResult {
-        let (_dir, state) = library().await?;
-        let values = strings(&["test", "test/a"]);
-        let scope = Scope::parse(&values, true, false)?;
-        assert!(state.library.resolve_scope(&scope).await.is_ok());
-        // A location that cannot be represented never reaches the resolution.
-        assert_eq!(*Scope::parse(&strings(&["test/../.."]), true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
-        Ok(())
-    }
-
-    /// A listing of the Entries of `locations` as `listEntries` builds it: a recursive one that reads the insides of archives when `inside_archives`.
-    async fn list(state: &Engine, locations: &[&str], name: Option<&str>, inside_archives: bool, limit: u32, offset: u64) -> TestResult<ScopeListing> {
-        let values = strings(locations);
-        let scope = Scope::parse(&values, true, inside_archives)?;
-        let mut q = crate::service::listing::tests::query(Some(offset), Some(limit));
-        q.recursive = Some(true);
-        q.query = name.map(str::to_string);
-        let options = crate::service::listing::tests::scoped(&q, &[], inside_archives);
-        Ok(state.library.list_entries(&scope, &HashMap::new(), &options).await?)
+    /// The recursive listing of `locations` through `conditions`, without a rating or tag condition.
+    async fn list(state: &Engine, locations: &[&str], conditions: Conditions<'_>) -> Result<ScopeListing> {
+        let conditions = Conditions { recursive: true, ..conditions };
+        let scope = scope(locations, true, conditions.inside_archives);
+        state.library.list_entries(&scope, &HashMap::new(), &conditions.options()).await
     }
 
     fn paths(listing: &ScopeListing) -> Vec<String> {
@@ -637,14 +562,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_locations_of_a_scope_are_listed_as_one_sequence_with_the_missing_ones_named_test() -> TestResult {
+    async fn the_locations_of_a_scope_are_listed_as_one_sequence_with_the_missing_ones_named() -> TestResult {
         let (_dir, state) = library().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::write(root.join("a/one.txt"), b"1")?;
         std::fs::write(root.join("a/b/three.txt"), b"3")?;
         std::fs::write(root.join("c/two.txt"), b"2")?;
 
-        let listing = list(&state, &["test/c", "test/gone", "test/a", "test/a/b", "unknown/x"], None, false, 100, 0).await?;
+        let listing = list(&state, &["test/c", "test/gone", "test/a", "test/a/b", "unknown/x"], Conditions::default()).await?;
         assert_eq!(
             paths(&listing),
             ["test:/a/one.txt", "test:/a/b/three.txt", "test:/c/two.txt"],
@@ -654,21 +579,34 @@ mod tests {
         assert_eq!(values(&listing.missing_locations), ["test/gone", "unknown/x"]);
         assert!(listing.cut_off_locations.is_empty() && listing.walked_locations.is_empty());
 
-        let all_missing = list(&state, &["test/gone", "unknown"], None, false, 100, 0).await?;
+        let all_missing = list(&state, &["test/gone", "unknown"], Conditions::default()).await?;
         assert!(all_missing.entries.is_empty() && all_missing.total_count == 0);
         assert_eq!(values(&all_missing.missing_locations), ["test/gone", "unknown"]);
 
         // Pages of one limit joined in order neither repeat nor skip an Entry, and `locate` returns the page of the offset it gives.
         let mut joined = Vec::new();
         for offset in 0..3 {
-            joined.extend(paths(&list(&state, &["test/c", "test/a"], None, false, 1, offset).await?));
+            joined.extend(paths(
+                &list(
+                    &state,
+                    &["test/c", "test/a"],
+                    Conditions {
+                        offset,
+                        limit: Some(1),
+                        ..Default::default()
+                    },
+                )
+                .await?,
+            ));
         }
         assert_eq!(joined, ["test:/a/one.txt", "test:/a/b/three.txt", "test:/c/two.txt"]);
-        let values = strings(&["test/c", "test/a"]);
-        let scope = Scope::parse(&values, true, false)?;
-        let mut q = crate::service::listing::tests::query(Some(0), Some(2));
-        q.recursive = Some(true);
-        let options = crate::service::listing::tests::scoped(&q, &[], false);
+        let scope = scope(&["test/c", "test/a"], true, false);
+        let options = Conditions {
+            recursive: true,
+            limit: Some(2),
+            ..Default::default()
+        }
+        .options();
         let located = state.library.list_entries_located(&scope, &HashMap::new(), &options, "test", "/c/two.txt").await?;
         assert_eq!(located.offset, 2);
         assert_eq!(paths(&located), ["test:/c/two.txt"]);
@@ -678,28 +616,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_location_walked_because_the_index_is_not_usable_is_named_test() -> TestResult {
+    async fn a_location_walked_because_the_index_is_not_usable_is_named() -> TestResult {
         let (_dir, state) = library().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::write(root.join("a/one.txt"), b"1")?;
         std::fs::write(root.join("c/one.txt"), b"1")?;
 
         // The index is not usable yet, so a recursive listing with a name condition is walked, from a local folder and not from an archive.
-        let before = list(&state, &["test/a", "test/pack.7z"], Some("one"), false, 100, 0).await?;
+        let named = Conditions {
+            query: Some("one"),
+            ..Default::default()
+        };
+        let before = list(&state, &["test/a", "test/pack.7z"], named).await?;
         assert_eq!(values(&before.walked_locations), ["test/a"]);
         assert_eq!(paths(&before), ["test:/a/one.txt"]);
         // Without a condition a walk is the intended answer and is not named.
-        assert!(list(&state, &["test/a"], None, false, 100, 0).await?.walked_locations.is_empty());
+        assert!(list(&state, &["test/a"], Conditions::default()).await?.walked_locations.is_empty());
 
         aggregate(&state).await?;
-        let after = list(&state, &["test/a", "test/c"], Some("one"), false, 100, 0).await?;
+        let after = list(&state, &["test/a", "test/c"], named).await?;
         assert!(after.walked_locations.is_empty());
         assert_eq!(paths(&after), ["test:/a/one.txt", "test:/c/one.txt"]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_location_whose_listing_reaches_the_limit_is_named_cut_off_test() -> TestResult {
+    async fn a_location_whose_listing_reaches_the_limit_is_named_cut_off() -> TestResult {
         let listing = crate::service::listing::ListingConfig {
             recursive_max_entries: 3,
             ..Default::default()
@@ -712,7 +654,7 @@ mod tests {
             std::fs::write(root.join(format!("big/{number}.txt")), b"x")?;
         }
         std::fs::write(root.join("small/only.txt"), b"x")?;
-        let listing = list(&state, &["test/big", "test/small"], None, false, 100, 0).await?;
+        let listing = list(&state, &["test/big", "test/small"], Conditions::default()).await?;
         assert_eq!(values(&listing.cut_off_locations), ["test/big"]);
         assert_eq!(listing.total_count, 4, "three of the big folder, which stops at the limit, and the small one");
         Ok(())
@@ -734,11 +676,14 @@ mod tests {
                 if path.is_empty() { format!("{name}/**") } else { format!("{name}/{path}/**") }
             })
             .collect::<Vec<_>>();
-        let scope = Scope::parse(&strings(locations), !flat, inside_archives)?.with_excludes(&patterns, &state.conf.libraries)?;
-        let mut q = crate::service::listing::tests::query(Some(0), Some(100));
-        q.recursive = Some(!flat);
-        q.query = name.map(str::to_string);
-        let options = crate::service::listing::tests::scoped(&q, &[], inside_archives);
+        let scope = scope(locations, !flat, inside_archives).with_excludes(&patterns, &state.conf.libraries)?;
+        let options = Conditions {
+            recursive: !flat,
+            inside_archives,
+            query: name,
+            ..Default::default()
+        }
+        .options();
         Ok(state.library.list_entries(&scope, &HashMap::new(), &options).await?)
     }
 
@@ -755,10 +700,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_location_at_or_under_an_excluded_place_adds_nothing_and_is_not_missing_test() -> TestResult {
+    async fn a_location_at_or_under_an_excluded_place_adds_nothing_and_is_not_missing() -> TestResult {
         let (_dir, state) = library().await?;
-        let scope = Scope::parse(&strings(&["test/a", "test/a/b", "test/a/gone", "test/c", "unknown/x", "test/a/b/c"]), true, false)?
-            .with_excludes(&["a/b/**".to_string(), "x".to_string()], &[])?;
+        let scope = scope(&["test/a", "test/a/b", "test/a/gone", "test/c", "unknown/x", "test/a/b/c"], true, false).with_excludes(&["a/b/**".to_string(), "x".to_string()], &[])?;
         let resolved = state.library.resolve_scope(&scope).await?;
         assert_eq!(
             values(&resolved.locations().iter().map(|location| location.location().clone()).collect::<Vec<_>>()),
@@ -778,7 +722,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_walk_leaves_out_the_excluded_places_test() -> TestResult {
+    async fn a_walk_leaves_out_the_excluded_places() -> TestResult {
         let (_dir, state) = library().await?;
         write_tree(&state)?;
         let all = list_without(&state, &["test/a"], &[], None, false, false).await?;
@@ -813,7 +757,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_listing_of_direct_children_leaves_out_an_excluded_child_test() -> TestResult {
+    async fn a_listing_of_direct_children_leaves_out_an_excluded_child() -> TestResult {
         let (_dir, state) = library().await?;
         write_tree(&state)?;
         let listing = list_without(&state, &["test/a"], &["test/a/cache", "test/a/b/three.txt"], None, true, false).await?;
@@ -822,7 +766,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn excluded_entries_count_neither_toward_the_total_nor_toward_the_recursion_limit_test() -> TestResult {
+    async fn excluded_entries_count_neither_toward_the_total_nor_toward_the_recursion_limit() -> TestResult {
         let listing = crate::service::listing::ListingConfig {
             recursive_max_entries: 3,
             ..Default::default()
@@ -844,7 +788,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_name_index_leaves_out_the_excluded_places_test() -> TestResult {
+    async fn the_name_index_leaves_out_the_excluded_places() -> TestResult {
         let (_dir, state) = library().await?;
         write_tree(&state)?;
         aggregate(&state).await?;
@@ -862,7 +806,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_excluded_place_inside_an_archive_applies_where_the_insides_are_read_test() -> TestResult {
+    async fn an_excluded_place_inside_an_archive_applies_where_the_insides_are_read() -> TestResult {
         let (_dir, state) = library().await?;
         // The insides of the archives of a local folder come from the name index.
         aggregate(&state).await?;
@@ -884,12 +828,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_scope_takes_at_most_sixty_four_exclusion_patterns_of_a_valid_form_test() -> TestResult {
+    async fn a_scope_takes_at_most_sixty_four_exclusion_patterns_of_a_valid_form() -> TestResult {
         let patterns = |count: usize| (0..count).map(|number| format!("**/{number}/**")).collect::<Vec<_>>();
-        let scope = || Scope::parse(&strings(&["test"]), true, false);
-        assert!(scope()?.with_excludes(&patterns(64), &[]).is_ok());
-        assert_eq!(*scope()?.with_excludes(&patterns(65), &[]).unwrap_err().kind(), ErrorKind::InvalidInput);
-        assert_eq!(*scope()?.with_excludes(&["[".to_string()], &[]).unwrap_err().kind(), ErrorKind::InvalidInput);
+        let scope = || scope(&["test"], true, false);
+        assert!(scope().with_excludes(&patterns(64), &[]).is_ok());
+        assert_eq!(*scope().with_excludes(&patterns(65), &[]).unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert_eq!(*scope().with_excludes(&["[".to_string()], &[]).unwrap_err().kind(), ErrorKind::InvalidInput);
         assert_eq!(*ScopeLocation::new("bad id", "/x").unwrap_err().kind(), ErrorKind::InvalidInput);
         Ok(())
     }

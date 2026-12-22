@@ -3,8 +3,6 @@
 
 /// A location named by its Library id and the path as it was sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg_attr(test, derive(serde::Deserialize), serde(rename_all = "camelCase"))]
 pub struct Place {
     pub library_id: String,
     pub path: String,
@@ -20,8 +18,6 @@ impl Place {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg_attr(test, derive(serde::Deserialize), serde(rename_all = "camelCase"))]
 pub struct ScopeRequest {
     pub locations: Vec<Place>,
     pub exclude_patterns: Option<Vec<String>>,
@@ -41,8 +37,6 @@ impl ScopeRequest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg_attr(test, derive(serde::Deserialize), serde(rename_all = "camelCase"))]
 pub struct FilterRequest {
     pub query: Option<String>,
     pub rating: Option<String>,
@@ -51,16 +45,12 @@ pub struct FilterRequest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg_attr(test, derive(serde::Deserialize), serde(rename_all = "lowercase"))]
 pub enum PageKind {
     Offset,
     Cursor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg_attr(test, derive(serde::Deserialize), serde(rename_all = "camelCase"))]
 pub struct PageRequest {
     pub kind: PageKind,
     pub limit: Option<u32>,
@@ -88,8 +78,6 @@ impl PageRequest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg_attr(test, derive(serde::Deserialize), serde(rename_all = "camelCase"))]
 pub struct ListRequestOptions {
     pub folders_first: Option<bool>,
     pub include_hidden: Option<bool>,
@@ -99,8 +87,6 @@ pub struct ListRequestOptions {
 
 /// The request of a listing of a Scope: the Scope and its Filter, the options, the order and the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg_attr(test, derive(serde::Deserialize), serde(rename_all = "camelCase"))]
 pub struct ListRequest {
     pub scope: ScopeRequest,
     pub filter: Option<FilterRequest>,
@@ -110,25 +96,10 @@ pub struct ListRequest {
     pub page: Option<PageRequest>,
 }
 
-impl ListRequest {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn new(scope: ScopeRequest) -> Self {
-        Self {
-            scope,
-            filter: None,
-            options: None,
-            sort: None,
-            order: None,
-            page: None,
-        }
-    }
-}
+impl ListRequest {}
 
 /// The request for the per-month counts of a Scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg_attr(test, derive(serde::Deserialize), serde(rename_all = "camelCase"))]
 pub struct MonthsRequest {
     pub scope: ScopeRequest,
     pub filter: Option<FilterRequest>,

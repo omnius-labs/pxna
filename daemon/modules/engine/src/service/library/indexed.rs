@@ -171,7 +171,11 @@ impl IndexedListing {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, io::Cursor, path::Path, time::Duration};
+    use std::{
+        collections::{BTreeSet, HashMap},
+        path::Path,
+        time::Duration,
+    };
 
     use crate::model::Rating;
     use testresult::TestResult;
@@ -180,7 +184,10 @@ mod tests {
     use crate::service::{
         Engine,
         library::mutation::tests::{state, state_with_clock},
-        listing::{EntryKind, EntryKinds, ListOptions, ListingConfig, SearchPage, SearchQuery},
+        listing::{
+            ListingConfig, ListingSource, ScopeListing, ScopeResults,
+            test_support::{Conditions, scope, values, write_7z},
+        },
     };
 
     const LIBRARY: &str = "test";
@@ -195,45 +202,47 @@ mod tests {
         Ok(())
     }
 
-    fn write_7z(path: &Path, entries: &[(&str, &[u8])]) -> TestResult {
-        let mut writer = sevenz_rust2::ArchiveWriter::create(path)?;
-        writer.push_archive_entries(
-            entries.iter().map(|(name, _)| sevenz_rust2::ArchiveEntry::new_file(name)).collect(),
-            entries.iter().map(|(_, bytes)| sevenz_rust2::SourceReader::new(Cursor::new(bytes.to_vec()))).collect(),
-        )?;
-        writer.finish()?;
-        Ok(())
+    /// Every kind, so that a listing leaves nothing out by its kind.
+    const ALL: &[&str] = &["folder", "archive", "image", "video", "other"];
+
+    struct Listing {
+        page: ScopeListing,
+        /// Whether the name index answered and not a walk.
+        indexed: bool,
     }
 
-    /// A search of the test Library, as the search route builds it: the rating and tag condition is read for the user first.
-    async fn search(state: &Engine, query: Option<&str>, rating: Option<&str>, tags: &[&str], recursive: bool, path: &str) -> TestResult<SearchPage> {
-        let params = SearchQuery {
-            library_ids: vec![LIBRARY.to_string()],
-            path: None,
-            recursive: Some(recursive),
-            query: query.map(str::to_string),
-            rating: rating.map(str::to_string),
-            tag: tags.iter().map(|tag| tag.to_string()).collect(),
-            sort: None,
-            order: None,
-            folders_first: None,
-            offset: None,
-            locate: None,
-            locate_library_id: None,
-            limit: Some(1000),
-        };
-        let options = ListOptions::from_search(&params)?;
+    /// The listing of `path` for the test user.
+    async fn list(state: &Engine, path: &str, conditions: Conditions<'_>) -> TestResult<Listing> {
+        let options = conditions.options();
         let selection = options.marks().select(&state.rating_tags, USER, LIBRARY).await?;
-        let options = options.with_selection(selection);
-        Ok(state.library.search_entries(vec![(LIBRARY.to_string(), options.clone())], path, &options).await?)
+        let scope = scope(&[&format!("{LIBRARY}{path}")], conditions.recursive, conditions.inside_archives);
+        let resolved = state.library.resolve_scope(&scope).await?;
+        let sources = state.library.scope_sources(&resolved, &HashMap::from([(LIBRARY.to_string(), selection)]), &options).await?;
+        let indexed = sources.iter().all(ListingSource::is_indexed);
+        Ok(Listing {
+            page: ScopeResults::new(sources, Vec::new()).page(&options),
+            indexed,
+        })
     }
 
-    async fn find(state: &Engine, query: &str) -> TestResult<SearchPage> {
+    async fn search(state: &Engine, query: Option<&str>, rating: Option<&str>, tags: &[&str], recursive: bool, path: &str) -> TestResult<Listing> {
+        let conditions = Conditions {
+            recursive,
+            query,
+            rating,
+            tags,
+            kinds: ALL,
+            ..Default::default()
+        };
+        list(state, path, conditions).await
+    }
+
+    async fn find(state: &Engine, query: &str) -> TestResult<Listing> {
         search(state, Some(query), None, &[], true, "/").await
     }
 
-    fn paths(listing: &SearchPage) -> BTreeSet<String> {
-        listing.entries.iter().map(|entry| entry.entry.path.clone()).collect()
+    fn paths(listing: &Listing) -> BTreeSet<String> {
+        listing.page.entries.iter().map(|entry| entry.entry.path.clone()).collect()
     }
 
     fn set(paths: &[&str]) -> BTreeSet<String> {
@@ -261,7 +270,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_index_returns_the_entries_a_walk_returns_test() -> TestResult {
+    async fn the_index_returns_the_entries_a_walk_returns() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "ＡＢＣ.txt", b"1")?;
@@ -307,13 +316,13 @@ mod tests {
             let listing = find(&state, query).await?;
             assert!(listing.indexed, "{query}");
             assert_eq!(&paths(&listing), expected, "{query}");
-            assert!(listing.truncated_library_ids.is_empty());
+            assert!(listing.page.cut_off_locations.is_empty());
         }
         Ok(())
     }
 
     #[tokio::test]
-    async fn searches_the_index_does_not_answer_walk_and_say_so_test() -> TestResult {
+    async fn searches_the_index_does_not_answer_walk_and_say_so() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "top.txt", b"1")?;
@@ -343,7 +352,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_only_finds_what_is_under_it_test() -> TestResult {
+    async fn a_start_only_finds_what_is_under_it() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "a/target.txt", b"1")?;
@@ -357,7 +366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_entry_changed_after_aggregation_shows_its_current_state_test() -> TestResult {
+    async fn an_entry_changed_after_aggregation_shows_its_current_state() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "keep.txt", b"short")?;
@@ -371,13 +380,13 @@ mod tests {
         let listing = find(&state, "txt").await?;
         assert!(listing.indexed);
         assert_eq!(paths(&listing), set(&["/keep.txt"]), "Entries deleted since the aggregation are dropped");
-        assert_eq!(listing.total_count, 1);
-        assert_eq!(listing.entries[0].entry.metadata.size, 31, "the size is read when the snapshot is built");
+        assert_eq!(listing.page.total_count, 1);
+        assert_eq!(listing.page.entries[0].entry.metadata.size, 31, "the size is read when the snapshot is built");
         Ok(())
     }
 
     #[tokio::test]
-    async fn the_limit_counts_matches_not_walked_entries_test() -> TestResult {
+    async fn the_limit_counts_matches_not_walked_entries() -> TestResult {
         let listing = ListingConfig {
             recursive_max_entries: 10,
             snapshot_capacity_entries: 100,
@@ -396,20 +405,20 @@ mod tests {
         let rare = find(&state, "needle").await?;
         assert!(rare.indexed);
         assert_eq!(
-            (rare.total_count, rare.truncated_library_ids.len()),
+            (rare.page.total_count, rare.page.cut_off_locations.len()),
             (3, 0),
             "fewer matches than the limit are not cut off, on a Library larger than the limit"
         );
 
         let common = find(&state, "keep").await?;
         assert!(common.indexed);
-        assert_eq!(common.total_count, 10);
-        assert_eq!(common.truncated_library_ids, vec![LIBRARY.to_string()]);
+        assert_eq!(common.page.total_count, 10);
+        assert_eq!(values(&common.page.cut_off_locations), ["test/"]);
         Ok(())
     }
 
     #[tokio::test]
-    async fn the_limit_counts_matches_that_still_exist_test() -> TestResult {
+    async fn the_limit_counts_matches_that_still_exist() -> TestResult {
         let listing = ListingConfig {
             recursive_max_entries: 5,
             snapshot_capacity_entries: 100,
@@ -435,38 +444,32 @@ mod tests {
         }
         let none = find(&state, "gone_").await?;
         assert!(none.indexed);
-        assert_eq!((none.total_count, none.truncated_library_ids.len()), (0, 0));
+        assert_eq!((none.page.total_count, none.page.cut_off_locations.len()), (0, 0));
         let few = find(&state, "some_").await?;
-        assert_eq!((few.total_count, few.truncated_library_ids.len()), (3, 0), "three remain, which is below the limit of five");
+        assert_eq!(
+            (few.page.total_count, few.page.cut_off_locations.len()),
+            (3, 0),
+            "three remain, which is below the limit of five"
+        );
         let many = find(&state, "most_").await?;
-        assert_eq!(many.total_count, 5, "seven remain, and the limit is of five");
-        assert_eq!(many.truncated_library_ids.len(), 1);
+        assert_eq!(many.page.total_count, 5, "seven remain, and the limit is of five");
+        assert_eq!(many.page.cut_off_locations.len(), 1);
         Ok(())
     }
 
     #[tokio::test]
-    async fn an_answer_is_dropped_when_the_index_fails_while_the_attributes_are_read_test() -> TestResult {
+    async fn an_answer_is_dropped_when_the_index_fails_while_the_attributes_are_read() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "a.txt", b"1")?;
         write(&root, "b.txt", b"2")?;
         aggregate(&state).await?;
-        let params = SearchQuery {
-            library_ids: vec![LIBRARY.to_string()],
-            path: None,
-            recursive: Some(true),
-            query: Some("txt".to_string()),
-            rating: None,
-            tag: vec![],
-            sort: None,
-            order: None,
-            folders_first: None,
-            offset: None,
-            locate: None,
-            locate_library_id: None,
-            limit: Some(10),
+        let named = Conditions {
+            recursive: true,
+            query: Some("txt"),
+            ..Default::default()
         };
-        let conditions = ListOptions::from_search(&params)?.index_conditions().expect("a name condition is one the index answers");
+        let conditions = named.options().index_conditions().expect("a name condition is one the index answers");
         let indexed = state.library.indexed.clone();
         let library = state.conf.libraries[0].clone();
         // Hold every permit of the detail batch, so the reads of the attributes wait.
@@ -502,7 +505,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_entry_renamed_to_a_hidden_name_is_not_found_test() -> TestResult {
+    async fn an_entry_renamed_to_a_hidden_name_is_not_found() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "visible.png", b"1")?;
@@ -522,7 +525,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rating_and_tag_conditions_match_a_walk_and_follow_writes_test() -> TestResult {
+    async fn rating_and_tag_conditions_match_a_walk_and_follow_writes() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "a.png", b"1")?;
@@ -562,7 +565,7 @@ mod tests {
         let before = search(&state, None, Some("good"), &[], true, "/").await?;
         state.rating_tags.set_rating(USER, LIBRARY, "/c.png", Some(Rating::Good)).await?;
         let after = search(&state, None, Some("good"), &[], true, "/").await?;
-        assert_ne!(before.snapshot, after.snapshot);
+        assert_ne!(before.page.snapshot, after.page.snapshot);
         assert_eq!(paths(&after), set(&["/a.png", "/c.png"]));
         let unrated = search(&state, None, Some("none"), &[], true, "/").await?;
         assert_eq!(paths(&unrated), set(&["/sub/d.png"]));
@@ -570,7 +573,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_recursive_listing_from_the_index_returns_nothing_inside_an_archive_test() -> TestResult {
+    async fn a_recursive_listing_from_the_index_returns_nothing_inside_an_archive() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "report.txt", b"1")?;
@@ -627,31 +630,21 @@ mod tests {
         query: Option<&str>,
         rating: Option<&str>,
         tags: &[&str],
-        kinds: &[EntryKind],
+        kinds: &[&str],
         inside_archives: bool,
     ) -> TestResult<(BTreeSet<String>, bool)> {
-        let params = SearchQuery {
-            library_ids: vec![LIBRARY.to_string()],
-            path: None,
-            recursive: Some(true),
-            query: query.map(str::to_string),
-            rating: rating.map(str::to_string),
-            tag: tags.iter().map(|tag| tag.to_string()).collect(),
-            sort: None,
-            order: None,
-            folders_first: None,
-            offset: None,
-            locate: None,
-            locate_library_id: None,
-            limit: Some(1000),
+        let conditions = Conditions {
+            recursive: true,
+            inside_archives,
+            query,
+            rating,
+            tags,
+            kinds,
+            ..Default::default()
         };
-        let options = ListOptions::from_search(&params)?.with_scope(EntryKinds::of(kinds.iter().copied()), inside_archives);
-        let selection = options.marks().select(&state.rating_tags, USER, LIBRARY).await?;
-        let options = options.with_selection(selection);
-        let snapshot = state.library.snapshot(LIBRARY, path, &options).await?;
-        let page = snapshot.page(&options);
-        assert!(!page.truncated);
-        Ok((page.entries.iter().map(|entry| entry.path.clone()).collect(), snapshot.entries().indexed()))
+        let listing = list(state, path, conditions).await?;
+        assert!(listing.page.cut_off_locations.is_empty());
+        Ok((paths(&listing), listing.indexed))
     }
 
     /// A Library with an archive that holds a folder, images, and a nested archive, beside entries outside archives.
@@ -669,11 +662,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_index_returns_the_insides_of_archives_only_when_they_are_read_test() -> TestResult {
+    async fn the_index_returns_the_insides_of_archives_only_when_they_are_read() -> TestResult {
         let (_dir, state) = state().await?;
         library_with_archives(&state).await?;
         aggregate(&state).await?;
-        let none: &[EntryKind] = &[];
+        let none: &[&str] = &[];
 
         // Without the insides there is no condition for the index to answer, so a walk lists the archive as one Entry.
         let (listed, indexed) = scoped(&state, "/", None, None, &[], none, false).await?;
@@ -715,36 +708,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_kinds_limit_what_the_index_returns_test() -> TestResult {
+    async fn the_kinds_limit_what_the_index_returns() -> TestResult {
         let (_dir, state) = state().await?;
         library_with_archives(&state).await?;
         aggregate(&state).await?;
 
-        let (listed, indexed) = scoped(&state, "/", None, None, &[], &[EntryKind::Archive], true).await?;
+        let (listed, indexed) = scoped(&state, "/", None, None, &[], &["archive"], true).await?;
         assert!(indexed);
         assert_eq!(
             listed,
             set(&["/pack.7z", "/pack.7z/nested.7z"]),
             "an archive that is asked for is returned though it is read like a folder"
         );
-        let (listed, _) = scoped(&state, "/", None, None, &[], &[EntryKind::Folder], true).await?;
+        let (listed, _) = scoped(&state, "/", None, None, &[], &["folder"], true).await?;
         assert_eq!(listed, set(&["/sub", "/pack.7z/dir", "/pack.7z/dir/deeper"]));
-        let (listed, _) = scoped(&state, "/", None, None, &[], &[EntryKind::Folder], false).await?;
+        let (listed, _) = scoped(&state, "/", None, None, &[], &["folder"], false).await?;
         assert_eq!(listed, set(&["/sub"]));
-        let (listed, _) = scoped(&state, "/", None, None, &[], &[EntryKind::Image, EntryKind::Video], true).await?;
+        let (listed, _) = scoped(&state, "/", None, None, &[], &["image", "video"], true).await?;
         assert_eq!(
             listed,
             set(&["/sub/inner.png", "/pack.7z/dir/b.png", "/pack.7z/dir/deeper/d.mp4", "/pack.7z/nested.7z/c.png"])
         );
-        let (listed, _) = scoped(&state, "/", None, None, &[], &[EntryKind::Video], true).await?;
+        let (listed, _) = scoped(&state, "/", None, None, &[], &["video"], true).await?;
         assert_eq!(listed, set(&["/pack.7z/dir/deeper/d.mp4"]));
-        let (listed, _) = scoped(&state, "/", Some("t"), None, &[], &[EntryKind::Other], true).await?;
+        let (listed, _) = scoped(&state, "/", Some("t"), None, &[], &["other"], true).await?;
         assert_eq!(listed, set(&["/top.txt", "/pack.7z/a.txt"]));
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_rating_or_tag_condition_keeps_images_and_videos_among_the_kinds_test() -> TestResult {
+    async fn a_rating_or_tag_condition_keeps_images_and_videos_among_the_kinds() -> TestResult {
         let (_dir, state) = state().await?;
         library_with_archives(&state).await?;
         state.rating_tags.set_rating(USER, LIBRARY, "/pack.7z/dir/b.png", Some(Rating::Good)).await?;
@@ -752,20 +745,20 @@ mod tests {
         state.rating_tags.set_rating(USER, LIBRARY, "/sub/inner.png", Some(Rating::Good)).await?;
         state.rating_tags.set_entry_tags(USER, LIBRARY, "/pack.7z/nested.7z/c.png", &["trip".to_string()]).await?;
         aggregate(&state).await?;
-        let none: &[EntryKind] = &[];
+        let none: &[&str] = &[];
 
         let (listed, indexed) = scoped(&state, "/", None, Some("good"), &[], none, true).await?;
         assert!(indexed);
         assert_eq!(listed, set(&["/sub/inner.png", "/pack.7z/dir/b.png", "/pack.7z/dir/deeper/d.mp4"]));
         let (listed, _) = scoped(&state, "/", None, Some("good"), &[], none, false).await?;
         assert_eq!(listed, set(&["/sub/inner.png"]), "what is inside an archive is not found unless the insides are read");
-        let (listed, _) = scoped(&state, "/", None, Some("good"), &[], &[EntryKind::Video], true).await?;
+        let (listed, _) = scoped(&state, "/", None, Some("good"), &[], &["video"], true).await?;
         assert_eq!(listed, set(&["/pack.7z/dir/deeper/d.mp4"]));
-        let (listed, _) = scoped(&state, "/", None, Some("good"), &[], &[EntryKind::Folder, EntryKind::Other], true).await?;
+        let (listed, _) = scoped(&state, "/", None, Some("good"), &[], &["folder", "other"], true).await?;
         assert!(listed.is_empty(), "folders and other files cannot be rated, so nothing is left of those kinds");
         let (listed, _) = scoped(&state, "/", None, None, &["trip"], none, true).await?;
         assert_eq!(listed, set(&["/pack.7z/nested.7z/c.png"]));
-        let (listed, _) = scoped(&state, "/", None, None, &["trip"], &[EntryKind::Video], true).await?;
+        let (listed, _) = scoped(&state, "/", None, None, &["trip"], &["video"], true).await?;
         assert!(listed.is_empty());
         let (listed, _) = scoped(&state, "/", None, Some("none"), &[], none, true).await?;
         assert_eq!(listed, set(&["/pack.7z/nested.7z/c.png"]), "the unrated images and videos, those inside archives included");
@@ -775,7 +768,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rated_entry_deleted_externally_does_not_appear_test() -> TestResult {
+    async fn a_rated_entry_deleted_externally_does_not_appear() -> TestResult {
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "keep.png", b"1")?;

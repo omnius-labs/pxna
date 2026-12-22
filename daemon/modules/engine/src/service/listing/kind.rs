@@ -104,7 +104,7 @@ impl EntryKinds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::listing::tests::{entry, file, folder};
+    use crate::service::listing::test_support::{entry, file, folder};
 
     fn link(name: &str) -> Entry {
         let mut e = entry(name);

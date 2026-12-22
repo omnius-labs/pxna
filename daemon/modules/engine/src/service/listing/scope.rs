@@ -127,31 +127,6 @@ impl Scope {
     }
 }
 
-/// Test helpers: the tests name a location by the compact text `library/path`, which is the Library id and the path as given, the path with its leading `/` or none.
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-impl ScopeLocation {
-    /// Splits `value` at its first `/` into the Library id and the path, which is empty when there is none.
-    pub fn parse(value: &str) -> Result<Self> {
-        let (library_id, path) = value.find('/').map_or((value, ""), |index| value.split_at(index));
-        Self::new(library_id, path)
-    }
-
-    /// The text `parse` was given, which `parse` reads back as this location.
-    pub fn value(&self) -> String {
-        format!("{}{}", self.library_id, self.given_path)
-    }
-}
-
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-impl Scope {
-    /// A Scope of the locations named by `ScopeLocation::parse`.
-    pub fn parse(values: &[String], recursive: bool, inside_archives: bool) -> Result<Self> {
-        Self::new(values.iter().map(|value| ScopeLocation::parse(value)).collect::<Result<_>>()?, recursive, inside_archives)
-    }
-}
-
 /// Where a resolved location is: its Library, its Library-relative path, and the archive files on the way to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocationPlace {
@@ -303,11 +278,10 @@ impl ResolvedScope {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use testresult::TestResult;
 
-    fn parse(value: &str) -> Result<ScopeLocation> {
-        ScopeLocation::parse(value)
-    }
+    use super::*;
+    use crate::service::listing::test_support::{location, values};
 
     fn scope(recursive: bool, inside_archives: bool) -> Scope {
         Scope {
@@ -328,53 +302,31 @@ mod tests {
     }
 
     #[test]
-    fn a_location_value_is_a_library_id_and_a_path_test() -> testresult::TestResult {
-        let location = parse("photos/2025/trip")?;
-        assert_eq!(
-            (location.library_id(), location.path().segments(), location.value().as_str()),
-            ("photos", &["2025".to_string(), "trip".to_string()][..], "photos/2025/trip")
-        );
-        let root = parse("photos")?;
-        assert_eq!((root.library_id(), root.path().segments().len()), ("photos", 0));
-        // The trailing slash and `.` are not significant, `..` cancels a segment, and the value is kept as it was given.
-        let unclean = parse("photos/a/../b/./")?;
-        assert_eq!(unclean.path().segments(), ["b".to_string()]);
-        assert_eq!(unclean.value(), "photos/a/../b/./");
-        assert_eq!(parse("photos/")?.path().segments().len(), 0);
-        // A path inside an archive is an ordinary path to the parser.
-        assert_eq!(parse("photos/pack.7z/dir")?.path().segments(), ["pack.7z".to_string(), "dir".to_string()]);
-        Ok(())
-    }
-
-    #[test]
-    fn a_malformed_location_value_is_invalid_input_test() {
-        for value in ["", "/photos", "/", "photos/../..", "photos/a\\b", "photos/C:/x", "photos/a\0b"] {
-            assert_eq!(*parse(value).unwrap_err().kind(), ErrorKind::InvalidInput, "{value:?}");
+    fn a_location_keeps_its_path_as_given_and_names_a_clean_one() -> TestResult {
+        // The leading and the trailing slash and `.` are not significant, and `..` cancels a segment.
+        for (given, clean) in [
+            ("/2025/trip", "/2025/trip"),
+            ("2025/trip", "/2025/trip"),
+            ("/a/../b/./", "/b"),
+            ("", "/"),
+            ("/", "/"),
+            ("/pack.7z/dir", "/pack.7z/dir"),
+        ] {
+            let location = ScopeLocation::new("photos", given)?;
+            assert_eq!(
+                (location.library_id(), location.given_path(), location.path().absolute().as_str()),
+                ("photos", given, clean)
+            );
         }
-    }
-
-    #[test]
-    fn a_location_is_built_from_a_library_id_and_a_path_kept_as_given_test() -> testresult::TestResult {
-        let location = ScopeLocation::new("photos", "/a/../b/./")?;
-        assert_eq!(
-            (location.library_id(), location.given_path(), location.path().segments()),
-            ("photos", "/a/../b/./", ["b".to_string()].as_slice())
-        );
-        assert_eq!(location.value(), "photos/a/../b/./");
-        // A path with or without its leading `/`, and the root as `/` or as nothing, are the same place and different locations as given.
-        assert_eq!(ScopeLocation::new("photos", "/")?.path().segments(), ScopeLocation::new("photos", "")?.path().segments());
+        // Locations differ by what was given, though they name one place.
+        assert_eq!(ScopeLocation::new("photos", "/x")?, ScopeLocation::new("photos", "/x")?);
         assert_ne!(ScopeLocation::new("photos", "/x")?, ScopeLocation::new("photos", "/x/")?);
         assert_ne!(ScopeLocation::new("photos", "/x")?, ScopeLocation::new("videos", "/x")?);
-        assert_eq!(ScopeLocation::new("photos", "/x")?, ScopeLocation::new("photos", "/x")?);
-        // `parse` reads back what `value` gives.
-        for value in ["photos", "photos/", "photos/x", "photos/a/../b/./"] {
-            assert_eq!(parse(value)?.value(), value);
-        }
         Ok(())
     }
 
     #[test]
-    fn a_location_with_an_invalid_library_id_or_path_is_invalid_input_test() {
+    fn a_location_with_an_invalid_library_id_or_path_is_invalid_input() {
         let long = "a".repeat(65);
         for library_id in ["", ".", "..", "a b", "a/b", "ph\"otos", "フォト", long.as_str()] {
             assert_eq!(*ScopeLocation::new(library_id, "/").unwrap_err().kind(), ErrorKind::InvalidInput, "{library_id:?}");
@@ -389,18 +341,21 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_of_locations_has_one_to_sixty_four_test() {
-        let locations = |count: usize| (0..count).map(|number| ScopeLocation::new("photos", &format!("/{number}")).unwrap()).collect::<Vec<_>>();
-        assert_eq!(Scope::new(locations(1), true, false).unwrap().locations().len(), 1);
-        assert_eq!(Scope::new(locations(64), true, false).unwrap().locations().len(), 64);
-        assert_eq!(*Scope::new(locations(65), true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
-        assert_eq!(*Scope::new(Vec::new(), true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
+    fn a_scope_has_one_to_sixty_four_locations_in_the_order_given() -> TestResult {
+        let locations = |count: usize| (0..count).map(|number| location(&format!("photos/{number}"))).collect::<Vec<_>>();
+        for count in [1, 64] {
+            assert_eq!(Scope::new(locations(count), true, false)?.locations(), locations(count));
+        }
+        for count in [0, 65] {
+            assert_eq!(*Scope::new(locations(count), true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
+        }
+        Ok(())
     }
 
     #[test]
-    fn a_missing_location_given_twice_is_named_once_as_given_test() {
-        let missing = |value: &str| LocationResolution::Missing(parse(value).unwrap());
-        let scope = Scope::new(vec![parse("photos").unwrap()], true, false).unwrap();
+    fn a_missing_location_given_twice_is_named_once_as_given() {
+        let missing = |value: &str| LocationResolution::Missing(location(value));
+        let scope = Scope::new(vec![location("photos")], true, false).unwrap();
         let resolved = ResolvedScope::new(
             vec![
                 missing("photos/gone"),
@@ -412,7 +367,7 @@ mod tests {
             &scope,
         );
         assert_eq!(
-            resolved.missing().iter().map(ScopeLocation::value).collect::<Vec<_>>(),
+            values(resolved.missing()),
             ["photos/gone", "nolibrary/x", "photos/gone/", "photos/x/../gone"],
             "identical locations once, the others as they were given"
         );
@@ -420,27 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_has_one_to_sixty_four_locations_test() {
-        let values = |count: usize| (0..count).map(|number| format!("photos/{number}")).collect::<Vec<_>>();
-        assert_eq!(Scope::parse(&values(1), true, false).unwrap().locations().len(), 1);
-        assert_eq!(Scope::parse(&values(64), true, false).unwrap().locations().len(), 64);
-        assert_eq!(*Scope::parse(&values(65), true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
-        assert_eq!(*Scope::parse(&[], true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
-        assert_eq!(
-            *Scope::parse(&["photos".to_string(), "".to_string()], true, false).unwrap_err().kind(),
-            ErrorKind::InvalidInput
-        );
-        let scope = Scope::parse(&["b/x".to_string(), "a".to_string()], true, true).unwrap();
-        assert_eq!(
-            scope.locations().iter().map(ScopeLocation::value).collect::<Vec<_>>(),
-            ["b/x", "a"],
-            "the order is the order given"
-        );
-        assert!(scope.recursive() && scope.inside_archives());
-    }
-
-    #[test]
-    fn a_location_covers_itself_and_the_locations_under_it_test() {
+    fn a_location_covers_itself_and_the_locations_under_it() {
         let recursive = scope(true, false);
         let upper = place("a", "/x", &[]);
         assert!(upper.covers(&upper, &recursive));
@@ -455,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn a_location_of_a_listing_of_direct_children_covers_only_itself_test() {
+    fn a_location_of_a_listing_of_direct_children_covers_only_itself() {
         let flat = scope(false, false);
         let upper = place("a", "/x", &[]);
         assert!(upper.covers(&upper, &flat));
@@ -465,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn an_archive_boundary_stops_a_location_from_covering_without_the_insides_test() {
+    fn an_archive_boundary_stops_a_location_from_covering_without_the_insides() {
         let archive_location = place("a", "/pack.7z", &["/pack.7z"]);
         let inside = place("a", "/pack.7z/dir", &["/pack.7z"]);
         let nested = place("a", "/pack.7z/nested.7z/dir", &["/pack.7z", "/pack.7z/nested.7z"]);

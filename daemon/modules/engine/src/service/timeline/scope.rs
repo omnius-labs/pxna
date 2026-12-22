@@ -247,13 +247,11 @@ impl<'a> ScopeTimeline<'a> {
             for source in self.library.scope_sources(&resolved, selections, options).await? {
                 let timeline = self.timeline.snapshot_timeline(source.snapshot(), source.library_id(), source.options()).await?;
                 prepared.sequences.push(TimelineSequence::Snapshot(timeline));
-                if let Some(location) = source.location() {
-                    if source.is_cut_off() {
-                        prepared.cut_off_locations.push(location.clone());
-                    }
-                    if source.is_walked() {
-                        prepared.walked_locations.push(location.clone());
-                    }
+                if source.is_cut_off() {
+                    prepared.cut_off_locations.push(source.location().clone());
+                }
+                if source.is_walked() {
+                    prepared.walked_locations.push(source.location().clone());
                 }
             }
         } else if !resolved.locations().is_empty() {
@@ -343,8 +341,8 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
-    use crate::service::listing::{FilterRequest, ListRequest, Place, ScopeRequest};
-    use crate::service::{Engine, EngineConfig, LibraryConfig, ListingConfig, listing::tests::write_nested_archives};
+    use crate::service::listing::test_support::{self, Conditions, values, write_nested_archives};
+    use crate::service::{Engine, EngineConfig, LibraryConfig, ListingConfig};
 
     /// More Entries than any fixture of this module has.
     const MAX_ENTRIES: usize = 1000;
@@ -435,35 +433,24 @@ mod tests {
         Ok(fixture)
     }
 
-    /// The parameters of `listEntries` that the Filter and the Scope's choices come from.
-    fn options(recursive: bool, inside_archives: bool, query: Option<&str>, rating: Option<&str>, kinds: &[&str]) -> TestResult<ListOptions> {
-        let scope = ScopeRequest {
-            locations: vec![Place::new("photos".to_string(), "/".to_string())],
-            exclude_patterns: None,
-            recursive: Some(recursive),
-            inside_archives: Some(inside_archives),
+    fn options(recursive: bool, inside_archives: bool, query: Option<&str>, rating: Option<&str>, kinds: &[&str]) -> ListOptions {
+        let conditions = Conditions {
+            recursive,
+            inside_archives,
+            query,
+            rating,
+            kinds,
+            ..Default::default()
         };
-        let mut filter = FilterRequest::default();
-        filter.query = query.map(str::to_string);
-        filter.rating = rating.map(str::to_string);
-        filter.kinds = Some(kinds.iter().map(|kind| kind.to_string()).collect());
-        let mut request = ListRequest::new(scope);
-        request.filter = Some(filter);
-        Ok(ListOptions::from_entries(&request)?)
+        conditions.options()
     }
 
-    fn scope(locations: &[&str], options: &ListOptions) -> TestResult<Scope> {
-        let values = locations.iter().map(|location| location.to_string()).collect::<Vec<_>>();
-        Ok(Scope::parse(&values, options.recursive(), options.inside_archives())?)
+    fn scope(locations: &[&str], options: &ListOptions) -> Scope {
+        test_support::scope(locations, options.recursive(), options.inside_archives())
     }
 
     fn listed(page: &ScopeTimelinePage) -> Vec<String> {
         page.entries.iter().map(|found| format!("{}:{}", found.library, found.entry.path)).collect()
-    }
-
-    /// The locations as the text they were parsed from.
-    fn values(locations: &[ScopeLocation]) -> Vec<String> {
-        locations.iter().map(ScopeLocation::value).collect()
     }
 
     fn strings(values: &[&str]) -> Vec<String> {
@@ -471,22 +458,14 @@ mod tests {
     }
 
     async fn page(state: &Engine, locations: &[&str], options: &ListOptions, anchor: &TimelineAnchor, limit: usize) -> Result<ScopeTimelinePage> {
-        let scope = Scope::parse(
-            &locations.iter().map(|location| location.to_string()).collect::<Vec<_>>(),
-            options.recursive(),
-            options.inside_archives(),
-        )?;
+        let scope = scope(locations, options);
         ScopeTimeline::new(&state.library, &state.timeline)
             .page(&scope, &HashMap::new(), options, anchor, limit)
             .await
     }
 
     async fn months(state: &Engine, locations: &[&str], options: &ListOptions) -> Result<Vec<(String, u64)>> {
-        let scope = Scope::parse(
-            &locations.iter().map(|location| location.to_string()).collect::<Vec<_>>(),
-            options.recursive(),
-            options.inside_archives(),
-        )?;
+        let scope = scope(locations, options);
         ScopeTimeline::new(&state.library, &state.timeline).months(&scope, &HashMap::new(), options).await
     }
 
@@ -531,10 +510,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_rows_of_two_libraries_are_one_sequence_in_timeline_date_order_test() -> TestResult {
+    async fn the_rows_of_two_libraries_are_one_sequence_in_timeline_date_order() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
-        let options = options(true, false, None, None, &[])?;
+        let options = options(true, false, None, None, &[]);
 
         let all = page(state, &["photos", "videos"], &options, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(
@@ -596,11 +575,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn folder_archive_and_direct_children_locations_read_their_rows_test() -> TestResult {
+    async fn folder_archive_and_direct_children_locations_read_their_rows() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
         let read = |locations: &'static [&'static str], recursive: bool, inside: bool, kinds: &'static [&'static str]| async move {
-            let options = options(recursive, inside, None, None, kinds)?;
+            let options = options(recursive, inside, None, None, kinds);
             let found = page(state, locations, &options, &TimelineAnchor::Newest, 100).await?;
             TestResult::Ok((listed(&found), values(&found.missing_locations)))
         };
@@ -653,7 +632,7 @@ mod tests {
         // A kind that is not an image or a video is InvalidInput, whether or not there is a condition.
         for kind in ["folder", "archive", "other"] {
             for query in [None, Some("png")] {
-                let options = options(true, false, query, None, &["image", kind])?;
+                let options = options(true, false, query, None, &["image", kind]);
                 let error = page(state, &["photos"], &options, &TimelineAnchor::Newest, 10).await.unwrap_err();
                 assert_eq!(*error.kind(), ErrorKind::InvalidInput, "{kind} {query:?}");
                 assert_eq!(*months(state, &["photos"], &options).await.unwrap_err().kind(), ErrorKind::InvalidInput);
@@ -663,10 +642,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_and_covered_locations_are_named_or_add_nothing_test() -> TestResult {
+    async fn missing_and_covered_locations_are_named_or_add_nothing() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
-        let options = options(true, false, None, None, &[])?;
+        let options = options(true, false, None, None, &[]);
         let base = page(state, &["photos"], &options, &TimelineAnchor::Newest, 100).await?;
         let with = page(
             state,
@@ -692,7 +671,7 @@ mod tests {
             base.entries.len() + 2,
             "the archive location adds its insides to a root that leaves them out"
         );
-        let inside = self::options(true, true, None, None, &[])?;
+        let inside = self::options(true, true, None, None, &[]);
         let root = page(state, &["photos"], &inside, &TimelineAnchor::Newest, 100).await?;
         let covered = page(state, &["photos", archive], &inside, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(listed(&covered), listed(&root));
@@ -700,7 +679,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_under_an_archive_start_adds_neither_rows_nor_months_test() -> TestResult {
+    async fn a_start_under_an_archive_start_adds_neither_rows_nor_months() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
         // Without the insides of archives resolve_scope keeps a location inside an archive, but an archive location reads every row under it already.
@@ -708,7 +687,7 @@ mod tests {
         let nested = "photos/photos/pack.7z/nested.7z";
         let folder = "photos/photos/pack.7z/dir";
         for (recursive, inside) in [(true, false), (true, true), (false, false)] {
-            let options = options(recursive, inside, None, None, &[])?;
+            let options = options(recursive, inside, None, None, &[]);
             for locations in [
                 vec![archive],
                 vec![archive, nested],
@@ -725,7 +704,7 @@ mod tests {
             }
         }
         // The rows under the archive are read once whatever locations lie under it, and a location that is not under it still adds its own.
-        let options = options(true, false, None, None, &[])?;
+        let options = options(true, false, None, None, &[]);
         let under = page(state, &[archive, nested, folder], &options, &TimelineAnchor::Newest, 100).await?;
         let alone = page(state, &[archive], &options, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(listed(&under), listed(&alone));
@@ -737,7 +716,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_months_equal_the_pages_for_every_way_of_reading_test() -> TestResult {
+    async fn the_months_equal_the_pages_for_every_way_of_reading() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
         let mut checked = 0;
@@ -752,7 +731,7 @@ mod tests {
             for (recursive, inside) in [(true, false), (true, true), (false, false)] {
                 for kinds in [&[][..], &["image"], &["video"], &["image", "video"]] {
                     for query in [None, Some("png"), Some("x")] {
-                        let options = options(recursive, inside, query, None, kinds)?;
+                        let options = options(recursive, inside, query, None, kinds);
                         let (seen, counted) = read_all(state, &locations, &options, 2).await?;
                         assert_eq!(
                             months(state, &locations, &options).await?,
@@ -770,12 +749,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_condition_orders_the_matches_of_each_start_with_the_snapshots_entries_test() -> TestResult {
+    async fn a_condition_orders_the_matches_of_each_start_with_the_snapshots_entries() -> TestResult {
         let clock = Arc::new(omnius_core_base::clock::FakeClockUtc::new(Timestamp::now()));
         let fixture = aggregated_with_clock(clock.clone()).await?;
         let state = &fixture.state;
-        let plain = options(true, false, None, None, &["image"])?;
-        let named = options(true, false, Some("png"), None, &[])?;
+        let plain = options(true, false, None, None, &["image"]);
+        let named = options(true, false, Some("png"), None, &[]);
 
         let before = page(state, &["photos", "videos"], &named, &TimelineAnchor::Newest, 100).await?;
         let rows = page(state, &["photos", "videos"], &plain, &TimelineAnchor::Newest, 100).await?;
@@ -798,7 +777,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_locations_with_a_condition_that_were_walked_or_cut_off_are_named_test() -> TestResult {
+    async fn the_locations_with_a_condition_that_were_walked_or_cut_off_are_named() -> TestResult {
         let listing = ListingConfig {
             recursive_max_entries: 3,
             ..Default::default()
@@ -810,7 +789,7 @@ mod tests {
         }
         write(&dir.join("videos/sun.mp4"), 1, (2024, 3, 1))?;
         let state = &fixture.state;
-        let named = options(true, false, Some("sun"), None, &[])?;
+        let named = options(true, false, Some("sun"), None, &[]);
 
         // The index of `photos` is not usable, and nothing is aggregated, so the matches are found by a walk but have no row to be dated by.
         let before = page(state, &["photos/big", "videos"], &named, &TimelineAnchor::Newest, 100).await?;
@@ -827,7 +806,7 @@ mod tests {
         assert_eq!(after.entries.len(), 3 + 1, "the matches up to the limit of the location, and the other location's");
         assert_eq!(months(state, &["photos/big", "videos"], &named).await?, [("2024-03".to_string(), 4)]);
         // Without a condition the rows have no limit and no walk.
-        let plain = options(true, false, None, None, &[])?;
+        let plain = options(true, false, None, None, &[]);
         let rows = page(state, &["photos/big", "videos"], &plain, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(rows.entries.len(), 7);
         assert!(rows.cut_off_locations.is_empty() && rows.walked_locations.is_empty());
@@ -835,27 +814,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rating_condition_keeps_the_rated_matches_in_timeline_date_order_test() -> TestResult {
+    async fn a_rating_condition_keeps_the_rated_matches_in_timeline_date_order() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
         for path in ["/photos/p1.png", "/top.png"] {
             state.rating_tags.set_rating("owner", "photos", path, Some(Rating::Good)).await?;
         }
         state.rating_tags.set_rating("owner", "videos", "/v2.png", Some(Rating::Good)).await?;
-        let good = options(true, false, None, Some("good"), &[])?;
+        let good = options(true, false, None, Some("good"), &[]);
         let mut selections = HashMap::new();
         for library in ["photos", "videos"] {
             selections.insert(library.to_string(), good.marks().select(&state.rating_tags, "owner", library).await?);
         }
         let timeline = ScopeTimeline::new(&state.library, &state.timeline);
-        let scope = scope(&["photos", "videos"], &good)?;
+        let scope = scope(&["photos", "videos"], &good);
         let found = timeline.page(&scope, &selections, &good, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(listed(&found), strings(&["photos:/photos/p1.png", "photos:/top.png", "videos:/v2.png"]));
         assert_eq!(
             timeline.months(&scope, &selections, &good).await?,
             [("2024-03".to_string(), 1), ("2024-01".to_string(), 1), ("2023-12".to_string(), 1)]
         );
-        let unrated = options(true, false, None, Some("none"), &["image"])?;
+        let unrated = options(true, false, None, Some("none"), &["image"]);
         let mut selections = HashMap::new();
         for library in ["photos", "videos"] {
             selections.insert(library.to_string(), unrated.marks().select(&state.rating_tags, "owner", library).await?);
@@ -876,17 +855,17 @@ mod tests {
                 readonly: false,
             })
             .collect::<Vec<_>>();
-        let scope = scope(locations, options)?;
+        let scope = scope(locations, options);
         Ok(scope.with_excludes(&patterns, &libraries)?)
     }
 
     #[tokio::test]
-    async fn the_rows_under_an_excluded_place_are_left_out_of_the_order_and_the_months_test() -> TestResult {
+    async fn the_rows_under_an_excluded_place_are_left_out_of_the_order_and_the_months() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
         let timeline = ScopeTimeline::new(&state.library, &state.timeline);
         for (recursive, inside) in [(true, false), (true, true), (false, false)] {
-            let options = options(recursive, inside, None, None, &[])?;
+            let options = options(recursive, inside, None, None, &[]);
             let whole = excluded(&["photos", "videos"], &[], &options)?;
             let all = timeline.page(&whole, &HashMap::new(), &options, &TimelineAnchor::Newest, 100).await?;
 
@@ -927,11 +906,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_excluded_place_makes_the_months_counted_from_the_rows_not_summed_per_library_test() -> TestResult {
+    async fn an_excluded_place_makes_the_months_counted_from_the_rows_not_summed_per_library() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
         let timeline = ScopeTimeline::new(&state.library, &state.timeline);
-        let options = options(true, false, None, None, &[])?;
+        let options = options(true, false, None, None, &[]);
         let whole = excluded(&["photos", "videos"], &[], &options)?;
         let summed = timeline.months(&whole, &HashMap::new(), &options).await?;
         assert_eq!(summed.iter().map(|(_, count)| count).sum::<u64>(), 6);
@@ -962,11 +941,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_excluded_place_applies_to_the_matches_of_a_condition_test() -> TestResult {
+    async fn an_excluded_place_applies_to_the_matches_of_a_condition() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
         let timeline = ScopeTimeline::new(&state.library, &state.timeline);
-        let options = options(true, false, Some("png"), None, &[])?;
+        let options = options(true, false, Some("png"), None, &[]);
         let all = excluded(&["photos", "videos"], &[], &options)?;
         let found = timeline.page(&all, &HashMap::new(), &options, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(
