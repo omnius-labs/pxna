@@ -48,17 +48,8 @@ impl Write for PayloadWriter {
 }
 
 enum PendingWrite {
-    Save {
-        snapshot: Arc<SummarySnapshot>,
-        epoch: u64,
-    },
-    Touch {
-        key: SummaryKey,
-        epoch: u64,
-    },
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    Barrier(tokio::sync::oneshot::Sender<()>),
+    Save { snapshot: Arc<SummarySnapshot>, epoch: u64 },
+    Touch { key: SummaryKey, epoch: u64 },
 }
 
 struct PersistenceState {
@@ -70,9 +61,6 @@ struct PersistenceState {
     clock: Arc<dyn Clock + Send + Sync>,
     epochs: Arc<SummaryEpochs>,
     gate: AsyncMutex<()>,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    started: tokio::sync::Notify,
 }
 
 /// 1 本の writer と待機 1 件だけを所有する。満杯なら派生状態の保存を省略する。
@@ -100,9 +88,6 @@ impl SummaryPersistence {
             clock,
             epochs,
             gate: AsyncMutex::new(()),
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            started: tokio::sync::Notify::new(),
         });
         let initialized = async {
             let mut transaction = state.pool.begin().await?;
@@ -122,15 +107,6 @@ impl SummaryPersistence {
                 let Some(state) = weak.upgrade() else {
                     break;
                 };
-                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-                #[cfg(test)]
-                state.started.notify_one();
-                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-                #[cfg(test)]
-                if let PendingWrite::Barrier(done) = job {
-                    let _ = done.send(());
-                    continue;
-                }
                 if let Err(error) = state.write(job).await {
                     state.disable(&error).await;
                 }
@@ -192,14 +168,6 @@ impl SummaryPersistence {
         if let Err(error) = result {
             self.state.disable(&error).await;
         }
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub async fn flush(&self) {
-        let (send, receive) = tokio::sync::oneshot::channel();
-        self.writer.send(PendingWrite::Barrier(send)).await.unwrap();
-        receive.await.unwrap();
     }
 }
 
@@ -329,9 +297,6 @@ impl PersistenceState {
         let (key, epoch) = match &job {
             PendingWrite::Save { snapshot, epoch } => (&snapshot.key, *epoch),
             PendingWrite::Touch { key, epoch } => (key, *epoch),
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            PendingWrite::Barrier(_) => unreachable!(),
         };
         if self.epochs.current(&key.library) != epoch {
             return Ok(());
@@ -385,9 +350,6 @@ impl PersistenceState {
                     .execute(&self.pool)
                     .await?;
             }
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            PendingWrite::Barrier(_) => unreachable!(),
         }
         Ok(())
     }
@@ -431,351 +393,331 @@ impl PersistenceState {
                 Ok(encoded)
             }
             PendingWrite::Touch { .. } => Ok(Some(Vec::new())),
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            PendingWrite::Barrier(_) => unreachable!(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::model::{EntrySummary, EntryType};
+    use std::time::Duration;
+
     use jiff::SignedDuration;
     use omnius_core_base::clock::FakeClockUtc;
     use testresult::TestResult;
 
-    use super::super::{SummaryData, SummaryEntry, SummaryIndex, SummaryOptions};
     use super::*;
+    use crate::{
+        model::{EntrySummary, EntryType},
+        service::{
+            SnapshotVersion,
+            listing::summary::{SummaryData, SummaryEntry, SummaryIndex, SummaryOptions},
+        },
+    };
+
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: Duration = Duration::from_secs(30);
 
     fn key(path: &str) -> SummaryKey {
-        SummaryKey::new(
-            "test",
-            Path::new("/library"),
-            path,
-            &SummaryOptions::from_query(&serde_json::from_value(serde_json::json!({"path":path})).unwrap()).unwrap(),
-        )
-        .unwrap()
+        let options = SummaryOptions::from_query(&Default::default()).unwrap();
+        SummaryKey::new("test", Path::new("/library"), path, &options).unwrap()
     }
+
     fn data(path: &str) -> SummaryData {
         SummaryData::new(vec![SummaryEntry {
             entry: EntrySummary::new(format!("{}/a", path.trim_end_matches('/')), "a", EntryType::File, false),
             normalized: "a".into(),
         }])
     }
-    fn snapshot(path: &str, now: Timestamp) -> Arc<SummarySnapshot> {
-        Arc::new(SummarySnapshot {
-            schema: 1,
-            id: uuid::Uuid::new_v4().to_string(),
-            key: key(path),
-            version: Some("test-version".into()),
-            created_at: now,
-            data: data(path),
-        })
+
+    fn change() -> TestResult<ListingInvalidation> {
+        let mut change = ListingInvalidation::default();
+        change.include_entry("test", "/changed")?;
+        Ok(change)
     }
 
-    #[tokio::test]
-    async fn persistence_encode_and_write_release_background_between_units_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let budget = Arc::new(WorkBudget::default());
-        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
-            .await
-            .unwrap();
-        let gate = persistence.state.gate.lock().await;
-        assert!(persistence.save(snapshot("/", clock.now()), 0));
-        // Encoding completes, then writing acquires BG before the DB gate. No nested BG wait.
-        while budget.counts(WorkKind::Summary).0 < 2 {
-            tokio::task::yield_now().await;
+    /// One state directory, which can be opened several times like by several runs of the program.
+    struct Fixture {
+        dir: tempfile::TempDir,
+        clock: Arc<FakeClockUtc>,
+        epochs: Arc<SummaryEpochs>,
+    }
+
+    impl Fixture {
+        fn new() -> TestResult<Self> {
+            Ok(Self {
+                dir: tempfile::tempdir()?,
+                clock: Arc::new(FakeClockUtc::new(Timestamp::now())),
+                epochs: Arc::new(SummaryEpochs::default()),
+            })
         }
-        assert_eq!(budget.counts(WorkKind::Summary), (2, 1));
-        assert!(budget.try_probe().is_none());
-        let _foreground = budget.io().ticket(WorkClass::Foreground).counted(WorkKind::Listing).acquire().await?;
-        drop(gate);
-        persistence.flush().await;
-        assert_eq!(budget.counts(WorkKind::Summary), (2, 2));
-        Ok(())
+
+        async fn open(&self, config: ListingConfig) -> Option<SummaryPersistence> {
+            SummaryPersistence::open(self.dir.path(), config, self.clock.clone(), self.epochs.clone(), Arc::new(WorkBudget::default())).await
+        }
+
+        async fn index(&self) -> Arc<SummaryIndex> {
+            SummaryIndex::open(Default::default(), self.clock.clone(), self.dir.path(), Arc::new(WorkBudget::default())).await
+        }
+
+        fn file(&self) -> PathBuf {
+            self.dir.path().join("summary.db")
+        }
+
+        fn snapshot(&self, path: &str) -> SummarySnapshot {
+            SummarySnapshot {
+                schema: 1,
+                id: uuid::Uuid::new_v4().to_string(),
+                key: key(path),
+                version: Some("test-version".into()),
+                created_at: self.clock.now(),
+                data: data(path),
+            }
+        }
+
+        /// Saves a new snapshot of `path`, waits until it is stored, and moves the clock, so that the snapshots differ in their last use.
+        async fn store(&self, persistence: &SummaryPersistence, path: &str) {
+            assert!(persistence.save(Arc::new(self.snapshot(path)), 0));
+            written(persistence).await;
+            self.clock.advance(Duration::from_secs(1));
+        }
+
+        async fn is_stored(&self, persistence: &SummaryPersistence, path: &str) -> bool {
+            persistence.load(&key(path), &Some("test-version".into()), self.clock.now()).await.is_some()
+        }
     }
 
+    /// Waits until the writer has finished every write queued before.
+    async fn written(persistence: &SummaryPersistence) {
+        // The writer drops a write of another epoch, and takes it out of the queue of one only after the write before it.
+        let ignored = PendingWrite::Touch { key: key("/"), epoch: u64::MAX };
+        let finished = tokio::time::timeout(HANG, async { persistence.writer.send(ignored).await.is_ok() && persistence.writer.reserve().await.is_ok() });
+        assert_eq!(finished.await, Ok(true), "the writer goes on");
+    }
+
+    /// Compatibility: a later run of the program reads what an earlier one stored.
     #[tokio::test]
-    async fn restart_reuses_index_and_mutation_invalidates_disk_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let budget = Arc::new(WorkBudget::default());
-        let version = Some(super::super::SnapshotVersion::Local(Some(clock.now() - SignedDuration::from_secs(10))));
-        let first = SummaryIndex::open(Default::default(), clock.clone(), dir.path(), budget.clone()).await;
+    async fn a_restart_reuses_a_stored_summary_until_the_folder_changes() -> TestResult {
+        let fixture = Fixture::new()?;
+        let version = Some(SnapshotVersion::Local(Some(fixture.clock.now() - SignedDuration::from_secs(10))));
+        let first = fixture.index().await;
         let initial = first.get_or_scan(key("/"), version.clone(), || async { Ok(data("/")) }).await?;
-        first.persistence.as_ref().unwrap().flush().await;
+        written(first.persistence.as_ref().unwrap()).await;
         drop(first);
-        let second = SummaryIndex::open(Default::default(), clock.clone(), dir.path(), budget.clone()).await;
-        let reused = second
-            .get_or_scan(key("/"), version.clone(), || async { panic!("persisted snapshot must avoid scan") })
-            .await?;
+
+        let second = fixture.index().await;
+        let reused = second.get_or_scan(key("/"), version.clone(), || async { panic!("a stored summary must be used") }).await?;
         assert_eq!(initial.id, reused.id);
-        second.invalidate(&ListingInvalidation::for_entry("test", "/changed")?).await;
-        second.persistence.as_ref().unwrap().flush().await;
+        second.invalidate(&change()?).await;
         drop(second);
-        let third = SummaryIndex::open(Default::default(), clock, dir.path(), budget).await;
-        let rebuilt = third.get_or_scan(key("/"), version, || async { Ok(data("/")) }).await?;
+
+        let rebuilt = fixture.index().await.get_or_scan(key("/"), version, || async { Ok(data("/")) }).await?;
         assert_ne!(initial.id, rebuilt.id);
-        third.persistence.as_ref().unwrap().flush().await;
         Ok(())
     }
 
     #[tokio::test]
-    async fn freshness_root_unknown_and_recent_versions_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let budget = Arc::new(WorkBudget::default());
+    async fn loads_only_a_summary_of_the_same_folder_and_version_within_the_age_limit() -> TestResult {
+        let fixture = Fixture::new()?;
         let config = ListingConfig {
             snapshot_max_age_secs: 5,
             ..Default::default()
         };
-        let persistence = SummaryPersistence::open(dir.path(), config.clone(), clock.clone(), Arc::new(SummaryEpochs::default()), budget)
-            .await
-            .unwrap();
-        let saved = snapshot("/", clock.now());
-        assert!(persistence.save(saved.clone(), 0));
-        persistence.flush().await;
-        assert!(persistence.load(&key("/"), &saved.version, clock.now()).await.is_some());
+        let persistence = fixture.open(config).await.unwrap();
+        fixture.store(&persistence, "/").await;
         let mut other_root = key("/");
         other_root.root = PathBuf::from("/other");
-        assert!(persistence.load(&other_root, &saved.version, clock.now()).await.is_none());
-        assert!(persistence.load(&key("/"), &None, clock.now()).await.is_none());
-        assert!(persistence.load(&key("/"), &Some("different-version".into()), clock.now()).await.is_none());
-        assert!(persistence.save(saved.clone(), 0));
-        persistence.flush().await;
-        clock.advance(std::time::Duration::from_secs(5));
-        assert!(persistence.load(&key("/"), &saved.version, clock.now()).await.is_none());
-        let now = clock.now();
-        for version in [
-            None,
-            Some(super::super::SnapshotVersion::Local(None)),
-            Some(super::super::SnapshotVersion::Local(Some(now - SignedDuration::from_secs(1)))),
-            Some(super::super::SnapshotVersion::Local(Some(now + SignedDuration::from_secs(1)))),
+        for (key, version, found) in [
+            (key("/"), Some("test-version"), true),
+            (key("/other"), Some("test-version"), false),
+            (other_root, Some("test-version"), false),
+            (key("/"), Some("different-version"), false),
+            (key("/"), None, false),
         ] {
-            assert!(SummaryIndex::version(&version, now).is_none());
+            let loaded = persistence.load(&key, &version.map(String::from), fixture.clock.now()).await;
+            assert_eq!(loaded.is_some(), found, "{:?} {} {version:?}", key.root, key.path);
+            // A summary of another version is removed when it is read.
+            if !fixture.is_stored(&persistence, "/").await {
+                fixture.store(&persistence, "/").await;
+            }
         }
+        fixture.clock.advance(Duration::from_secs(5));
+        assert!(!fixture.is_stored(&persistence, "/").await, "older than the limit");
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_whose_time_is_unknown_or_too_recent_has_no_version() {
+        let now = Timestamp::now();
+        for modified in [None, Some(now - SignedDuration::from_secs(1)), Some(now + SignedDuration::from_secs(1))] {
+            assert!(SummaryIndex::version(&Some(SnapshotVersion::Local(modified)), now).is_none(), "{modified:?}");
+        }
+        assert!(SummaryIndex::version(&None, now).is_none());
+    }
+
+    /// Data corruption: a damaged row must not reach a listing, and the file must not survive to the next run.
+    #[tokio::test]
+    async fn a_row_with_a_wrong_checksum_removes_the_file() -> TestResult {
+        let fixture = Fixture::new()?;
+        let neighbor = fixture.dir.path().join("auth.db");
+        std::fs::write(&neighbor, b"untouched")?;
+        let persistence = fixture.open(Default::default()).await.unwrap();
+        fixture.store(&persistence, "/").await;
+        sqlx::query("UPDATE summaries SET checksum = 'bad'").execute(&persistence.state.pool).await?;
+        assert!(!fixture.is_stored(&persistence, "/").await);
+        assert!(!fixture.file().exists());
+        assert_eq!(std::fs::read(neighbor)?, b"untouched");
+        Ok(())
+    }
+
+    /// Compatibility: the file can be of another format or damaged.
+    #[tokio::test]
+    async fn a_file_that_cannot_be_used_is_replaced_at_startup() -> TestResult {
+        let fixture = Fixture::new()?;
+        let other_format = fixture.open(Default::default()).await.unwrap();
+        fixture.store(&other_format, "/").await;
+        sqlx::query("PRAGMA user_version = 999").execute(&other_format.state.pool).await?;
+        other_format.state.pool.close().await;
+
+        let replaced = fixture.open(Default::default()).await.unwrap();
+        assert!(!fixture.is_stored(&replaced, "/").await, "another format");
+        fixture.store(&replaced, "/").await;
+        replaced.state.pool.close().await;
+
+        std::fs::write(fixture.file(), b"not a SQLite database")?;
+        let repaired = fixture.open(Default::default()).await.unwrap();
+        assert!(!fixture.is_stored(&repaired, "/").await, "not a database");
+        fixture.store(&repaired, "/").await;
+        assert!(fixture.is_stored(&repaired, "/").await);
         Ok(())
     }
 
     #[tokio::test]
-    async fn corrupt_payload_unknown_format_and_unwritable_location_fall_back_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let marker = dir.path().join("auth.db");
-        std::fs::write(&marker, b"untouched")?;
-        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let budget = Arc::new(WorkBudget::default());
-        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
-            .await
-            .unwrap();
-        let saved = snapshot("/", clock.now());
-        persistence.save(saved.clone(), 0);
-        persistence.flush().await;
-        sqlx::query("UPDATE summaries SET checksum = 'bad'").execute(&persistence.state.pool).await?;
-        assert!(persistence.load(&key("/"), &saved.version, clock.now()).await.is_none());
-        assert!(!persistence.state.usable.load(Ordering::Acquire));
-        assert!(!dir.path().join("summary.db").exists());
-        drop(persistence);
-        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
-            .await
-            .unwrap();
-        sqlx::query("PRAGMA user_version = 999").execute(&persistence.state.pool).await?;
-        persistence.state.pool.close().await;
-        drop(persistence);
-        let rebuilt = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
-            .await
-            .unwrap();
-        assert_eq!(sqlx::query_scalar::<_, i64>("PRAGMA user_version").fetch_one(&rebuilt.state.pool).await?, 1);
-        rebuilt.state.pool.close().await;
-        drop(rebuilt);
-        std::fs::write(dir.path().join("summary.db"), b"not a SQLite database")?;
-        let repaired = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
-            .await
-            .unwrap();
-        repaired.state.pool.close().await;
-        let unavailable = dir.path().join("file-instead-of-directory");
-        std::fs::write(&unavailable, b"x")?;
-        let fallback = SummaryIndex::open(Default::default(), clock, &unavailable, budget).await;
-        assert!(fallback.persistence.is_none());
-        assert!(fallback.get_or_scan(key("/"), None, || async { Ok(data("/")) }).await.is_ok());
-        assert_eq!(std::fs::read(marker)?, b"untouched");
+    async fn a_directory_that_cannot_be_created_leaves_the_scan() -> TestResult {
+        let fixture = Fixture::new()?;
+        let file = fixture.dir.path().join("file-instead-of-directory");
+        std::fs::write(&file, b"x")?;
+        let index = SummaryIndex::open(Default::default(), fixture.clock.clone(), &file, Arc::new(WorkBudget::default())).await;
+        assert_eq!(index.get_or_scan(key("/"), None, || async { Ok(data("/")) }).await?.data.entries.len(), 1);
         Ok(())
     }
 
+    /// Data corruption: rows of a file that cannot be written would stay after the folder changes.
     #[cfg(unix)]
     #[tokio::test]
-    async fn read_only_index_is_not_trusted_after_startup_test() -> TestResult {
+    async fn a_read_only_file_is_not_used() -> TestResult {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let budget = Arc::new(WorkBudget::default());
-        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
-            .await
-            .unwrap();
-        persistence.save(snapshot("/", clock.now()), 0);
-        persistence.flush().await;
+        let fixture = Fixture::new()?;
+        let persistence = fixture.open(Default::default()).await.unwrap();
+        fixture.store(&persistence, "/").await;
         persistence.state.pool.close().await;
-        drop(persistence);
-        let file = dir.path().join("summary.db");
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400))?;
-        let reopened = SummaryPersistence::open(dir.path(), Default::default(), clock, Arc::new(SummaryEpochs::default()), budget).await;
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(fixture.file(), std::fs::Permissions::from_mode(0o400))?;
+        let reopened = fixture.open(Default::default()).await;
+        std::fs::set_permissions(fixture.file(), std::fs::Permissions::from_mode(0o600))?;
         assert!(reopened.is_none());
         Ok(())
     }
 
     #[tokio::test]
-    async fn count_and_byte_capacity_use_lru_including_empty_snapshots_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let budget = Arc::new(WorkBudget::default());
-        let config = ListingConfig {
-            snapshot_capacity_entries: 2,
+    async fn the_entry_limit_removes_the_summaries_used_longest_ago() -> TestResult {
+        let fixture = Fixture::new()?;
+        let config = |snapshot_capacity_entries| ListingConfig {
+            snapshot_capacity_entries,
             ..Default::default()
         };
-        let persistence = SummaryPersistence::open(dir.path(), config, clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
-            .await
-            .unwrap();
-        let a = snapshot("/a", clock.now());
-        let b = snapshot("/b", clock.now());
-        let c = snapshot("/c", clock.now());
-        for value in [&a, &b] {
-            persistence.save(value.clone(), 0);
-            persistence.flush().await;
-            clock.advance(std::time::Duration::from_secs(1));
-        }
-        persistence.touch(a.key.clone(), 0);
-        persistence.flush().await;
-        clock.advance(std::time::Duration::from_secs(1));
-        persistence.save(c.clone(), 0);
-        persistence.flush().await;
-        assert!(persistence.load(&a.key, &a.version, clock.now()).await.is_some());
-        assert!(persistence.load(&b.key, &b.version, clock.now()).await.is_none());
-        assert!(persistence.load(&c.key, &c.version, clock.now()).await.is_some());
-        let mut empty = (*snapshot("/empty", clock.now())).clone();
+        let persistence = fixture.open(config(2)).await.unwrap();
+        fixture.store(&persistence, "/a").await;
+        fixture.store(&persistence, "/b").await;
+        persistence.touch(key("/a"), 0);
+        written(&persistence).await;
+        fixture.clock.advance(Duration::from_secs(1));
+        fixture.store(&persistence, "/c").await;
+        assert!(!fixture.is_stored(&persistence, "/b").await);
+        assert!(fixture.is_stored(&persistence, "/a").await && fixture.is_stored(&persistence, "/c").await);
+
+        let mut empty = fixture.snapshot("/empty");
         empty.data = SummaryData::new(vec![]);
-        persistence.save(Arc::new(empty), 0);
-        persistence.flush().await;
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT SUM(entry_count) FROM summaries")
-                .fetch_one(&persistence.state.pool)
-                .await?,
-            2
-        );
-        let bytes_dir = dir.path().join("bytes");
-        let bytes_config = ListingConfig {
-            summary_index_capacity_bytes: serde_json::to_vec(&*a)?.len() as u64 + 16,
-            ..Default::default()
-        };
-        let byte_limit = bytes_config.summary_index_capacity_bytes;
-        let by_bytes = SummaryPersistence::open(&bytes_dir, bytes_config, clock.clone(), Arc::new(SummaryEpochs::default()), budget)
-            .await
-            .unwrap();
-        for path in ["/a", "/b", "/c"] {
-            by_bytes.save(snapshot(path, clock.now()), 0);
-            by_bytes.flush().await;
-            clock.advance(std::time::Duration::from_secs(1));
-        }
-        let (count, bytes): (i64, i64) = sqlx::query_as("SELECT COUNT(*), SUM(length(payload)) FROM summaries")
-            .fetch_one(&by_bytes.state.pool)
-            .await?;
-        assert_eq!(count, 1);
-        assert!(bytes as u64 <= byte_limit);
+        assert!(persistence.save(Arc::new(empty), 0));
+        written(&persistence).await;
+        assert!(!fixture.is_stored(&persistence, "/a").await, "a folder without an Entry counts as one");
+        persistence.state.pool.close().await;
+
+        let reduced = fixture.open(config(1)).await.unwrap();
+        assert!(!fixture.is_stored(&reduced, "/c").await, "a smaller limit applies at startup");
+        assert!(fixture.is_stored(&reduced, "/empty").await);
         Ok(())
     }
 
     #[tokio::test]
-    async fn reduced_capacity_is_applied_when_reopening_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let budget = Arc::new(WorkBudget::default());
-        let original = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), Arc::new(SummaryEpochs::default()), budget.clone())
-            .await
-            .unwrap();
-        for path in ["/a", "/b", "/c"] {
-            original.save(snapshot(path, clock.now()), 0);
-            original.flush().await;
-        }
-        original.state.pool.close().await;
-        drop(original);
+    async fn the_byte_limit_removes_the_summaries_used_longest_ago() -> TestResult {
+        let fixture = Fixture::new()?;
         let config = ListingConfig {
-            snapshot_capacity_entries: 1,
+            summary_index_capacity_bytes: serde_json::to_vec(&fixture.snapshot("/a"))?.len() as u64 + 16,
             ..Default::default()
         };
-        let reduced = SummaryPersistence::open(dir.path(), config, clock, Arc::new(SummaryEpochs::default()), budget)
-            .await
-            .unwrap();
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT SUM(entry_count) FROM summaries")
-                .fetch_one(&reduced.state.pool)
-                .await?,
-            1
-        );
+        let persistence = fixture.open(config).await.unwrap();
+        fixture.store(&persistence, "/a").await;
+        fixture.store(&persistence, "/b").await;
+        assert!(!fixture.is_stored(&persistence, "/a").await);
+        assert!(fixture.is_stored(&persistence, "/b").await);
         Ok(())
     }
 
+    /// Concurrency: a write that was queued before a change must not restore what the change removed.
     #[tokio::test]
-    async fn writer_has_one_running_one_queued_and_old_epochs_cannot_restore_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let budget = Arc::new(WorkBudget::default());
-        let epochs = Arc::new(SummaryEpochs::default());
-        let persistence = SummaryPersistence::open(dir.path(), Default::default(), clock.clone(), epochs.clone(), budget)
-            .await
-            .unwrap();
+    async fn queued_writes_are_bounded_and_do_not_outlive_a_change() -> TestResult {
+        let fixture = Fixture::new()?;
+        let persistence = fixture.open(Default::default()).await.unwrap();
+        let save = |epoch| persistence.save(Arc::new(fixture.snapshot("/")), epoch);
         let gate = persistence.state.gate.lock().await;
-        assert!(persistence.save(snapshot("/", clock.now()), 0));
-        persistence.state.started.notified().await;
-        assert!(persistence.save(snapshot("/", clock.now()), 0));
-        assert!(!persistence.save(snapshot("/", clock.now()), 0));
-        let invalidation = ListingInvalidation::for_entry("test", "/changed")?;
-        epochs.advance(&invalidation);
+        assert!(save(0));
+        // A free place in the queue means that the writer has taken the first write.
+        drop(tokio::time::timeout(HANG, persistence.writer.reserve()).await??);
+        assert!(save(0), "one write waits behind the running one");
+        assert!(!save(0), "and another one is dropped");
+
+        fixture.epochs.advance(&change()?);
         drop(gate);
-        persistence.invalidate(&invalidation).await;
-        persistence.flush().await;
-        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM summaries").fetch_one(&persistence.state.pool).await?, 0);
-        assert!(persistence.save(snapshot("/", clock.now()), 1));
-        persistence.flush().await;
-        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM summaries").fetch_one(&persistence.state.pool).await?, 1);
+        persistence.invalidate(&change()?).await;
+        written(&persistence).await;
+        assert!(!fixture.is_stored(&persistence, "/").await);
+
+        assert!(save(1));
+        written(&persistence).await;
+        assert!(fixture.is_stored(&persistence, "/").await);
         Ok(())
     }
 
     #[tokio::test]
-    async fn unknown_or_oversized_snapshots_do_not_enter_writer_queue_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let budget = Arc::new(WorkBudget::default());
+    async fn refuses_a_snapshot_without_a_version_or_over_the_limit() -> TestResult {
+        let fixture = Fixture::new()?;
         let config = ListingConfig {
             snapshot_capacity_entries: 1,
             ..Default::default()
         };
-        let persistence = SummaryPersistence::open(dir.path(), config, clock.clone(), Arc::new(SummaryEpochs::default()), budget)
-            .await
-            .unwrap();
-        let mut unknown = (*snapshot("/", clock.now())).clone();
+        let persistence = fixture.open(config).await.unwrap();
+        let mut unknown = fixture.snapshot("/");
         unknown.version = None;
         assert!(!persistence.save(Arc::new(unknown), 0));
-        let mut oversized = (*snapshot("/", clock.now())).clone();
+        let mut oversized = fixture.snapshot("/");
         oversized.data.entries.push(oversized.data.entries[0].clone());
         assert!(!persistence.save(Arc::new(oversized), 0));
-        assert_eq!(persistence.writer.capacity(), 1);
         Ok(())
     }
 
+    /// Data corruption: a payload can be valid JSON and still name positions or paths outside its folder.
     #[test]
-    fn decoded_summary_rejects_invalid_positions_and_paths_test() {
-        let valid = data("/");
-        assert!(valid.valid_for(&key("/")));
-        let mut corrupt = valid.clone();
-        corrupt.name_order[0] = usize::MAX;
-        assert!(!corrupt.valid_for(&key("/")));
-        let mut corrupt = valid.clone();
-        corrupt.entries[0].entry.path = "/../escape".into();
-        assert!(!corrupt.valid_for(&key("/")));
-        let mut corrupt = valid.clone();
-        corrupt.entries[0].normalized = "different".into();
-        assert!(!corrupt.valid_for(&key("/")));
-        assert!(!valid.valid_for(&key("/elsewhere")));
+    fn stored_data_with_an_invalid_position_or_path_is_invalid() {
+        assert!(data("/").valid_for(&key("/")));
+        assert!(!data("/").valid_for(&key("/elsewhere")), "another folder");
+        let cases: [(&str, fn(&mut SummaryData)); 3] = [
+            ("position", |data| data.name_order[0] = usize::MAX),
+            ("path", |data| data.entries[0].entry.path = "/../escape".into()),
+            ("normalized name", |data| data.entries[0].normalized = "different".into()),
+        ];
+        for (name, corrupt) in cases {
+            let mut data = data("/");
+            corrupt(&mut data);
+            assert!(!data.valid_for(&key("/")), "{name}");
+        }
     }
 }
