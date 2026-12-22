@@ -11,7 +11,7 @@ use super::{ArchiveIdentity, ResolvedStoragePath, SourceFingerprint};
 use crate::{
     core::{
         media::{MediaKind, MediaOptions},
-        work::{WorkBudget, WorkClass, WorkKind},
+        work::{WorkBudget, WorkClass},
     },
     prelude::*,
 };
@@ -108,7 +108,6 @@ impl MediaInfoService {
                     .budget
                     .io()
                     .ticket(class)
-                    .counted(WorkKind::Inspect)
                     .acquire()
                     .await?
                     .run_blocking(move || -> Result<_> {
@@ -126,7 +125,6 @@ impl MediaInfoService {
                     .budget
                     .io()
                     .ticket(class)
-                    .counted(WorkKind::Inspect)
                     .acquire()
                     .await?
                     .run_blocking(move || ImageInspector::read_exif(&path))

@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     perf_span,
-    service::{ResolvedStoragePath, WorkBudget, WorkClass, WorkKind},
+    service::{ResolvedStoragePath, WorkBudget, WorkClass},
 };
 use futures::{
     FutureExt as _, StreamExt as _,
@@ -189,7 +189,6 @@ impl SummaryData {
         let data = budget
             .io()
             .ticket(WorkClass::Foreground)
-            .counted(WorkKind::Summary)
             .acquire()
             .await?
             .run_blocking(move || Self::new(entries))

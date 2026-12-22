@@ -4,7 +4,7 @@ use std::{
     time::Instant,
 };
 
-use crate::core::work::{WorkBudget, WorkClass, WorkKind, WorkPermit};
+use crate::core::work::{WorkBudget, WorkClass, WorkPermit};
 use tokio_util::sync::CancellationToken;
 
 use super::{ArchiveFormat, FileStorageLocal};
@@ -103,7 +103,6 @@ impl LocalListingRuntime {
         self.budget
             .io()
             .ticket(class)
-            .counted(WorkKind::Listing)
             .acquire()
             .await?
             .run_blocking(move || {
@@ -120,7 +119,6 @@ impl LocalListingRuntime {
         self.budget
             .io()
             .ticket(class)
-            .counted(WorkKind::Listing)
             .acquire()
             .await?
             .run_blocking(move || {
@@ -144,7 +142,6 @@ impl LocalListingRuntime {
         self.budget
             .io()
             .ticket(class)
-            .counted(WorkKind::Listing)
             .acquire()
             .await?
             .run_blocking(move || {
@@ -187,7 +184,6 @@ impl LocalListingRuntime {
         self.budget
             .io()
             .ticket(class)
-            .counted(WorkKind::Listing)
             .acquire()
             .await?
             .run_blocking(move || {

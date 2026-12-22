@@ -18,7 +18,7 @@ use tracing::Instrument as _;
 
 use crate::{
     perf_span,
-    service::{WorkBudget, WorkClass, WorkKind},
+    service::{WorkBudget, WorkClass},
 };
 use omnius_core_base::clock::Clock;
 
@@ -265,7 +265,6 @@ impl PersistenceState {
             .budget
             .io()
             .ticket(WorkClass::Foreground)
-            .counted(WorkKind::Summary)
             .acquire()
             .await?
             .run_blocking(move || -> Result<SummarySnapshot> {
@@ -307,7 +306,7 @@ impl PersistenceState {
         let Some(payload) = self.encode(&job).await? else {
             return Ok(());
         };
-        let _background = self.budget.io().ticket(WorkClass::Background).counted(WorkKind::Summary).acquire().await?;
+        let _background = self.budget.io().ticket(WorkClass::Background).acquire().await?;
         let _gate = self.gate.lock().await;
         if !self.usable.load(Ordering::Acquire) || self.epochs.current(&key.library) != epoch {
             return Ok(());
@@ -378,7 +377,6 @@ impl PersistenceState {
                     .budget
                     .io()
                     .ticket(WorkClass::Background)
-                    .counted(WorkKind::Summary)
                     .acquire()
                     .await?
                     .run_blocking(move || {

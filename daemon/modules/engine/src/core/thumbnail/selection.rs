@@ -303,12 +303,8 @@ mod tests {
         }
 
         /// Takes every permit of the listing streams, so that a lookup that starts stays before its scan.
-        async fn hold_scans(&self) -> TestResult<Vec<WorkPermit>> {
-            let mut permits = Vec::new();
-            for _ in 0..self.budget.streams().limits().shared {
-                permits.push(self.budget.streams().ticket(WorkClass::Foreground).acquire().await?);
-            }
-            Ok(permits)
+        fn hold_scans(&self) -> Vec<WorkPermit> {
+            std::iter::from_fn(|| self.budget.streams().try_acquire(WorkClass::Foreground)).collect()
         }
 
         async fn until_lookups_started(&self, count: u64) -> TestResult {
@@ -478,7 +474,7 @@ mod tests {
         let fixture = Fixture::new()?;
         let album = fixture.album("album")?;
         let folder = fixture.resolve(&album).await?;
-        let held = fixture.hold_scans().await?;
+        let held = fixture.hold_scans();
         let lookup = fixture.spawn_select(&folder);
         fixture.until_lookups_started(1).await?;
         fixture.selection.changed(&album.join("a.png"));
@@ -495,7 +491,7 @@ mod tests {
         let fixture = Fixture::new()?;
         let album = fixture.album("album")?;
         let folder = fixture.resolve(&album).await?;
-        let held = fixture.hold_scans().await?;
+        let held = fixture.hold_scans();
         let before = fixture.spawn_select(&folder);
         fixture.until_lookups_started(1).await?;
         fixture.selection.changed(&album.join("a.png"));
@@ -515,7 +511,7 @@ mod tests {
     async fn waiters_share_one_lookup_after_the_first_of_them_is_cut() -> TestResult {
         let fixture = Fixture::new()?;
         let folder = fixture.resolve(&fixture.album("album")?).await?;
-        let held = fixture.hold_scans().await?;
+        let held = fixture.hold_scans();
         let first = fixture.spawn_select(&folder);
         fixture.until_lookups_started(1).await?;
         let mut rest = (0..4).map(|_| Box::pin(fixture.selection.select(&folder, WorkClass::Foreground))).collect::<Vec<_>>();

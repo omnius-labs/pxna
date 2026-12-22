@@ -10,7 +10,7 @@ use tokio::{io::AsyncReadExt as _, sync::Semaphore};
 use crate::{
     core::{
         nfs::{FileStorageDriver, FsEntryStream, MaterializedFile, StagingFile},
-        work::{WorkBudget, WorkClass, WorkKind, WorkScheduler},
+        work::{WorkBudget, WorkClass, WorkScheduler},
     },
     prelude::*,
 };
@@ -51,7 +51,7 @@ pub(super) struct InspectedArchive {
 
 impl InspectedArchive {
     async fn inspect(path: PathBuf, name: String, options: ArchiveOptions, budget: Arc<WorkBudget>, class: WorkClass) -> Result<Self> {
-        let background = budget.background(class, WorkKind::Archive).await?;
+        let background = budget.background(class).await?;
         let mut file = tokio::fs::File::open(&path).await?;
         let mut head = [0_u8; 6];
         let read = file.read(&mut head).await?;

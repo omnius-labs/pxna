@@ -149,7 +149,7 @@ impl LibraryBrowser {
 mod tests {
     use super::*;
     use crate::service::listing::test_support::{invalidation, snapshots};
-    use crate::service::{ArchiveRuntime, LocalStorageDriver, StorageService, WorkBudget, WorkClass, WorkKind};
+    use crate::service::{ArchiveRuntime, LocalStorageDriver, StorageService, WorkBudget, WorkClass};
     use crate::{service::library::LibraryConfig, service::listing::NameIndex};
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
@@ -252,6 +252,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "the 50 ms limit of the child probe runs out on a loaded machine"]
     async fn probe_timeout_keeps_worker_until_real_exit_and_cancels_next_work_test() -> TestResult {
+        /// Turns a wait that would never end into a failure of the test.
+        const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+
         let dir = tempfile::tempdir()?;
         let (_state, browser) = browser(dir.path()).await;
         let budget = browser.budget.clone();
@@ -269,12 +272,11 @@ mod tests {
         tokio::select! { _ = ready => {}, _ = &mut probe => panic!("worker must start") }
         assert_eq!(probe.await.has_children, None);
         assert!(budget.try_probe().is_none());
-        let foreground = budget.io().ticket(WorkClass::Foreground).counted(WorkKind::Listing).acquire().await?;
+        let foreground = tokio::time::timeout(HANG, budget.io().ticket(WorkClass::Foreground).acquire()).await??;
         release.send(())?;
-        ended.await?;
+        tokio::time::timeout(HANG, ended).await??;
         drop(foreground);
-        let _finished = budget.io().ticket(WorkClass::Background).counted(WorkKind::Exif).acquire().await?;
-        assert_eq!(budget.counts(WorkKind::ChildProbe), (1, 1));
+        let _next = tokio::time::timeout(HANG, budget.io().ticket(WorkClass::Background).acquire()).await??;
         Ok(())
     }
 }

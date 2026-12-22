@@ -326,6 +326,11 @@ mod tests {
         values.iter().copied().collect()
     }
 
+    /// The output of a future that has to end. A wait that would never end fails the test.
+    async fn ends<F: Future>(future: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(30), future).await.expect("the wait ends")
+    }
+
     /// Whether source 1 has no job: an item placed now starts one that waits for no other.
     fn is_idle(jobs: &Jobs) -> bool {
         jobs.place(&1, &0, 0, WorkClass::Foreground).created.is_some_and(|created| created.previous.is_none())
@@ -342,8 +347,8 @@ mod tests {
         let items = jobs.start(&1, created.id, |items| (keys(&[10, 20]), items.to_vec()));
         assert_eq!(items, Some(vec![10, 20]));
         jobs.finish(&1, created.id, ok("done"));
-        assert_eq!(*first.handle.wait().await.unwrap(), "done");
-        assert_eq!(*second.handle.wait().await.unwrap(), "done");
+        assert_eq!(*ends(first.handle.wait()).await.unwrap(), "done");
+        assert_eq!(*ends(second.handle.wait()).await.unwrap(), "done");
         assert!(is_idle(&jobs), "a finished job leaves nothing behind");
     }
 
@@ -357,7 +362,7 @@ mod tests {
         let second = jobs.place(&1, &11, 11, WorkClass::Foreground);
         assert!(second.created.is_none(), "11 is made by the running job");
         jobs.finish(&1, id, ok("done"));
-        assert_eq!(*second.handle.wait().await.unwrap(), "done");
+        assert_eq!(*ends(second.handle.wait()).await.unwrap(), "done");
     }
 
     #[tokio::test]
@@ -380,8 +385,8 @@ mod tests {
         assert!(companion.created.is_none());
 
         jobs.finish(&1, id, ok("first"));
-        assert_eq!(*previous.wait().await.unwrap(), "first");
-        assert_eq!(*companion.handle.wait().await.unwrap(), "first");
+        assert_eq!(*ends(previous.wait()).await.unwrap(), "first");
+        assert_eq!(*ends(companion.handle.wait()).await.unwrap(), "first");
         assert_eq!(jobs.class_of(&1, created.id), Some(WorkClass::Interactive));
         let items = jobs.start(&1, created.id, |items| (keys(&[99]), items.to_vec()));
         assert_eq!(items, Some(vec![99]), "only the item that made the next job is in it");
@@ -401,7 +406,7 @@ mod tests {
     #[tokio::test]
     async fn an_interactive_item_raises_the_class_of_the_waiting_job() {
         let jobs = Jobs::new();
-        let (pool, _held) = full_pool().await;
+        let (pool, held) = full_pool().await;
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
         let created = first.created.as_ref().unwrap();
         assert_eq!(jobs.class_of(&1, created.id), Some(WorkClass::Foreground));
@@ -410,58 +415,50 @@ mod tests {
 
         let _second = jobs.place(&1, &20, 20, WorkClass::Interactive);
         assert_eq!(jobs.class_of(&1, created.id), Some(WorkClass::Interactive));
-        assert_eq!(
-            (pool.waiting(WorkClass::Interactive), pool.waiting(WorkClass::Foreground)),
-            (1, 0),
-            "the queued ticket is raised"
-        );
-
         // A Foreground item does not lower the class.
         let _third = jobs.place(&1, &30, 30, WorkClass::Foreground);
         assert_eq!(jobs.class_of(&1, created.id), Some(WorkClass::Interactive));
-        assert_eq!(pool.waiting(WorkClass::Interactive), 1);
+        drop(held);
+        let permit = ends(ticket.acquire()).await.expect("the slot is free");
+        assert_eq!(permit.class(), WorkClass::Interactive, "the queued ticket is raised with its job");
     }
 
     #[tokio::test]
     async fn a_job_raised_before_its_ticket_is_attached_hands_the_new_class_to_the_ticket() {
         let jobs = Jobs::new();
-        let (pool, _held) = full_pool().await;
+        let (pool, held) = full_pool().await;
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
         let created = first.created.as_ref().unwrap();
         let ticket = pool.ticket(WorkClass::Foreground);
         let _second = jobs.place(&1, &20, 20, WorkClass::Interactive);
-        assert_eq!(pool.waiting(WorkClass::Foreground), 1, "the ticket does not exist for the job yet, so nothing is raised");
 
         let class = jobs.attach(&1, created.id, ticket.handle()).expect("the job is still waiting");
         assert_eq!(class, WorkClass::Interactive);
         ticket.handle().raise(class);
-        assert_eq!(pool.waiting(WorkClass::Interactive), 1);
+        drop(held);
+        assert_eq!(ends(ticket.acquire()).await.expect("the slot is free").class(), WorkClass::Interactive);
     }
 
     #[tokio::test]
     async fn a_waiting_job_with_no_item_left_is_discarded_and_its_ticket_ends() {
         let jobs = Jobs::new();
-        let (pool, _held) = full_pool().await;
+        let (pool, held) = full_pool().await;
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
         let id = first.created.as_ref().unwrap().id;
         let second = jobs.place(&1, &20, 20, WorkClass::Foreground);
         let ticket = pool.ticket(WorkClass::Foreground);
         assert!(jobs.attach(&1, id, ticket.handle()).is_some());
-        let waiting = tokio::spawn(ticket.acquire());
+        let mut waiting = std::pin::pin!(ticket.acquire());
 
         drop(first);
         assert_eq!(jobs.class_of(&1, id), Some(WorkClass::Foreground), "one item is still waiting");
-        assert_eq!(pool.waiting(WorkClass::Foreground), 1);
+        assert!(futures::poll!(waiting.as_mut()).is_pending(), "the ticket still waits for a slot");
         drop(second);
         assert_eq!(jobs.class_of(&1, id), None);
-        let error = tokio::time::timeout(Duration::from_millis(100), waiting)
-            .await
-            .expect("the job's ticket is discarded so that the driver ends")
-            .unwrap()
-            .err()
-            .expect("a discarded ticket gets no slot");
+        let error = ends(waiting).await.err().expect("a discarded ticket gets no slot");
         assert_eq!(error.kind(), &ErrorKind::Cancelled);
-        assert_eq!(pool.waiting(WorkClass::Foreground), 0);
+        drop(held);
+        assert!(pool.try_acquire(WorkClass::Background).is_some(), "the discarded ticket holds back no lower class");
         assert_eq!(jobs.start(&1, id, |_| (keys(&[]), ())), None, "a discarded job does not start");
         assert!(is_idle(&jobs));
     }
@@ -476,8 +473,6 @@ mod tests {
         assert_eq!(jobs.class_of(&1, id), None);
         let ticket = pool.ticket(WorkClass::Foreground);
         assert_eq!(jobs.attach(&1, id, ticket.handle()), None, "the driver sees that the job is gone");
-        drop(ticket);
-        assert_eq!(pool.waiting(WorkClass::Foreground), 0);
         assert!(is_idle(&jobs));
     }
 
@@ -492,7 +487,7 @@ mod tests {
         let second = jobs.place(&1, &11, 11, WorkClass::Foreground);
         assert!(second.created.is_none(), "the job still runs and makes 11");
         jobs.finish(&1, id, ok("done"));
-        assert_eq!(*second.handle.wait().await.unwrap(), "done");
+        assert_eq!(*ends(second.handle.wait()).await.unwrap(), "done");
     }
 
     #[tokio::test]
@@ -503,7 +498,7 @@ mod tests {
         let id = first.created.as_ref().unwrap().id;
         jobs.finish(&1, id, Err(Arc::new(Error::new(ErrorKind::TaskError).with_internal_message("died"))));
         for item in [first, second] {
-            assert_eq!(item.handle.wait().await.unwrap_err().kind(), &ErrorKind::TaskError);
+            assert_eq!(ends(item.handle.wait()).await.unwrap_err().kind(), &ErrorKind::TaskError);
         }
         assert!(is_idle(&jobs));
     }
@@ -521,6 +516,6 @@ mod tests {
         let done = Done::<String>::new();
         done.publish(ok("first"));
         done.publish(ok("second"));
-        assert_eq!(*done.wait().await.unwrap(), "first");
+        assert_eq!(*ends(done.wait()).await.unwrap(), "first");
     }
 }
