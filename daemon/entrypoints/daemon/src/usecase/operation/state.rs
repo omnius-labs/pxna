@@ -21,14 +21,6 @@ pub enum OperationStatus {
     Cancelled,
 }
 
-impl OperationStatus {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn is_finished(self) -> bool {
-        !matches!(self, Self::Pending | Self::Running)
-    }
-}
-
 /// Why an Entry of an Operation was not processed. The transport decides how a cause is presented.
 #[derive(Debug, Clone)]
 pub enum FailureCause {

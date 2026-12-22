@@ -42,15 +42,6 @@ impl LibraryMutation {
         let task = tokio::spawn(async move {
             let _open = &operation;
             let _lock = shared.commit_lock.lock().await;
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            {
-                let gate = shared.gate.lock().take();
-                if let Some(gate) = gate {
-                    gate.reached.notify_one();
-                    gate.release.acquire().await.expect("the gate stays open").forget();
-                }
-            }
             // A cancellation that came while the commit waited for the lock still stops it, because nothing has changed yet.
             if cancel.is_cancelled() {
                 return Err(Error::new(ErrorKind::Cancelled));

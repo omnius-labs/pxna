@@ -78,13 +78,6 @@ impl ImageSockets {
             session_id: session_id.to_string(),
         })
     }
-
-    /// How many sockets the session has open. The tests use it to check that closed sockets are not counted.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn open_count(&self, session_id: &str) -> usize {
-        self.open.lock().get(session_id).copied().unwrap_or(0)
-    }
 }
 
 /// A socket of a session that is counted as open until this is dropped.
@@ -110,7 +103,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_session_may_have_a_limited_number_of_open_sockets_test() {
+    fn a_session_may_have_a_limited_number_of_open_sockets() {
         let sockets = ImageSockets::new(ImageSocketLimits {
             max_sockets_per_session: 2,
             ..ImageSocketLimits::default()
@@ -121,7 +114,7 @@ mod tests {
         assert!(sockets.open("b").is_some(), "another session has its own count");
 
         drop(first);
-        assert_eq!(sockets.open_count("a"), 1);
-        assert!(sockets.open("a").is_some(), "a closed socket frees its place");
+        let _third = sockets.open("a").expect("a closed socket frees its place");
+        assert!(sockets.open("a").is_none(), "it frees only its own place");
     }
 }

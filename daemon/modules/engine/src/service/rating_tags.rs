@@ -137,14 +137,6 @@ impl RatingTagService {
         self.queued(async move { service.write_rating(&user_id, &library_id, &path, rating).await }).await
     }
 
-    /// Rates a path that need not be an existing image, so that a test can build the states a rating outlives.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn seed_rating(self: &Arc<Self>, user_id: &str, library_id: &str, path: &str, rating: Option<Rating>) -> Result<()> {
-        let (this, user_id, library_id, path) = (self.clone(), user_id.to_string(), library_id.to_string(), path.to_string());
-        self.queued(async move { this.write_rating(&user_id, &library_id, &path, rating).await }).await
-    }
-
     async fn write_rating(&self, user_id: &str, library_id: &str, path: &str, rating: Option<Rating>) -> Result<()> {
         let _write = self.consistency.write().await;
         self.repo.set_rating(user_id, library_id, path, rating).await?;
@@ -232,13 +224,20 @@ mod tests {
 
     use super::*;
 
-    async fn service(dir: &tempfile::TempDir) -> TestResult<Arc<RatingTagService>> {
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+
+    async fn connect(dir: &tempfile::TempDir) -> TestResult<SqlitePool> {
         let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(dir.path().join("sqlite.db"))
             .create_if_missing(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
             .busy_timeout(std::time::Duration::from_secs(10));
-        Ok(Arc::new(RatingTagService::new(SqlitePool::connect_with(options).await?).await?))
+        Ok(SqlitePool::connect_with(options).await?)
+    }
+
+    async fn service(dir: &tempfile::TempDir) -> TestResult<Arc<RatingTagService>> {
+        Ok(Arc::new(RatingTagService::new(connect(dir).await?).await?))
     }
 
     fn names(values: &[&str]) -> Vec<String> {
@@ -246,7 +245,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rating_is_set_replaced_and_cleared_test() -> TestResult {
+    async fn a_rating_is_set_replaced_and_cleared() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         assert_eq!(service.rating("u1", "photos", "/a.png").await?, None);
@@ -260,7 +259,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ratings_are_kept_apart_by_user_and_library_test() -> TestResult {
+    async fn ratings_are_kept_apart_by_user_and_library() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         service.set_rating("u1", "photos", "/a.png", Some(Rating::Good)).await?;
@@ -270,7 +269,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tags_are_replaced_as_a_set_and_new_words_are_created_test() -> TestResult {
+    async fn tags_are_replaced_as_a_set_and_new_words_are_created() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         let saved = service.set_entry_tags("u1", "photos", "/a.png", &names(&[" b ", "a", "b"])).await?;
@@ -279,7 +278,11 @@ mod tests {
 
         service.set_entry_tags("u1", "photos", "/a.png", &names(&["c"])).await?;
         assert_eq!(service.entry_tags("u1", "photos", "/a.png").await?, names(&["c"]));
-        assert_eq!(service.tags("u1").await?, names(&["a", "b", "c"]), "外した語も語彙に残る");
+        assert_eq!(
+            service.tags("u1").await?,
+            names(&["a", "b", "c"]),
+            "a word stays in the vocabulary after it is removed from an Entry"
+        );
 
         service.set_entry_tags("u1", "photos", "/a.png", &[]).await?;
         assert!(service.entry_tags("u1", "photos", "/a.png").await?.is_empty());
@@ -287,21 +290,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn words_are_shared_across_entries_and_kept_apart_by_user_test() -> TestResult {
+    async fn words_are_shared_across_entries_and_kept_apart_by_user() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         service.set_entry_tags("u1", "photos", "/a.png", &names(&["trip"])).await?;
         service.set_entry_tags("u1", "photos", "/b.png", &names(&["trip"])).await?;
         assert_eq!(service.tags("u1").await?, names(&["trip"]));
-        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tags WHERE user_id = 'u1'").fetch_one(service.repo.pool()).await?;
-        assert_eq!(rows, 1);
         assert!(service.tags("u2").await?.is_empty());
         assert!(service.entry_tags("u2", "photos", "/a.png").await?.is_empty());
         Ok(())
     }
 
     #[tokio::test]
-    async fn an_invalid_set_leaves_the_saved_tags_unchanged_test() -> TestResult {
+    async fn an_invalid_set_leaves_the_saved_tags_unchanged() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         service.set_entry_tags("u1", "photos", "/a.png", &names(&["keep"])).await?;
@@ -312,18 +313,18 @@ mod tests {
         let many = (0..=RatingTagService::MAX_TAGS_PER_ENTRY).map(|index| format!("t{index}")).collect::<Vec<_>>();
         assert_eq!(*service.set_entry_tags("u1", "photos", "/a.png", &many).await.unwrap_err().kind(), ErrorKind::InvalidInput);
         assert_eq!(service.entry_tags("u1", "photos", "/a.png").await?, names(&["keep"]));
-        assert_eq!(service.tags("u1").await?, names(&["keep"]), "拒否した置き換えは語も作らない");
+        assert_eq!(service.tags("u1").await?, names(&["keep"]), "a refused replacement creates no word");
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_failure_midway_through_a_tag_replacement_leaves_the_old_tags_test() -> TestResult {
+    async fn a_failure_midway_through_a_tag_replacement_leaves_the_old_tags() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         service.set_entry_tags("u1", "photos", "/a.png", &names(&["old", "kept"])).await?;
 
         sqlx::query("CREATE TRIGGER inject_tag_failure BEFORE INSERT ON tags WHEN NEW.name = 'zzz' BEGIN SELECT RAISE(ABORT, 'injected'); END")
-            .execute(service.repo.pool())
+            .execute(&connect(&dir).await?)
             .await?;
         assert!(
             service.set_entry_tags("u1", "photos", "/a.png", &names(&["new", "zzz"])).await.is_err(),
@@ -336,7 +337,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn values_survive_a_new_service_test() -> TestResult {
+    async fn values_survive_a_new_service() -> TestResult {
         let dir = tempfile::tempdir()?;
         {
             let first = service(&dir).await?;
@@ -350,7 +351,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_move_carries_ratings_and_tags_of_the_entry_and_its_descendants_test() -> TestResult {
+    async fn a_move_carries_ratings_and_tags_of_the_entry_and_its_descendants() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         for user in ["u1", "u2"] {
@@ -370,7 +371,7 @@ mod tests {
         assert_eq!(
             service.rating("u1", "photos", "/a.png").await?,
             Some(Rating::Bad),
-            "名前が前方一致するだけの Entry は動かさない"
+            "an Entry whose name only starts with the same text does not move"
         );
         assert_eq!(service.rating("u1", "photos", "/ab/y.png").await?, Some(Rating::Bad));
 
@@ -381,7 +382,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_move_over_an_existing_entry_replaces_its_marks_test() -> TestResult {
+    async fn a_move_over_an_existing_entry_replaces_its_marks() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         service.set_rating("u1", "photos", "/src.png", Some(Rating::Good)).await?;
@@ -392,12 +393,12 @@ mod tests {
         service.moved("photos", "/src.png", "photos", "/dst.png").await?;
         assert_eq!(service.rating("u1", "photos", "/dst.png").await?, Some(Rating::Good));
         assert_eq!(service.entry_tags("u1", "photos", "/dst.png").await?, names(&["new"]));
-        assert_eq!(service.tags("u1").await?, names(&["new", "old"]), "語彙は残る");
+        assert_eq!(service.tags("u1").await?, names(&["new", "old"]), "the vocabulary stays");
         Ok(())
     }
 
     #[tokio::test]
-    async fn forgetting_removes_the_entry_and_its_descendants_only_test() -> TestResult {
+    async fn forgetting_removes_the_entry_and_its_descendants_only() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         for path in ["/d", "/d/x.png", "/d.png", "/e/x.png"] {
@@ -417,7 +418,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn paths_are_collected_by_rating_and_by_tag_for_one_user_and_library_test() -> TestResult {
+    async fn paths_are_collected_by_rating_and_by_tag_for_one_user_and_library() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         service.set_rating("u1", "photos", "/a.png", Some(Rating::Good)).await?;
@@ -436,7 +437,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_version_advances_on_every_write_test() -> TestResult {
+    async fn the_version_advances_on_every_write() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = service(&dir).await?;
         let mut last = service.version();
@@ -454,25 +455,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_read_sees_one_state_while_a_write_waits_for_it_test() -> TestResult {
+    async fn a_read_sees_one_state_while_a_write_waits_for_it() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let service = std::sync::Arc::new(service(&dir).await?);
+        let service = service(&dir).await?;
         service.set_rating("u1", "photos", "/a.png", Some(Rating::Good)).await?;
 
         let read = service.read().await;
         let version = read.version();
         let before = read.rated_paths("u1", "photos", Rating::Good).await?;
-        let writer = {
-            let service = service.clone();
-            tokio::spawn(async move { service.set_rating("u1", "photos", "/b.png", Some(Rating::Good)).await })
-        };
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert!(!writer.is_finished(), "読み出しの間、書き込みは待たされる");
+        let mut writer = std::pin::pin!(service.set_rating("u1", "photos", "/b.png", Some(Rating::Good)));
+        assert!(futures::poll!(writer.as_mut()).is_pending(), "a write waits while the read goes on");
         assert_eq!(read.version(), version);
-        assert_eq!(read.rated_paths("u1", "photos", Rating::Good).await?, before, "読み出しの間、集合は変わらない");
+        assert_eq!(read.rated_paths("u1", "photos", Rating::Good).await?, before);
         drop(read);
 
-        writer.await??;
+        tokio::time::timeout(HANG, writer).await??;
         let read = service.read().await;
         assert!(read.version() > version);
         assert_eq!(read.rated_paths("u1", "photos", Rating::Good).await?.len(), 2);

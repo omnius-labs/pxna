@@ -541,10 +541,4 @@ UPDATE shelves SET filter = json_remove(filter, '$.query');
     fn not_found() -> Error {
         Error::new(ErrorKind::NotFound).with_internal_message("shelf not found")
     }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn pool(&self) -> &SqlitePool {
-        &self.db
-    }
 }

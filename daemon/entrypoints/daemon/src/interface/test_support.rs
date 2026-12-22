@@ -17,7 +17,7 @@ mod support {
     use testresult::TestResult;
     use tower::ServiceExt as _;
 
-    use crate::usecase::operation::OperationState;
+    use crate::usecase::operation::{OperationState, OperationStatus};
     use crate::{
         config::{CoreConfig, DaemonConfig, LoggingConfig, StorageConfig, WebConfig},
         interface::{ApiServer, convert::FromWire, session::Claims},
@@ -308,7 +308,7 @@ mod support {
         Ok(tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 let operation = state.operations.get(id)?;
-                if operation.status.is_finished() {
+                if !matches!(operation.status, OperationStatus::Pending | OperationStatus::Running) {
                     return Ok::<_, Error>(operation);
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;

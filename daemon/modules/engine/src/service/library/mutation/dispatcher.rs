@@ -120,13 +120,6 @@ impl LibraryChangeDispatcher {
         self.health.frozen.store(true, Ordering::SeqCst);
     }
 
-    /// The observers in the fixed order in which commits reserve their slots.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn observers(&self) -> Vec<&'static str> {
-        self.queues.read().iter().map(|(name, _)| *name).collect()
-    }
-
     async fn run<O: LibraryChangeObserver>(mut observer: O, mut receiver: mpsc::Receiver<Message>) {
         let mut states = HashMap::<OperationId, O::State>::new();
         while let Some(message) = receiver.recv().await {
@@ -335,12 +328,6 @@ struct OperationInner {
 }
 
 impl OperationHandle {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn id(&self) -> OperationId {
-        self.0.id
-    }
-
     /// A handle for a commit that outlives the caller's wait.
     pub fn share(&self) -> SharedOperation {
         SharedOperation { operation: self.0.clone() }
@@ -388,54 +375,507 @@ impl Drop for OperationInner {
     }
 }
 
-/// A worker held by [`LibraryChangeDispatcher::hold`].
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
-pub struct QueueHold {
-    gate: Arc<Semaphore>,
-    task: JoinHandle<Result<()>>,
-}
+mod tests {
+    use std::{path::PathBuf, pin::pin, time::Duration};
 
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-impl QueueHold {
-    /// Lets the worker go on and waits until it has.
-    pub async fn release(self) -> Result<()> {
-        self.gate.add_permits(1);
-        self.task.await.map_err(|error| Error::from_error(error, ErrorKind::TaskError))?
+    use futures::poll;
+    use testresult::TestResult;
+    use tokio::sync::{
+        Semaphore,
+        mpsc::{UnboundedReceiver, UnboundedSender},
+    };
+
+    use super::*;
+    use crate::service::library::mutation::{ChangeEndpoint, LibraryView};
+
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: Duration = Duration::from_secs(30);
+
+    /// Reports what its worker saw, in order, and can be told to stall or to panic.
+    struct Probe {
+        name: &'static str,
+        events: UnboundedSender<String>,
+        /// Each message the worker handles takes one permit, so no permits stall it.
+        gate: Option<Arc<Semaphore>>,
+        panic_on_change: bool,
     }
-}
 
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(test)]
-impl LibraryChangeDispatcher {
-    /// Keeps the worker of `observer` busy until the hold is released, so that what is sent to its queue afterwards waits behind it.
-    /// It is the only way outside the engine to stop a worker, and it runs no work of the caller's.
-    pub async fn hold(self: &Arc<Self>, observer: &'static str) -> Result<QueueHold> {
-        let gate = Arc::new(Semaphore::new(0));
-        let (started, running) = oneshot::channel();
-        let task = {
-            let (dispatcher, gate) = (self.clone(), gate.clone());
-            tokio::spawn(async move {
-                dispatcher
-                    .command(observer, async move {
-                        started.send(()).ok();
-                        gate.acquire().await.expect("the gate stays open").forget();
-                        Ok(())
-                    })
-                    .await
+    impl Probe {
+        fn new(name: &'static str, events: &UnboundedSender<String>) -> Self {
+            Self {
+                name,
+                events: events.clone(),
+                gate: None,
+                panic_on_change: false,
+            }
+        }
+
+        fn stalled(mut self, gate: &Arc<Semaphore>) -> Self {
+            self.gate = Some(gate.clone());
+            self
+        }
+
+        fn panicking(mut self) -> Self {
+            self.panic_on_change = true;
+            self
+        }
+
+        async fn pass(&self) {
+            if let Some(gate) = &self.gate {
+                gate.acquire().await.expect("the gate stays open").forget();
+            }
+        }
+    }
+
+    impl LibraryChangeObserver for Probe {
+        type State = Vec<String>;
+
+        async fn on_change(&mut self, state: &mut Self::State, change: &LibraryChange) {
+            self.pass().await;
+            let LibraryChange::FileCreated(at) = change else {
+                unreachable!("the tests send only created files");
+            };
+            assert!(!(self.panic_on_change && at.requested().path == "/boom"), "the observer is told to fail");
+            state.push(at.requested().path.clone());
+            self.events.send(format!("{} change {}", self.name, at.requested().path)).ok();
+        }
+
+        async fn on_complete(&mut self, state: Self::State) {
+            self.pass().await;
+            self.events.send(format!("{} complete {}", self.name, state.join(","))).ok();
+        }
+    }
+
+    /// A dispatcher whose observers all report into one channel.
+    struct Harness {
+        dispatcher: Arc<LibraryChangeDispatcher>,
+        events: UnboundedSender<String>,
+        received: UnboundedReceiver<String>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let (events, received) = mpsc::unbounded_channel();
+            Self {
+                dispatcher: Arc::new(LibraryChangeDispatcher::new()),
+                events,
+                received,
+            }
+        }
+
+        /// Starts an observer named `name`, shaped by `configure`.
+        fn observe(&self, name: &'static str, configure: impl FnOnce(Probe) -> Probe) {
+            self.dispatcher
+                .observe(name, configure(Probe::new(name, &self.events)))
+                .expect("the observer is registered");
+        }
+
+        fn created(path: &str) -> LibraryChange {
+            LibraryChange::FileCreated(ChangeEndpoint {
+                path: PathBuf::from("/srv").join(path.trim_start_matches('/')),
+                views: vec![LibraryView {
+                    library: "test".to_string(),
+                    path: path.to_string(),
+                }],
             })
-        };
-        running.await.map_err(|error| Error::from_error(error, ErrorKind::TaskError))?;
-        Ok(QueueHold { gate, task })
+        }
+
+        async fn event(&mut self) -> TestResult<String> {
+            Ok(tokio::time::timeout(Duration::from_secs(10), self.received.recv()).await?.expect("the observers are alive"))
+        }
+
+        fn id(operation: &OperationHandle) -> OperationId {
+            operation.share().id()
+        }
+
+        /// Commits one change the way a scope does: reserve, then send.
+        async fn commit(&self, operation: OperationId, path: &str) -> Result<()> {
+            let slots = tokio::time::timeout(HANG, self.dispatcher.reserve()).await.expect("the queues have room")?;
+            slots.send(operation, Self::created(path));
+            Ok(())
+        }
+
+        /// Fills the queues until the next `reserve` has to wait, and returns that waiting reservation.
+        /// The first queue is drained between sends, so the wait is on the stalled queues after it.
+        async fn fill_until_blocked(&self, operation: OperationId) -> TestResult<std::pin::Pin<Box<impl Future<Output = Result<ChangeSlots>> + '_>>> {
+            for _ in 0..=QUEUE_CAPACITY {
+                let mut reserve = Box::pin(self.dispatcher.reserve());
+                match poll!(reserve.as_mut()) {
+                    std::task::Poll::Ready(slots) => slots?.send(operation, Harness::created("/x")),
+                    std::task::Poll::Pending => return Ok(reserve),
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!("the queue is bounded, so a reservation must have had to wait");
+        }
+
+        fn open_gate(gate: &Arc<Semaphore>) {
+            gate.add_permits(Semaphore::MAX_PERMITS / 2);
+        }
     }
 
-    /// The slots of `observer`'s queue that are taken, by queued messages and by reservations that have not sent yet.
-    pub fn taken_slots(&self, observer: &'static str) -> usize {
-        let queue = self.queue(observer).expect("the observer is registered");
-        queue.max_capacity() - queue.capacity()
+    #[tokio::test]
+    async fn mutation_lifecycle_applies_changes_in_commit_order_and_completes_once() -> TestResult {
+        let mut harness = Harness::new();
+        harness.observe("first", |probe| probe);
+        harness.observe("second", |probe| probe);
+
+        let operation = harness.dispatcher.open().await?;
+        harness.commit(Harness::id(&operation), "/a").await?;
+        harness.commit(Harness::id(&operation), "/b").await?;
+        tokio::time::timeout(HANG, operation.finish()).await??;
+
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            seen.push(harness.event().await?);
+        }
+        for name in ["first", "second"] {
+            let own = seen.iter().filter(|line| line.starts_with(name)).map(String::as_str).collect::<Vec<_>>();
+            assert_eq!(
+                own,
+                [format!("{name} change /a"), format!("{name} change /b"), format!("{name} complete /a,/b")],
+                "each observer sees the changes of the operation in commit order, then one completion"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_refuses_a_duplicate_name_and_a_registration_after_the_first_commit() -> TestResult {
+        let harness = Harness::new();
+        harness.observe("only", |probe| probe);
+        let duplicate = harness.dispatcher.observe("only", Probe::new("only", &harness.events));
+        assert!(duplicate.is_err(), "a name that is taken cannot be registered again");
+
+        let operation = harness.dispatcher.open().await?;
+        tokio::time::timeout(HANG, operation.finish()).await??;
+        let late = harness.dispatcher.observe("late", Probe::new("late", &harness.events));
+        assert!(late.is_err(), "the observers are frozen once an operation has opened");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_order_a_command_runs_after_earlier_changes_and_returns_its_own_error() -> TestResult {
+        let mut harness = Harness::new();
+        harness.observe("only", |probe| probe);
+        let operation = harness.dispatcher.open().await?;
+        harness.commit(Harness::id(&operation), "/before").await?;
+
+        let events = harness.events.clone();
+        let command = harness.dispatcher.command("only", async move {
+            events.send("command ran".to_string()).ok();
+            Err::<(), _>(Error::new(ErrorKind::InvalidInput).with_message("the command refused the write"))
+        });
+        let error = tokio::time::timeout(Duration::from_secs(10), command)
+            .await?
+            .expect_err("the command's own error returns to its caller");
+        assert_eq!(*error.kind(), ErrorKind::InvalidInput);
+        tokio::time::timeout(HANG, operation.finish()).await??;
+
+        assert_eq!(harness.event().await?, "only change /before");
+        assert_eq!(harness.event().await?, "command ran");
+        assert_eq!(
+            harness.event().await?,
+            "only complete /before",
+            "the worker keeps handling later messages after a command returns an error"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_order_a_panicking_command_fails_its_caller_and_keeps_the_worker() -> TestResult {
+        let mut harness = Harness::new();
+        harness.observe("only", |probe| probe);
+
+        let command = harness.dispatcher.command::<(), _>("only", async { panic!("the command is told to fail") });
+        let error = tokio::time::timeout(HANG, command).await?.expect_err("the panic fails the command's caller");
+        assert_eq!(*error.kind(), ErrorKind::UnexpectedError);
+
+        let operation = harness.dispatcher.open().await?;
+        harness.commit(Harness::id(&operation), "/after").await?;
+        tokio::time::timeout(HANG, operation.finish()).await??;
+        assert_eq!(harness.event().await?, "only change /after", "the worker handles what comes after the panic");
+        tokio::time::timeout(HANG, harness.dispatcher.command("only", async { Ok::<_, Error>(()) })).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_order_shutdown_runs_an_accepted_command_and_refuses_a_new_one() -> TestResult {
+        let harness = Harness::new();
+        let gate = Arc::new(Semaphore::new(0));
+        harness.observe("slow", |probe| probe.stalled(&gate));
+        let operation = harness.dispatcher.open().await?;
+        harness.commit(Harness::id(&operation), "/held").await?;
+
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let mut accepted = Box::pin(harness.dispatcher.command("slow", async move {
+            flag.store(true, Ordering::SeqCst);
+            Ok::<_, Error>(())
+        }));
+        assert!(poll!(accepted.as_mut()).is_pending(), "the command waits behind the stalled change");
+        drop(operation);
+
+        let dispatcher = harness.dispatcher.clone();
+        let mut shutdown = pin!(dispatcher.shutdown(Duration::from_secs(10)));
+        assert!(poll!(shutdown.as_mut()).is_pending(), "the worker has not drained its queue");
+        assert!(
+            tokio::time::timeout(HANG, harness.dispatcher.command("slow", async { Ok::<_, Error>(()) })).await?.is_err(),
+            "a command is refused once shutdown began"
+        );
+
+        Harness::open_gate(&gate);
+        shutdown.await?;
+        tokio::time::timeout(HANG, accepted).await??;
+        assert!(ran.load(Ordering::SeqCst), "the accepted command has run");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_completes_an_operation_whose_caller_is_dropped() -> TestResult {
+        let mut harness = Harness::new();
+        harness.observe("only", |probe| probe);
+
+        let operation = harness.dispatcher.open().await?;
+        harness.commit(Harness::id(&operation), "/kept").await?;
+        // The caller goes away without waiting, as a dropped request does.
+        drop(operation);
+
+        assert_eq!(harness.event().await?, "only change /kept");
+        assert_eq!(harness.event().await?, "only complete /kept");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_completion_waits_for_commits_still_running() -> TestResult {
+        let mut harness = Harness::new();
+        harness.observe("only", |probe| probe);
+
+        let operation = harness.dispatcher.open().await?;
+        let id = Harness::id(&operation);
+        let running = operation.share();
+        let mut finished = pin!(operation.finish());
+        assert!(poll!(finished.as_mut()).is_pending(), "a commit that has not ended keeps the operation open");
+
+        harness.commit(id, "/late").await?;
+        drop(running);
+        tokio::time::timeout(HANG, finished).await??;
+
+        assert_eq!(harness.event().await?, "only change /late");
+        assert_eq!(harness.event().await?, "only complete /late");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_a_full_queue_blocks_a_commit_before_the_lock_until_drained() -> TestResult {
+        let harness = Harness::new();
+        let gate = Arc::new(Semaphore::new(0));
+        harness.observe("slow", |probe| probe.stalled(&gate));
+
+        let operation = harness.dispatcher.open().await?;
+        let mut sent = 0;
+        let blocked = loop {
+            let mut reserve = Box::pin(harness.dispatcher.reserve());
+            match poll!(reserve.as_mut()) {
+                std::task::Poll::Ready(slots) => {
+                    slots?.send(Harness::id(&operation), Harness::created("/x"));
+                    sent += 1;
+                    assert!(sent <= QUEUE_CAPACITY + 1, "the queue is bounded");
+                }
+                std::task::Poll::Pending => break reserve,
+            }
+        };
+
+        Harness::open_gate(&gate);
+        let slots = tokio::time::timeout(Duration::from_secs(10), blocked).await??;
+        slots.send(Harness::id(&operation), Harness::created("/y"));
+        tokio::time::timeout(HANG, operation.finish()).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_open_operations_leave_every_queue_slots_for_commits() -> TestResult {
+        let harness = Harness::new();
+        let gate = Arc::new(Semaphore::new(0));
+        harness.observe("slow", |probe| probe.stalled(&gate));
+        harness.observe("slower", |probe| probe.stalled(&gate));
+
+        let mut operations = Vec::new();
+        let mut slots = Vec::new();
+        for _ in 0..MAX_OPEN_OPERATIONS {
+            // Each tokio resource spends a task's cooperative budget, and `poll!` would report a pending future once it is spent.
+            tokio::task::yield_now().await;
+            let operation = tokio::time::timeout(Duration::from_secs(10), harness.dispatcher.open()).await??;
+            let mut reserve = pin!(harness.dispatcher.reserve());
+            let commit = poll!(reserve.as_mut());
+            let std::task::Poll::Ready(commit) = commit else {
+                panic!("an open operation always finds a slot for its commit while the observer is stalled");
+            };
+            slots.push(commit?);
+            operations.push(operation);
+        }
+        assert!(
+            poll!(pin!(harness.dispatcher.open())).is_pending(),
+            "one more operation waits for a place instead of taking the slots of commits"
+        );
+
+        Harness::open_gate(&gate);
+        for (operation, slot) in operations.into_iter().zip(slots) {
+            slot.send(Harness::id(&operation), Harness::created("/x"));
+            tokio::time::timeout(HANG, operation.finish()).await??;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_a_failed_worker_wakes_waiters_and_rejects_writes() -> TestResult {
+        let harness = Harness::new();
+        harness.observe("steady", |probe| probe);
+        harness.observe("broken", Probe::panicking);
+
+        // Another operation stays open, so the queue of the broken worker stays alive and keeps the messages sent into it after the failure.
+        let bystander = harness.dispatcher.open().await?;
+        let operation = harness.dispatcher.open().await?;
+        harness.commit(Harness::id(&operation), "/boom").await?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while harness.dispatcher.reserve().await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+
+        let failure = tokio::time::timeout(Duration::from_secs(10), operation.finish()).await?;
+        assert!(
+            failure.is_err(),
+            "the waiter wakes with an error instead of waiting for work that cannot be known to have been applied"
+        );
+        assert!(harness.dispatcher.open().await.is_err(), "new operations are rejected");
+        assert!(harness.dispatcher.reserve().await.is_err(), "new commits are rejected");
+        assert!(
+            tokio::time::timeout(HANG, harness.dispatcher.command("steady", async { Ok::<(), Error>(()) }))
+                .await?
+                .is_err(),
+            "new commands are rejected"
+        );
+        drop(bystander);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_a_failure_wakes_a_command_waiting_on_another_full_queue() -> TestResult {
+        let harness = Harness::new();
+        let gate = Arc::new(Semaphore::new(0));
+        harness.observe("broken", Probe::panicking);
+        harness.observe("slow", |probe| probe.stalled(&gate));
+
+        let operation = harness.dispatcher.open().await?;
+        let failing = harness.dispatcher.reserve().await?;
+        let _blocked = harness.fill_until_blocked(Harness::id(&operation)).await?;
+        let mut command = Box::pin(harness.dispatcher.command("slow", async { Ok::<(), Error>(()) }));
+        assert!(poll!(command.as_mut()).is_pending(), "the command waits for room in the full queue");
+        failing.send(Harness::id(&operation), Harness::created("/boom"));
+
+        let result = tokio::time::timeout(Duration::from_secs(10), command).await?;
+        assert!(result.is_err(), "a command waiting for room stops waiting once another worker has failed");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_a_failure_wakes_a_commit_waiting_on_another_full_queue() -> TestResult {
+        let harness = Harness::new();
+        let gate = Arc::new(Semaphore::new(0));
+        harness.observe("broken", Probe::panicking);
+        harness.observe("slow", |probe| probe.stalled(&gate));
+
+        let operation = harness.dispatcher.open().await?;
+        // The change that makes the first worker fail needs a slot in the queue that is about to be full, so it is reserved first.
+        let failing = harness.dispatcher.reserve().await?;
+        let blocked = harness.fill_until_blocked(Harness::id(&operation)).await?;
+        failing.send(Harness::id(&operation), Harness::created("/boom"));
+
+        let result = tokio::time::timeout(Duration::from_secs(10), blocked).await?;
+        assert!(
+            result.is_err(),
+            "a commit waiting for a healthy but stalled queue stops waiting once another worker has failed"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_a_failure_wakes_an_operation_waiting_for_a_place() -> TestResult {
+        let harness = Harness::new();
+        harness.observe("broken", Probe::panicking);
+
+        let mut operations = Vec::new();
+        for _ in 0..MAX_OPEN_OPERATIONS {
+            operations.push(harness.dispatcher.open().await?);
+        }
+        let mut waiting = Box::pin(harness.dispatcher.open());
+        assert!(poll!(waiting.as_mut()).is_pending(), "every place is taken");
+
+        harness.commit(Harness::id(&operations[0]), "/boom").await?;
+        let result = tokio::time::timeout(Duration::from_secs(10), waiting).await?;
+        assert!(result.is_err(), "the operation waiting for a place stops waiting instead of waiting for another one to end");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_cancelling_a_reservation_releases_the_slots_it_took() -> TestResult {
+        let harness = Harness::new();
+        let gate = Arc::new(Semaphore::new(0));
+        harness.observe("free", |probe| probe);
+        harness.observe("slow", |probe| probe.stalled(&gate));
+
+        let operation = harness.dispatcher.open().await?;
+        let blocked = harness.fill_until_blocked(Harness::id(&operation)).await?;
+        let first = harness.dispatcher.queues.read()[0].1.clone();
+        assert_eq!(
+            first.max_capacity() - first.capacity(),
+            2,
+            "the queue holds the slot of the operation's completion and the slot the waiting reservation took before it waited"
+        );
+
+        drop(blocked);
+        assert_eq!(first.max_capacity() - first.capacity(), 1, "cancelling the wait gives the partial reservation back");
+        Harness::open_gate(&gate);
+        tokio::time::timeout(HANG, operation.finish()).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_shutdown_waits_for_open_operations_and_then_refuses_new_ones() -> TestResult {
+        let mut harness = Harness::new();
+        harness.observe("only", |probe| probe);
+
+        let operation = harness.dispatcher.open().await?;
+        harness.commit(Harness::id(&operation), "/draining").await?;
+
+        let dispatcher = harness.dispatcher.clone();
+        let mut shutdown = pin!(dispatcher.shutdown(Duration::from_secs(10)));
+        assert!(poll!(shutdown.as_mut()).is_pending(), "an open operation holds the shutdown");
+        assert!(harness.dispatcher.open().await.is_err(), "no new operation starts once shutdown began");
+
+        drop(operation);
+        shutdown.await?;
+        assert_eq!(harness.event().await?, "only change /draining");
+        assert_eq!(harness.event().await?, "only complete /draining", "accepted work is applied before shutdown returns");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutation_lifecycle_shutdown_reports_work_that_does_not_drain_in_time() -> TestResult {
+        let harness = Harness::new();
+        let gate = Arc::new(Semaphore::new(0));
+        harness.observe("stuck", |probe| probe.stalled(&gate));
+
+        let operation = harness.dispatcher.open().await?;
+        harness.commit(Harness::id(&operation), "/pending").await?;
+        drop(operation);
+
+        let error = harness.dispatcher.shutdown(Duration::from_millis(50)).await.expect_err("the stalled worker cannot drain");
+        assert_eq!(*error.kind(), ErrorKind::Timeout);
+        Harness::open_gate(&gate);
+        Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;
