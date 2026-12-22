@@ -7,13 +7,6 @@ use crate::core::work::WorkClass;
 use crate::prelude::*;
 
 impl super::MediaTools {
-    /// ffprobe で動画の長さ（秒）を得る。長さを読めない file は `UnsupportedType` にする。
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub async fn probe_duration_secs(&self, file: &Path, class: WorkClass) -> Result<f64> {
-        Ok(self.probe_video_info(file, class).await?.duration_secs)
-    }
-
     /// 再生能力の判定とフレーム生成に必要な、動画の情報を一度に得る。
     pub async fn probe_video_info(&self, file: &Path, class: WorkClass) -> Result<super::VideoInfo> {
         let mut command = Command::new(&self.options.ffprobe_path);
@@ -174,7 +167,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn positions_are_evenly_spaced_between_the_ratios_test() {
+    fn positions_are_evenly_spaced_between_the_ratios() {
         let positions = FrameSpec::DEFAULT.positions(100.0);
         assert_eq!(positions.len(), 8);
         assert!((positions[0] - 10.0).abs() < 1e-9);
@@ -183,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn a_single_frame_uses_the_start_position_test() {
+    fn a_single_frame_uses_the_start_position() {
         let spec = FrameSpec {
             count: 1,
             start_ratio: 0.25,
@@ -194,12 +187,12 @@ mod tests {
     }
 
     #[test]
-    fn key_parts_are_stable_test() {
+    fn key_parts_are_stable() {
         assert_eq!(FrameSpec::DEFAULT.key_parts(), [8, 100, 900]);
     }
 
     #[tokio::test]
-    async fn missing_executables_are_reported_as_an_environment_problem_test() {
+    async fn missing_executables_are_reported_as_an_environment_problem() {
         let tools = MediaTools::new(
             MediaOptions {
                 ffmpeg_path: PathBuf::from("/nonexistent/ffmpeg"),
@@ -208,7 +201,7 @@ mod tests {
             },
             Duration::from_secs(5),
         );
-        let error = tools.probe_duration_secs(Path::new("a.mp4"), WorkClass::Foreground).await.unwrap_err();
+        let error = tools.probe_video_info(Path::new("a.mp4"), WorkClass::Foreground).await.unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::UnexpectedError);
         let error = tools.extract_frames(Path::new("a.mp4"), &[1.0], WorkClass::Foreground).await.unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::UnexpectedError);

@@ -25,9 +25,6 @@ pub struct MediaInfoService {
     permits: Arc<Semaphore>,
     guards: Mutex<HashMap<String, Weak<TokioMutex<()>>>>,
     budget: Arc<WorkBudget>,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    probes: std::sync::atomic::AtomicUsize,
 }
 
 impl MediaInfoService {
@@ -38,9 +35,6 @@ impl MediaInfoService {
             permits: Arc::new(Semaphore::new(2)),
             guards: Mutex::new(HashMap::new()),
             budget,
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            probes: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -85,9 +79,6 @@ impl MediaInfoService {
         if let Some(fingerprint) = fingerprint {
             fingerprint.ensure_unchanged(file.path()).await?;
         }
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        self.probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut cache = self.cache.lock();
         cache.retain(|(existing, _)| existing != &key);
         cache.push_front((key, info.clone()));
@@ -158,11 +149,5 @@ impl MediaInfoService {
         let info = entry.1.clone();
         cache.push_front(entry);
         Some(info)
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn probe_count(&self) -> usize {
-        self.probes.load(std::sync::atomic::Ordering::SeqCst)
     }
 }

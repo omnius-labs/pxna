@@ -146,22 +146,6 @@ impl ThumbnailCache {
         Ok(row.is_some())
     }
 
-    /// Removes the index row of a key, so that a test can make a cached entry missing.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub(super) async fn forget(&self, key: &ThumbnailKey) -> Result<()> {
-        sqlx::query("DELETE FROM entries WHERE key = ?1").bind(key.hex()).execute(&self.db).await?;
-        Ok(())
-    }
-
-    /// 枠の容量を 1 件で超える画像は、キャッシュせずに `false` を返す。
-    /// The generator stores in batches with `put_many`, so only tests use this single-entry form.
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub async fn put(&self, key: &ThumbnailKey, bucket: CacheBucket, image: &CachedImage) -> Result<bool> {
-        Ok(self.put_many(&[(key, bucket, image)]).await?[0])
-    }
-
     /// Stores several entries with one lock, one recency flush, one transaction, and one eviction per bucket.
     ///
     /// `last_accessed` follows the input order, so the last entries are the newest and a small bucket evicts the first ones.
@@ -447,30 +431,35 @@ mod tests {
         ThumbnailCache::open(&dir.join("thumbnail"), OPTIONS).await
     }
 
+    /// Stores one image, and returns whether it was cached.
+    async fn put(cache: &ThumbnailCache, seed: u8, bucket: CacheBucket, image: CachedImage) -> Result<bool> {
+        Ok(cache.put_many(&[(&key(seed), bucket, &image)]).await?[0])
+    }
+
     #[tokio::test]
-    async fn stores_and_reads_images_test() -> TestResult {
+    async fn stores_and_reads_images() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = open(dir.path()).await?;
         assert_eq!(cache.get(&key(1)).await?, None);
 
-        assert!(cache.put(&key(1), CacheBucket::Thumbnail, &image(4, Some(8))).await?);
-        assert!(cache.put(&key(2), CacheBucket::Thumbnail, &image(3, None)).await?);
+        assert!(put(&cache, 1, CacheBucket::Thumbnail, image(4, Some(8))).await?);
+        assert!(put(&cache, 2, CacheBucket::Thumbnail, image(3, None)).await?);
         assert_eq!(cache.get(&key(1)).await?, Some(image(4, Some(8))));
         assert_eq!(cache.get(&key(2)).await?, Some(image(3, None)));
 
         drop(cache);
         let reopened = open(dir.path()).await?;
-        assert_eq!(reopened.get(&key(1)).await?, Some(image(4, Some(8))), "再起動後も残る");
+        assert_eq!(reopened.get(&key(1)).await?, Some(image(4, Some(8))), "the image survives a reopen");
         Ok(())
     }
 
     #[tokio::test]
-    async fn contains_answers_from_the_index_only_test() -> TestResult {
+    async fn contains_answers_from_the_index_only() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = open(dir.path()).await?;
         assert!(!cache.contains(&key(1)).await?);
 
-        assert!(cache.put(&key(1), CacheBucket::Thumbnail, &image(4, None)).await?);
+        assert!(put(&cache, 1, CacheBucket::Thumbnail, image(4, None)).await?);
         assert!(cache.contains(&key(1)).await?);
 
         tokio::fs::remove_file(cache.file_path(&key(1))).await?;
@@ -480,7 +469,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_cache_database_uses_synchronous_normal_test() -> TestResult {
+    async fn the_cache_database_uses_synchronous_normal() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = open(dir.path()).await?;
         let mode: i64 = sqlx::query_scalar("PRAGMA synchronous").fetch_one(&cache.db).await?;
@@ -489,7 +478,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn put_many_stores_several_and_skips_the_oversized_test() -> TestResult {
+    async fn put_many_stores_several_and_skips_the_oversized() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = open(dir.path()).await?;
         let (a, b, c) = (image(3, None), image(11, None), image(4, Some(8)));
@@ -509,7 +498,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn put_many_evicts_the_first_entries_and_keeps_the_last_test() -> TestResult {
+    async fn put_many_evicts_the_first_entries_and_keeps_the_last() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = open(dir.path()).await?;
         // The thumbnail bucket holds 10 bytes: the three companions (4 each) cannot stay with the primary (6).
@@ -530,7 +519,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn put_many_fails_without_staging_and_leaves_nothing_test() -> TestResult {
+    async fn put_many_fails_without_staging_and_leaves_nothing() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = open(dir.path()).await?;
         tokio::fs::remove_dir_all(dir.path().join("thumbnail").join(STAGING_DIR_NAME)).await?;
@@ -540,58 +529,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn evicts_least_recently_used_test() -> TestResult {
+    async fn evicts_least_recently_used() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = open(dir.path()).await?;
-        cache.put(&key(1), CacheBucket::Thumbnail, &image(4, None)).await?;
-        cache.put(&key(2), CacheBucket::Thumbnail, &image(4, None)).await?;
+        put(&cache, 1, CacheBucket::Thumbnail, image(4, None)).await?;
+        put(&cache, 2, CacheBucket::Thumbnail, image(4, None)).await?;
 
-        // 1 を読んで最近使ったことにし、2 を最も古くする。
+        // Reading 1 makes 2 the least recently used.
         assert!(cache.get(&key(1)).await?.is_some());
-        cache.put(&key(3), CacheBucket::Thumbnail, &image(4, None)).await?;
+        put(&cache, 3, CacheBucket::Thumbnail, image(4, None)).await?;
 
         assert!(cache.get(&key(1)).await?.is_some());
-        assert_eq!(cache.get(&key(2)).await?, None, "容量 10 を超えたので最も古い 2 が消える");
+        assert_eq!(cache.get(&key(2)).await?, None, "the bucket holds 10 bytes");
         assert!(cache.get(&key(3)).await?.is_some());
         Ok(())
     }
 
     #[tokio::test]
-    async fn buckets_do_not_evict_each_other_test() -> TestResult {
+    async fn buckets_do_not_evict_each_other() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = open(dir.path()).await?;
-        cache.put(&key(1), CacheBucket::Thumbnail, &image(8, None)).await?;
-        // 表示用の枠は 100 byte なので、10 byte を 11 件入れると最初の 1 件が消える。
+        put(&cache, 1, CacheBucket::Thumbnail, image(8, None)).await?;
+        // The display bucket holds 100 bytes, so the first of eleven images of 10 bytes is evicted.
         for seed in 10..21 {
-            cache.put(&key(seed), CacheBucket::Display, &image(10, None)).await?;
+            put(&cache, seed, CacheBucket::Display, image(10, None)).await?;
         }
 
-        assert!(cache.get(&key(1)).await?.is_some(), "表示用画像の書き込みでサムネイルが消えない");
-        assert_eq!(cache.get(&key(10)).await?, None, "表示用の枠の中では古いものが消える");
+        assert!(cache.get(&key(1)).await?.is_some(), "display images do not evict a thumbnail");
+        assert_eq!(cache.get(&key(10)).await?, None);
         assert!(cache.get(&key(20)).await?.is_some());
         Ok(())
     }
 
     #[tokio::test]
-    async fn skips_images_larger_than_the_capacity_test() -> TestResult {
+    async fn skips_images_larger_than_the_capacity() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = open(dir.path()).await?;
-        assert!(!cache.put(&key(1), CacheBucket::Thumbnail, &image(11, None)).await?);
+        assert!(!put(&cache, 1, CacheBucket::Thumbnail, image(11, None)).await?);
         assert_eq!(cache.get(&key(1)).await?, None);
         Ok(())
     }
 
     #[tokio::test]
-    async fn reconciles_leftovers_on_open_test() -> TestResult {
+    async fn reconciles_leftovers_on_open() -> TestResult {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("thumbnail");
         let cache = open(dir.path()).await?;
-        cache.put(&key(1), CacheBucket::Thumbnail, &image(4, None)).await?;
-        cache.put(&key(2), CacheBucket::Thumbnail, &image(4, None)).await?;
+        put(&cache, 1, CacheBucket::Thumbnail, image(4, None)).await?;
+        put(&cache, 2, CacheBucket::Thumbnail, image(4, None)).await?;
         let stale_file = cache.file_path(&key(2));
         drop(cache);
 
-        // 途中で止まった公開を再現する。staging の残り、索引のない実ファイル、実ファイルのない索引を作る。
+        // What an interrupted store leaves behind: a staged file, a file without an index row, and an index row without its file.
         std::fs::write(root.join("staging/partial"), b"partial")?;
         std::fs::create_dir_all(root.join("files/ff"))?;
         let orphan = root.join("files/ff").join(key(0xff).hex());
@@ -601,26 +590,26 @@ mod tests {
         let cache = open(dir.path()).await?;
         assert_eq!(std::fs::read_dir(root.join("staging"))?.count(), 0);
         assert!(!orphan.exists());
-        assert_eq!(cache.get(&key(2)).await?, None, "実ファイルのない索引は消える");
+        assert_eq!(cache.get(&key(2)).await?, None, "an index row without its file is removed");
         assert!(cache.get(&key(1)).await?.is_some());
         Ok(())
     }
 
     #[tokio::test]
-    async fn recreates_a_broken_cache_test() -> TestResult {
+    async fn recreates_a_broken_cache() -> TestResult {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("thumbnail");
         std::fs::create_dir_all(&root)?;
         std::fs::write(root.join("cache.sqlite3"), b"this is not a sqlite database")?;
 
         let cache = open(dir.path()).await?;
-        assert!(cache.put(&key(1), CacheBucket::Thumbnail, &image(4, None)).await?);
+        assert!(put(&cache, 1, CacheBucket::Thumbnail, image(4, None)).await?);
         assert!(cache.get(&key(1)).await?.is_some());
         Ok(())
     }
 
     #[tokio::test]
-    async fn rejects_zero_capacity_test() {
+    async fn rejects_zero_capacity() {
         let dir = tempfile::tempdir().unwrap();
         let options = ThumbnailCacheOptions {
             thumbnail_capacity_bytes: 0,
@@ -634,19 +623,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_recency_is_flushed_after_the_delay_test() -> TestResult {
+    async fn read_recency_is_flushed_after_the_delay() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = ThumbnailCache::open(dir.path(), OPTIONS).await?;
-        cache.put(&key(1), CacheBucket::Thumbnail, &image(4, None)).await?;
+        put(&cache, 1, CacheBucket::Thumbnail, image(4, None)).await?;
         let before: i64 = sqlx::query_scalar("SELECT last_accessed FROM entries").fetch_one(&cache.db).await?;
 
         assert!(cache.get(&key(1)).await?.is_some());
         let immediately: i64 = sqlx::query_scalar("SELECT last_accessed FROM entries").fetch_one(&cache.db).await?;
-        assert_eq!(immediately, before, "読み出しは索引の書き込みを待たない");
+        assert_eq!(immediately, before, "a read does not wait for the index to be written");
 
-        tokio::time::sleep(TOUCH_FLUSH_DELAY + Duration::from_millis(500)).await;
-        let flushed: i64 = sqlx::query_scalar("SELECT last_accessed FROM entries").fetch_one(&cache.db).await?;
-        assert!(flushed > before, "遅延後に利用順が反映される");
-        Ok(())
+        let flushed = async {
+            while sqlx::query_scalar::<_, i64>("SELECT last_accessed FROM entries").fetch_one(&cache.db).await? <= before {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            TestResult::Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(30), flushed).await?
     }
 }

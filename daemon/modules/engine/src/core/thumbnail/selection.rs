@@ -83,24 +83,13 @@ impl Drop for Lookup {
 pub(super) struct RepresentativeSelection {
     state: Arc<Mutex<SelectionState>>,
     flights: SingleFlight<SelectionKey, Option<String>>,
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    scans: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl RepresentativeSelection {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub(super) fn scan_count(&self) -> usize {
-        self.scans.load(std::sync::atomic::Ordering::SeqCst)
-    }
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(SelectionState::default())),
             flights: SingleFlight::new(),
-            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-            #[cfg(test)]
-            scans: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -158,9 +147,6 @@ impl RepresentativeSelection {
         Span::current().record("cache_hit", false);
 
         let (state, owned, flight_key) = (self.state.clone(), folder.clone(), key.clone());
-        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-        #[cfg(test)]
-        let scans = self.scans.clone();
         let result = self
             .flights
             .run(key, async move {
@@ -169,9 +155,6 @@ impl RepresentativeSelection {
                 if let Some(path) = state.lock().get(&flight_key, Instant::now()) {
                     return Ok(path);
                 }
-                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-                #[cfg(test)]
-                scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let best = Self::scan(&owned, class).await?;
                 let current_version = Self::version(&owned, class).await?;
                 if flight_key.version.is_some() && current_version == flight_key.version {
@@ -257,7 +240,7 @@ impl SelectionState {
 mod tests {
     use super::*;
     use crate::{
-        core::nfs::FileStorageLocal,
+        core::{nfs::FileStorageLocal, work::WorkPermit},
         service::{ArchiveRuntime, StorageService, WorkBudget},
     };
     use omnius_core_base::{
@@ -265,23 +248,93 @@ mod tests {
         tsid::{TsidProvider, TsidProviderImpl},
     };
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
-    use std::{path::Path, str::FromStr, sync::atomic::Ordering, time::SystemTime};
+    use std::{
+        path::{Path, PathBuf},
+        str::FromStr,
+        time::SystemTime,
+    };
     use testresult::TestResult;
 
-    fn service() -> (Arc<StorageService>, Arc<WorkBudget>) {
-        let ids: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = ArchiveRuntime::new(Default::default(), budget.clone()).unwrap();
-        let fs = StorageService::new(Arc::new(FileStorageLocal::new(ids, budget.clone())), Arc::new(runtime));
-        (Arc::new(fs), budget)
+    struct Fixture {
+        root: tempfile::TempDir,
+        fs: StorageService,
+        budget: Arc<WorkBudget>,
+        selection: Arc<RepresentativeSelection>,
     }
-    fn old(path: &Path, seconds: u64) -> TestResult {
-        filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(seconds as i64, 0))?;
-        Ok(())
+
+    impl Fixture {
+        fn new() -> TestResult<Self> {
+            let ids: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
+            let budget = Arc::new(WorkBudget::default());
+            let runtime = ArchiveRuntime::new(Default::default(), budget.clone())?;
+            Ok(Self {
+                root: tempfile::tempdir()?,
+                fs: StorageService::new(Arc::new(FileStorageLocal::new(ids, budget.clone())), Arc::new(runtime)),
+                budget,
+                selection: Arc::new(RepresentativeSelection::new()),
+            })
+        }
+
+        /// Makes a folder that holds `a.png`, and gives it an old modification time so that its selection is held.
+        fn album(&self, name: &str) -> TestResult<PathBuf> {
+            let path = self.root.path().join(name);
+            std::fs::create_dir_all(&path)?;
+            std::fs::write(path.join("a.png"), b"x")?;
+            set_modified(&path, OLD)?;
+            Ok(path)
+        }
+
+        /// The name of the image selected for `path`, or `None` when the folder has none.
+        async fn select(&self, path: &Path) -> TestResult<Option<String>> {
+            match self.selection.select(&self.resolve(path).await?, WorkClass::Foreground).await {
+                Ok(selected) => Ok(selected.path().as_str().rsplit(['/', '\\']).next().map(str::to_string)),
+                Err(error) if *error.kind() == ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        }
+
+        async fn resolve(&self, path: &Path) -> TestResult<ResolvedStoragePath> {
+            Ok(self.fs.resolve_entry(&NestedPathBuf::try_from(path)?, WorkClass::Foreground).await?)
+        }
+
+        fn spawn_select(&self, folder: &ResolvedStoragePath) -> tokio::task::JoinHandle<Result<ResolvedStoragePath>> {
+            let (selection, folder) = (self.selection.clone(), folder.clone());
+            tokio::spawn(async move { selection.select(&folder, WorkClass::Foreground).await })
+        }
+
+        /// Takes every permit of the listing streams, so that a lookup that starts stays before its scan.
+        async fn hold_scans(&self) -> TestResult<Vec<WorkPermit>> {
+            let mut permits = Vec::new();
+            for _ in 0..self.budget.streams().limits().shared {
+                permits.push(self.budget.streams().ticket(WorkClass::Foreground).acquire().await?);
+            }
+            Ok(permits)
+        }
+
+        async fn until_lookups_started(&self, count: u64) -> TestResult {
+            let started = async {
+                while self.selection.state.lock().next_lookup < count {
+                    tokio::task::yield_now().await;
+                }
+            };
+            Ok(tokio::time::timeout(Duration::from_secs(30), started).await?)
+        }
     }
-    async fn folder(fs: &StorageService, path: &Path) -> TestResult<ResolvedStoragePath> {
-        Ok(fs.resolve_entry(&NestedPathBuf::try_from(path)?, WorkClass::Foreground).await?)
+
+    const OLD: SystemTime = SystemTime::UNIX_EPOCH;
+
+    fn set_modified(path: &Path, modified: SystemTime) -> TestResult {
+        Ok(filetime::set_file_mtime(path, filetime::FileTime::from_system_time(modified))?)
     }
+
+    /// Adds `0.png`, which comes first in the natural order, and keeps the modification time of the folder.
+    /// From then on a scan selects `0.png`, and a held selection stays what it was.
+    fn add_unnoticed_image(folder: &Path) -> TestResult {
+        let modified = std::fs::metadata(folder)?.modified()?;
+        std::fs::write(folder.join("0.png"), b"x")?;
+        set_modified(folder, modified)
+    }
+
     fn key(name: &str) -> SelectionKey {
         SelectionKey {
             path: NestedPathBuf::from_str(name).unwrap(),
@@ -290,268 +343,190 @@ mod tests {
     }
 
     #[test]
-    fn bounded_positive_negative_lru_ttl_and_version_test() {
+    fn a_held_selection_expires_and_is_evicted_when_it_is_the_least_recently_used() {
         let mut state = SelectionState::default();
         let now = Instant::now();
-        state.put(key("/negative"), None, now);
-        assert_eq!(state.get(&key("/negative"), now), Some(None));
+        state.put(key("/read"), None, now);
         for i in 0..CAPACITY - 1 {
             state.put(key(&format!("/{i}")), Some("image.png".into()), now);
         }
-        assert!(state.get(&key("/negative"), now + Duration::from_secs(29)).is_some());
+        assert_eq!(state.get(&key("/read"), now + TTL - Duration::from_secs(1)), Some(None));
         state.put(key("/last"), None, now);
         assert_eq!(state.entries.len(), CAPACITY);
-        assert!(state.get(&key("/0"), now).is_none());
-        assert_eq!(state.get(&key("/negative"), now + TTL), None, "hit で TTL は延長しない");
-        let mut changed = key("/last");
-        changed.version = None;
-        assert_eq!(state.get(&changed, now), None);
-        changed.version = Some(Version::Archive(ArchiveIdentity::from_local(
-            "/a",
-            &crate::service::SourceFingerprint { size: 1, mtime_s: 1, mtime_ns: 0 },
-        )));
-        assert_eq!(state.get(&changed, now), None);
+        assert_eq!(state.get(&key("/0"), now), None, "the least recently used selection is evicted");
+        assert_eq!(state.get(&key("/read"), now + TTL), None, "a read does not extend the lifetime");
+    }
+
+    #[test]
+    fn a_selection_is_held_for_one_version_only() {
+        let mut state = SelectionState::default();
+        let now = Instant::now();
+        state.put(key("/a"), None, now);
+        let archive = ArchiveIdentity::from_local("/a", &crate::service::SourceFingerprint { size: 1, mtime_s: 1, mtime_ns: 0 });
+        for version in [None, Some(Version::Archive(archive))] {
+            let changed = SelectionKey { version, ..key("/a") };
+            assert_eq!(state.get(&changed, now), None, "{changed:?}");
+        }
     }
 
     #[tokio::test]
-    async fn positive_negative_natural_hidden_link_mtime_and_own_change_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let (fs, _) = service();
-        let cache = RepresentativeSelection::new();
-        std::fs::create_dir(dir.path().join("sub"))?;
-        std::fs::write(dir.path().join("sub/0.png"), b"x")?;
-        std::fs::write(dir.path().join(".0.png"), b"x")?;
+    async fn selects_the_first_image_of_the_folder_itself_in_natural_order() -> TestResult {
+        let fixture = Fixture::new()?;
+        let root = fixture.root.path();
+        std::fs::create_dir(root.join("sub"))?;
+        for name in ["10.png", "2.png", ".0.png", "0.txt", "sub/0.png"] {
+            std::fs::write(root.join(name), b"x")?;
+        }
         #[cfg(unix)]
-        std::os::unix::fs::symlink(".0.png", dir.path().join("0.png"))?;
-        old(dir.path(), 100)?;
-        let folder = folder(&fs, dir.path()).await?;
-        for _ in 0..2 {
-            assert_eq!(cache.select(&folder, WorkClass::Foreground).await.err().unwrap().kind(), &ErrorKind::NotFound);
-        }
-        assert_eq!(cache.scans.load(Ordering::SeqCst), 1);
-        std::fs::write(dir.path().join("10.png"), b"x")?;
-        std::fs::write(dir.path().join("2.png"), b"x")?;
-        old(dir.path(), 101)?;
-        for _ in 0..2 {
-            let selected = cache.select(&folder, WorkClass::Foreground).await?;
-            assert_eq!(selected.path().as_str().rsplit(['/', '\\']).next(), Some("2.png"));
-        }
-        assert_eq!(cache.scans.load(Ordering::SeqCst), 2);
-        cache.changed(&dir.path().join("2.png"));
-        cache.select(&folder, WorkClass::Foreground).await?;
-        assert_eq!(cache.scans.load(Ordering::SeqCst), 3);
-        filetime::set_file_mtime(dir.path(), filetime::FileTime::from_system_time(SystemTime::now() + Duration::from_secs(60)))?;
-        cache.select(&folder, WorkClass::Foreground).await?;
-        cache.select(&folder, WorkClass::Foreground).await?;
-        assert_eq!(cache.scans.load(Ordering::SeqCst), 5, "未来/直近の版は保持しない");
+        std::os::unix::fs::symlink("10.png", root.join("1.png"))?;
+        assert_eq!(fixture.select(root).await?.as_deref(), Some("2.png"));
         Ok(())
     }
 
     #[tokio::test]
-    async fn selection_invalidation_a_flight_started_before_a_change_does_not_publish_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join("a.png"), b"x")?;
-        old(dir.path(), 100)?;
-        let (fs, budget) = service();
-        let cache = Arc::new(RepresentativeSelection::new());
-        let folder = folder(&fs, dir.path()).await?;
-        // Hold every stream permit so that the scan stops after it starts and the flight stays in flight.
-        let mut permits = Vec::new();
-        for _ in 0..12 {
-            permits.push(budget.streams().ticket(WorkClass::Foreground).acquire().await?);
+    async fn holds_a_selection_until_the_modification_time_changes() -> TestResult {
+        let fixture = Fixture::new()?;
+        let album = fixture.album("album")?;
+        let empty = fixture.root.path().join("empty");
+        std::fs::create_dir(&empty)?;
+        set_modified(&empty, OLD)?;
+        for (folder, held) in [(&album, Some("a.png")), (&empty, None)] {
+            assert_eq!(fixture.select(folder).await?.as_deref(), held);
+            add_unnoticed_image(folder)?;
+            assert_eq!(fixture.select(folder).await?.as_deref(), held);
+            set_modified(folder, OLD + Duration::from_secs(1))?;
+            assert_eq!(fixture.select(folder).await?.as_deref(), Some("0.png"));
         }
-        let first = {
-            let (cache, folder) = (cache.clone(), folder.clone());
-            tokio::spawn(async move { cache.select(&folder, WorkClass::Foreground).await })
-        };
-        while cache.scans.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-        cache.changed(&dir.path().join("a.png"));
-        permits.clear();
-
-        let selected = first.await??;
-        assert_eq!(selected.path().as_str().rsplit(['/', '\\']).next(), Some("a.png"));
-        assert!(
-            cache.state.lock().entries.is_empty(),
-            "a flight started before the invalidation must not publish its result"
-        );
-
-        cache.select(&folder, WorkClass::Foreground).await?;
-        assert_eq!(cache.scans.load(Ordering::SeqCst), 2, "the invalidated result was not cached");
-        assert_eq!(cache.state.lock().entries.len(), 1);
-
-        let after = cache.scans.load(Ordering::SeqCst);
-        let tasks = (0..8).map(|_| {
-            let (cache, folder) = (cache.clone(), folder.clone());
-            tokio::spawn(async move { cache.select(&folder, WorkClass::Foreground).await })
-        });
-        for result in futures::future::join_all(tasks).await {
-            result??;
-        }
-        assert_eq!(cache.scans.load(Ordering::SeqCst), after, "the published selection is shared without another scan");
         Ok(())
     }
 
     #[tokio::test]
-    async fn uncached_concurrent_waiters_share_selection_after_first_is_cancelled_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join("a.png"), b"x")?;
-        old(dir.path(), 100)?;
-        let (fs, budget) = service();
-        let cache = RepresentativeSelection::new();
-        let folder = folder(&fs, dir.path()).await?;
-        let mut permits = Vec::new();
-        for _ in 0..12 {
-            permits.push(budget.streams().ticket(WorkClass::Foreground).acquire().await?);
+    async fn does_not_hold_the_selection_of_a_folder_that_may_still_be_changing() -> TestResult {
+        let fixture = Fixture::new()?;
+        let album = fixture.album("album")?;
+        set_modified(&album, SystemTime::now() + Duration::from_secs(60))?;
+        assert_eq!(fixture.select(&album).await?.as_deref(), Some("a.png"));
+        add_unnoticed_image(&album)?;
+        assert_eq!(fixture.select(&album).await?.as_deref(), Some("0.png"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn does_not_hold_a_failed_scan() -> TestResult {
+        let fixture = Fixture::new()?;
+        let album = fixture.album("album")?;
+        let socket = std::os::unix::net::UnixListener::bind(album.join("socket"))?;
+        set_modified(&album, OLD)?;
+        let folder = fixture.resolve(&album).await?;
+        let error = fixture.selection.select(&folder, WorkClass::Foreground).await.err().ok_or("a socket is not supported")?;
+        assert_eq!(*error.kind(), ErrorKind::UnsupportedType);
+
+        drop(socket);
+        std::fs::remove_file(album.join("socket"))?;
+        set_modified(&album, OLD)?;
+        assert_eq!(fixture.select(&album).await?.as_deref(), Some("a.png"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_change_forgets_the_selections_it_can_affect_and_keeps_the_others() -> TestResult {
+        // `albumx` only starts like `album`.
+        for (changed, expected) in [("album/a.png", vec!["album"]), ("album", vec!["", "album", "album/inner"])] {
+            let fixture = Fixture::new()?;
+            let root = fixture.root.path();
+            let names = ["", "album", "album/inner", "albumx", "other"];
+            for name in names {
+                fixture.album(name)?;
+            }
+            for name in names {
+                set_modified(&root.join(name), OLD)?;
+                assert_eq!(fixture.select(&root.join(name)).await?.as_deref(), Some("a.png"));
+                add_unnoticed_image(&root.join(name))?;
+            }
+
+            fixture.selection.changed(&root.join(changed));
+            let mut selected_again = Vec::new();
+            for name in names {
+                if fixture.select(&root.join(name)).await?.as_deref() == Some("0.png") {
+                    selected_again.push(name);
+                }
+            }
+            assert_eq!(selected_again, expected, "{changed} changed");
         }
-        let mut first = Box::pin(cache.select(&folder, WorkClass::Foreground));
-        assert!(futures::poll!(&mut first).is_pending());
-        while cache.scan_count() == 0 {
-            assert!(futures::poll!(&mut first).is_pending());
-            tokio::task::yield_now().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn forgetting_one_target_keeps_the_others() -> TestResult {
+        let fixture = Fixture::new()?;
+        let (first, second) = (fixture.album("first")?, fixture.album("second")?);
+        for album in [&first, &second] {
+            fixture.select(album).await?;
+            add_unnoticed_image(album)?;
         }
-        let mut rest = (0..4).map(|_| Box::pin(cache.select(&folder, WorkClass::Foreground))).collect::<Vec<_>>();
+        fixture.selection.forget_target(&NestedPathBuf::try_from(first.as_path())?);
+        assert_eq!(fixture.select(&first).await?.as_deref(), Some("0.png"));
+        assert_eq!(fixture.select(&second).await?.as_deref(), Some("a.png"));
+        Ok(())
+    }
+
+    // The tests below read the internal state, because the order of a lookup and a change is not visible from outside.
+
+    #[tokio::test]
+    async fn a_lookup_that_began_before_a_change_is_not_held() -> TestResult {
+        let fixture = Fixture::new()?;
+        let album = fixture.album("album")?;
+        let folder = fixture.resolve(&album).await?;
+        let held = fixture.hold_scans().await?;
+        let lookup = fixture.spawn_select(&folder);
+        fixture.until_lookups_started(1).await?;
+        fixture.selection.changed(&album.join("a.png"));
+        drop(held);
+        lookup.await??;
+
+        add_unnoticed_image(&album)?;
+        assert_eq!(fixture.select(&album).await?.as_deref(), Some("0.png"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_after_a_change_does_not_join_the_lookup_that_began_before_it() -> TestResult {
+        let fixture = Fixture::new()?;
+        let album = fixture.album("album")?;
+        let folder = fixture.resolve(&album).await?;
+        let held = fixture.hold_scans().await?;
+        let before = fixture.spawn_select(&folder);
+        fixture.until_lookups_started(1).await?;
+        fixture.selection.changed(&album.join("a.png"));
+        let after = fixture.spawn_select(&folder);
+        fixture.until_lookups_started(2).await?;
+        drop(held);
+        before.await??;
+        after.await??;
+
+        add_unnoticed_image(&album)?;
+        assert_eq!(fixture.select(&album).await?.as_deref(), Some("a.png"), "the later lookup is held");
+        assert!(fixture.selection.state.lock().running.is_empty(), "both lookups left the registration");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn waiters_share_one_lookup_after_the_first_of_them_is_cut() -> TestResult {
+        let fixture = Fixture::new()?;
+        let folder = fixture.resolve(&fixture.album("album")?).await?;
+        let held = fixture.hold_scans().await?;
+        let first = fixture.spawn_select(&folder);
+        fixture.until_lookups_started(1).await?;
+        let mut rest = (0..4).map(|_| Box::pin(fixture.selection.select(&folder, WorkClass::Foreground))).collect::<Vec<_>>();
         for waiter in &mut rest {
             assert!(futures::poll!(waiter).is_pending());
         }
-        drop(first);
-        permits.clear();
-        for value in futures::future::join_all(rest).await {
-            value?;
-        }
-        assert_eq!(cache.scan_count(), 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn failed_scan_is_not_cached_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let (fs, _) = service();
-        let cache = RepresentativeSelection::new();
-        #[cfg(unix)]
-        let socket = std::os::unix::net::UnixListener::bind(dir.path().join("socket"))?;
-        old(dir.path(), 100)?;
-        let folder = folder(&fs, dir.path()).await?;
-        #[cfg(unix)]
-        {
-            assert_eq!(cache.select(&folder, WorkClass::Foreground).await.err().unwrap().kind(), &ErrorKind::UnsupportedType);
-            assert!(cache.state.lock().entries.is_empty());
-            drop(socket);
-            std::fs::remove_file(dir.path().join("socket"))?;
-        }
-        std::fs::write(dir.path().join("a.png"), b"x")?;
-        old(dir.path(), 100)?;
-        cache.select(&folder, WorkClass::Foreground).await?;
-        Ok(())
-    }
-
-    /// A folder `name` under `root` with one image and an old modification time, so that its selection is held.
-    fn album(root: &Path, name: &str) -> TestResult<std::path::PathBuf> {
-        let path = root.join(name);
-        std::fs::create_dir_all(&path)?;
-        std::fs::write(path.join("a.png"), b"x")?;
-        old(&path, 100)?;
-        Ok(path)
-    }
-
-    #[tokio::test]
-    async fn selection_invalidation_forgets_the_paths_a_change_touches_and_keeps_the_others_test() -> TestResult {
-        let root = tempfile::tempdir()?;
-        let (fs, _) = service();
-        let cache = RepresentativeSelection::new();
-        let sibling = album(root.path(), "album")?;
-        let prefix_sibling = album(root.path(), "albumx")?;
-        let unrelated = album(root.path(), "other")?;
-        let inner = album(&sibling, "inner")?;
-        old(&sibling, 100)?;
-        old(root.path(), 100)?;
-        let mut folders = Vec::new();
-        for path in [root.path(), &sibling, &prefix_sibling, &unrelated, &inner] {
-            let resolved = folder(&fs, path).await?;
-            // The root holds no image, which is a held answer too.
-            _ = cache.select(&resolved, WorkClass::Foreground).await;
-            folders.push(resolved);
-        }
-        let held = cache.scan_count();
-        assert_eq!(held, 5);
-
-        // A change to a file in `album` touches `album` itself, and says nothing about the folders next to it or below it that it does not contain.
-        cache.changed(&sibling.join("a.png"));
-        for resolved in &folders {
-            _ = cache.select(resolved, WorkClass::Foreground).await;
-        }
-        assert_eq!(cache.scan_count() - held, 1, "only the folder holding the changed file is selected again");
-
-        let held = cache.scan_count();
-        cache.changed(&sibling);
-        for resolved in &folders {
-            _ = cache.select(resolved, WorkClass::Foreground).await;
-        }
-        assert_eq!(
-            cache.scan_count() - held,
-            3,
-            "a changed folder, its parent and what it contains are selected again, its prefix sibling and an unrelated folder are not"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn selection_invalidation_starts_a_lookup_of_its_own_after_the_change_test() -> TestResult {
-        let root = tempfile::tempdir()?;
-        let album = album(root.path(), "album")?;
-        let (fs, budget) = service();
-        let cache = Arc::new(RepresentativeSelection::new());
-        let folder = folder(&fs, &album).await?;
-        // Every stream permit is held, so the scan stops after it started and the lookup stays running.
-        let mut permits = Vec::new();
-        for _ in 0..12 {
-            permits.push(budget.streams().ticket(WorkClass::Foreground).acquire().await?);
-        }
-        let first = {
-            let (cache, folder) = (cache.clone(), folder.clone());
-            tokio::spawn(async move { cache.select(&folder, WorkClass::Foreground).await })
-        };
-        while cache.scan_count() == 0 {
-            tokio::task::yield_now().await;
-        }
-
-        cache.changed(&album.join("a.png"));
-        // A request after the change does not join the lookup that began before it.
-        let second = {
-            let (cache, folder) = (cache.clone(), folder.clone());
-            tokio::spawn(async move { cache.select(&folder, WorkClass::Foreground).await })
-        };
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while cache.scan_count() < 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        permits.clear();
-        first.await??;
-        second.await??;
-
-        let state = cache.state.lock();
-        assert_eq!(state.entries.len(), 1, "the lookup that started after the change published");
-        assert!(state.running.is_empty(), "both lookups left the registration when they ended");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn selection_invalidation_forgets_one_target_for_the_candidate_retry_test() -> TestResult {
-        let root = tempfile::tempdir()?;
-        let (fs, _) = service();
-        let cache = RepresentativeSelection::new();
-        let first = folder(&fs, &album(root.path(), "first")?).await?;
-        let second = folder(&fs, &album(root.path(), "second")?).await?;
-        cache.select(&first, WorkClass::Foreground).await?;
-        cache.select(&second, WorkClass::Foreground).await?;
-
-        cache.forget_target(&first.path().to_nested_path_buf());
-        cache.select(&first, WorkClass::Foreground).await?;
-        cache.select(&second, WorkClass::Foreground).await?;
-        assert_eq!(cache.scan_count(), 3, "the retry of one target leaves the other selections held");
+        first.abort();
+        assert!(first.await.is_err_and(|error| error.is_cancelled()));
+        drop(held);
+        futures::future::try_join_all(rest).await?;
+        assert_eq!(fixture.selection.state.lock().next_lookup, 1);
         Ok(())
     }
 }
