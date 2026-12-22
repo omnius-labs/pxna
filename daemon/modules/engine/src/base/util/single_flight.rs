@@ -141,6 +141,7 @@ where
     }
 
     /// 実行中の flight の数。完了した flight が残らないことを、テストが確かめるために使う。
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub(crate) fn in_flight(&self) -> usize {
         self.flights.lock().len()

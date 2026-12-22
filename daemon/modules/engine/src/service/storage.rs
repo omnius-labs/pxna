@@ -278,6 +278,7 @@ impl StorageService {
     }
 
     /// Copies one file by `stage_copy` and publishes it at once.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub(crate) async fn copy_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<Publish> {
         let (_, dst_inner) = self.resolve_writable(dst)?;
@@ -302,6 +303,7 @@ impl StorageService {
     ///
     /// It tries the OS rename first and falls back to `stage_move` and its commit only across filesystems.
     /// The move is atomic only when the rename succeeds.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub(crate) async fn move_file(&self, src: &NestedPath, dst: &NestedPath, conflict: ConflictPolicy) -> Result<MoveOutcome> {
         match self.rename(src, dst, conflict).await {

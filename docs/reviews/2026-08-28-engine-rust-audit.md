@@ -25,7 +25,7 @@ This document is a record of auditing the hand-written production Rust code of `
 ### 2.1 What Was Examined
 
 We read through the hand-written production code in `daemon/modules/engine/src`, excluding `generated`.
-The boundary is the crate's `base`, `core`, `model`, `service`, error, and the public module layout. To confirm references and design contracts, we also read the related tests, the [Rust Coding Conventions](../coding/rust.md), and the [Storage Layer Design](../design/storage.md).
+The boundary is the crate's `base`, `core`, `model`, `service`, error, and the public module layout. To confirm references and design contracts, we also read the related tests, the [Rust Coding Conventions](https://github.com/omnius-labs/core-rs/blob/main/docs/coding/rust/structure.md), and the [Storage Layer Design](../design/storage.md).
 
 ### 2.2 What Was Not Examined
 
@@ -269,7 +269,7 @@ They convert the original error only to a string or discard the argument, so the
 **Basis**
 
 Each implementation uses `Error::new` and does not pass external errors it could keep to `Error::from_error`.
-[Rust Coding Conventions §3.2](../coding/rust.md#32-split-error-conversion-by-whether-context-matters) specifies that even context-dependent conversions keep the original error as the source wherever possible.
+[Rust Coding Conventions §3.2](https://github.com/omnius-labs/core-rs/blob/main/docs/coding/rust/structure.md#32-split-error-conversion-by-whether-context-matters) specifies that even context-dependent conversions keep the original error as the source wherever possible.
 
 **Impact**
 

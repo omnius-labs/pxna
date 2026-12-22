@@ -22,6 +22,7 @@ use crate::{
     },
 };
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(any(test, feature = "test-support"))]
 use crate::service::listing::FolderPage;
 #[cfg(test)]
@@ -92,11 +93,13 @@ impl LibraryBrowser {
         EntryConverter::new(&library.path).convert(&entry)
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     pub async fn list_folder_entries(&self, library_id: &str, path: &str, options: &ListOptions) -> Result<FolderPage> {
         Ok(self.snapshot(library_id, path, options).await?.page(options))
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     /// Library ごとの一覧を並べ方の順にまとめる。`libraries` は要求の順の Library の id と、その Library の評価とタグで引いた条件の組である。
     /// 起点の `path` は Library が 1 つのときだけ指定でき、複数のときは各 Library のルートから探す。
@@ -153,6 +156,7 @@ impl LibraryBrowser {
         .await
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     async fn search_results(&self, libraries: Vec<(String, ListOptions)>, path: &str) -> Result<SearchResults> {
         let mut seen = HashSet::new();
@@ -293,6 +297,7 @@ impl LibraryBrowser {
 }
 
 impl LibraryBrowser {
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     async fn snapshot(&self, library_id: &str, path: &str, options: &ListOptions) -> Result<Arc<ListingSnapshot>> {
         let library = self.library(library_id)?;

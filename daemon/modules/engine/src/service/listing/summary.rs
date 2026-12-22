@@ -427,6 +427,7 @@ pub struct SummaryIndex {
 }
 
 impl SummaryIndex {
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn new(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>) -> Arc<Self> {
         Self::from_parts(config, clock, None, Arc::new(SummaryEpochs::default()))

@@ -80,6 +80,7 @@ impl ImageSockets {
     }
 
     /// How many sockets the session has open. The tests use it to check that closed sockets are not counted.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn open_count(&self, session_id: &str) -> usize {
         self.open.lock().get(session_id).copied().unwrap_or(0)

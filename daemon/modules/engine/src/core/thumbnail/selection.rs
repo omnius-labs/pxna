@@ -83,11 +83,13 @@ impl Drop for Lookup {
 pub(super) struct RepresentativeSelection {
     state: Arc<Mutex<SelectionState>>,
     flights: SingleFlight<SelectionKey, Option<String>>,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     scans: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl RepresentativeSelection {
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub(super) fn scan_count(&self) -> usize {
         self.scans.load(std::sync::atomic::Ordering::SeqCst)
@@ -96,6 +98,7 @@ impl RepresentativeSelection {
         Self {
             state: Arc::new(Mutex::new(SelectionState::default())),
             flights: SingleFlight::new(),
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(test)]
             scans: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
@@ -155,6 +158,7 @@ impl RepresentativeSelection {
         Span::current().record("cache_hit", false);
 
         let (state, owned, flight_key) = (self.state.clone(), folder.clone(), key.clone());
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         let scans = self.scans.clone();
         let result = self
@@ -165,6 +169,7 @@ impl RepresentativeSelection {
                 if let Some(path) = state.lock().get(&flight_key, Instant::now()) {
                     return Ok(path);
                 }
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let best = Self::scan(&owned, class).await?;

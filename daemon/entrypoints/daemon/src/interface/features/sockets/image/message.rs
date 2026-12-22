@@ -134,6 +134,7 @@ impl FrameCodec {
         Ok(frame)
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn decode(frame: &[u8]) -> Result<(FrameHeader, &[u8])> {
         let invalid = || Error::new(ErrorKind::InvalidFormat).with_message("a frame is shorter than its header says");

@@ -114,6 +114,7 @@ impl ArchiveExtractor {
                 _ => Err(ArchiveError::invalid_format("archive entry block belongs to a different format")),
             })
             .await?;
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         runtime.record_decoded_block();
 
@@ -218,6 +219,7 @@ impl ArchiveExtractor {
                 _ => Err(ArchiveError::invalid_format("archive entry block belongs to a different format")),
             })
             .await?;
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         runtime.record_decoded_block();
         if let Some(fingerprint) = &source_check {

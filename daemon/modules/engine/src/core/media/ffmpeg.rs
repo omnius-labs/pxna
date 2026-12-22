@@ -8,6 +8,7 @@ use crate::prelude::*;
 
 impl super::MediaTools {
     /// ffprobe で動画の長さ（秒）を得る。長さを読めない file は `UnsupportedType` にする。
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub async fn probe_duration_secs(&self, file: &Path, class: WorkClass) -> Result<f64> {
         Ok(self.probe_video_info(file, class).await?.duration_secs)

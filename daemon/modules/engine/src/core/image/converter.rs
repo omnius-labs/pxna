@@ -31,6 +31,7 @@ pub struct ImageConverter;
 
 impl ImageConverter {
     /// Decodes, resizes, and encodes in one call. The generator decodes once and fans out with `resize_ref`, so only tests use this.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn convert(input: &[u8], opts: &ImageConvertOptions) -> Result<Vec<u8>> {
         Self::validate(opts)?;

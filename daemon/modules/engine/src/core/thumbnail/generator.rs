@@ -121,12 +121,16 @@ struct Inner {
     display_quality: u8,
     pools: WorkPools,
     jobs: Jobs,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     probe: ConversionProbe,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     conversions: std::sync::atomic::AtomicUsize,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     ffmpeg_runs: std::sync::atomic::AtomicUsize,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     heif_dec_runs: std::sync::atomic::AtomicUsize,
 }
@@ -219,6 +223,7 @@ struct SourceContext {
 type Jobs = SourceJobs<ThumbnailKey, ThumbnailKey, Plan, JobOutput>;
 
 /// What the tests watch of the conversions, and the gate that holds them. A job that has started and reached the gate is decoding its source.
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 struct ConversionProbe {
     /// How many requests were placed in source jobs.
@@ -232,6 +237,7 @@ struct ConversionProbe {
     gate: tokio::sync::Semaphore,
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 impl ConversionProbe {
     fn new() -> Self {
@@ -256,9 +262,11 @@ impl ConversionProbe {
     }
 }
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 struct ConversionGuard<'a>(&'a std::sync::atomic::AtomicUsize);
 
+// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
 #[cfg(test)]
 impl Drop for ConversionGuard<'_> {
     fn drop(&mut self) {
@@ -352,12 +360,16 @@ impl ThumbnailGenerator {
                 display_quality: options.display_quality,
                 pools,
                 jobs: SourceJobs::new(),
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 probe: ConversionProbe::new(),
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 conversions: std::sync::atomic::AtomicUsize::new(0),
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 ffmpeg_runs: std::sync::atomic::AtomicUsize::new(0),
+                // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
                 #[cfg(test)]
                 heif_dec_runs: std::sync::atomic::AtomicUsize::new(0),
             }),
@@ -421,18 +433,21 @@ impl ThumbnailGenerator {
     }
 
     /// 実際に変換した回数。キャッシュと source job が効いているかを、テストが確かめるために使う。
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     fn conversions(&self) -> usize {
         self.inner.conversions.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// ffmpeg を起動した回数。
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     fn ffmpeg_runs(&self) -> usize {
         self.inner.ffmpeg_runs.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// heif-dec を起動した回数。
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     fn heif_dec_runs(&self) -> usize {
         self.inner.heif_dec_runs.load(std::sync::atomic::Ordering::SeqCst)
@@ -687,6 +702,7 @@ impl Inner {
         let source_key = context.source.key();
         for _ in 0..MAX_PLACEMENTS {
             let placed = self.jobs.place(&source_key, &wanted, plan.clone(), class);
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(test)]
             self.probe.placements.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let created = placed.created.is_some();
@@ -790,6 +806,7 @@ impl Inner {
     /// Decodes the file once and makes every image of `specs` from it. The results are aligned with `specs`.
     /// An error is a failure of the file, not of one image: the file could not be read or decoded.
     async fn convert_outputs(&self, target: &ResolvedStoragePath, kind: MediaKind, specs: &[OutputSpec], permit: WorkPermit) -> Result<Vec<Result<CachedImage>>> {
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         let _counted = self.probe.enter().await;
         // 変換が終わるまで、archive 内の file の lease を保つ。
@@ -813,6 +830,7 @@ impl Inner {
         }
         .instrument(perf_span!("thumbnail_convert"))
         .await?;
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         self.conversions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
@@ -951,6 +969,7 @@ impl Inner {
     }
 
     async fn extract_frames(&self, file: &Path, positions_secs: &[f64], class: WorkClass) -> Result<Vec<Vec<u8>>> {
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         self.ffmpeg_runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.tools.extract_frames(file, positions_secs, class).await
@@ -995,12 +1014,14 @@ impl Inner {
     }
 
     async fn extract_image(&self, file: &Path, class: WorkClass) -> Result<Vec<u8>> {
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         self.ffmpeg_runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.tools.extract_image(file, class).await
     }
 
     async fn extract_image_pixels(&self, file: &Path, class: WorkClass) -> Result<Vec<u8>> {
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         self.ffmpeg_runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.tools.extract_image_pixels(file, class).await
@@ -1008,6 +1029,7 @@ impl Inner {
 
     /// heif-dec で読む。アルファ付きの HEIC/HEIF/AVIF と、ffmpeg が読めなかったときのフォールバックに使う。
     async fn decode_heif(&self, file: &Path, class: WorkClass) -> Result<Vec<u8>> {
+        // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
         #[cfg(test)]
         self.heif_dec_runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.tools.decode_heif(file, class).await

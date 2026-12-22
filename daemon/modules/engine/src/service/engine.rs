@@ -51,6 +51,7 @@ pub struct Engine {
     pub videos: Arc<VideoService>,
     pub timeline: Arc<TimelineService>,
     /// The names of every Entry outside archives, which aggregation and the engine's own changes keep up to date.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) names: Arc<NameIndex>,
     ids: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
@@ -161,6 +162,7 @@ impl Engine {
             pools,
             videos,
             timeline,
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(any(test, feature = "test-support"))]
             names,
             ids: tsid_provider,
@@ -168,6 +170,7 @@ impl Engine {
     }
 
     /// The name index, for a test that waits for it or reads what it holds; its writers are not reachable from outside the engine.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(feature = "test-support")]
     pub fn names(&self) -> &Arc<NameIndex> {
         &self.names

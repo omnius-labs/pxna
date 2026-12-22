@@ -138,6 +138,7 @@ impl RatingTagService {
     }
 
     /// Rates a path that need not be an existing image, so that a test can build the states a rating outlives.
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(test, feature = "test-support"))]
     pub async fn seed_rating(self: &Arc<Self>, user_id: &str, library_id: &str, path: &str, rating: Option<Rating>) -> Result<()> {
         let (this, user_id, library_id, path) = (self.clone(), user_id.to_string(), library_id.to_string(), path.to_string());

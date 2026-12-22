@@ -57,6 +57,7 @@ impl MediaEnvironment {
         Ok(())
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(any(not(target_os = "windows"), test))]
     fn heif_dec_takes_png_compression_level(help: &str) -> bool {
         help.contains("--png-compression-level")

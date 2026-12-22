@@ -22,6 +22,7 @@ pub enum OperationStatus {
 }
 
 impl OperationStatus {
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn is_finished(self) -> bool {
         !matches!(self, Self::Pending | Self::Running)

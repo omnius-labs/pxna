@@ -91,6 +91,7 @@ pub struct ArchiveRuntime {
     index_cache: IndexCache<InspectedArchive>,
     extraction_cache: Option<ExtractionCache>,
     block_flights: SingleFlight<(ArchiveIdentity, ArchiveBlockId), ExtractedBlock>,
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     decoded_blocks: std::sync::atomic::AtomicUsize,
 }
@@ -119,6 +120,7 @@ impl ArchiveRuntime {
             index_cache,
             extraction_cache,
             block_flights: SingleFlight::new(),
+            // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
             #[cfg(test)]
             decoded_blocks: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -152,17 +154,20 @@ impl ArchiveRuntime {
         }
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub(super) fn record_decoded_block(&self) {
         self.decoded_blocks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub(crate) fn decoded_blocks(&self) -> usize {
         self.decoded_blocks.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// 閲覧の展開の permit をすべて取り、閲覧の枠が空いていない状態を作る。
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub(super) async fn hold_all_permits(&self) -> tokio::sync::OwnedSemaphorePermit {
         let count = u32::try_from(self.options.max_concurrent_extractions).expect("permit count fits in u32");

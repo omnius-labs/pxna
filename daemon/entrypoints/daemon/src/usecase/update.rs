@@ -103,6 +103,7 @@ impl UpdateService {
         Self::new(conf.update.check, conf.distribution, DAEMON_VERSION, GITHUB_API_BASE)
     }
 
+    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
     #[cfg(test)]
     pub fn with_schedule(mut self, schedule: UpdateSchedule) -> Self {
         self.schedule = schedule;
