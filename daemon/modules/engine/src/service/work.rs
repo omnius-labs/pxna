@@ -1,1 +1,1 @@
-pub use crate::core::work::{WorkBudget, WorkClass, WorkKind, WorkOccupancy, WorkOptions, WorkPermit, WorkPoolLimits, WorkPools, WorkPriorityPool, WorkProbe, WorkScheduler};
+pub use crate::core::work::{WorkBudget, WorkClass, WorkOccupancy, WorkOptions, WorkPermit, WorkPoolLimits, WorkPools, WorkPriorityPool, WorkProbe, WorkScheduler};

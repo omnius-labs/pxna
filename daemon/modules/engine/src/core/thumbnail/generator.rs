@@ -19,7 +19,7 @@ use crate::{
             request::{Thumbnail, ThumbnailRequest, ThumbnailVariant},
             source_job::{Created, Outcome, SourceJobs},
         },
-        work::{WorkClass, WorkKind, WorkPermit, WorkPools},
+        work::{WorkClass, WorkPermit, WorkPools},
     },
     perf_span,
     prelude::*,
@@ -650,7 +650,7 @@ impl Inner {
         let Some(class) = self.jobs.class_of(source_key, created.id) else {
             return Err(discarded());
         };
-        let ticket = pool.ticket(class).counted(WorkKind::Convert);
+        let ticket = pool.ticket(class);
         let handle = ticket.handle();
         // An item may have raised the job before the ticket existed, so the ticket takes the job's class when it is attached.
         let Some(class) = self.jobs.attach(source_key, created.id, handle.clone()) else {

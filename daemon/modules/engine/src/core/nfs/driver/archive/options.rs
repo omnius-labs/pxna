@@ -8,7 +8,7 @@ use tokio::{sync::Semaphore, time::Instant};
 
 use crate::{
     base::util::SingleFlight,
-    core::work::{WorkBudget, WorkClass, WorkKind, WorkScheduler},
+    core::work::{WorkBudget, WorkClass, WorkScheduler},
     prelude::*,
 };
 
@@ -163,7 +163,7 @@ impl ArchiveRuntime {
         F: FnOnce() -> Result<T> + Send + 'static,
     {
         let deadline = Instant::now() + self.options.extract_timeout;
-        let background = tokio::time::timeout_at(deadline, self.budget.background(class, WorkKind::Archive))
+        let background = tokio::time::timeout_at(deadline, self.budget.background(class))
             .await
             .map_err(|_| Error::new(ErrorKind::Timeout))??;
         let permit = tokio::time::timeout_at(deadline, semaphore.clone().acquire_owned())

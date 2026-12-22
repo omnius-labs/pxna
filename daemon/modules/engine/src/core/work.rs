@@ -20,14 +20,14 @@
 //! - 誰も待っていない札が行列に残らない。行列から外すのは、枠を得た札、drop された札、[`WorkRaiseHandle::discard`] された札だけで、
 //!   すべて 1 つの lock の中で行う。残った札は、その段の保留を止め続けてしまう。
 //!
-//! 一覧の io と stream の 2 つの資源と、処理の種類ごとの回数もここに持つ。HTTP の受付数や他の storage 操作は制限しない。
+//! 一覧の io と stream の 2 つの資源もここに持つ。HTTP の受付数や他の storage 操作は制限しない。
 use std::{
     collections::VecDeque,
     future::Future,
     pin::pin,
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
@@ -52,24 +52,6 @@ pub enum WorkClass {
 impl WorkClass {
     /// 上の段から順に並べたすべての段。
     pub const ALL: [Self; 3] = [Self::Interactive, Self::Foreground, Self::Background];
-}
-
-#[derive(Clone, Copy, Debug)]
-#[repr(usize)]
-pub enum WorkKind {
-    Listing,
-    Exif,
-    Probe,
-    Archive,
-    Summary,
-    ChildProbe,
-    /// 画像の変換（decode、縮小、encode）。
-    Convert,
-    /// 画像の寸法や EXIF の読み取り。
-    Inspect,
-}
-impl WorkKind {
-    pub const COUNT: usize = 8;
 }
 
 pub struct WorkBudget {
@@ -120,16 +102,13 @@ impl WorkBudget {
     /// 待たずに始められるときだけ、子の有無の探査の枠を取る。Background の io か stream に待ちがあれば取らない。
     pub fn try_probe(&self) -> Option<WorkProbe> {
         let stream = self.streams.try_acquire(WorkClass::Background)?;
-        let worker = self.io.try_acquire_counted(WorkClass::Background, WorkKind::ChildProbe)?;
+        let worker = self.io.try_acquire(WorkClass::Background)?;
         Some(WorkProbe { worker, stream })
     }
-    pub fn counts(&self, kind: WorkKind) -> (usize, usize) {
-        self.io.counts(kind)
-    }
     /// Background の処理として動くときだけ、その処理の枠を取る。
-    pub async fn background(&self, class: WorkClass, kind: WorkKind) -> Result<Option<WorkPermit>> {
+    pub async fn background(&self, class: WorkClass) -> Result<Option<WorkPermit>> {
         if class == WorkClass::Background {
-            Ok(Some(self.io.ticket(class).counted(kind).acquire().await?))
+            Ok(Some(self.io.ticket(class).acquire().await?))
         } else {
             Ok(None)
         }
@@ -248,9 +227,6 @@ pub struct WorkScheduler {
     state: Mutex<WorkSchedulerState>,
     wake: Notify,
     next_ticket: AtomicU64,
-    /// 処理の種類ごとの、枠を得た数と返した数。すべての資源を合わせて数える。
-    started: [AtomicUsize; WorkKind::COUNT],
-    finished: [AtomicUsize; WorkKind::COUNT],
 }
 
 impl Default for WorkScheduler {
@@ -259,8 +235,6 @@ impl Default for WorkScheduler {
             state: Mutex::new(WorkSchedulerState { pools: Vec::new() }),
             wake: Notify::new(),
             next_ticket: AtomicU64::new(0),
-            started: std::array::from_fn(|_| AtomicUsize::new(0)),
-            finished: std::array::from_fn(|_| AtomicUsize::new(0)),
         }
     }
 }
@@ -277,11 +251,6 @@ impl WorkScheduler {
             scheduler: self.clone(),
             index: state.pools.len() - 1,
         }
-    }
-
-    /// `kind` の処理の（枠を得た数, 枠を返した数）。枠を返すのは、処理が本当に終わったときである。
-    pub fn counts(&self, kind: WorkKind) -> (usize, usize) {
-        (self.started[kind as usize].load(Ordering::Relaxed), self.finished[kind as usize].load(Ordering::Relaxed))
     }
 
     /// Runs `f` on a blocking thread while holding `guards` until it really ends.
@@ -309,32 +278,20 @@ pub struct WorkPriorityPool {
     index: usize,
 }
 
-/// 枠を使っている間持つ。drop すると枠を返す。種類つきで取ったときは、返すときに終了を数える。
+/// 枠を使っている間持つ。drop すると枠を返す。
 pub struct WorkPermit {
     pool: WorkPriorityPool,
     class: WorkClass,
-    kind: Option<WorkKind>,
 }
 
 impl Drop for WorkPermit {
     fn drop(&mut self) {
         self.pool.scheduler.state.lock().pools[self.pool.index].running[self.class.index()] -= 1;
-        // 枠を返してから数えるので、終了を見た側は、枠がもう空いていると見てよい。
-        if let Some(kind) = self.kind {
-            self.pool.scheduler.finished[kind as usize].fetch_add(1, Ordering::Relaxed);
-        }
         self.pool.scheduler.wake.notify_waiters();
     }
 }
 
 impl WorkPermit {
-    fn new(pool: WorkPriorityPool, class: WorkClass, kind: Option<WorkKind>) -> Self {
-        if let Some(kind) = kind {
-            pool.scheduler.started[kind as usize].fetch_add(1, Ordering::Relaxed);
-        }
-        Self { pool, class, kind }
-    }
-
     pub fn class(&self) -> WorkClass {
         self.class
     }
@@ -406,7 +363,6 @@ impl Drop for WorkOccupancy {
 pub struct WorkTicket {
     pool: WorkPriorityPool,
     id: u64,
-    kind: Option<WorkKind>,
     queued: bool,
 }
 
@@ -446,12 +402,6 @@ impl Drop for WorkTicket {
 }
 
 impl WorkTicket {
-    /// `kind` の処理として数える。`acquire` の前に付ける。
-    pub fn counted(mut self, kind: WorkKind) -> Self {
-        self.kind = Some(kind);
-        self
-    }
-
     pub fn handle(&self) -> WorkRaiseHandle {
         WorkRaiseHandle {
             pool: self.pool.clone(),
@@ -480,7 +430,7 @@ impl WorkTicket {
                     drop(state);
                     // 先頭が抜けたので、同じ段の次の待ちが始められるかもしれない。
                     scheduler.wake.notify_waiters();
-                    return Ok(WorkPermit::new(self.pool.clone(), class, self.kind));
+                    return Ok(WorkPermit { pool: self.pool.clone(), class });
                 }
             }
             wake.await;
@@ -489,7 +439,7 @@ impl WorkTicket {
 }
 
 impl WorkPriorityPool {
-    /// 待ちの札を発行する。種類を数えるときは [`WorkTicket::counted`]、待つときは [`WorkTicket::acquire`] を使う。
+    /// 待ちの札を発行する。待つときは [`WorkTicket::acquire`] を使う。
     pub fn ticket(&self, class: WorkClass) -> WorkTicket {
         // 番号は lock の中で振る。lock の外で振ると、番号と行列の並びが食い違い、`raise` の到着順の挿入が崩れる。
         let mut state = self.scheduler.state.lock();
@@ -499,29 +449,19 @@ impl WorkPriorityPool {
         WorkTicket {
             pool: self.clone(),
             id,
-            kind: None,
             queued: true,
         }
     }
 
     /// 待たずに始められるときだけ枠を取る。同じ段に待ちがあれば取らない。
     pub fn try_acquire(&self, class: WorkClass) -> Option<WorkPermit> {
-        self.try_acquire_as(class, None)
-    }
-
-    /// [`Self::try_acquire`] と同じで、`kind` の処理として数える。子の有無の探査だけが使う。
-    fn try_acquire_counted(&self, class: WorkClass, kind: WorkKind) -> Option<WorkPermit> {
-        self.try_acquire_as(class, Some(kind))
-    }
-
-    fn try_acquire_as(&self, class: WorkClass, kind: Option<WorkKind>) -> Option<WorkPermit> {
         let mut state = self.scheduler.state.lock();
         if !state.can_start(self.index, class, None) {
             return None;
         }
         state.pools[self.index].running[class.index()] += 1;
         drop(state);
-        Some(WorkPermit::new(self.clone(), class, kind))
+        Some(WorkPermit { pool: self.clone(), class })
     }
 
     /// 枠を使わずに、`class` の処理がこの資源で動いているものとして数える。
@@ -529,25 +469,6 @@ impl WorkPriorityPool {
     pub fn occupy(&self, class: WorkClass) -> WorkOccupancy {
         self.scheduler.state.lock().pools[self.index].occupied[class.index()] += 1;
         WorkOccupancy { pool: self.clone(), class }
-    }
-
-    /// 枠を使って動いている数。テストと計測に使う。
-    pub fn running(&self, class: WorkClass) -> usize {
-        self.scheduler.state.lock().pools[self.index].running[class.index()]
-    }
-
-    pub fn limits(&self) -> WorkPoolLimits {
-        self.scheduler.state.lock().pools[self.index].limits()
-    }
-
-    /// 枠を待っている数。テストと計測に使う。
-    pub fn waiting(&self, class: WorkClass) -> usize {
-        self.scheduler.state.lock().pools[self.index].waiting[class.index()].len()
-    }
-
-    /// `kind` の処理の（枠を得た数, 枠を返した数）。この資源を持つ [`WorkScheduler`] の全資源の合計である。
-    pub fn counts(&self, kind: WorkKind) -> (usize, usize) {
-        self.scheduler.counts(kind)
     }
 }
 
@@ -638,13 +559,16 @@ mod tests {
         background: 1,
     };
 
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+
     fn pools() -> (WorkPriorityPool, WorkPriorityPool) {
         let scheduler = Arc::new(WorkScheduler::default());
         (scheduler.pool(LIMITS), scheduler.pool(LIMITS))
     }
 
     #[tokio::test]
-    async fn a_video_permit_does_not_block_the_image_pools_test() -> TestResult {
+    async fn a_video_permit_does_not_block_the_image_pools() -> TestResult {
         let pools = WorkPools::new(&Arc::new(WorkScheduler::default()), &WorkOptions::default());
         let _video = pools.process_video.ticket(WorkClass::Foreground).acquire().await?;
         // The video pool has one shared slot, and it is taken.
@@ -657,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_and_validation_cover_the_video_pool_test() {
+    fn defaults_and_validation_cover_the_video_pool() {
         let defaults = WorkOptions::default();
         assert_eq!((defaults.video_slots, defaults.video_interactive_slots), (1, 1));
         assert_eq!((defaults.process_slots, defaults.process_interactive_slots), (2, 1));
@@ -665,61 +589,66 @@ mod tests {
         assert!(WorkOptions { video_slots: 0, ..defaults }.validate().is_err());
     }
 
+    /// The output of a future that has to end, such as the wait for a slot that is free.
+    async fn ends<F: Future>(future: F) -> TestResult<F::Output> {
+        Ok(tokio::time::timeout(HANG, future).await?)
+    }
+
     async fn is_pending<F: Future>(future: std::pin::Pin<&mut F>) -> bool {
         futures::poll!(future).is_pending()
     }
 
     #[tokio::test]
-    async fn interactive_uses_its_reserved_slot_when_the_shared_slots_are_full_test() -> TestResult {
+    async fn interactive_uses_its_reserved_slot_when_the_shared_slots_are_full() -> TestResult {
         let (pool, _) = pools();
         let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
         let _b = pool.ticket(WorkClass::Foreground).acquire().await?;
         let interactive = pool.ticket(WorkClass::Interactive).acquire().await?;
         let second = pool.ticket(WorkClass::Interactive).acquire();
         let mut second = pin!(second);
-        assert!(is_pending(second.as_mut()).await, "予約の枠は 1 つ");
+        assert!(is_pending(second.as_mut()).await, "one slot is reserved");
         drop(interactive);
-        let _second = second.await;
+        let _second = ends(second).await?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn foreground_waits_while_interactive_runs_or_waits_in_the_same_pool_test() -> TestResult {
+    async fn foreground_waits_while_interactive_runs_or_waits_in_the_same_pool() -> TestResult {
         let (pool, other) = pools();
         let interactive = pool.ticket(WorkClass::Interactive).acquire().await?;
         let foreground = pool.ticket(WorkClass::Foreground).acquire();
         let mut foreground = pin!(foreground);
-        assert!(is_pending(foreground.as_mut()).await, "空きがあっても Interactive が動いている間は始めない");
-        let _elsewhere = other.try_acquire(WorkClass::Foreground).ok_or("別の資源の Foreground は止めない")?;
+        assert!(is_pending(foreground.as_mut()).await, "nothing starts while Interactive runs, even with room");
+        let _elsewhere = other.try_acquire(WorkClass::Foreground).ok_or("Foreground of another pool goes on")?;
         drop(interactive);
-        let _foreground = foreground.await;
+        let _foreground = ends(foreground).await?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn background_waits_while_any_pool_has_higher_work_test() -> TestResult {
+    async fn background_waits_while_any_pool_has_higher_work() -> TestResult {
         let (pool, other) = pools();
         let foreground = other.ticket(WorkClass::Foreground).acquire().await?;
         assert!(pool.try_acquire(WorkClass::Background).is_none());
         let background = pool.ticket(WorkClass::Background).acquire();
         let mut background = pin!(background);
-        assert!(is_pending(background.as_mut()).await, "別の資源の Foreground でも Background を保留する");
+        assert!(is_pending(background.as_mut()).await, "Foreground of another pool holds back Background too");
         drop(foreground);
-        let _background = background.await;
+        let _background = ends(background).await?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn higher_classes_never_wait_for_background_slots_test() -> TestResult {
+    async fn higher_classes_never_wait_for_background_slots() -> TestResult {
         let (pool, _) = pools();
         let _background = pool.ticket(WorkClass::Background).acquire().await?;
-        let _a = pool.try_acquire(WorkClass::Foreground).ok_or("Background は共有の枠を使わない")?;
-        let _b = pool.try_acquire(WorkClass::Foreground).ok_or("Background は共有の枠を使わない")?;
+        let _a = pool.try_acquire(WorkClass::Foreground).ok_or("Background uses no shared slot")?;
+        let _b = pool.try_acquire(WorkClass::Foreground).ok_or("Background uses no shared slot")?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn waiters_of_one_class_start_in_order_and_a_dropped_waiter_leaves_the_queue_test() -> TestResult {
+    async fn waiters_of_one_class_start_in_order_and_a_dropped_waiter_leaves_the_queue() -> TestResult {
         let (pool, _) = pools();
         let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
         let b = pool.ticket(WorkClass::Foreground).acquire().await?;
@@ -728,27 +657,27 @@ mod tests {
         let (mut first, mut second) = (Box::pin(first), pin!(second));
         assert!(is_pending(first.as_mut()).await);
         assert!(is_pending(second.as_mut()).await);
-        assert!(pool.try_acquire(WorkClass::Foreground).is_none(), "待ちがあれば割り込まない");
+        assert!(pool.try_acquire(WorkClass::Foreground).is_none(), "nobody goes ahead of a waiter");
         drop(first);
         drop(b);
-        let _second = second.await;
+        let _second = ends(second).await?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn occupancy_holds_lower_classes_without_using_a_slot_test() -> TestResult {
+    async fn occupancy_holds_lower_classes_without_using_a_slot() -> TestResult {
         let (pool, _) = pools();
         let occupancy = pool.occupy(WorkClass::Interactive);
         assert!(pool.try_acquire(WorkClass::Foreground).is_none());
-        let _interactive = pool.try_acquire(WorkClass::Interactive).ok_or("枠は使っていない")?;
+        let _interactive = pool.try_acquire(WorkClass::Interactive).ok_or("it uses no slot")?;
         drop(occupancy);
         drop(_interactive);
-        let _foreground = pool.try_acquire(WorkClass::Foreground).ok_or("数えるのをやめたら始められる")?;
+        let _foreground = pool.try_acquire(WorkClass::Foreground).ok_or("the class may start once it is no longer counted")?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn raising_a_waiter_moves_it_ahead_of_foreground_and_keeps_arrival_order_test() -> TestResult {
+    async fn raising_a_waiter_moves_it_ahead_of_foreground_and_keeps_arrival_order() -> TestResult {
         let (pool, _) = pools();
         let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
         let _b = pool.ticket(WorkClass::Foreground).acquire().await?;
@@ -760,41 +689,37 @@ mod tests {
         assert!(is_pending(first.as_mut()).await);
         assert!(is_pending(second.as_mut()).await);
         handle.raise(WorkClass::Interactive);
-        assert_eq!((pool.waiting(WorkClass::Interactive), pool.waiting(WorkClass::Foreground)), (1, 1));
         drop(_c);
-        let second = second.await?;
-        assert_eq!(second.class(), WorkClass::Interactive, "上げた札は Interactive の枠で始まる");
-        assert!(is_pending(first.as_mut()).await, "Interactive が動いている間、Foreground は始まらない");
+        let second = ends(second).await??;
+        assert_eq!(second.class(), WorkClass::Interactive, "the raised ticket starts in a slot of Interactive");
+        assert!(is_pending(first.as_mut()).await, "Foreground does not start while Interactive runs");
         Ok(())
     }
 
     #[tokio::test]
-    async fn raising_a_granted_or_dropped_ticket_does_nothing_test() -> TestResult {
+    async fn raising_a_granted_or_dropped_ticket_does_nothing() -> TestResult {
         let (pool, _) = pools();
         let ticket = pool.ticket(WorkClass::Foreground);
         let handle = ticket.handle();
         let permit = ticket.acquire().await?;
         handle.raise(WorkClass::Interactive);
         handle.discard();
-        assert_eq!(
-            (pool.waiting(WorkClass::Interactive), pool.waiting(WorkClass::Foreground)),
-            (0, 0),
-            "枠を得た札を行列に戻さない"
-        );
-        assert_eq!(pool.running(WorkClass::Foreground), 1);
+        let other = pool.try_acquire(WorkClass::Foreground).ok_or("no ticket went back to the queue")?;
+        assert!(pool.try_acquire(WorkClass::Foreground).is_none(), "the permit still holds one of the two slots");
+        drop(other);
         drop(permit);
-        assert!(pool.try_acquire(WorkClass::Background).is_some(), "取り残された待ちが Background を止めない");
+        assert!(pool.try_acquire(WorkClass::Background).is_some(), "no waiter is left behind to hold back Background");
 
         let ticket = pool.ticket(WorkClass::Foreground);
         let handle = ticket.handle();
         drop(ticket);
         handle.raise(WorkClass::Interactive);
-        assert_eq!(pool.waiting(WorkClass::Interactive), 0);
+        assert!(pool.try_acquire(WorkClass::Background).is_some(), "a dropped ticket does not come back to the queue");
         Ok(())
     }
 
     #[tokio::test]
-    async fn discarding_a_waiter_ends_its_acquire_and_leaves_the_queue_test() -> TestResult {
+    async fn discarding_a_waiter_ends_its_acquire_and_leaves_the_queue() -> TestResult {
         let (pool, _) = pools();
         let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
         let _b = pool.ticket(WorkClass::Foreground).acquire().await?;
@@ -805,21 +730,20 @@ mod tests {
         handle.discard();
         let error = tokio::time::timeout(std::time::Duration::from_millis(100), waiting).await?.err().ok_or("discarded")?;
         assert_eq!(error.kind(), &ErrorKind::Cancelled);
-        assert_eq!(pool.waiting(WorkClass::Foreground), 0);
+        drop((_a, _b));
+        assert!(pool.try_acquire(WorkClass::Background).is_some(), "the discarded waiter holds back no lower class");
         Ok(())
     }
 
     #[tokio::test]
-    async fn run_blocking_keeps_the_permit_and_the_count_until_the_job_ends_test() -> TestResult {
-        let scheduler = Arc::new(WorkScheduler::default());
-        let pool = scheduler.pool(LIMITS);
+    async fn run_blocking_keeps_the_permit_until_the_job_ends() -> TestResult {
+        let (pool, _) = pools();
         let (started, ready) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let job = {
             let pool = pool.clone();
             tokio::spawn(async move {
                 pool.ticket(WorkClass::Foreground)
-                    .counted(WorkKind::Exif)
                     .acquire()
                     .await
                     .expect("the pool has a slot")
@@ -830,27 +754,19 @@ mod tests {
                     .await
             })
         };
-        ready.await?;
+        ends(ready).await??;
         job.abort();
-        let _ = job.await;
-        assert_eq!(scheduler.counts(WorkKind::Exif), (1, 0), "future を捨てても worker は動いている");
-        assert_eq!(pool.running(WorkClass::Foreground), 1);
+        let _ = ends(job).await?;
+        assert!(pool.try_acquire(WorkClass::Background).is_none(), "the worker still runs after its caller is gone");
         release.send(())?;
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while scheduler.counts(WorkKind::Exif).1 == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        assert_eq!(scheduler.counts(WorkKind::Exif), (1, 1));
-        assert_eq!(pool.running(WorkClass::Foreground), 0);
+        let _next = tokio::time::timeout(HANG, pool.ticket(WorkClass::Background).acquire()).await??;
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_ticket_keeps_the_class_it_was_issued_with_test() -> TestResult {
+    async fn a_ticket_keeps_the_class_it_was_issued_with() -> TestResult {
         let (pool, _) = pools();
-        let permit = pool.ticket(WorkClass::Background).counted(WorkKind::Summary).acquire().await?;
+        let permit = pool.ticket(WorkClass::Background).acquire().await?;
         assert_eq!(permit.class(), WorkClass::Background);
         let value = permit.run_blocking(|| 7).await?;
         assert_eq!(value, 7);
@@ -858,7 +774,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn raised_waiters_start_in_arrival_order_in_the_target_class_test() -> TestResult {
+    async fn raised_waiters_start_in_arrival_order_in_the_target_class() -> TestResult {
         let (pool, _) = pools();
         let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
         let _b = pool.ticket(WorkClass::Foreground).acquire().await?;
@@ -866,7 +782,7 @@ mod tests {
         let first = pool.ticket(WorkClass::Foreground);
         let second = pool.ticket(WorkClass::Foreground);
         let third = pool.ticket(WorkClass::Foreground);
-        // 後から並んだ札を先に上げても、行列の中では到着順に並ぶ。
+        // The later ticket is raised first, and the queue still keeps the order of arrival.
         third.handle().raise(WorkClass::Interactive);
         second.handle().raise(WorkClass::Interactive);
         let (mut first, mut second, mut third) = (Box::pin(first.acquire()), Box::pin(second.acquire()), Box::pin(third.acquire()));
@@ -874,16 +790,16 @@ mod tests {
         assert!(is_pending(second.as_mut()).await);
         assert!(is_pending(third.as_mut()).await);
         drop(reserved);
-        let second = second.await?;
-        assert!(is_pending(third.as_mut()).await, "Interactive の先頭は先に並んだ札");
-        assert!(is_pending(first.as_mut()).await, "Interactive が待つ間、Foreground は始まらない");
+        let second = ends(second).await??;
+        assert!(is_pending(third.as_mut()).await, "the ticket that came first leads the Interactive queue");
+        assert!(is_pending(first.as_mut()).await, "Foreground does not start while Interactive waits");
         drop(second);
-        let _third = third.await?;
+        let _third = ends(third).await??;
         Ok(())
     }
 
     #[tokio::test]
-    async fn discarding_or_raising_the_front_waiter_lets_the_next_one_start_test() -> TestResult {
+    async fn discarding_the_front_waiter_lets_the_next_one_start() -> TestResult {
         let (pool, _) = pools();
         let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
         let hold = pool.ticket(WorkClass::Foreground).acquire().await?;
@@ -894,15 +810,16 @@ mod tests {
         assert!(is_pending(front.as_mut()).await);
         assert!(is_pending(next.as_mut()).await);
         drop(hold);
-        // 枠が空いたので先頭が始まる。先頭を外せば、次が始まる。
+        // A slot is free for the front waiter. Once that waiter is discarded, the next one starts.
         handle.discard();
-        assert!(front.await.is_err());
-        let _next = tokio::time::timeout(std::time::Duration::from_millis(500), next).await??;
+        assert!(ends(front).await?.is_err());
+        let _next = ends(next).await??;
         Ok(())
     }
 
+    // Concurrency: threads that issue tickets at the same time must not break the order of arrival. Only the queue itself shows a pair out of order.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn waiter_numbers_follow_the_queue_order_when_threads_issue_tickets_together_test() -> TestResult {
+    async fn waiter_numbers_follow_the_queue_order_when_threads_issue_tickets_together() -> TestResult {
         let scheduler = Arc::new(WorkScheduler::default());
         let pool = scheduler.pool(LIMITS);
         let mut tasks = Vec::new();
@@ -912,19 +829,19 @@ mod tests {
         }
         let mut tickets = Vec::new();
         for task in tasks {
-            tickets.extend(task.await?);
+            tickets.extend(ends(task).await??);
         }
         let state = scheduler.state.lock();
         let queue = &state.pools[pool.index].waiting[WorkClass::Foreground.index()];
         assert_eq!(queue.len(), 1600);
-        assert!(queue.iter().is_sorted(), "行列は番号の昇順である");
+        assert!(queue.iter().is_sorted(), "the queue is in the order of the numbers");
         drop(state);
         drop(tickets);
         Ok(())
     }
 
     #[tokio::test]
-    async fn run_blocking_with_keeps_the_guards_until_the_job_ends_test() -> TestResult {
+    async fn run_blocking_with_keeps_the_guards_until_the_job_ends() -> TestResult {
         let (pool, _) = pools();
         let guard = Arc::new(());
         let (started, ready) = tokio::sync::oneshot::channel();
@@ -934,10 +851,10 @@ mod tests {
             started.send(()).unwrap();
             wait.recv().unwrap();
         }));
-        ready.await?;
+        ends(ready).await??;
         job.abort();
-        let _ = job.await;
-        assert_eq!(Arc::strong_count(&guard), 2, "future を捨てても guard は job が持つ");
+        let _ = ends(job).await?;
+        assert_eq!(Arc::strong_count(&guard), 2, "the job keeps the guard after its caller is gone");
         release.send(())?;
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while Arc::strong_count(&guard) > 1 {
@@ -949,56 +866,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_keeps_the_permit_and_the_guards_until_the_future_ends_test() -> TestResult {
-        let scheduler = Arc::new(WorkScheduler::default());
-        let pool = scheduler.pool(LIMITS);
+    async fn run_keeps_the_permit_and_the_guards_until_the_future_ends() -> TestResult {
+        let (pool, _) = pools();
         let guard = Arc::new(());
         let (started, ready) = tokio::sync::oneshot::channel();
         let (release, wait) = tokio::sync::oneshot::channel::<()>();
-        let permit = pool.ticket(WorkClass::Background).counted(WorkKind::Probe).acquire().await?;
+        let permit = pool.ticket(WorkClass::Background).acquire().await?;
         let class = permit.class();
         let job = tokio::spawn(permit.run_with(guard.clone(), async move {
             started.send(()).unwrap();
             wait.await.unwrap();
         }));
-        ready.await?;
+        ends(ready).await??;
         assert_eq!(class, WorkClass::Background);
         job.abort();
-        let _ = job.await;
-        assert_eq!(scheduler.counts(WorkKind::Probe), (1, 0), "呼んだ側を捨てても task は動いている");
+        let _ = ends(job).await?;
+        assert!(pool.try_acquire(WorkClass::Background).is_none(), "the task still runs after its caller is gone");
         assert_eq!(Arc::strong_count(&guard), 2);
         release.send(()).map_err(|()| "the job was dropped")?;
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while scheduler.counts(WorkKind::Probe).1 == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        assert_eq!(pool.running(WorkClass::Background), 0);
+        let _next = tokio::time::timeout(HANG, pool.ticket(WorkClass::Background).acquire()).await??;
         assert_eq!(Arc::strong_count(&guard), 1);
         Ok(())
     }
 
     #[tokio::test]
-    async fn background_runs_beside_foreground_only_in_its_own_slot_test() -> TestResult {
+    async fn background_runs_beside_foreground_only_in_its_own_slot() -> TestResult {
         let budget = Arc::new(WorkBudget::default());
-        let background = budget.io().ticket(WorkClass::Background).counted(WorkKind::Exif).acquire().await?;
+        let background = budget.io().ticket(WorkClass::Background).acquire().await?;
         let mut foreground = Vec::new();
         for _ in 0..3 {
-            foreground.push(budget.io().ticket(WorkClass::Foreground).counted(WorkKind::Listing).acquire().await?);
+            foreground.push(budget.io().ticket(WorkClass::Foreground).acquire().await?);
         }
-        let next_fg = budget.io().ticket(WorkClass::Foreground).counted(WorkKind::Listing).acquire();
-        let next_bg = budget.io().ticket(WorkClass::Background).counted(WorkKind::Probe).acquire();
+        let next_fg = budget.io().ticket(WorkClass::Foreground).acquire();
+        let next_bg = budget.io().ticket(WorkClass::Background).acquire();
         tokio::pin!(next_fg, next_bg);
         assert!(futures::poll!(&mut next_fg).is_pending());
         assert!(futures::poll!(&mut next_bg).is_pending());
         drop(background);
-        assert!(futures::poll!(&mut next_bg).is_pending(), "Foreground が動いている間は、空いても始めない");
+        assert!(futures::poll!(&mut next_bg).is_pending(), "a free slot is not used while Foreground runs");
         foreground.pop();
-        let next_fg = next_fg.await?;
+        let next_fg = ends(next_fg).await??;
         assert!(futures::poll!(&mut next_bg).is_pending());
         drop((foreground, next_fg));
-        let next_bg = next_bg.await?;
+        let next_bg = ends(next_bg).await??;
 
         let mut streams = Vec::new();
         drop(next_bg);
@@ -1013,7 +923,7 @@ mod tests {
         assert!(budget.try_probe().is_none());
         drop(foreground_stream);
         streams.pop();
-        let _extra = extra.await?;
+        let _extra = ends(extra).await??;
         drop(streams);
         drop(_extra);
         assert!(budget.try_probe().is_some());
@@ -1021,13 +931,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelling_waiter_and_blocking_caller_retains_real_worker_test() -> TestResult {
+    async fn cancelling_waiter_and_blocking_caller_retains_real_worker() -> TestResult {
         let budget = Arc::new(WorkBudget::default());
         let (started, ready) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel();
         let worker_budget = budget.clone();
         let job = tokio::spawn(async move {
-            let permit = worker_budget.io().ticket(WorkClass::Background).counted(WorkKind::Archive).acquire().await.unwrap();
+            let permit = worker_budget.io().ticket(WorkClass::Background).acquire().await.unwrap();
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 started.send(()).unwrap();
@@ -1035,19 +945,17 @@ mod tests {
             })
             .await
         });
-        ready.await?;
+        ends(ready).await??;
         job.abort();
-        let _ = job.await;
-        assert_eq!(budget.counts(WorkKind::Archive), (1, 0));
+        let _ = ends(job).await?;
         assert!(budget.try_probe().is_none());
         {
-            let waiter = budget.io().ticket(WorkClass::Background).counted(WorkKind::Probe).acquire();
+            let waiter = budget.io().ticket(WorkClass::Background).acquire();
             tokio::pin!(waiter);
             assert!(futures::poll!(&mut waiter).is_pending());
         }
         release.send(())?;
-        let _finished = budget.io().ticket(WorkClass::Background).counted(WorkKind::Summary).acquire().await?;
-        assert_eq!(budget.counts(WorkKind::Archive), (1, 1));
+        let _next = tokio::time::timeout(HANG, budget.io().ticket(WorkClass::Background).acquire()).await??;
         Ok(())
     }
 }

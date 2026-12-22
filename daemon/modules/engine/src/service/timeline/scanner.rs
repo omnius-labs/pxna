@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     model::{FsEntry, FsEntryDetail, NestedPathBuf},
-    service::{ArchiveIdentity, FileStorageArchive, ImageInspector, MediaKind, MediaTools, SourceFingerprint, StorageService, WorkBudget, WorkClass, WorkKind},
+    service::{ArchiveIdentity, FileStorageArchive, ImageInspector, MediaKind, MediaTools, SourceFingerprint, StorageService, WorkBudget, WorkClass},
 };
 
 use super::{DateRules, TimelineBatch, TimelineDate, TimelineFileVersion, TimelineIndex, TimelineKind, TimelineRow, TimelineZone};
@@ -554,7 +554,6 @@ impl TimelineScanner {
                     .budget
                     .io()
                     .ticket(WorkClass::Background)
-                    .counted(WorkKind::Exif)
                     .acquire()
                     .await
                     .ok()?
@@ -564,7 +563,7 @@ impl TimelineScanner {
                 exif.taken_at.as_deref().and_then(TimelineDate::from_exif)
             }
             MediaKind::Video => {
-                let background = self.budget.io().ticket(WorkClass::Background).counted(WorkKind::Probe).acquire().await.ok()?;
+                let background = self.budget.io().ticket(WorkClass::Background).acquire().await.ok()?;
                 let permit = self.probes.clone().acquire_owned().await.ok()?;
                 let tools = self.tools.clone();
                 let path = file.to_path_buf();
@@ -678,6 +677,24 @@ mod tests {
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
 
+    /// Turns a wait that would never end into a failure of the test.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Expects `work` to wait while many Foreground listings of `folder` end. They do not need the slot that the test holds,
+    /// so work that did not need it either would end among them.
+    async fn assert_waits<T>(storage: &StorageService, folder: &Path, mut work: impl Future<Output = T> + Unpin) -> TestResult {
+        let nested = TimelineScanner::nested(folder)?;
+        for _ in 0..50 {
+            let listing = async { storage.find_entries(&nested, false, WorkClass::Foreground).await?.try_collect::<Vec<_>>().await };
+            tokio::select! {
+                biased;
+                _ = &mut work => return Err("the work ended without the slot".into()),
+                listed = tokio::time::timeout(HANG, listing) => assert!(!listed??.is_empty()),
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn exif_reads_and_probes_share_the_background_budget() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -690,7 +707,7 @@ mod tests {
         let index = Arc::new(TimelineIndex::open(&dir.path().join("timeline")).await?);
         let scanner = TimelineScanner::new(
             ScanResources {
-                storage,
+                storage: storage.clone(),
                 tools: MediaTools::new(
                     MediaOptions {
                         // A missing executable is a deterministic failed probe after admission.
@@ -709,23 +726,19 @@ mod tests {
         );
         let file = dir.path().join("image.jpg");
         std::fs::write(&file, b"invalid image")?;
-        let held = budget.io().ticket(WorkClass::Background).counted(WorkKind::Summary).acquire().await?;
+        let held = budget.io().ticket(WorkClass::Background).acquire().await?;
         let exif = scanner.content_date(MediaKind::Image, &file);
         tokio::pin!(exif);
-        assert!(futures::poll!(&mut exif).is_pending());
-        assert_eq!(budget.counts(WorkKind::Exif), (0, 0));
+        assert_waits(&storage, dir.path(), &mut exif).await?;
         drop(held);
-        assert!(exif.await.is_none());
-        assert_eq!(budget.counts(WorkKind::Exif), (1, 1));
+        assert!(tokio::time::timeout(HANG, exif).await?.is_none());
         let probe_slot = scanner.probes.acquire().await?;
         let probe = scanner.content_date(MediaKind::Video, &file);
         tokio::pin!(probe);
-        assert!(futures::poll!(&mut probe).is_pending());
-        assert_eq!(budget.counts(WorkKind::Probe), (1, 0));
+        assert_waits(&storage, dir.path(), &mut probe).await?;
         assert!(budget.try_probe().is_none());
         drop(probe_slot);
-        assert!(probe.await.is_none());
-        assert_eq!(budget.counts(WorkKind::Probe), (1, 1));
+        assert!(tokio::time::timeout(HANG, probe).await?.is_none());
         Ok(())
     }
 
@@ -744,7 +757,7 @@ mod tests {
         let index = Arc::new(TimelineIndex::open(&dir.path().join("timeline")).await?);
         let scanner = TimelineScanner::new(
             ScanResources {
-                storage,
+                storage: storage.clone(),
                 tools: MediaTools::new(MediaOptions::default(), std::time::Duration::from_secs(1)),
                 budget: budget.clone(),
             },
@@ -755,24 +768,13 @@ mod tests {
             ScanLimits { extractions: 1, probes: 1 },
         );
 
-        let held = budget.io().ticket(WorkClass::Background).counted(WorkKind::Summary).acquire().await?;
+        let held = budget.io().ticket(WorkClass::Background).acquire().await?;
         let entries = scanner.entries(&folder);
         tokio::pin!(entries);
-        // Goes past the read of the metadata to the wait for an io slot. A foreground listing would find a free slot and be ready here.
-        let mut queued = false;
-        for _ in 0..200 {
-            assert!(futures::poll!(&mut entries).is_pending(), "the listing does not end while the slot is held");
-            if budget.io().waiting(WorkClass::Background) == 1 {
-                queued = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        assert!(queued, "the listing waits for a background slot in the background class");
-        assert_eq!(budget.io().counts(WorkKind::Listing), (0, 0), "it is not counted before it has a slot");
+        assert_waits(&storage, &folder, &mut entries).await?;
         drop(held);
-        let entries = entries.await?;
-        assert!(entries.iter().any(|entry| entry.path.ends_with("a.jpg")), "the listing ends once it has a background slot");
+        let entries = tokio::time::timeout(HANG, entries).await??;
+        assert!(entries.iter().any(|entry| entry.path.ends_with("a.jpg")), "the listing ends once it has the slot");
         Ok(())
     }
 }
