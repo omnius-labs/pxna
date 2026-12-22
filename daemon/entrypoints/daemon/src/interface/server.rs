@@ -106,7 +106,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::usecase::operation::OperationStatus;
     use crate::{interface::binary_body::BinaryBody, interface::error::ApiError};
-    use omnius_pxna_engine::service::{DatabaseBootstrap, FolderQuery, ListOptions};
+    use omnius_pxna_engine::service::{DatabaseBootstrap, FilterRequest, ListOptions, ListRequest, Place, Scope, ScopeListing, ScopeRequest};
 
     pub(crate) use crate::interface::test_support::*;
 
@@ -219,20 +219,26 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    async fn cached_listing(state: &DaemonState, path: &str, recursive: bool) -> TestResult<omnius_pxna_engine::service::FolderPage> {
-        let mut query = FolderQuery {
-            path: "/".to_string(),
-            ..Default::default()
+    /// The Entries of every kind at `path` of `photos`, as `listEntries` reads them.
+    async fn cached_listing(state: &DaemonState, path: &str, recursive: bool) -> TestResult<ScopeListing> {
+        let mut scope = ScopeRequest::new(vec![Place::new("photos", path)]);
+        scope.recursive = Some(recursive);
+        let request = ListRequest {
+            filter: Some(FilterRequest {
+                kinds: Some(["folder", "archive", "image", "video", "other"].map(str::to_string).to_vec()),
+                ..Default::default()
+            }),
+            scope,
+            options: None,
+            sort: None,
+            order: None,
+            page: None,
         };
-        query.recursive = Some(recursive);
-        let options = ListOptions::from_query(&query)?;
-        Ok(state.library.list_folder_entries("photos", path, &options).await?)
+        let scope = Scope::from_request(&request.scope, &state.conf.libraries)?;
+        Ok(state.library.list_entries(&scope, &Default::default(), &ListOptions::from_entries(&request)?).await?)
     }
 
-    async fn prime_listings(
-        state: &DaemonState,
-        clock: &omnius_core_base::clock::FakeClockUtc,
-    ) -> TestResult<Vec<(String, bool, omnius_pxna_engine::service::FolderPage, std::time::SystemTime)>> {
+    async fn prime_listings(state: &DaemonState, clock: &omnius_core_base::clock::FakeClockUtc) -> TestResult<Vec<(String, bool, ScopeListing, std::time::SystemTime)>> {
         let latest = ["", "changes", "changes/nested"]
             .iter()
             .map(|path| std::fs::metadata(state.conf.libraries[0].path.join(path)).and_then(|metadata| metadata.modified()))
@@ -254,10 +260,7 @@ pub(crate) mod tests {
         Ok(listings)
     }
 
-    async fn changed_listings(
-        state: &DaemonState,
-        before: Vec<(String, bool, omnius_pxna_engine::service::FolderPage, std::time::SystemTime)>,
-    ) -> TestResult<Vec<omnius_pxna_engine::service::FolderPage>> {
+    async fn changed_listings(state: &DaemonState, before: Vec<(String, bool, ScopeListing, std::time::SystemTime)>) -> TestResult<Vec<ScopeListing>> {
         let mut listings = Vec::new();
         for (path, recursive, old, modified) in before {
             let folder = state.conf.libraries[0].path.join(path.trim_start_matches('/'));
@@ -281,7 +284,7 @@ pub(crate) mod tests {
         let before = prime_listings(state, &clock).await?;
         state.mutation.create_folder("photos", "/changes/nested/folder", false).await?;
         let after = changed_listings(state, before).await?;
-        assert!(after.last().unwrap().entries.iter().any(|entry| entry.path == "/changes/nested/folder"));
+        assert!(after.last().unwrap().entries.iter().any(|scoped| scoped.entry.path == "/changes/nested/folder"));
 
         let before = prime_listings(state, &clock).await?;
         state
@@ -289,7 +292,7 @@ pub(crate) mod tests {
             .write("photos", "/changes/nested/written.txt", b"write", omnius_pxna_engine::service::ConflictPolicy::Fail)
             .await?;
         let after = changed_listings(state, before).await?;
-        assert!(after.last().unwrap().entries.iter().any(|entry| entry.name == "written.txt"));
+        assert!(after.last().unwrap().entries.iter().any(|scoped| scoped.entry.name == "written.txt"));
 
         let before = prime_listings(state, &clock).await?;
         state
@@ -302,7 +305,19 @@ pub(crate) mod tests {
             )
             .await?;
         let after = changed_listings(state, before).await?;
-        assert_eq!(after.last().unwrap().entries.iter().find(|entry| entry.name == "written.txt").unwrap().metadata.size, 12);
+        assert_eq!(
+            after
+                .last()
+                .unwrap()
+                .entries
+                .iter()
+                .find(|scoped| scoped.entry.name == "written.txt")
+                .unwrap()
+                .entry
+                .metadata
+                .size,
+            12
+        );
 
         let upload = state
             .uploads
@@ -319,7 +334,7 @@ pub(crate) mod tests {
         let before = prime_listings(state, &clock).await?;
         state.uploads.commit("photos", &upload.id).await?;
         let after = changed_listings(state, before).await?;
-        assert!(after.last().unwrap().entries.iter().any(|entry| entry.name == "upload.txt"));
+        assert!(after.last().unwrap().entries.iter().any(|scoped| scoped.entry.name == "upload.txt"));
 
         let before = prime_listings(state, &clock).await?;
         state
@@ -327,7 +342,7 @@ pub(crate) mod tests {
             .delete_entries(&deletion("photos", &[("/changes/nested/upload.txt", false)], false)?)
             .await?;
         let after = changed_listings(state, before).await?;
-        assert!(!after.last().unwrap().entries.iter().any(|entry| entry.name == "upload.txt"));
+        assert!(!after.last().unwrap().entries.iter().any(|scoped| scoped.entry.name == "upload.txt"));
 
         let before = prime_listings(state, &clock).await?;
         let moved = transfer(
@@ -339,8 +354,8 @@ pub(crate) mod tests {
         assert_eq!(state.operations.move_entries(&moved).await?.status, OperationStatus::Succeeded);
         let after = changed_listings(state, before).await?;
         let entries = &after.last().unwrap().entries;
-        assert!(entries.iter().any(|entry| entry.name == "moved.txt"));
-        assert!(!entries.iter().any(|entry| entry.name == "written.txt"));
+        assert!(entries.iter().any(|scoped| scoped.entry.name == "moved.txt"));
+        assert!(!entries.iter().any(|scoped| scoped.entry.name == "written.txt"));
 
         let before = prime_listings(state, &clock).await?;
         let copy = transfer(
@@ -352,7 +367,7 @@ pub(crate) mod tests {
         let operation = state.operations.copy(&copy).await?;
         assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
         let after = changed_listings(state, before).await?;
-        assert!(after.last().unwrap().entries.iter().any(|entry| entry.name == "copied.txt"));
+        assert!(after.last().unwrap().entries.iter().any(|scoped| scoped.entry.name == "copied.txt"));
 
         let before = prime_listings(state, &clock).await?;
         let operation = state
@@ -361,7 +376,7 @@ pub(crate) mod tests {
             .await?;
         assert_eq!(operation.status, OperationStatus::Succeeded, "one file is deleted before the response");
         let after = changed_listings(state, before).await?;
-        assert!(!after.last().unwrap().entries.iter().any(|entry| entry.name == "copied.txt"));
+        assert!(!after.last().unwrap().entries.iter().any(|scoped| scoped.entry.name == "copied.txt"));
 
         std::fs::create_dir_all(root.join("source/deep"))?;
         std::fs::create_dir_all(root.join("changes/nested/merge/deep"))?;
@@ -384,13 +399,16 @@ pub(crate) mod tests {
         filetime::set_file_mtime(&child_dir, filetime::FileTime::from_system_time(child_modified))?;
         let child_after = cached_listing(state, child_path, true).await?;
         assert_ne!(child_before.snapshot, child_after.snapshot, "再帰の Operation が変更した子 Entry の祖先も捨てる");
-        assert_eq!(child_after.entries.iter().find(|entry| entry.name == "replaced.txt").unwrap().metadata.size, 11);
+        assert_eq!(
+            child_after.entries.iter().find(|scoped| scoped.entry.name == "replaced.txt").unwrap().entry.metadata.size,
+            11
+        );
 
         let before = prime_listings(state, &clock).await?;
         let operation = state.operations.delete_entries(&deletion("photos", &[("/changes/nested/merge", true)], true)?).await?;
         assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
         let after = changed_listings(state, before).await?;
-        assert!(!after.last().unwrap().entries.iter().any(|entry| entry.path.starts_with("/changes/nested/merge")));
+        assert!(!after.last().unwrap().entries.iter().any(|scoped| scoped.entry.path.starts_with("/changes/nested/merge")));
         Ok(())
     }
 

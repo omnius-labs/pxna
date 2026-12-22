@@ -148,24 +148,24 @@ impl LibraryBrowser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::listing::test_support::{invalidation, snapshots};
     use crate::service::{ArchiveRuntime, LocalStorageDriver, StorageService, WorkBudget, WorkClass, WorkKind};
-    use crate::{
-        service::library::LibraryConfig,
-        service::listing::{ListingSnapshots, NameIndex},
-    };
+    use crate::{service::library::LibraryConfig, service::listing::NameIndex};
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use std::{path::Path, sync::Arc, time::SystemTime};
     use testresult::TestResult;
 
-    pub(super) fn browser(root: &Path) -> LibraryBrowser {
+    /// A browser of the Library at `root`, and the directory of its state.
+    pub(super) async fn browser(root: &Path) -> (tempfile::TempDir, LibraryBrowser) {
+        let (state, snapshots) = snapshots(Default::default(), Arc::new(ClockUtc)).await;
         let budget = Arc::new(WorkBudget::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let storage = Arc::new(StorageService::new(
             Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
             Arc::new(ArchiveRuntime::new(Default::default(), budget.clone()).unwrap()),
         ));
-        LibraryBrowser::new(
+        let browser = LibraryBrowser::new(
             &[LibraryConfig {
                 id: "test".into(),
                 name: "Test".into(),
@@ -174,10 +174,11 @@ mod tests {
             }],
             storage,
             4,
-            ListingSnapshots::new(Default::default(), Arc::new(ClockUtc)),
+            snapshots,
             Arc::new(NameIndex::disabled()),
             budget,
-        )
+        );
+        (state, browser)
     }
     pub(super) fn aged(path: &Path) {
         let modified = SystemTime::now() - Duration::from_secs(10);
@@ -190,7 +191,7 @@ mod tests {
     #[ignore = "the 50 ms limit of the child probe runs out on a loaded machine"]
     async fn shallow_probe_files_empty_hidden_archive_link_and_limit_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let browser = browser(dir.path());
+        let (_state, browser) = browser(dir.path()).await;
         for name in ["empty", "files", "folder", "archive", "hidden", "many", "link"] {
             std::fs::create_dir(dir.path().join(name))?;
         }
@@ -223,7 +224,7 @@ mod tests {
     #[ignore = "the 50 ms limit of the child probe runs out on a loaded machine"]
     async fn version_ttl_mutation_and_recent_updates_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let browser = browser(dir.path());
+        let (_state, browser) = browser(dir.path()).await;
         assert_eq!(value(&browser, "/", false).await, None);
         aged(dir.path());
         let result = browser.probe_folder_children("test", "/", false).await?;
@@ -239,7 +240,7 @@ mod tests {
         aged(dir.path());
         assert_eq!(value(&browser, "/", false).await, Some(true));
         let epoch = cache.epoch.load(Ordering::SeqCst);
-        browser.snapshots.invalidate(&ListingInvalidation::for_entry("test", "/new")?).await;
+        browser.snapshots.invalidate(&invalidation("test", "/new")).await;
         assert!(cache.entries.lock().is_empty());
         cache.insert(key.clone(), "old".into(), false, epoch);
         assert!(cache.entries.lock().is_empty());
@@ -252,7 +253,7 @@ mod tests {
     #[ignore = "the 50 ms limit of the child probe runs out on a loaded machine"]
     async fn probe_timeout_keeps_worker_until_real_exit_and_cancels_next_work_test() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let browser = browser(dir.path());
+        let (_state, browser) = browser(dir.path()).await;
         let budget = browser.budget.clone();
         let (release, wait) = std::sync::mpsc::channel();
         let (started, ready) = tokio::sync::oneshot::channel();
@@ -290,7 +291,7 @@ mod archive_tests {
         let mut writer = sevenz_rust2::ArchiveWriter::create(&archive)?;
         writer.push_archive_entry(sevenz_rust2::ArchiveEntry::new_file("dir/file.txt"), Some(std::io::Cursor::new(b"x".to_vec())))?;
         writer.finish()?;
-        let browser = browser(dir.path());
+        let (_state, browser) = browser(dir.path()).await;
         assert_eq!(browser.probe_folder_children("test", "/pack.7z", false).await?.has_children, None);
         // An ordinary user open populates the archive cache; probes never open it themselves.
         browser.get_folder("test", "/pack.7z").await?;

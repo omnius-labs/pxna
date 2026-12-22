@@ -15,7 +15,7 @@ use super::*;
 use crate::service::{
     DatabaseBootstrap, LibraryConfig,
     library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver as _, LibraryRoots},
-    listing::{ListingInvalidation, ListingSnapshots},
+    listing::ListingInvalidation,
 };
 
 const USER: &str = "u1";
@@ -355,7 +355,8 @@ async fn mutation_observers_shelf_clears_a_whole_library_when_its_root_is_remove
 async fn mutation_observers_listing_invalidates_every_view_and_ancestor_test() -> TestResult {
     let views = Views::new();
     let clock: Arc<dyn Clock + Send + Sync> = Arc::new(ClockUtc);
-    let mut observer = ListingObserver::new(ListingSnapshots::new(Default::default(), clock));
+    let (_dir, snapshots) = crate::service::listing::test_support::snapshots(Default::default(), clock).await;
+    let mut observer = ListingObserver::new(snapshots);
     let mut state = ListingInvalidation::default();
 
     observer

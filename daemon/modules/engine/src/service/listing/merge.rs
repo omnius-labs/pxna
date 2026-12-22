@@ -5,9 +5,8 @@ use crate::service::listing::{EntryPosition, ListOptions, ListSort, ListingSnaps
 
 /// One listing that is merged with others: a location's snapshot with that location's options, which carry the rating and tag selection of its Library.
 pub struct ListingSource {
-    /// The location the client gave, which the search API does not have.
-    location: Option<ScopeLocation>,
-    library_id: String,
+    /// The location the client gave.
+    location: ScopeLocation,
     snapshot: Arc<ListingSnapshot>,
     options: ListOptions,
     /// Whether the location is a local folder, which is where the name index can answer.
@@ -15,37 +14,23 @@ pub struct ListingSource {
 }
 
 impl ListingSource {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    /// A Library's listing for the search API.
-    pub fn new(library_id: &str, snapshot: Arc<ListingSnapshot>, options: ListOptions) -> Self {
-        Self {
-            location: None,
-            library_id: library_id.to_string(),
-            snapshot,
-            options,
-            local: false,
-        }
-    }
-
     /// The listing of `location`, which is `local` when it is a local folder and not an archive or a path inside one.
-    pub fn for_location(location: ScopeLocation, snapshot: Arc<ListingSnapshot>, options: ListOptions, local: bool) -> Self {
+    pub fn new(location: ScopeLocation, snapshot: Arc<ListingSnapshot>, options: ListOptions, local: bool) -> Self {
         Self {
-            library_id: location.library_id().to_string(),
-            location: Some(location),
+            location,
             snapshot,
             options,
             local,
         }
     }
 
-    /// The location of the Scope this listing is of, or none for the search API.
-    pub fn location(&self) -> Option<&ScopeLocation> {
-        self.location.as_ref()
+    /// The location of the Scope this listing is of.
+    pub fn location(&self) -> &ScopeLocation {
+        &self.location
     }
 
     pub fn library_id(&self) -> &str {
-        &self.library_id
+        self.location.library_id()
     }
 
     pub fn snapshot(&self) -> &Arc<ListingSnapshot> {
@@ -173,7 +158,7 @@ impl MergedSources {
         let mut position = 0_u64;
         let found = loop {
             let (source, index) = merge.next()?;
-            if self.sources[source].library_id == library_id && merge.entry(source, index).path == path {
+            if self.sources[source].library_id() == library_id && merge.entry(source, index).path == path {
                 break position;
             }
             position += 1;

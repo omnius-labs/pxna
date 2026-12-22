@@ -175,15 +175,13 @@ impl SnapshotTimeline {
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
-    use omnius_core_base::clock::FakeClockUtc;
     use testresult::TestResult;
 
     use super::*;
     use crate::service::{
         listing::{
-            EntryKinds, ListOptions, ListingSnapshots, MarkSelection, SnapshotKey,
-            tests::{entry, query},
+            ListOptions, MarkSelection,
+            test_support::{Conditions, clock, entry, snapshot, snapshots, walked},
         },
         timeline::{TimelineBatch, TimelineFileVersion, TimelineKind, TimelineRow},
     };
@@ -210,18 +208,13 @@ mod tests {
         index.apply(library, 1, &batch).await
     }
 
-    fn options(name: Option<&str>) -> ListOptions {
-        let mut q = query(Some(0), Some(100));
-        q.recursive = Some(true);
-        q.query = name.map(str::to_string);
-        ListOptions::from_query(&q).unwrap().with_scope(EntryKinds::default(), false)
-    }
-
-    async fn snapshot(names: &[&str]) -> Arc<ListingSnapshot> {
-        let snapshots = ListingSnapshots::new(Default::default(), Arc::new(FakeClockUtc::new(Timestamp::from_second(1_800_000_000).unwrap())));
-        let key = SnapshotKey::new("lib", "/", &options(None)).unwrap();
-        let entries = ListingEntries::from_entries(names.iter().map(|name| entry(name)).collect());
-        snapshots.get_or_scan(key, None, move || async move { Ok(entries) }).await.unwrap()
+    fn options(query: Option<&str>) -> ListOptions {
+        Conditions {
+            recursive: true,
+            query,
+            ..Default::default()
+        }
+        .options()
     }
 
     async fn fixture() -> TestResult<(tempfile::TempDir, TimelineIndex, Arc<ListingSnapshot>)> {
@@ -241,7 +234,9 @@ mod tests {
             ],
         )
         .await?;
-        let snapshot = snapshot(&["old.png", "none.png", "b.png", "notes.txt", "new.png", "a.png", "mid.png"]).await;
+        let entries = ["old.png", "none.png", "b.png", "notes.txt", "new.png", "a.png", "mid.png"].map(entry).to_vec();
+        let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
+        let snapshot = snapshot(&snapshots, "lib", "/", walked(entries)).await;
         Ok((dir, index, snapshot))
     }
 
@@ -250,7 +245,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_matches_are_ordered_by_the_dates_of_their_rows_and_those_without_a_row_are_left_out_test() -> TestResult {
+    async fn the_matches_are_ordered_by_the_dates_of_their_rows_and_those_without_a_row_are_left_out() -> TestResult {
         let (_dir, index, snapshot) = fixture().await?;
         let timeline = snapshot.timeline("lib", &options(None), &index).await?;
         let all = timeline.older(None, 100);
@@ -275,7 +270,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_order_is_built_once_and_replaced_by_another_key_test() -> TestResult {
+    async fn the_order_is_built_once_and_replaced_by_another_key() -> TestResult {
         let (_dir, index, snapshot) = fixture().await?;
         let first = snapshot.timeline("lib", &options(None), &index).await?;
         // The index changes, but the order the snapshot kept does not until the key changes.
@@ -309,7 +304,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_order_is_cut_by_the_anchors_of_the_timeline_index_test() -> TestResult {
+    async fn the_order_is_cut_by_the_anchors_of_the_timeline_index() -> TestResult {
         let (_dir, index, snapshot) = fixture().await?;
         let timeline = snapshot.timeline("lib", &options(None), &index).await?;
         let all = timeline.older(None, 100);
@@ -365,7 +360,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_months_are_counted_from_the_order_test() -> TestResult {
+    async fn the_months_are_counted_from_the_order() -> TestResult {
         let (_dir, index, snapshot) = fixture().await?;
         let timeline = snapshot.timeline("lib", &options(None), &index).await?;
         assert_eq!(timeline.months(), [("2024-03".to_string(), 4), ("2024-02".to_string(), 1)]);
@@ -387,7 +382,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rows_of_looks_up_many_paths_in_batches_test() -> TestResult {
+    async fn rows_of_looks_up_many_paths_in_batches() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = TimelineIndex::open(dir.path()).await?;
         let rows = (0..1200).map(|i| row(&format!("/p{i}.png"), "2024-01-01T00:00:00")).collect::<Vec<_>>();

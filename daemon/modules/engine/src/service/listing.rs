@@ -1,6 +1,4 @@
 use crate::model::{Entry, EntryType};
-#[cfg(test)]
-use crate::model::{EntryForm, EntryMetadata};
 use crate::service::WorkClass;
 use std::{cmp::Ordering, path::Path, time::Instant};
 
@@ -28,10 +26,10 @@ mod page;
 mod request;
 mod scope;
 mod scope_results;
-#[cfg(test)]
-mod search;
 mod snapshot;
 mod summary;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod timeline_order;
 
 pub use config::*;
@@ -43,8 +41,6 @@ pub use page::*;
 pub use request::*;
 pub use scope::*;
 pub use scope_results::*;
-#[cfg(test)]
-pub use search::*;
 pub use snapshot::*;
 pub use summary::*;
 pub use timeline_order::*;
@@ -57,17 +53,16 @@ const MAX_LIST_LIMIT: u32 = 1000;
 pub struct ListOptions {
     recursive: bool,
     include_hidden: bool,
+    /// Only the folders and archives, which the summary for the tree asks for.
     folders_only: bool,
     sort: ListSort,
     filter: NameFilter,
     marks: MarkFilter,
     selection: MarkSelection,
-    /// The kinds the Filter names. Empty for the folder listing and the search API, and when a `listEntries` Filter names none.
+    /// The kinds the Filter names. Empty when it names none.
     kinds: EntryKinds,
     /// Whether the Scope reads the insides of archives, which a listing of direct children does not use.
     inside_archives: bool,
-    /// Whether this is a `listEntries` listing, which applies the kinds of a Filter. The folder listing and the search API return every kind.
-    scoped: bool,
     /// Whether the listing is read in timeline-date order, which `sort` does not name: it keeps the name order the snapshots of a location with a condition are built and matched with.
     timeline: bool,
     /// The exclusion patterns that apply to the location this listing is built for.
@@ -77,50 +72,6 @@ pub struct ListOptions {
 }
 
 impl ListOptions {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_query(query: &FolderQuery) -> Result<Self> {
-        Ok(Self {
-            recursive: query.recursive.unwrap_or(false),
-            include_hidden: query.include_hidden.unwrap_or(false),
-            folders_only: query.folders_only.unwrap_or(false),
-            sort: ListSort::parse(query.sort.as_deref(), query.order.as_deref(), query.folders_first.unwrap_or(false))?,
-            filter: NameFilter::new(query.query.as_deref().unwrap_or_default()),
-            marks: MarkFilter::default(),
-            selection: MarkSelection::default(),
-            kinds: EntryKinds::default(),
-            inside_archives: false,
-            scoped: false,
-            timeline: false,
-            excludes: ExcludePatterns::default(),
-            offset: query.offset.unwrap_or(0),
-            limit: Self::parse_limit(query.limit)?,
-        })
-    }
-
-    /// 検索の条件。隠し Entry は含めず、フォルダ扱いの Entry だけに絞る指定は受け付けない。
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn from_search(query: &SearchQuery) -> Result<Self> {
-        let tags = query.tag.iter().map(|tag| tag.as_str()).collect::<Vec<_>>();
-        Ok(Self {
-            recursive: query.recursive.unwrap_or(false),
-            include_hidden: false,
-            folders_only: false,
-            sort: ListSort::parse(query.sort.as_deref(), query.order.as_deref(), query.folders_first.unwrap_or(false))?,
-            filter: NameFilter::new(query.query.as_deref().unwrap_or_default()),
-            marks: MarkFilter::parse(query.rating.as_deref(), &tags)?,
-            selection: MarkSelection::default(),
-            kinds: EntryKinds::default(),
-            inside_archives: false,
-            scoped: false,
-            timeline: false,
-            excludes: ExcludePatterns::default(),
-            offset: query.offset.unwrap_or(0),
-            limit: Self::parse_limit(query.limit)?,
-        })
-    }
-
     /// The conditions of `listEntries`. Hidden Entries are included only with `includeHidden`, and the Filter's kinds and the Scope's reading of archives apply.
     ///
     /// A page is cut by `offset` in every order except `timeline_date`, and by cursor in it. `sort` of `timeline_date` reads the timeline in descending order only,
@@ -194,15 +145,13 @@ impl ListOptions {
             filter: NameFilter::new(query.unwrap_or_default()),
             marks: MarkFilter::parse(rating, &tags)?,
             selection: MarkSelection::default(),
-            kinds: EntryKinds::default(),
-            inside_archives: false,
-            scoped: false,
+            kinds: EntryKinds::of(kinds),
+            inside_archives: scope.inside_archives.unwrap_or(false),
             timeline: false,
             excludes: ExcludePatterns::default(),
             offset: 0,
             limit: DEFAULT_LIST_LIMIT as usize,
-        }
-        .with_scope(EntryKinds::of(kinds), scope.inside_archives.unwrap_or(false)))
+        })
     }
 
     /// The listing of one location, which leaves out what its patterns match.
@@ -230,14 +179,6 @@ impl ListOptions {
         self.recursive
     }
 
-    /// Turns the listing into a `listEntries` one: the Filter's kinds and whether the Scope reads the insides of archives apply from here on.
-    pub fn with_scope(mut self, kinds: EntryKinds, inside_archives: bool) -> Self {
-        self.kinds = kinds;
-        self.inside_archives = inside_archives;
-        self.scoped = true;
-        self
-    }
-
     /// Whether the Scope reads the insides of archives. Without `recursive` it changes nothing, so it is false then.
     pub fn inside_archives(&self) -> bool {
         self.inside_archives && self.recursive
@@ -245,12 +186,9 @@ impl ListOptions {
 
     /// The kinds this listing keeps, when its Entries `read_archives` like folders or not.
     ///
-    /// A Filter that names kinds keeps exactly those. Without any, a recursive `listEntries` listing keeps every kind except folders, and also except archives that it read like
-    /// folders, and a listing of direct children keeps every kind. The folder listing and the search API keep every kind.
+    /// A Filter that names kinds keeps exactly those. Without any, a recursive listing keeps every kind except folders, and also except archives that it read like
+    /// folders, and a listing of direct children keeps every kind.
     pub fn kept_kinds(&self, read_archives: bool) -> EntryKinds {
-        if !self.scoped {
-            return EntryKinds::all();
-        }
         if !self.kinds.is_empty() {
             return self.kinds;
         }
@@ -326,55 +264,6 @@ impl ListOptions {
         Ok(limit as usize)
     }
 
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn paginate(&self, entries: &ListingEntries, snapshot: String) -> FolderPage {
-        self.page(entries, &self.sort.indices(entries), snapshot)
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn page(&self, entries: &ListingEntries, indices: &[usize], snapshot: String) -> FolderPage {
-        let kept = self.kept_kinds(entries.read_archives);
-        let mut total = 0_u64;
-        let mut page = Vec::new();
-        for &index in indices {
-            let listed = &entries.entries[index];
-            if !self.matches(listed, kept) {
-                continue;
-            }
-            if total >= self.offset && page.len() < self.limit {
-                page.push(listed.entry.clone());
-            }
-            total += 1;
-        }
-        FolderPage::new(page, total, self.offset, self.selection.snapshot_id(snapshot), entries.truncated)
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    /// Finds the position of the Entry at `path` and cuts the page that holds it at a multiple of `limit`.
-    /// The position counts after the conditions are applied, and an Entry outside them gives `None`.
-    pub fn locate(&self, entries: &ListingEntries, indices: &[usize], path: &str, snapshot: String) -> Option<FolderPage> {
-        let matching = self.matching(entries, indices);
-        let position = matching.iter().position(|&index| entries.entries[index].entry.path == path)? as u64;
-        let limit = self.limit as u64;
-        let offset = position / limit * limit;
-        let page = matching
-            .iter()
-            .skip(offset as usize)
-            .take(self.limit)
-            .map(|&index| entries.entries[index].entry.clone())
-            .collect();
-        Some(FolderPage::new(
-            page,
-            matching.len() as u64,
-            offset,
-            self.selection.snapshot_id(snapshot),
-            entries.truncated,
-        ))
-    }
-
     /// 並べ方の順の位置のうち、絞り込みの条件に合うものだけを、順を保って返す。
     pub fn matching(&self, entries: &ListingEntries, indices: &[usize]) -> Vec<usize> {
         let kept = self.kept_kinds(entries.read_archives);
@@ -382,10 +271,7 @@ impl ListOptions {
     }
 
     fn matches(&self, listed: &ListedEntry, kept: EntryKinds) -> bool {
-        (!self.folders_only || EntryPosition::is_folder_like(&listed.entry))
-            && kept.contains(listed.kind)
-            && self.filter.matches(&listed.name)
-            && self.selection.matches(&listed.entry)
+        kept.contains(listed.kind) && self.filter.matches(&listed.name) && self.selection.matches(&listed.entry)
     }
 }
 
@@ -786,32 +672,6 @@ impl ListingEntries {
     pub fn indexed(&self) -> bool {
         self.indexed
     }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn from_entries(entries: Vec<Entry>) -> Self {
-        Self {
-            entries: entries.into_iter().map(ListedEntry::new).collect(),
-            truncated: false,
-            indexed: false,
-            read_archives: false,
-        }
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn reading_archives(self) -> Self {
-        Self { read_archives: true, ..self }
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn truncated_from_entries(entries: Vec<Entry>) -> Self {
-        Self {
-            truncated: true,
-            ..Self::from_entries(entries)
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -926,335 +786,198 @@ impl ListSort {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, StorageService, WorkBudget};
+mod tests {
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
-    use std::sync::Arc;
+    use testresult::TestResult;
 
-    pub fn entry(name: &str) -> Entry {
-        Entry::new(format!("/{name}"), name.to_string(), EntryMetadata::new(0, false), EntryForm::File { archive: false })
+    use super::{test_support::*, *};
+    use crate::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, StorageService, WorkBudget};
+
+    const RECURSIVE: Conditions<'static> = Conditions {
+        recursive: true,
+        inside_archives: false,
+        include_hidden: false,
+        folders_first: false,
+        query: None,
+        rating: None,
+        tags: &[],
+        kinds: &[],
+        sort: None,
+        order: None,
+        offset: 0,
+        limit: None,
+    };
+
+    /// The names of `entries` that `conditions` keep, in their order.
+    fn names(conditions: Conditions, entries: &ListingEntries) -> Vec<String> {
+        let options = conditions.options();
+        let indices = options.sort().indices(entries);
+        options
+            .matching(entries, &indices)
+            .into_iter()
+            .map(|index| entries.entries[index].entry.name.clone())
+            .collect()
     }
-    pub fn folder(name: &str) -> Entry {
-        let mut e = entry(name);
-        e.form = EntryForm::Folder { has_children: None };
-        e
-    }
-    pub fn file(name: &str, archive: bool) -> Entry {
-        let mut e = entry(name);
-        e.form = EntryForm::File { archive };
-        e
-    }
-    pub fn query(offset: Option<u64>, limit: Option<u32>) -> FolderQuery {
-        FolderQuery {
-            path: "/".to_string(),
-            recursive: None,
-            offset,
-            locate: None,
-            query: None,
-            limit,
-            sort: None,
-            order: None,
-            include_hidden: None,
-            folders_first: None,
-            folders_only: None,
+
+    fn mixed(read_archives: bool) -> ListingEntries {
+        ListingEntries {
+            read_archives,
+            ..walked(vec![folder("dir"), file("pack.zip", true), entry("notes.txt"), entry("a.png"), entry("clip.mp4")])
         }
     }
-    fn list(query: &FolderQuery, entries: Vec<Entry>) -> Result<FolderPage> {
-        Ok(ListOptions::from_query(query)?.paginate(&ListingEntries::from_entries(entries), "test".to_string()))
-    }
-    fn names(listing: &FolderPage) -> Vec<&str> {
-        listing.entries.iter().map(|e| e.name.as_str()).collect()
-    }
 
     #[test]
-    fn offset_pages_and_out_of_range_test() -> testresult::TestResult {
-        let entries = || vec![entry("c"), entry("a"), entry("b")];
-        let first = list(&query(None, Some(2)), entries())?;
-        assert_eq!(names(&first), ["a", "b"]);
-        assert_eq!(first.total_count, 3);
-        assert_eq!(names(&list(&query(Some(2), Some(2)), entries())?), ["c"]);
-        assert!(list(&query(Some(u64::MAX), None), entries())?.entries.is_empty());
-        Ok(())
-    }
-    #[test]
-    fn offset_in_response_folder_listing_test() -> testresult::TestResult {
-        let entries = || vec![entry("c"), entry("a"), entry("b")];
-        assert_eq!(list(&query(None, Some(2)), entries())?.offset, 0);
-        assert_eq!(list(&query(Some(2), Some(2)), entries())?.offset, 2);
-        assert_eq!(list(&query(Some(50), Some(2)), entries())?.offset, 50);
-        Ok(())
-    }
-    fn sized(name: &str, size: u64, day: i64) -> Entry {
-        let mut e = entry(name);
-        e.metadata.size = size;
-        e.metadata.modified_at = Some(Timestamp::from_second(1_800_000_000 + day * 86_400).unwrap());
-        e
-    }
-    #[test]
-    fn locate_folder_matches_the_page_of_the_same_offset_test() -> testresult::TestResult {
-        let entries = || vec![folder("b"), sized("c.txt", 300, 3), sized("a.txt", 100, 1), file("d.zip", true), sized("e.txt", 200, 2)];
-        for sort in ["name", "kind", "size", "modified_at"] {
-            for order in ["asc", "desc"] {
-                for folders_first in [false, true] {
-                    for folders_only in [false, true] {
-                        for recursive in [false, true] {
-                            let mut q = query(Some(0), Some(2));
-                            q.sort = Some(sort.to_string());
-                            q.order = Some(order.to_string());
-                            q.folders_first = Some(folders_first);
-                            q.folders_only = Some(folders_only);
-                            q.recursive = Some(recursive);
-                            let options = ListOptions::from_query(&q)?;
-                            let entries = ListingEntries::from_entries(entries());
-                            let indices = options.sort.indices(&entries);
-                            for listed in entries.entries.iter().filter(|listed| options.matches(listed, options.kept_kinds(false))) {
-                                let found = options
-                                    .locate(&entries, &indices, &listed.entry.path, "test".to_string())
-                                    .expect("a matching Entry has a position");
-                                assert_eq!(found.offset % 2, 0);
-                                let expected = ListOptions {
-                                    offset: found.offset,
-                                    ..options.clone()
-                                }
-                                .page(&entries, &indices, "test".to_string());
-                                assert_eq!(found, expected, "{sort} {order} first={folders_first} only={folders_only} recursive={recursive}");
-                                assert!(found.entries.iter().any(|entry| entry.path == listed.entry.path));
-                            }
-                        }
-                    }
-                }
-            }
+    fn a_recursive_listing_returns_no_folder_and_no_archive_it_read() {
+        for inside_archives in [false, true] {
+            let conditions = Conditions { inside_archives, ..RECURSIVE };
+            assert_eq!(names(conditions, &mixed(true)), ["a.png", "clip.mp4", "notes.txt"]);
         }
-        Ok(())
-    }
-    #[test]
-    fn locate_folder_skips_entries_outside_the_sequence_test() -> testresult::TestResult {
-        let entries = ListingEntries::from_entries(vec![entry("a.txt"), entry(".hidden.txt"), folder("b"), file("c.zip", true)]);
-        let mut q = query(Some(0), Some(2));
-        let options = ListOptions::from_query(&q)?;
-        let indices = options.sort.indices(&entries);
-        assert!(options.locate(&entries, &indices, "/c.zip", "test".to_string()).is_some());
-        assert!(options.locate(&entries, &indices, "/missing.txt", "test".to_string()).is_none());
-
-        // A hidden Entry is not in the sequence a scan with includeHidden false builds, so it has no position.
-        let visible = ListingEntries::from_entries(vec![entry("a.txt"), folder("b"), file("c.zip", true)]);
-        let visible_indices = options.sort.indices(&visible);
-        assert!(options.locate(&visible, &visible_indices, "/.hidden.txt", "test".to_string()).is_none());
-
-        q.folders_only = Some(true);
-        let options = ListOptions::from_query(&q)?;
-        assert!(options.locate(&entries, &indices, "/a.txt", "test".to_string()).is_none());
-        assert!(options.locate(&entries, &indices, "/b", "test".to_string()).is_some());
-
-        q.folders_only = None;
-        q.query = Some("a".to_string());
-        let options = ListOptions::from_query(&q)?;
-        assert!(options.locate(&entries, &indices, "/c.zip", "test".to_string()).is_none());
-        assert!(options.locate(&entries, &indices, "/a.txt", "test".to_string()).is_some());
-        Ok(())
-    }
-    /// The options of a `listEntries` listing over `query`, with the Filter's kinds and the Scope's choice of reading the insides of archives.
-    pub fn scoped(query: &FolderQuery, kinds: &[EntryKind], inside_archives: bool) -> ListOptions {
-        ListOptions::from_query(query).unwrap().with_scope(EntryKinds::of(kinds.iter().copied()), inside_archives)
-    }
-    fn mixed() -> Vec<Entry> {
-        vec![folder("dir"), file("pack.zip", true), entry("notes.txt"), entry("a.png"), entry("clip.mp4")]
-    }
-    fn recursive_query() -> FolderQuery {
-        let mut q = query(None, Some(100));
-        q.recursive = Some(true);
-        q
-    }
-    fn kept(options: &ListOptions, entries: ListingEntries) -> Vec<String> {
-        let mut names = names(&options.paginate(&entries, "test".to_string())).into_iter().map(str::to_string).collect::<Vec<_>>();
-        names.sort();
-        names
-    }
-
-    #[test]
-    fn a_recursive_listing_without_kinds_returns_no_folder_test() {
-        let options = scoped(&recursive_query(), &[], false);
         assert_eq!(
-            kept(&options, ListingEntries::from_entries(mixed())),
+            names(RECURSIVE, &mixed(false)),
             ["a.png", "clip.mp4", "notes.txt", "pack.zip"],
             "an archive that was not read is a file"
         );
     }
+
     #[test]
-    fn a_recursive_listing_that_read_archives_returns_no_archive_test() {
-        for inside_archives in [false, true] {
-            let options = scoped(&recursive_query(), &[], inside_archives);
-            assert_eq!(kept(&options, ListingEntries::from_entries(mixed()).reading_archives()), ["a.png", "clip.mp4", "notes.txt"]);
-        }
-    }
-    #[test]
-    fn named_kinds_return_exactly_those_kinds_test() {
-        for read_archives in [false, true] {
-            let entries = || {
-                let entries = ListingEntries::from_entries(mixed());
-                if read_archives { entries.reading_archives() } else { entries }
-            };
-            assert_eq!(kept(&scoped(&recursive_query(), &[EntryKind::Folder], true), entries()), ["dir"]);
-            assert_eq!(kept(&scoped(&recursive_query(), &[EntryKind::Archive], true), entries()), ["pack.zip"]);
-            assert_eq!(
-                kept(&scoped(&recursive_query(), &[EntryKind::Image, EntryKind::Video], false), entries()),
-                ["a.png", "clip.mp4"]
-            );
-            assert_eq!(kept(&scoped(&recursive_query(), &[EntryKind::Other], false), entries()), ["notes.txt"]);
-            assert_eq!(
-                kept(&scoped(&recursive_query(), &[EntryKind::Other, EntryKind::Folder], false), entries()),
-                ["dir", "notes.txt"]
-            );
-        }
-    }
-    #[test]
-    fn a_listing_of_direct_children_returns_every_kind_test() {
-        for inside_archives in [false, true] {
+    fn named_kinds_return_exactly_those_kinds() {
+        let cases: [(&[&str], &[&str]); 5] = [
+            (&["folder"], &["dir"]),
+            (&["archive"], &["pack.zip"]),
+            (&["image", "video"], &["a.png", "clip.mp4"]),
+            (&["other"], &["notes.txt"]),
+            (&["other", "folder"], &["dir", "notes.txt"]),
+        ];
+        for (kinds, expected) in cases {
             for read_archives in [false, true] {
-                let entries = ListingEntries::from_entries(mixed());
-                let entries = if read_archives { entries.reading_archives() } else { entries };
-                let options = scoped(&query(None, Some(100)), &[], inside_archives);
-                assert_eq!(kept(&options, entries), ["a.png", "clip.mp4", "dir", "notes.txt", "pack.zip"]);
+                for recursive in [false, true] {
+                    let conditions = Conditions { kinds, recursive, ..RECURSIVE };
+                    assert_eq!(names(conditions, &mixed(read_archives)), expected, "{kinds:?} {read_archives} {recursive}");
+                }
             }
         }
-        let options = scoped(&query(None, Some(100)), &[EntryKind::Video], true);
-        assert_eq!(
-            kept(&options, ListingEntries::from_entries(mixed())),
-            ["clip.mp4"],
-            "named kinds apply to direct children too"
-        );
     }
+
     #[test]
-    fn the_folder_listing_and_the_search_api_keep_every_kind_test() -> testresult::TestResult {
-        let all = ["a.png", "clip.mp4", "dir", "notes.txt", "pack.zip"];
-        assert_eq!(kept(&ListOptions::from_query(&recursive_query())?, ListingEntries::from_entries(mixed())), all);
-        assert_eq!(
-            kept(&ListOptions::from_query(&recursive_query())?, ListingEntries::from_entries(mixed()).reading_archives()),
-            all
-        );
-        Ok(())
+    fn a_listing_of_direct_children_returns_every_kind() {
+        for inside_archives in [false, true] {
+            for read_archives in [false, true] {
+                let conditions = Conditions {
+                    inside_archives,
+                    ..Default::default()
+                };
+                assert_eq!(names(conditions, &mixed(read_archives)), ["a.png", "clip.mp4", "dir", "notes.txt", "pack.zip"]);
+            }
+        }
     }
+
     #[test]
-    fn only_a_scope_reading_the_insides_gets_index_conditions_without_a_condition_test() -> testresult::TestResult {
-        assert!(scoped(&recursive_query(), &[], false).index_conditions().is_none());
-        let inside = scoped(&recursive_query(), &[], true)
-            .index_conditions()
-            .expect("the insides alone are answered from the index");
-        assert!(inside.inside_archives());
-        assert!(inside.terms().is_empty());
-        assert!(
-            scoped(&query(None, None), &[], true).index_conditions().is_none(),
-            "direct children are never answered from the index"
-        );
-        let mut hidden = recursive_query();
-        hidden.include_hidden = Some(true);
-        assert!(scoped(&hidden, &[], true).index_conditions().is_none());
-        // The search API and the folder listing do not read the insides.
-        assert!(ListOptions::from_query(&recursive_query())?.index_conditions().is_none());
-        // With a name condition, the insides are the only difference between the two answers.
-        let mut named = recursive_query();
-        named.query = Some("pic".to_string());
-        assert!(
-            !scoped(&named, &[], false)
-                .index_conditions()
-                .expect("a name condition is answered from the index")
-                .inside_archives()
-        );
-        Ok(())
+    fn the_index_answers_a_recursive_listing_with_a_condition_or_the_insides() {
+        let conditions = |conditions: Conditions| conditions.options().index_conditions();
+        let named = Conditions { query: Some("pic"), ..RECURSIVE };
+        let inside = Conditions {
+            inside_archives: true,
+            ..RECURSIVE
+        };
+        assert!(conditions(RECURSIVE).is_none());
+        assert!(conditions(inside).is_some_and(|found| found.inside_archives() && found.terms().is_empty()));
+        assert!(conditions(named).is_some_and(|found| !found.inside_archives()));
+        for listing in [named, inside] {
+            assert!(conditions(Conditions { recursive: false, ..listing }).is_none(), "direct children");
+            assert!(conditions(Conditions { include_hidden: true, ..listing }).is_none(), "hidden Entries");
+        }
     }
+
     #[test]
-    fn index_conditions_differ_by_the_kinds_and_the_insides_test() {
-        let key = |kinds: &[EntryKind], inside_archives: bool| scoped(&recursive_query(), kinds, inside_archives).index_conditions().unwrap().key();
-        assert_eq!(key(&[], true), key(&[], true));
-        assert_ne!(key(&[], true), key(&[EntryKind::Image], true));
-        assert_ne!(key(&[EntryKind::Image], true), key(&[EntryKind::Image, EntryKind::Video], true));
-        assert_eq!(key(&[EntryKind::Image], true), key(&[EntryKind::Image], true));
-        let mut named = recursive_query();
-        named.query = Some("pic".to_string());
-        let named_key = |inside_archives: bool| scoped(&named, &[], inside_archives).index_conditions().unwrap().key();
-        assert_ne!(named_key(false), named_key(true));
+    fn index_conditions_differ_by_the_kinds_and_the_insides() {
+        let conditions = |query, kinds, inside_archives| {
+            let conditions = Conditions {
+                query,
+                kinds,
+                inside_archives,
+                ..RECURSIVE
+            };
+            conditions.options().index_conditions().unwrap()
+        };
+        let key = |query, kinds, inside_archives| conditions(query, kinds, inside_archives).key();
+        assert_eq!(key(None, &[], true), key(None, &[], true));
+        assert_ne!(key(None, &[], true), key(None, &["image"], true));
+        assert_ne!(key(None, &["image"], true), key(None, &["image", "video"], true));
+        assert_eq!(key(None, &["image"], true), key(None, &["image"], true));
+        assert_ne!(key(Some("pic"), &[], false), key(Some("pic"), &[], true));
         // Without the insides the default kinds keep archives, and with them they do not, so the two answers differ in their kinds too.
-        let default_kinds = |inside_archives: bool| scoped(&named, &[], inside_archives).index_conditions().unwrap().kinds;
+        let default_kinds = |inside_archives| conditions(Some("pic"), &[], inside_archives).kinds;
         assert!(default_kinds(false).contains(EntryKind::Archive));
         assert!(!default_kinds(true).contains(EntryKind::Archive));
         assert!(!default_kinds(false).contains(EntryKind::Folder));
     }
+
     #[test]
-    fn sorts_names_in_natural_order_test() -> testresult::TestResult {
-        let entries = || vec![entry("10.jpg"), entry("2.jpg"), entry("1.jpg"), entry("B.jpg"), entry("a.jpg")];
-        assert_eq!(names(&list(&query(None, None), entries())?), ["1.jpg", "2.jpg", "10.jpg", "a.jpg", "B.jpg"]);
-        let mut q = query(None, None);
-        q.order = Some("desc".to_string());
-        assert_eq!(names(&list(&q, entries())?), ["B.jpg", "a.jpg", "10.jpg", "2.jpg", "1.jpg"]);
-        Ok(())
+    fn sorts_names_in_natural_order() {
+        let entries = walked(["10.jpg", "2.jpg", "1.jpg", "B.jpg", "a.jpg"].map(entry).to_vec());
+        assert_eq!(names(Conditions::default(), &entries), ["1.jpg", "2.jpg", "10.jpg", "a.jpg", "B.jpg"]);
+        let descending = Conditions {
+            order: Some("desc"),
+            ..Default::default()
+        };
+        assert_eq!(names(descending, &entries), ["B.jpg", "a.jpg", "10.jpg", "2.jpg", "1.jpg"]);
     }
+
     #[test]
-    fn folders_first_and_only_test() -> testresult::TestResult {
-        let entries = || vec![file("b.txt", false), folder("z"), file("a.zip", true), file("a.txt", false), folder("c")];
-        let mut q = query(None, None);
-        q.folders_first = Some(true);
-        assert_eq!(names(&list(&q, entries())?), ["a.zip", "c", "z", "a.txt", "b.txt"]);
-        q.order = Some("desc".to_string());
-        assert_eq!(names(&list(&q, entries())?), ["z", "c", "a.zip", "b.txt", "a.txt"]);
-        q.folders_only = Some(true);
-        assert_eq!(list(&q, entries())?.total_count, 3);
-        Ok(())
+    fn folders_and_archives_come_first_in_both_orders() {
+        let entries = walked(vec![entry("b.txt"), folder("z"), file("a.zip", true), entry("a.txt"), folder("c")]);
+        let ascending = Conditions {
+            folders_first: true,
+            ..Default::default()
+        };
+        assert_eq!(names(ascending, &entries), ["a.zip", "c", "z", "a.txt", "b.txt"]);
+        let descending = Conditions { order: Some("desc"), ..ascending };
+        assert_eq!(names(descending, &entries), ["z", "c", "a.zip", "b.txt", "a.txt"]);
     }
+
     #[test]
-    fn query_matches_normalized_names_test() -> testresult::TestResult {
-        let entries = || vec![entry("か\u{3099}abc.JPG"), entry("other.jpg"), entry("がABC.txt")];
-        let mut q = query(None, Some(1));
-        q.query = Some(" がＡＢＣ  jpg ".to_string());
-        let matched = list(&q, entries())?;
-        assert_eq!(names(&matched), ["か\u{3099}abc.JPG"]);
-        assert_eq!(matched.total_count, 1);
-        q.query = Some("　 ".to_string());
-        assert_eq!(list(&q, entries())?.total_count, 3);
-        Ok(())
+    fn a_name_condition_matches_normalized_names() {
+        let entries = walked(["か\u{3099}abc.JPG", "other.jpg", "がABC.txt"].map(entry).to_vec());
+        let named = |query| {
+            names(
+                Conditions {
+                    query: Some(query),
+                    ..Default::default()
+                },
+                &entries,
+            )
+        };
+        assert_eq!(named(" がＡＢＣ  jpg "), ["か\u{3099}abc.JPG"]);
+        assert_eq!(named("　 ").len(), 3, "a query of spaces is no condition");
     }
+
     #[test]
-    fn rejects_out_of_range_limit_test() {
+    fn rejects_a_limit_out_of_range() {
         for limit in [0, MAX_LIST_LIMIT + 1] {
-            assert_eq!(*ListOptions::from_query(&query(None, Some(limit))).unwrap_err().kind(), ErrorKind::InvalidInput);
+            let request = Conditions {
+                limit: Some(limit),
+                ..Default::default()
+            }
+            .request();
+            assert_eq!(*ListOptions::from_entries(&request).unwrap_err().kind(), ErrorKind::InvalidInput);
         }
     }
-    pub fn write_7z(path: &Path, entries: &[(&str, &[u8])]) -> testresult::TestResult {
-        let mut writer = sevenz_rust2::ArchiveWriter::create(path)?;
-        writer.push_archive_entries(
-            entries.iter().map(|(name, _)| sevenz_rust2::ArchiveEntry::new_file(name)).collect(),
-            entries
-                .iter()
-                .map(|(_, bytes)| sevenz_rust2::SourceReader::new(std::io::Cursor::new(bytes.to_vec())))
-                .collect(),
-        )?;
-        writer.finish()?;
-        Ok(())
+
+    async fn storage(root: &Path, options: ArchiveOptions) -> Result<Arc<StorageService>> {
+        let provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(1), 16)));
+        let budget = Arc::new(WorkBudget::default());
+        let runtime = Arc::new(ArchiveRuntime::open(options, &root.join("cache"), budget.clone()).await?);
+        Ok(Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(provider, budget)), runtime)))
     }
-    /// `pack.7z` under `library`, with a nested archive that holds another: three archive files deep.
-    pub fn write_nested_archives(library: &Path) -> testresult::TestResult {
-        let scratch = library.parent().expect("the library has a parent").join("scratch");
-        std::fs::create_dir_all(&scratch)?;
-        write_7z(&scratch.join("deeper.7z"), &[("d.txt", b"d")])?;
-        write_7z(&scratch.join("nested.7z"), &[("c.png", b"c"), ("deeper.7z", &std::fs::read(scratch.join("deeper.7z"))?)])?;
-        write_7z(
-            &library.join("pack.7z"),
-            &[("a.txt", b"a"), ("dir/b.png", b"b"), ("nested.7z", &std::fs::read(scratch.join("nested.7z"))?)],
-        )?;
-        Ok(())
-    }
+
     /// Walks the archive `pack.7z` of `root/library` as an archive location is walked, and returns every path it lists and whether it read archives like folders.
     async fn walk_archive_location(root: &Path, max_nested_depth: usize, descend: bool) -> Result<(Vec<String>, bool)> {
-        let rng = ChaCha20Rng::seed_from_u64(1);
-        let provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, rng, 16)));
         let options = ArchiveOptions {
             max_nested_depth,
             ..ArchiveOptions::default()
         };
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = Arc::new(ArchiveRuntime::open(options, &root.join("cache"), budget.clone()).await?);
-        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(provider, budget)), runtime));
+        let storage = storage(root, options).await?;
         let library_root = root.join("library");
         let mut nested = crate::model::NestedPathBuf::try_from(library_root.join("pack.7z").as_path()).map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
         nested.push_archive_root().map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
@@ -1270,7 +993,7 @@ pub(crate) mod tests {
         Ok((paths, scanned.read_archives))
     }
     #[tokio::test]
-    async fn a_walk_of_an_archive_location_lists_a_nested_archive_as_one_entry_without_the_insides_test() -> testresult::TestResult {
+    async fn a_walk_of_an_archive_location_lists_a_nested_archive_as_one_entry_without_the_insides() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("library"))?;
         write_nested_archives(&dir.path().join("library"))?;
@@ -1280,7 +1003,7 @@ pub(crate) mod tests {
         Ok(())
     }
     #[tokio::test]
-    async fn a_walk_of_an_archive_location_reads_nested_archives_with_the_insides_test() -> testresult::TestResult {
+    async fn a_walk_of_an_archive_location_reads_nested_archives_with_the_insides() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("library"))?;
         write_nested_archives(&dir.path().join("library"))?;
@@ -1301,7 +1024,7 @@ pub(crate) mod tests {
         Ok(())
     }
     #[tokio::test]
-    async fn a_walk_that_reads_nested_archives_stops_at_the_depth_limit_test() -> testresult::TestResult {
+    async fn a_walk_that_reads_nested_archives_stops_at_the_depth_limit() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("library"))?;
         write_nested_archives(&dir.path().join("library"))?;
@@ -1316,22 +1039,16 @@ pub(crate) mod tests {
         Ok(())
     }
     async fn listed_paths(state: &crate::service::Engine, path: &str, inside_archives: bool) -> Result<Vec<String>> {
-        let mut q = recursive_query();
-        q.path = path.to_string();
-        let options = scoped(&q, &[], inside_archives);
-        let mut paths = state
-            .library
-            .list_folder_entries("test", path, &options)
-            .await?
-            .entries
-            .into_iter()
-            .map(|entry| entry.path)
-            .collect::<Vec<_>>();
+        let scope = scope(&[&format!("test{path}")], true, inside_archives);
+        let options = Conditions { inside_archives, ..RECURSIVE }.options();
+        let listing = state.library.list_entries(&scope, &Default::default(), &options).await?;
+        let mut paths = listing.entries.into_iter().map(|scoped| scoped.entry.path).collect::<Vec<_>>();
         paths.sort();
         Ok(paths)
     }
+
     #[tokio::test]
-    async fn a_walk_under_a_local_folder_reads_no_archive_and_an_archive_location_reads_its_insides_test() -> testresult::TestResult {
+    async fn a_walk_under_a_local_folder_reads_no_archive_and_an_archive_location_reads_its_insides() -> TestResult {
         let (_dir, state) = crate::service::library::mutation::tests::state().await?;
         let library = &state.conf.libraries[0].path;
         write_nested_archives(library)?;
@@ -1353,44 +1070,38 @@ pub(crate) mod tests {
         );
         Ok(())
     }
-    async fn scan_test(root: &Path, include_hidden: bool, limit: usize) -> Result<FolderPage> {
-        let rng = ChaCha20Rng::seed_from_u64(1);
-        let provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, rng, 16)));
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &root.join("cache"), budget.clone()).await?);
-        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(provider, budget)), runtime));
+    /// Walks `root/library`, and returns every path it lists in order and whether it was cut off.
+    async fn walk_library(root: &Path, include_hidden: bool, limit: usize) -> Result<(Vec<String>, bool)> {
         let library_root = root.join("library");
         let nested = crate::model::NestedPathBuf::try_from(library_root.as_path()).map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
-        let folder = storage.resolve_entry(&nested, WorkClass::Foreground).await?;
+        let folder = storage(root, ArchiveOptions::default()).await?.resolve_entry(&nested, WorkClass::Foreground).await?;
         let scanned = ListingEntries::scan(&folder, &library_root, true, include_hidden, limit, &ArchiveWalk::Skip, &ExcludePatterns::default()).await?;
-        let mut q = query(None, None);
-        q.recursive = Some(true);
-        q.include_hidden = Some(include_hidden);
-        Ok(ListOptions::from_query(&q)?.paginate(&scanned, "scan".to_string()))
+        let mut paths = scanned.entries.iter().map(|listed| listed.entry.path.clone()).collect::<Vec<_>>();
+        paths.sort();
+        Ok((paths, scanned.truncated))
     }
+
     #[tokio::test]
-    async fn recursive_listing_is_truncated_test() -> testresult::TestResult {
+    async fn a_recursive_walk_stops_at_the_limit() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("library"))?;
         for n in 0..5 {
             std::fs::write(dir.path().join(format!("library/{n}.txt")), b"x")?;
         }
-        let listing = scan_test(dir.path(), false, 3).await?;
-        assert_eq!(listing.total_count, 3);
-        assert!(listing.truncated);
+        let (paths, truncated) = walk_library(dir.path(), false, 3).await?;
+        assert_eq!((paths.len(), truncated), (3, true));
         Ok(())
     }
+
     #[tokio::test]
-    async fn recursive_listing_skips_hidden_folders_test() -> testresult::TestResult {
+    async fn a_recursive_walk_skips_hidden_folders() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir_all(dir.path().join("library/.hidden/deep"))?;
         std::fs::create_dir_all(dir.path().join("library/visible"))?;
         std::fs::write(dir.path().join("library/.hidden/deep/secret.txt"), b"secret")?;
         std::fs::write(dir.path().join("library/visible/show.txt"), b"show")?;
-        let visible = scan_test(dir.path(), false, 100).await?;
-        assert_eq!(visible.entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["/visible/show.txt", "/visible"]);
-        let all = scan_test(dir.path(), true, 100).await?;
-        assert_eq!(all.total_count, 5);
+        assert_eq!(walk_library(dir.path(), false, 100).await?.0, ["/visible", "/visible/show.txt"]);
+        assert_eq!(walk_library(dir.path(), true, 100).await?.0.len(), 5);
         Ok(())
     }
 }

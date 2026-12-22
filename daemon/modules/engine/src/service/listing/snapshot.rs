@@ -13,9 +13,6 @@ use futures::{
 use jiff::{SignedDuration, Timestamp};
 use omnius_core_base::clock::Clock;
 
-// omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-#[cfg(any(test, feature = "test-support"))]
-use crate::service::listing::FolderPage;
 use crate::{
     prelude::*,
     service::listing::ListingConfig,
@@ -38,14 +35,6 @@ pub struct ListingInvalidation {
 }
 
 impl ListingInvalidation {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn for_entry(library: &str, path: &str) -> Result<Self> {
-        let mut invalidation = Self::default();
-        invalidation.include_entry(library, path)?;
-        Ok(invalidation)
-    }
-
     pub fn include_entry(&mut self, library: &str, path: &str) -> Result<()> {
         let relative = LibraryRelativePath::parse(path)?;
         let ancestors = self.ancestors.entry(library.to_string()).or_default();
@@ -147,12 +136,6 @@ pub struct ListingSnapshot {
 }
 
 impl ListingSnapshot {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn page(&self, options: &ListOptions) -> FolderPage {
-        options.page(&self.entries, &self.order(options.sort()), self.id.clone())
-    }
-
     /// 条件に合う Entry の位置を、並べ方の順で返す。
     pub fn matching(&self, options: &ListOptions) -> Vec<usize> {
         options.matching(&self.entries, &self.order(options.sort()))
@@ -251,13 +234,6 @@ impl ListingSnapshots {
         }
         self.child_probes.invalidate(invalidation);
         self.summaries.invalidate(invalidation).await;
-    }
-
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn new(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>) -> Arc<Self> {
-        let summaries = SummaryIndex::new(config.clone(), clock.clone());
-        Self::from_parts(config, clock, summaries)
     }
 
     pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &std::path::Path, budget: Arc<crate::service::WorkBudget>) -> Arc<Self> {
@@ -368,103 +344,93 @@ impl ListingSnapshots {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::listing::{
-        EntryKind, EntryKinds,
-        tests::{entry, query},
-    };
+    use crate::service::listing::test_support::{Conditions, clock, entry, invalidation, scope, snapshots, walked};
     use futures::poll;
     use omnius_core_base::clock::FakeClockUtc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use testresult::TestResult;
 
-    fn clock() -> Arc<FakeClockUtc> {
-        Arc::new(FakeClockUtc::new(Timestamp::from_second(1_800_000_000).unwrap()))
-    }
-
-    fn options(offset: u64) -> ListOptions {
-        ListOptions::from_query(&query(Some(offset), Some(1))).unwrap()
-    }
     fn key(path: &str) -> SnapshotKey {
-        SnapshotKey::new("test", path, &options(0)).unwrap()
+        SnapshotKey::new("test", path, &Conditions::default().options()).unwrap()
     }
+
     fn entries(count: usize) -> ListingEntries {
-        ListingEntries::from_entries((0..count).map(|index| entry(&format!("{index}.txt"))).collect())
+        walked((0..count).map(|index| entry(&format!("{index}.txt"))).collect())
     }
+
     async fn get(snapshots: &Arc<ListingSnapshots>, path: &str, count: usize) -> Arc<ListingSnapshot> {
         snapshots.get_or_scan(key(path), None, move || async move { Ok(entries(count)) }).await.unwrap()
     }
 
     #[test]
-    fn snapshot_keys_differ_by_the_insides_of_archives_test() -> testresult::TestResult {
-        let key = |recursive: bool, inside_archives: bool| {
-            let mut q = query(None, None);
-            q.recursive = Some(recursive);
-            SnapshotKey::new("test", "/", &ListOptions::from_query(&q)?.with_scope(EntryKinds::default(), inside_archives))
+    fn snapshot_keys_differ_by_the_insides_of_archives() -> TestResult {
+        let key = |recursive, inside_archives| {
+            let conditions = Conditions {
+                recursive,
+                inside_archives,
+                ..Default::default()
+            };
+            SnapshotKey::new("test", "/", &conditions.options())
         };
         assert_ne!(key(true, false)?, key(true, true)?);
         assert_eq!(key(true, true)?, key(true, true)?);
         assert_eq!(key(false, false)?, key(false, true)?, "the insides change nothing in a listing of direct children");
-        let scoped = |kinds: &[EntryKind], inside_archives: bool| {
-            let mut q = query(None, None);
-            q.recursive = Some(true);
-            let options = ListOptions::from_query(&q)?.with_scope(EntryKinds::of(kinds.iter().copied()), inside_archives);
+        let ordered = Conditions {
+            query: Some("a"),
+            sort: Some("size"),
+            offset: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            SnapshotKey::new("test", "/", &ordered.options())?,
+            self::key("/"),
+            "every order, name condition, and page is cut from one snapshot"
+        );
+        let answered = |kinds| {
+            let options = Conditions {
+                recursive: true,
+                inside_archives: true,
+                kinds,
+                ..Default::default()
+            }
+            .options();
             let conditions = options.index_conditions().expect("a recursive listing that reads the insides is answered from the index");
             SnapshotKey::new("test", "/", &options).map(|key| key.answered_from(&conditions))
         };
-        assert_ne!(scoped(&[], true)?, scoped(&[EntryKind::Image], true)?);
-        assert_eq!(scoped(&[EntryKind::Image], true)?, scoped(&[EntryKind::Image], true)?);
-        assert_ne!(scoped(&[], true)?, key(true, true)?, "an answer from the index does not share the walk's snapshot");
+        assert_ne!(answered(&[])?, answered(&["image"])?);
+        assert_eq!(answered(&["image"])?, answered(&["image"])?);
+        assert_ne!(answered(&[])?, key(true, true)?, "an answer from the index does not share the walk's snapshot");
         Ok(())
     }
 
     #[tokio::test]
-    async fn second_page_does_not_rescan_test() -> testresult::TestResult {
-        let snapshots = ListingSnapshots::new(Default::default(), clock());
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut pages = Vec::new();
-        for offset in 0..2 {
-            let calls = calls.clone();
-            let snapshot = snapshots
-                .get_or_scan(key("/"), None, move || async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(entries(3))
-                })
-                .await?;
-            pages.push(snapshot.page(&options(offset)));
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(pages[0].snapshot, pages[1].snapshot);
-        assert_eq!(pages[1].entries[0].name, "1.txt");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn external_change_rebuilds_snapshot_test() -> testresult::TestResult {
+    async fn a_change_outside_the_program_rebuilds_the_snapshot() -> TestResult {
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now() + SignedDuration::from_secs(10)));
         let (_dir, state) = crate::service::library::mutation::tests::state_with_clock(Default::default(), clock).await?;
         let root = &state.conf.libraries[0].path;
-        let options = options(0);
-        let first = state.library.list_folder_entries("test", "/", &options).await?;
+        let scope = scope(&["test"], false, false);
+        let list = || async { state.library.list_entries(&scope, &HashMap::new(), &Conditions::default().options()).await };
+        let first = list().await?;
         let modified = std::fs::metadata(root)?.modified()?;
         std::fs::write(root.join("new.txt"), b"new")?;
-        // 更新時刻の精度に依存せず、外部で版が変わった状態を作る。
+        // The version changes whatever the precision of the modification time is.
         filetime::set_file_mtime(root, filetime::FileTime::from_system_time(modified + Duration::from_secs(3)))?;
-        let second = state.library.list_folder_entries("test", "/", &options).await?;
+        let second = list().await?;
         assert_ne!(first.snapshot, second.snapshot);
-        assert_eq!(second.entries[0].name, "new.txt");
-        let third = state.library.list_folder_entries("test", "/", &options).await?;
-        assert_eq!(second.snapshot, third.snapshot);
+        assert_eq!(second.entries[0].entry.name, "new.txt");
+        assert_eq!(second.snapshot, list().await?.snapshot);
         Ok(())
     }
 
     #[tokio::test]
-    async fn capacity_evicts_least_recently_used_test() {
+    async fn capacity_evicts_least_recently_used() {
         let clock = clock();
         let config = ListingConfig {
             snapshot_capacity_entries: 5,
             recursive_max_entries: 2,
             ..Default::default()
         };
-        let snapshots = ListingSnapshots::new(config, clock.clone());
+        let (_dir, snapshots) = snapshots(config, clock.clone()).await;
         let a = get(&snapshots, "/a", 2).await;
         clock.advance(Duration::from_secs(1));
         let b = get(&snapshots, "/b", 2).await;
@@ -482,16 +448,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn max_age_and_idle_expire_test() {
+    async fn max_age_and_idle_expire() {
         let clock = clock();
-        let snapshots = ListingSnapshots::new(
+        let (_dir, snapshots) = snapshots(
             ListingConfig {
                 snapshot_max_age_secs: 5,
                 snapshot_idle_secs: 3,
                 ..Default::default()
             },
             clock.clone(),
-        );
+        )
+        .await;
         let first = get(&snapshots, "/", 1).await;
         clock.advance(Duration::from_secs(2));
         assert_eq!(first.id, get(&snapshots, "/", 1).await.id);
@@ -505,9 +472,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recent_local_mtime_refreshes_next_request_test() -> testresult::TestResult {
+    async fn recent_local_mtime_refreshes_next_request() -> TestResult {
         let clock = clock();
-        let snapshots = ListingSnapshots::new(Default::default(), clock.clone());
+        let (_dir, snapshots) = snapshots(Default::default(), clock.clone()).await;
         let version = Some(SnapshotVersion::Local(Some(clock.now() - SignedDuration::from_secs(1))));
         let first = snapshots.get_or_scan(key("/"), version.clone(), || async { Ok(entries(1)) }).await?;
         let second = snapshots.get_or_scan(key("/"), version.clone(), || async { Ok(entries(1)) }).await?;
@@ -519,24 +486,6 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn sort_and_query_share_snapshot_test() {
-        let snapshots = ListingSnapshots::new(Default::default(), clock());
-        let snapshot = get(&snapshots, "/", 3).await;
-        snapshot.page(&options(0));
-        snapshot.page(&options(1));
-        assert_eq!(snapshot.orders.lock().len(), 1);
-        let mut q = query(None, Some(3));
-        q.query = Some("1".to_string());
-        let filtered = snapshot.page(&ListOptions::from_query(&q).unwrap());
-        assert_eq!(filtered.total_count, 1);
-        assert_eq!(filtered.snapshot, snapshot.id);
-        assert_eq!(snapshot.orders.lock().len(), 1);
-        q.order = Some("desc".to_string());
-        snapshot.page(&ListOptions::from_query(&q).unwrap());
-        assert_eq!(snapshot.orders.lock().len(), 2);
-    }
-
     struct DropProbe(Arc<AtomicBool>);
     impl Drop for DropProbe {
         fn drop(&mut self) {
@@ -545,8 +494,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn walk_stops_when_all_waiters_leave_test() {
-        let snapshots = ListingSnapshots::new(Default::default(), clock());
+    async fn walk_stops_when_all_waiters_leave() {
+        let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
         let dropped = Arc::new(AtomicBool::new(false));
         let scanned = Arc::new(AtomicUsize::new(0));
         let stopped = dropped.clone();
@@ -578,8 +527,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn simultaneous_requests_share_one_walk_test() -> testresult::TestResult {
-        let snapshots = ListingSnapshots::new(Default::default(), clock());
+    async fn simultaneous_requests_share_one_walk() -> TestResult {
+        let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
         let first = snapshots.get_or_scan(key("/"), None, move || async move {
@@ -599,25 +548,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalidation_removes_all_ancestor_variants_test() -> testresult::TestResult {
-        let snapshots = ListingSnapshots::new(Default::default(), clock());
+    async fn invalidation_removes_all_ancestor_variants() -> TestResult {
+        let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
         let mut invalidated = Vec::new();
         for path in ["/", "/a", "/a/b"] {
             for recursive in [false, true] {
                 for hidden in [false, true] {
-                    let mut q = query(None, None);
-                    q.recursive = Some(recursive);
-                    q.include_hidden = Some(hidden);
-                    let key = SnapshotKey::new("test", path, &ListOptions::from_query(&q)?)?;
+                    let conditions = Conditions {
+                        recursive,
+                        include_hidden: hidden,
+                        ..Default::default()
+                    };
+                    let key = SnapshotKey::new("test", path, &conditions.options())?;
                     snapshots.get_or_scan(key.clone(), None, || async { Ok(entries(1)) }).await?;
                     invalidated.push(key);
                 }
             }
         }
         let sibling = get(&snapshots, "/a-other", 1).await;
-        let other_key = SnapshotKey::new("other", "/", &options(0))?;
+        let other_key = SnapshotKey::new("other", "/", &Conditions::default().options())?;
         let other = snapshots.get_or_scan(other_key.clone(), None, || async { Ok(entries(1)) }).await?;
-        let changes = ListingInvalidation::for_entry("test", "/a/x/../b/changed.txt")?;
+        let changes = invalidation("test", "/a/x/../b/changed.txt");
         snapshots.invalidate(&changes).await;
         let store = snapshots.store.lock();
         assert!(invalidated.iter().all(|key| !store.cached.contains_key(key)));
@@ -627,18 +578,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutation_observers_listing_discards_the_snapshots_of_every_view_when_an_operation_completes_test() -> testresult::TestResult {
+    async fn mutation_observers_listing_discards_the_snapshots_of_every_view_when_an_operation_completes() -> TestResult {
         use crate::service::library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver as _, LibraryView, ListingObserver};
 
-        let snapshots = ListingSnapshots::new(Default::default(), clock());
+        let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
         let mut discarded = Vec::new();
         for (library, path) in [("data", "/sub"), ("same", "/sub"), ("sub", "/"), ("data", "/")] {
-            let key = SnapshotKey::new(library, path, &options(0))?;
+            let key = SnapshotKey::new(library, path, &Conditions::default().options())?;
             snapshots.get_or_scan(key.clone(), None, || async { Ok(entries(1)) }).await?;
             discarded.push(key);
         }
-        let unrelated = SnapshotKey::new("other", "/", &options(0))?;
-        let sibling = SnapshotKey::new("data", "/sub-other", &options(0))?;
+        let unrelated = SnapshotKey::new("other", "/", &Conditions::default().options())?;
+        let sibling = SnapshotKey::new("data", "/sub-other", &Conditions::default().options())?;
         for key in [&unrelated, &sibling] {
             snapshots.get_or_scan(key.clone(), None, || async { Ok(entries(1)) }).await?;
         }
@@ -674,8 +625,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalidated_walk_cannot_restore_old_snapshot_test() -> testresult::TestResult {
-        let snapshots = ListingSnapshots::new(Default::default(), clock());
+    async fn invalidated_walk_cannot_restore_old_snapshot() -> TestResult {
+        let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
         let (send, receive) = futures::channel::oneshot::channel();
         let mut old = snapshots
             .get_or_scan(key("/"), None, move || async move {
@@ -684,7 +635,7 @@ mod tests {
             })
             .boxed();
         assert!(poll!(old.as_mut()).is_pending());
-        snapshots.invalidate(&ListingInvalidation::for_entry("test", "/changed.txt")?).await;
+        snapshots.invalidate(&invalidation("test", "/changed.txt")).await;
         let new = get(&snapshots, "/", 2).await;
         send.send(()).unwrap();
         assert_ne!(old.await?.id, new.id);

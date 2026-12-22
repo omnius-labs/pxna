@@ -106,7 +106,6 @@ impl SummaryOptions {
                 selection: MarkSelection::default(),
                 kinds: EntryKinds::default(),
                 inside_archives: false,
-                scoped: false,
                 timeline: false,
                 excludes: ExcludePatterns::default(),
                 offset: query.offset.unwrap_or(0),
@@ -427,12 +426,6 @@ pub struct SummaryIndex {
 }
 
 impl SummaryIndex {
-    // omnius-lint:debt(test-hook) remove together with the cleanup of the tests in this file
-    #[cfg(test)]
-    pub fn new(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>) -> Arc<Self> {
-        Self::from_parts(config, clock, None, Arc::new(SummaryEpochs::default()))
-    }
-
     pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &Path, budget: Arc<WorkBudget>) -> Arc<Self> {
         let epochs = Arc::new(SummaryEpochs::default());
         let persistence = SummaryPersistence::open(dir, config.clone(), clock.clone(), epochs.clone(), budget).await;
@@ -584,9 +577,15 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
+    use crate::service::listing::test_support::{Conditions, invalidation, scope};
 
     fn options(value: serde_json::Value) -> SummaryOptions {
         SummaryOptions::from_query(&serde_json::from_value(value).unwrap()).unwrap()
+    }
+
+    /// An index that stores nothing.
+    fn index(clock: Arc<FakeClockUtc>) -> Arc<SummaryIndex> {
+        SummaryIndex::from_parts(Default::default(), clock, None, Arc::new(SummaryEpochs::default()))
     }
 
     fn data() -> SummaryData {
@@ -597,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn offset_in_response_summary_listing_test() -> testresult::TestResult {
+    fn offset_in_response_summary_listing() -> TestResult {
         let entries = ["c", "a", "b"]
             .into_iter()
             .map(|name| SummaryEntry {
@@ -625,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_options_take_the_scope_patterns_and_refuse_invalid_globs_test() -> TestResult {
+    fn summary_options_take_the_scope_patterns_and_refuse_invalid_globs() -> TestResult {
         use crate::service::library::LibraryConfig;
         let libraries = [LibraryConfig {
             id: "test".to_string(),
@@ -633,24 +632,20 @@ mod tests {
             path: PathBuf::from("/tmp"),
             readonly: false,
         }];
-        let request = |pattern: &str| -> TestResult<ListRequest> {
-            Ok(serde_json::from_value(serde_json::json!({
-                "scope": {
-                    "locations": [{"libraryId": "test", "path": "/"}],
-                    "excludePatterns": [pattern],
-                },
-                "options": {"fields": "summary"},
-            }))?)
+        let request = |pattern: &str| {
+            let mut request = Conditions::default().request();
+            request.scope.exclude_patterns = Some(vec![pattern.to_string()]);
+            request
         };
-        let options = SummaryOptions::from_entries(&request("**/cache/**")?, &libraries)?;
+        let options = SummaryOptions::from_entries(&request("**/cache/**"), &libraries)?;
         assert!(options.0.excludes.is_excluded("cache/a"));
         assert!(options.0.excludes.is_excluded("cache"));
-        assert!(SummaryOptions::from_entries(&request("[")?, &libraries).is_err());
+        assert!(SummaryOptions::from_entries(&request("["), &libraries).is_err());
         Ok(())
     }
 
     #[test]
-    fn summary_pages_leave_out_excluded_entries_test() -> TestResult {
+    fn summary_pages_leave_out_excluded_entries() -> TestResult {
         use EntryType::{File, Folder};
         let data = summary_data(&[("cache", Folder, false), ("a.txt", File, false), ("b.txt", File, false)]);
         let mut options = options(serde_json::json!({"path": "/", "limit": 2}));
@@ -663,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn locate_summary_matches_the_page_of_the_same_offset_test() -> testresult::TestResult {
+    fn locate_summary_matches_the_page_of_the_same_offset() -> TestResult {
         use EntryType::{File, Folder};
         let data = summary_data(&[("b", Folder, false), ("c.txt", File, false), ("a.txt", File, false), ("d.zip", File, true)]);
         for sort in ["name", "kind"] {
@@ -694,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn locate_summary_skips_entries_outside_the_sequence_test() -> testresult::TestResult {
+    fn locate_summary_skips_entries_outside_the_sequence() -> TestResult {
         use EntryType::{File, Folder};
         let data = summary_data(&[("b", Folder, false), ("a.txt", File, false), ("c.zip", File, true)]);
         let hidden = summary_data(&[("b", Folder, false), ("a.txt", File, false)]);
@@ -712,7 +707,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn summaries_match_detailed_order_filters_and_pages_test() -> TestResult {
+    async fn a_summary_has_the_order_the_filter_and_the_pages_of_the_full_listing() -> TestResult {
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now() + SignedDuration::from_secs(10)));
         let (_dir, state) = crate::service::library::mutation::tests::state_with_clock(Default::default(), clock).await?;
         let root = &state.conf.libraries[0].path;
@@ -722,22 +717,32 @@ mod tests {
         for name in ["a2.txt", "a10.txt", "Ａ.zip", "が.txt", "か\u{3099}.txt"] {
             std::fs::write(root.join(name), b"x")?;
         }
+        let scope = scope(&["test/"], false, false);
         for sort in ["name", "kind"] {
             for order in ["asc", "desc"] {
-                for first in [false, true] {
-                    for only in [false, true] {
-                        for hidden in [false, true] {
-                            for filter in ["", "a", "が"] {
+                for folders_first in [false, true] {
+                    for kinds in [&[][..], &["folder", "archive"]] {
+                        for include_hidden in [false, true] {
+                            for query in ["", "a", "が"] {
                                 for offset in [0, 2, 50] {
-                                    let value = serde_json::json!({"path":"/", "sort":sort, "order":order, "foldersFirst":first,
-                                        "foldersOnly":only, "includeHidden":hidden, "query":filter, "offset":offset, "limit":2});
-                                    let full = ListOptions::from_query(&serde_json::from_value(value.clone())?)?;
-                                    let expected = state.library.list_folder_entries("test", "/", &full).await?;
-                                    let actual = state.library.list_folder_summaries("test", "/", &options(value)).await?;
-                                    assert_eq!(actual.total_count, expected.total_count);
+                                    let conditions = Conditions {
+                                        include_hidden,
+                                        folders_first,
+                                        query: Some(query),
+                                        kinds,
+                                        sort: Some(sort),
+                                        order: Some(order),
+                                        offset,
+                                        limit: Some(2),
+                                        ..Default::default()
+                                    };
+                                    let expected = state.library.list_entries(&scope, &HashMap::new(), &conditions.options()).await?;
+                                    let options = SummaryOptions::from_entries(&conditions.request(), &state.conf.libraries)?;
+                                    let actual = state.library.list_folder_summaries("test", "/", &options).await?;
+                                    assert_eq!((actual.total_count, actual.offset), (expected.total_count, expected.offset));
                                     assert_eq!(
                                         actual.entries.iter().map(|entry| (&entry.path, entry.kind)).collect::<Vec<_>>(),
-                                        expected.entries.iter().map(|entry| (&entry.path, entry.kind())).collect::<Vec<_>>()
+                                        expected.entries.iter().map(|scoped| (&scoped.entry.path, scoped.entry.kind())).collect::<Vec<_>>()
                                     );
                                     assert!(!serde_json::to_string(&actual)?.contains("metadata"));
                                 }
@@ -747,13 +752,18 @@ mod tests {
                 }
             }
         }
-        assert!(SummaryOptions::from_query(&serde_json::from_value(serde_json::json!({"path":"/", "sort":"size"}))?).is_err());
+        let by_size = Conditions {
+            sort: Some("size"),
+            ..Default::default()
+        }
+        .request();
+        assert!(SummaryOptions::from_entries(&by_size, &state.conf.libraries).is_err());
         Ok(())
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn detail_batch_keeps_broken_links_and_reports_partial_failure_test() -> TestResult {
+    async fn detail_batch_keeps_broken_links_and_reports_partial_failure() -> TestResult {
         let (_dir, state) = crate::service::library::mutation::tests::state().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::write(root.join("known.txt"), b"known")?;
@@ -775,7 +785,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_summary_and_detail_preserve_namespace_and_readonly_test() -> TestResult {
+    async fn archive_summary_and_detail_preserve_namespace_and_readonly() -> TestResult {
         let (_dir, state) = crate::service::library::mutation::tests::state().await?;
         let archive = state.conf.libraries[0].path.join("test.7z");
         let mut writer = sevenz_rust2::ArchiveWriter::create(&archive)?;
@@ -783,16 +793,21 @@ mod tests {
             writer.push_archive_entry(sevenz_rust2::ArchiveEntry::new_file(name), Some(std::io::Cursor::new(bytes.to_vec())))?;
         }
         writer.finish()?;
-        let value = serde_json::json!({"path":"/test.7z", "sort":"name", "foldersFirst":true});
+        let conditions = Conditions {
+            folders_first: true,
+            sort: Some("name"),
+            ..Default::default()
+        };
         let full = state
             .library
-            .list_folder_entries("test", "/test.7z", &ListOptions::from_query(&serde_json::from_value(value.clone())?)?)
+            .list_entries(&scope(&["test/test.7z"], false, false), &HashMap::new(), &conditions.options())
             .await?;
-        let summary = state.library.list_folder_summaries("test", "/test.7z", &options(value)).await?;
+        let summary = SummaryOptions::from_entries(&conditions.request(), &state.conf.libraries)?;
+        let summary = state.library.list_folder_summaries("test", "/test.7z", &summary).await?;
         assert_eq!(summary.total_count, full.total_count);
         assert_eq!(
             summary.entries.iter().map(|entry| &entry.path).collect::<Vec<_>>(),
-            full.entries.iter().map(|entry| &entry.path).collect::<Vec<_>>()
+            full.entries.iter().map(|scoped| &scoped.entry.path).collect::<Vec<_>>()
         );
         assert!(summary.entries.iter().any(|entry| entry.path == "/test.7z/hint.zip" && entry.archive));
         let result = state.library.entry_details("test", &["/test.7z/dir/a.txt".into()]).await?;
@@ -804,9 +819,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalidated_summary_flight_cannot_restore_old_cache_test() -> TestResult {
+    async fn invalidated_summary_flight_cannot_restore_old_cache() -> TestResult {
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
-        let index = SummaryIndex::new(Default::default(), clock.clone());
+        let index = self::index(clock.clone());
         let key = SummaryKey::new("test", Path::new("/library"), "/", &options(serde_json::json!({"path":"/"})))?;
         let version = Some(SnapshotVersion::Local(Some(clock.now() - SignedDuration::from_secs(10))));
         let (send, receive) = futures::channel::oneshot::channel();
@@ -817,7 +832,7 @@ mod tests {
             })
             .boxed();
         assert!(poll!(old.as_mut()).is_pending());
-        index.invalidate(&ListingInvalidation::for_entry("test", "/changed")?).await;
+        index.invalidate(&invalidation("test", "/changed")).await;
         let current = index.get_or_scan(key.clone(), version.clone(), || async { Ok(data()) }).await?;
         send.send(()).unwrap();
         assert_ne!(old.await?.id, current.id);
@@ -834,8 +849,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelling_all_summary_waiters_drops_the_scan_test() {
-        let index = SummaryIndex::new(Default::default(), Arc::new(FakeClockUtc::new(Timestamp::now())));
+    async fn cancelling_all_summary_waiters_drops_the_scan() {
+        let index = self::index(Arc::new(FakeClockUtc::new(Timestamp::now())));
         let key = SummaryKey::new("test", Path::new("/library"), "/", &options(serde_json::json!({"path":"/"}))).unwrap();
         let dropped = Arc::new(AtomicBool::new(false));
         let flag = dropped.clone();
