@@ -438,6 +438,7 @@ mod tests {
         Ok(())
     }
 
+    /// Concurrency: files that readers hold must stay when there is no room. The rows are counted because a caller cannot see what is registered.
     #[tokio::test]
     async fn a_publication_returns_a_temp_when_every_entry_is_in_use() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -465,12 +466,14 @@ mod tests {
 
         let materialized = publish(&cache, "large", b"too large").await?;
         assert_eq!(tokio::fs::read(materialized.path()).await?, b"too large");
-        assert_eq!(row_count(&cache).await?, 1);
+        let large = EntryCacheKey::new(&archive(), "large");
+        assert!(cache.lookup(&large, &archive(), "large").await?.is_none());
         let small = EntryCacheKey::new(&archive(), "small");
         assert!(cache.lookup(&small, &archive(), "small").await?.is_some(), "the entry that was there stays");
         Ok(())
     }
 
+    /// Compatibility: a database that this version cannot open must not stop the daemon. The file is broken directly because no caller can break it.
     #[tokio::test]
     async fn a_broken_database_is_recreated_once() -> TestResult {
         let dir = tempfile::tempdir()?;
