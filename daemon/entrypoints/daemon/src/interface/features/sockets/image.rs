@@ -801,13 +801,16 @@ mod tests {
         // The daemon then waits two seconds for the client's answer, so the client reads as soon as the close frame has arrived.
         Wire::until_close_arrives(&socket).await?;
         let mut pings = 0;
-        let code = loop {
-            match Wire::next_event(&mut socket).await? {
-                Event::Ping => pings += 1,
-                Event::Closed(code) => break code,
-                other => panic!("unexpected {other:?}"),
+        let code = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                match Wire::next_event(&mut socket).await? {
+                    Event::Ping => pings += 1,
+                    Event::Closed(code) => return TestResult::Ok(code),
+                    other => panic!("unexpected {other:?}"),
+                }
             }
-        };
+        })
+        .await??;
         assert_eq!(pings, 2);
         assert_eq!(code, Some(1011));
 

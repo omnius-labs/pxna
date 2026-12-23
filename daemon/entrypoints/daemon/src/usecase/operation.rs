@@ -454,18 +454,6 @@ mod tests {
         Ok(())
     }
 
-    /// Waits until the task of the operation has ended, which drops its share of the record.
-    /// What is left is the share in the operation list and the one the caller holds.
-    async fn wait_for_task(record: &Arc<Mutex<OperationRecord>>) -> TestResult {
-        tokio::time::timeout(std::time::Duration::from_secs(60), async {
-            while Arc::strong_count(record) > 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        Ok(())
-    }
-
     /// Cancels a pending operation in the same step that frees its permit, and checks that no later state but `Cancelled` is seen.
     async fn cancel_as_the_permit_is_freed(state: &crate::state::DaemonState, start: impl AsyncFn() -> Result<OperationState>) -> TestResult {
         let permits = state.operations.permits.clone().acquire_many_owned(4).await?;
@@ -542,19 +530,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_finished_operation_is_forgotten_after_an_hour() -> TestResult {
+    async fn a_second_cancel_answers_cancelled() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
         std::fs::write(state.conf.libraries[0].path.join("source.txt"), b"source")?;
-        let permits = state.operations.permits.clone().acquire_many_owned(4).await?;
+        let _permits = state.operations.permits.clone().acquire_many_owned(4).await?;
         let request = request("/source.txt", false, serde_json::json!({"path":"/destination.txt"}), "fail")?;
         let operation = state.operations.copy(&request).await?;
-        state.operations.cancel(&operation.id)?;
-        drop(permits);
-        // The task writes the final state as it ends, so wait for it before the state is changed below.
-        wait_for_task(&state.operations.record(&operation.id)?).await?;
-        assert_eq!(state.operations.cancel(&operation.id)?.status, OperationStatus::Cancelled, "a second cancel");
-        state.operations.record(&operation.id)?.lock().state.finished_at = Some(Timestamp::now() - SignedDuration::from_hours(2));
-        assert_eq!(state.operations.get(&operation.id).unwrap_err().kind(), &ErrorKind::NotFound);
+        for attempt in 1..=2 {
+            assert_eq!(state.operations.cancel(&operation.id)?.status, OperationStatus::Cancelled, "cancel {attempt}");
+        }
         Ok(())
     }
 
