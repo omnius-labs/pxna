@@ -161,37 +161,41 @@ mod tests {
     }
 
     #[test]
-    fn from_parent_equals_entry_cache_key_test() {
+    fn a_nested_archive_has_the_identity_of_its_entry_key() {
         let parent = ArchiveIdentity::from_local("/library/a.zip", &fingerprint());
         assert_eq!(ArchiveIdentity::from_parent(&parent, "x").0, EntryCacheKey::new(&parent, "x").0);
     }
 
+    /// Compatibility: a cache must not answer for a source that changed.
     #[test]
-    fn identity_changes_with_source_fields_test() {
+    fn the_identity_changes_with_every_field_of_the_source() {
         let base = ArchiveIdentity::from_local("/library/a.zip", &fingerprint());
-        assert_ne!(base, ArchiveIdentity::from_local("/library/b.zip", &fingerprint()));
-        assert_ne!(base, ArchiveIdentity::from_local("/library/a.zip", &SourceFingerprint { size: 11, ..fingerprint() }));
-        assert_ne!(
-            base,
-            ArchiveIdentity::from_local(
+        for (field, path, changed) in [
+            ("path", "/library/b.zip", fingerprint()),
+            ("size", "/library/a.zip", SourceFingerprint { size: 11, ..fingerprint() }),
+            (
+                "mtime seconds",
                 "/library/a.zip",
-                &SourceFingerprint {
+                SourceFingerprint {
                     mtime_s: 1_700_000_001,
                     ..fingerprint()
-                }
-            )
-        );
-        assert_ne!(base, ArchiveIdentity::from_local("/library/a.zip", &SourceFingerprint { mtime_ns: 6, ..fingerprint() }));
+                },
+            ),
+            ("mtime nanoseconds", "/library/a.zip", SourceFingerprint { mtime_ns: 6, ..fingerprint() }),
+        ] {
+            assert_ne!(base, ArchiveIdentity::from_local(path, &changed), "{field}");
+        }
     }
 
     #[test]
-    fn field_boundaries_are_unambiguous_test() {
+    fn the_boundaries_between_fields_are_unambiguous() {
         let parent = ArchiveIdentity::from_local("/a", &fingerprint());
         assert_ne!(EntryCacheKey::new(&parent, "ab/c"), EntryCacheKey::new(&parent, "a/bc"));
     }
 
+    /// Compatibility: a new format of the cache must not read what an old one stored.
     #[test]
-    fn cache_format_version_changes_every_value_test() {
+    fn the_version_of_the_cache_format_changes_every_value() {
         let mut current = IdentityHasher::with_version(CACHE_FORMAT_VERSION, "local");
         current.field(b"/library/a.zip");
         let mut next = IdentityHasher::with_version(CACHE_FORMAT_VERSION + 1, "local");
@@ -206,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn hex_round_trip_test() {
+    fn a_key_round_trips_through_hex() {
         let key = EntryCacheKey::new(&ArchiveIdentity::from_local("/a", &fingerprint()), "x");
         assert_eq!(EntryCacheKey::from_hex(&key.to_hex()), Some(key));
         assert_eq!(EntryCacheKey::from_hex("zz"), None);

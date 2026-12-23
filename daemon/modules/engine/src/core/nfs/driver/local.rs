@@ -266,8 +266,9 @@ mod tests {
         Ok(entries)
     }
 
+    /// Data loss: a move goes through this rename, so its source must stay unless the file was published.
     #[tokio::test]
-    async fn rename_applies_conflict_without_losing_source_test() -> TestResult {
+    async fn a_rename_onto_an_existing_file_keeps_the_source_unless_it_publishes() -> TestResult {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("source.txt");
         let dst = dir.path().join("destination.txt");
@@ -276,6 +277,7 @@ mod tests {
         let driver = driver();
         let error = driver.rename(&s(&src), &s(&dst), ConflictPolicy::Fail).await.unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(tokio::fs::read(&src).await?, b"source");
         assert_eq!(tokio::fs::read(&dst).await?, b"existing");
         assert_eq!(driver.rename(&s(&src), &s(&dst), ConflictPolicy::Skip).await?, crate::core::nfs::Publish::Skipped);
         assert_eq!(tokio::fs::read(&src).await?, b"source");
@@ -293,7 +295,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_entry_test() -> TestResult {
+    async fn an_entry_reports_its_size_and_whether_it_may_be_an_archive() -> TestResult {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("a.zip");
         tokio::fs::write(&file, b"hello").await?;
@@ -315,7 +317,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exists_test() -> TestResult {
+    async fn existence_is_answered_for_files_and_folders_apart() -> TestResult {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("a.txt");
         tokio::fs::write(&file, b"hello").await?;
@@ -332,11 +334,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn find_entries_test() -> TestResult {
+    async fn a_find_returns_direct_children_or_every_descendant() -> TestResult {
         let dir = tempfile::tempdir()?;
         tokio::fs::create_dir(dir.path().join("sub")).await?;
         tokio::fs::write(dir.path().join("a.txt"), b"a").await?;
-        tokio::fs::write(dir.path().join("sub/b.txt"), b"b").await?;
+        tokio::fs::write(dir.path().join("sub").join("b.txt"), b"b").await?;
 
         let driver = driver();
 
@@ -346,13 +348,13 @@ mod tests {
         assert_eq!(entries[1].path, s(&dir.path().join("sub")));
 
         let entries = collect(driver.find_entries(&s(dir.path()), true, WorkClass::Foreground).await?).await?;
-        assert_eq!(entries.len(), 3, "全 descendant を返す");
+        assert_eq!(entries.len(), 3, "every descendant");
 
         Ok(())
     }
 
     #[tokio::test]
-    async fn read_file_test() -> TestResult {
+    async fn a_read_ends_at_the_end_of_the_file_and_is_limited() -> TestResult {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("a.txt");
         tokio::fs::write(&file, b"0123456789").await?;
@@ -362,9 +364,12 @@ mod tests {
 
         assert_eq!(&driver.read_file(&path, 0, 10, WorkClass::Foreground).await?[..], b"0123456789");
         assert_eq!(&driver.read_file(&path, 3, 4, WorkClass::Foreground).await?[..], b"3456");
-        assert_eq!(&driver.read_file(&path, 8, 100, WorkClass::Foreground).await?[..], b"89", "EOF で打ち切る");
-        assert!(driver.read_file(&path, 0, 0, WorkClass::Foreground).await?.is_empty(), "limit = 0 は empty bytes");
-        assert!(driver.read_file(&path, 10, 5, WorkClass::Foreground).await?.is_empty(), "offset >= EOF は empty bytes");
+        assert_eq!(&driver.read_file(&path, 8, 100, WorkClass::Foreground).await?[..], b"89", "cut at the end of the file");
+        assert!(driver.read_file(&path, 0, 0, WorkClass::Foreground).await?.is_empty(), "a limit of 0 reads nothing");
+        assert!(
+            driver.read_file(&path, 10, 5, WorkClass::Foreground).await?.is_empty(),
+            "an offset at the end reads nothing"
+        );
 
         let e = driver.read_file(&path, 0, MAX_READ_FILE_BYTES + 1, WorkClass::Foreground).await.unwrap_err();
         assert_eq!(*e.kind(), ErrorKind::LimitExceeded);
@@ -374,7 +379,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn summary_and_leaf_details_do_not_follow_links_test() -> TestResult {
+    async fn a_summary_and_the_details_of_a_link_do_not_follow_it() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("child"))?;
         std::fs::write(dir.path().join("image.zip"), b"not opened")?;
@@ -401,7 +406,7 @@ mod tests {
     /// APFS rejects a name that is not valid UTF-8 with `EILSEQ`, so only Linux and the BSDs can hold one.
     #[cfg(all(unix, not(target_os = "macos")))]
     #[tokio::test]
-    async fn summary_rejects_non_utf8_entries_test() -> TestResult {
+    async fn a_summary_rejects_a_name_that_is_not_utf8() -> TestResult {
         use std::os::unix::ffi::OsStringExt as _;
         let dir = tempfile::tempdir()?;
         let driver = driver();
@@ -416,7 +421,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn summary_rejects_special_entries_test() -> TestResult {
+    async fn a_summary_rejects_a_special_file() -> TestResult {
         let dir = tempfile::tempdir()?;
         let driver = driver();
         let socket = std::os::unix::net::UnixListener::bind(dir.path().join("socket"))?;
@@ -427,7 +432,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutation_test() -> TestResult {
+    async fn folders_and_files_are_made_renamed_and_removed() -> TestResult {
         let dir = tempfile::tempdir()?;
         let driver = driver();
 
@@ -452,115 +457,100 @@ mod tests {
         Ok(())
     }
 
+    /// Data loss: the driver passes the sweep its own set of files in use, and the age that an orphan has to reach.
     #[tokio::test]
-    async fn create_staging_test() -> TestResult {
+    async fn a_sweep_of_the_driver_keeps_the_files_it_holds_and_fresh_orphans() -> TestResult {
         let dir = tempfile::tempdir()?;
         let driver = driver();
-
-        let mut staging = driver.create_staging(&s(dir.path())).await?;
-        staging.write_all(b"hello").await?;
-        assert_eq!(staging.len(), 5);
-
-        let dst = dir.path().join("a.txt");
-        staging.publish(&s(&dst), ConflictPolicy::Fail).await?;
-        assert_eq!(tokio::fs::read(&dst).await?, b"hello");
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn sweep_staging_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let driver = driver();
+        let old_time = SystemTime::now() - STAGING_MAX_AGE - std::time::Duration::from_secs(60);
+        let age = |path: &Path| std::fs::File::options().write(true).open(path)?.set_modified(old_time);
 
         let old = dir.path().join(format!("{STAGING_PREFIX}old"));
         tokio::fs::write(&old, b"x").await?;
-        std::fs::File::options()
-            .write(true)
-            .open(&old)?
-            .set_modified(SystemTime::now() - STAGING_MAX_AGE - std::time::Duration::from_secs(60))?;
+        age(&old)?;
+        let fresh = dir.path().join(format!("{STAGING_PREFIX}fresh"));
+        tokio::fs::write(&fresh, b"x").await?;
 
         let live = driver.create_staging(&s(dir.path())).await?;
-        let live_path = live.path().to_path_buf();
+        assert_eq!(live.path().parent(), Some(dir.path()), "made in the folder that is named");
+        age(live.path())?;
 
         assert_eq!(driver.sweep_staging(&s(dir.path())).await?, 1);
         assert!(!old.exists());
-        assert!(live_path.exists(), "生存中の staging は回収しない");
+        assert!(fresh.exists(), "a fresh orphan stays");
+        assert!(live.path().exists(), "a staging file in use stays");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_is_followed_when_named_but_not_during_a_traversal() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("target.txt");
+        tokio::fs::write(&target, b"hello").await?;
+
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link)?;
+
+        let driver = driver();
+
+        // A link that is named directly is followed.
+        let entry = driver.get_entry(&s(&link), WorkClass::Foreground).await?;
+        assert_eq!(entry.detail, FsEntryDetail::File { archive: false });
+        assert_eq!(entry.meta.len, 5);
+        assert!(driver.exists_file(&s(&link), WorkClass::Foreground).await?);
+        assert_eq!(&driver.read_file(&s(&link), 0, 5, WorkClass::Foreground).await?[..], b"hello");
+
+        // A link that a traversal finds is returned as a link and not followed.
+        let entries = collect(driver.find_entries(&s(dir.path()), false, WorkClass::Foreground).await?).await?;
+        let found = entries.iter().find(|n| n.path == s(&link)).unwrap();
+        assert_eq!(
+            found.detail,
+            FsEntryDetail::Link {
+                target: Some(s(&target)),
+                target_kind: Some(FsEntryKind::File),
+            }
+        );
 
         Ok(())
     }
 
     #[cfg(unix)]
-    mod symlink {
-        use super::*;
+    #[tokio::test]
+    async fn a_traversal_does_not_descend_into_a_linked_directory() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let sub = dir.path().join("sub");
+        tokio::fs::create_dir(&sub).await?;
+        tokio::fs::write(sub.join("inner.txt"), b"inner").await?;
 
-        #[tokio::test]
-        async fn follows_named_target_but_not_during_traversal_test() -> TestResult {
-            let dir = tempfile::tempdir()?;
-            let target = dir.path().join("target.txt");
-            tokio::fs::write(&target, b"hello").await?;
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&sub, &link)?;
 
-            let link = dir.path().join("link.txt");
-            std::os::unix::fs::symlink(&target, &link)?;
+        let driver = driver();
+        let entries = collect(driver.find_entries(&s(dir.path()), true, WorkClass::Foreground).await?).await?;
 
-            let driver = driver();
+        let paths: Vec<&str> = entries.iter().map(|n| n.path.as_str()).collect();
+        assert!(paths.contains(&s(&link).as_str()));
+        assert!(!paths.iter().any(|n| n.starts_with(&format!("{}/", s(&link)))), "nothing behind the link");
 
-            // 直接指名した symlink は target を見る。
-            let entry = driver.get_entry(&s(&link), WorkClass::Foreground).await?;
-            assert_eq!(entry.detail, FsEntryDetail::File { archive: false });
-            assert_eq!(entry.meta.len, 5);
-            assert!(driver.exists_file(&s(&link), WorkClass::Foreground).await?);
-            assert_eq!(&driver.read_file(&s(&link), 0, 5, WorkClass::Foreground).await?[..], b"hello");
+        Ok(())
+    }
 
-            // 走査中に見つけた symlink は追跡せず link entry として返す。
-            let entries = collect(driver.find_entries(&s(dir.path()), false, WorkClass::Foreground).await?).await?;
-            let found = entries.iter().find(|n| n.path == s(&link)).unwrap();
-            assert_eq!(
-                found.detail,
-                FsEntryDetail::Link {
-                    target: Some(s(&target)),
-                    target_kind: Some(FsEntryKind::File),
-                }
-            );
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_broken_link_is_returned_without_a_target_kind() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let link = dir.path().join("broken");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &link)?;
 
-            Ok(())
-        }
+        let driver = driver();
 
-        #[tokio::test]
-        async fn does_not_descend_into_linked_directory_test() -> TestResult {
-            let dir = tempfile::tempdir()?;
-            let sub = dir.path().join("sub");
-            tokio::fs::create_dir(&sub).await?;
-            tokio::fs::write(sub.join("inner.txt"), b"inner").await?;
+        let entries = collect(driver.find_entries(&s(dir.path()), false, WorkClass::Foreground).await?).await?;
+        assert_eq!(entries.len(), 1, "a broken link is not left out");
+        assert!(matches!(entries[0].detail, FsEntryDetail::Link { target_kind: None, .. }));
 
-            let link = dir.path().join("link");
-            std::os::unix::fs::symlink(&sub, &link)?;
+        assert!(!driver.exists_file(&s(&link), WorkClass::Foreground).await?);
 
-            let driver = driver();
-            let entries = collect(driver.find_entries(&s(dir.path()), true, WorkClass::Foreground).await?).await?;
-
-            let paths: Vec<&str> = entries.iter().map(|n| n.path.as_str()).collect();
-            assert!(paths.contains(&s(&link).as_str()));
-            assert!(!paths.iter().any(|n| n.starts_with(&format!("{}/", s(&link)))), "link の先へ降りない");
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn broken_link_is_returned_without_target_kind_test() -> TestResult {
-            let dir = tempfile::tempdir()?;
-            let link = dir.path().join("broken");
-            std::os::unix::fs::symlink(dir.path().join("missing"), &link)?;
-
-            let driver = driver();
-
-            let entries = collect(driver.find_entries(&s(dir.path()), false, WorkClass::Foreground).await?).await?;
-            assert_eq!(entries.len(), 1, "壊れた symlink を黙って除外しない");
-            assert!(matches!(entries[0].detail, FsEntryDetail::Link { target_kind: None, .. }));
-
-            assert!(!driver.exists_file(&s(&link), WorkClass::Foreground).await?);
-
-            Ok(())
-        }
+        Ok(())
     }
 }

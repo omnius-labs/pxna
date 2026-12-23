@@ -156,19 +156,13 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_parent_and_descendants_test() {
+    fn parents_that_the_archive_does_not_list_are_made() {
         let index = ArchiveIndex::build(vec![file("a/b/c.txt"), file("a/d.txt")], 10).unwrap();
         assert!(index.get("").unwrap().fs_entry.is_dir());
         assert!(index.get("a").unwrap().fs_entry.is_dir());
         assert!(index.get("a/b").unwrap().fs_entry.is_dir());
         assert_eq!(index.descendants("a", false).map(ArchiveEntry::path).collect::<Vec<_>>(), ["a/b", "a/d.txt"]);
         assert_eq!(index.descendants("a", true).map(ArchiveEntry::path).collect::<Vec<_>>(), ["a/b", "a/b/c.txt", "a/d.txt"]);
-    }
-
-    #[test]
-    fn rejects_duplicate_and_kind_collision_test() {
-        assert_eq!(ArchiveIndex::build(vec![file("a"), file("a")], 10).unwrap_err().kind(), &ErrorKind::InvalidFormat);
-        assert_eq!(ArchiveIndex::build(vec![file("a"), file("a/b")], 10).unwrap_err().kind(), &ErrorKind::InvalidFormat);
     }
 
     fn dir(path: &str) -> ArchiveEntry {
@@ -186,33 +180,35 @@ mod tests {
     }
 
     #[test]
-    fn rejects_kind_collision_in_any_input_order_test() {
-        assert_eq!(ArchiveIndex::build(vec![file("a/b"), file("a")], 10).unwrap_err().kind(), &ErrorKind::InvalidFormat);
-        assert_eq!(ArchiveIndex::build(vec![file("a/b/c"), file("a")], 10).unwrap_err().kind(), &ErrorKind::InvalidFormat);
+    fn rejects_entries_that_collide() {
+        for paths in [&["a", "a"][..], &["a", "a/b"], &["a/b", "a"], &["a/b/c", "a"]] {
+            let entries = paths.iter().map(|path| file(path)).collect();
+            assert_eq!(ArchiveIndex::build(entries, 10).unwrap_err().kind(), &ErrorKind::InvalidFormat, "{paths:?}");
+        }
     }
 
     #[test]
-    fn keeps_raw_directory_listed_after_its_descendant_test() {
+    fn a_folder_listed_after_its_descendant_keeps_its_attributes() {
         let index = ArchiveIndex::build(vec![file("a/b/c.txt"), dir("a/b")], 10).unwrap();
         assert_eq!(index.get("a/b").unwrap().fs_entry.meta.modified, Some(Timestamp::UNIX_EPOCH));
         assert_eq!(index.get("a").unwrap().fs_entry.meta.modified, None);
     }
 
     #[test]
-    fn enforces_limit_after_parent_synthesis_test() {
+    fn the_entry_limit_counts_the_parents_that_are_made() {
         assert_eq!(ArchiveIndex::build(vec![file("a/b")], 2).unwrap_err().kind(), &ErrorKind::LimitExceeded);
         assert_eq!(ArchiveIndex::build(vec![file("a/b")], 3).unwrap().entries.len(), 3);
     }
 
     #[test]
-    fn rejects_deep_paths_before_synthesizing_past_limit_test() {
+    fn deep_paths_are_refused_before_parents_past_the_limit_are_made() {
         // Synthesizing every parent before the limit check would ask for about 2 million directories here.
         let entries = (0..1_000).map(|i| file(&deep_path(&format!("e{i}")))).collect::<Vec<_>>();
         assert_eq!(ArchiveIndex::build(entries, 100_000).unwrap_err().kind(), &ErrorKind::LimitExceeded);
     }
 
     #[test]
-    fn synthesizes_shared_deep_parents_once_test() {
+    fn a_shared_parent_is_made_once() {
         let base = deep_path("d");
         let base = base.strip_suffix("/f").unwrap();
         let depth = base.split('/').count();
