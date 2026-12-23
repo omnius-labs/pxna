@@ -1484,7 +1484,9 @@ mod tests {
         let album = fixture.path("album");
         std::fs::create_dir(&album)?;
         std::fs::write(album.join("note.txt"), b"text")?;
-        let file = fixture.png("album/1.png", 600, 300)?;
+        // Joined by component, because the key holds the path as text and a listing of the folder gives the separator of the OS.
+        let file = album.join("1.png");
+        std::fs::write(&file, png_bytes(600, 300)?)?;
         let request = jpeg(256);
         let current_key = async |path: &Path| fixture.generator.current_key(fixture.resolve(&nested(path)).await?, &request).await;
 
