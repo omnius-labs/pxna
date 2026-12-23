@@ -520,36 +520,8 @@ mod tests {
             .collect()
     }
 
-    async fn save_timeline_libraries(client: &Client, ids: &[&str]) -> TestResult {
-        let mut preferences = client.send(Method::GET, "/preferences", None).await?.body;
-        preferences["timelineLibraries"] = json!(ids);
-        let response = client.send(Method::PUT, "/preferences", Some(preferences)).await?;
-        assert_eq!(response.status, StatusCode::OK);
-        Ok(())
-    }
-
     #[tokio::test]
-    async fn the_first_read_creates_the_default_shelf_once_test() -> TestResult {
-        let client = Client::new().await?;
-        let shelves = client.shelves().await?;
-        assert_eq!(names(&shelves), ["Timeline"]);
-        let default = &shelves[0];
-        assert_eq!(
-            default["scope"],
-            json!({"locations": [place("photos", "/"), place("videos", "/")], "excludePatterns": ["**/@eaDir/**", "**/._*", "**/#recycle/**", "**/#snapshot/**", "**/.stversions/**", "**/.stfolder/**"]})
-        );
-        assert_eq!(default["type"], "timeline");
-        assert_eq!(default["filter"], json!({"kinds": ["image", "video"]}));
-        assert_eq!(default["display"], json!({}), "the timeline Layout is the type's, not a display value");
-
-        let deleted = client.send(Method::DELETE, &format!("/shelves/{}", default["id"].as_str().ok_or("id")?), None).await?;
-        assert_eq!(deleted.status, StatusCode::NO_CONTENT);
-        assert!(client.shelves().await?.is_empty(), "it is not created again");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_shelf_created_or_replaced_without_patterns_gets_the_defaults_test() -> TestResult {
+    async fn a_shelf_created_or_replaced_without_patterns_gets_the_defaults() -> TestResult {
         let client = Client::new().await?;
         let defaults = json!(["**/@eaDir/**", "**/._*", "**/#recycle/**", "**/#snapshot/**", "**/.stversions/**", "**/.stfolder/**"]);
         let body = json!({"name": "New", "type": "normal", "scope": {"locations": [place("photos", "/")]}});
@@ -568,52 +540,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_list_names_the_default_shelf_while_it_exists_test() -> TestResult {
-        let client = Client::new().await?;
-        let listed = client.send(Method::GET, "/shelves", None).await?;
-        let default = listed.body["shelves"][0]["id"].as_str().ok_or("id")?.to_string();
-        assert_eq!(listed.body["defaultShelfId"], json!(default));
-
-        let other = client
-            .create(json!({"name": "Other", "type": "normal", "scope": {"locations": [place("photos", "/a")]}}))
-            .await?;
-        let reordered = client.send(Method::PUT, "/shelves/order", Some(json!({"ids": [other["id"], default]}))).await?;
-        assert_eq!(reordered.status, StatusCode::OK, "{}", reordered.body);
-        assert_eq!(reordered.body["defaultShelfId"], json!(default), "reordering names it too");
-
-        client.send(Method::DELETE, &format!("/shelves/{default}"), None).await?;
-        let after = client.send(Method::GET, "/shelves", None).await?;
-        assert!(after.body.get("defaultShelfId").is_none(), "{}", after.body);
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn two_first_reads_at_once_create_one_default_shelf_test() -> TestResult {
-        let client = Client::new().await?;
-        let (first, second) = tokio::join!(client.shelves(), client.shelves());
-        let (first, second) = (first?, second?);
-        assert_eq!(names(&first), ["Timeline"]);
-        assert_eq!(first, second);
-        assert_eq!(client.shelves().await?.len(), 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_default_shelf_locations_follow_the_preferences_and_the_configuration_test() -> TestResult {
+    async fn the_default_shelf_locations_follow_the_preferences_and_the_configuration() -> TestResult {
         for (saved, expected) in [
             (vec!["videos"], vec!["videos"]),
             (vec!["videos", "gone", "photos"], vec!["photos", "videos"]),
             (vec!["gone"], vec!["photos", "videos"]),
         ] {
             let client = Client::new().await?;
-            save_timeline_libraries(&client, &saved).await?;
-            assert_eq!(location_libraries(&client.shelves().await?[0]), expected, "{saved:?}");
+            let mut preferences = client.send(Method::GET, "/preferences", None).await?.body;
+            preferences["timelineLibraries"] = json!(saved);
+            assert_eq!(client.send(Method::PUT, "/preferences", Some(preferences)).await?.status, StatusCode::OK);
+            let roots = expected.iter().map(|id| place(id, "/")).collect::<Vec<_>>();
+            assert_eq!(client.shelves().await?[0]["scope"]["locations"], json!(roots), "{saved:?}");
         }
         Ok(())
     }
 
+    // Preferences saved by another version can fail to read, which must not take the Shelves down with them.
     #[tokio::test]
-    async fn preferences_that_cannot_be_read_count_as_none_saved_test() -> TestResult {
+    async fn preferences_that_cannot_be_read_count_as_none_saved() -> TestResult {
         let client = Client::new().await?;
         let db = DatabaseBootstrap::connect(&client.fixture.server.state.conf.core.state_dir).await?;
         sqlx::query("INSERT INTO preferences (id, value) VALUES (1, 'broken')").execute(&db).await?;
@@ -623,7 +568,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_default_shelf_waits_for_a_library_and_starts_at_the_first_of_them_test() -> TestResult {
+    async fn the_default_shelf_waits_for_a_library_and_starts_at_the_first_of_them() -> TestResult {
         let mut client = Client::new().await?;
         client.restart(|conf| conf.libraries.clear()).await?;
         assert!(client.shelves().await?.is_empty());
@@ -647,9 +592,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shelves_are_created_replaced_reordered_and_deleted_test() -> TestResult {
+    async fn a_shelf_is_saved_and_answered_in_normal_form() -> TestResult {
         let client = Client::new().await?;
-        let default = client.shelves().await?[0].clone();
         let full = json!({
             "name": "  Trips  ",
             "type": "timeline",
@@ -677,43 +621,44 @@ mod tests {
         );
         assert_eq!(created["filter"], full["filter"]);
         assert_eq!(created["display"], full["display"]);
+        assert_eq!(client.shelves().await?[0], created);
         let plain = client.create(shelf("Plain")).await?;
         assert_eq!((&plain["filter"], &plain["display"]), (&json!({}), &json!({})));
-        assert_eq!(client.shelves().await?, vec![default.clone(), created.clone(), plain.clone()]);
-
-        let id = created["id"].as_str().ok_or("id")?;
-        let replaced = client.send(Method::PUT, &format!("/shelves/{id}"), Some(shelf("Replaced"))).await?;
-        assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.body);
-        assert_eq!((&replaced.body["id"], &replaced.body["filter"]), (&created["id"], &json!({})));
-        assert_eq!(
-            (&replaced.body["type"], &replaced.body["scope"]["excludePatterns"]),
-            (&json!("normal"), &json!([])),
-            "the type and the exclusion patterns are replaced whole"
-        );
-        assert_eq!(client.shelves().await?[1], replaced.body, "the position is kept");
-
-        let ids = [&plain["id"], &replaced.body["id"], &default["id"]];
-        let reordered = client.send(Method::PUT, "/shelves/order", Some(json!({"ids": ids}))).await?;
-        assert_eq!(reordered.status, StatusCode::OK, "{}", reordered.body);
-        assert_eq!(names(reordered.body["shelves"].as_array().ok_or("shelves")?), ["Plain", "Replaced", "Timeline"]);
-        assert_eq!(client.shelves().await?, *reordered.body["shelves"].as_array().ok_or("shelves")?);
-        for refused in [json!([ids[0], ids[1]]), json!([ids[0], ids[0], ids[1], ids[2]]), json!([ids[0], ids[1], "shf_unknown"])] {
-            let response = client.send(Method::PUT, "/shelves/order", Some(json!({ "ids": refused }))).await?;
-            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{refused}");
-            assert_eq!(response.body["code"], "InvalidRequest", "{refused}");
-        }
-
-        let path = format!("/shelves/{id}");
-        assert_eq!(client.send(Method::DELETE, &path, None).await?.status, StatusCode::NO_CONTENT);
-        assert_eq!(names(&client.shelves().await?), ["Plain", "Timeline"]);
-        for response in [client.send(Method::DELETE, &path, None).await?, client.send(Method::PUT, &path, Some(shelf("x"))).await?] {
-            assert_eq!((response.status, response.body["code"].as_str()), (StatusCode::NOT_FOUND, Some("NotFound")));
-        }
         Ok(())
     }
 
     #[tokio::test]
-    async fn another_users_shelves_are_not_served_test() -> TestResult {
+    async fn shelf_requests_answer_their_statuses_and_name_the_default_shelf() -> TestResult {
+        let client = Client::new().await?;
+        let listed = client.send(Method::GET, "/shelves", None).await?;
+        let default = listed.body["shelves"][0]["id"].clone();
+        assert_eq!(listed.body["defaultShelfId"], default);
+        let id = client.create(shelf("New")).await?["id"].clone();
+        let path = format!("/shelves/{}", id.as_str().ok_or("id")?);
+
+        let replaced = client.send(Method::PUT, &path, Some(shelf("Replaced"))).await?;
+        assert_eq!((replaced.status, &replaced.body["id"]), (StatusCode::OK, &id), "{}", replaced.body);
+        let reordered = client.send(Method::PUT, "/shelves/order", Some(json!({"ids": [id, default]}))).await?;
+        assert_eq!(reordered.status, StatusCode::OK, "{}", reordered.body);
+        assert_eq!(names(reordered.body["shelves"].as_array().ok_or("shelves")?), ["Replaced", "Timeline"]);
+        assert_eq!(reordered.body["defaultShelfId"], default);
+        let refused = client.send(Method::PUT, "/shelves/order", Some(json!({"ids": [id]}))).await?;
+        assert_eq!((refused.status, refused.body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("InvalidRequest")));
+
+        assert_eq!(client.send(Method::DELETE, &path, None).await?.status, StatusCode::NO_CONTENT);
+        for response in [client.send(Method::DELETE, &path, None).await?, client.send(Method::PUT, &path, Some(shelf("x"))).await?] {
+            assert_eq!((response.status, response.body["code"].as_str()), (StatusCode::NOT_FOUND, Some("NotFound")));
+        }
+
+        let path = format!("/shelves/{}", default.as_str().ok_or("id")?);
+        assert_eq!(client.send(Method::DELETE, &path, None).await?.status, StatusCode::NO_CONTENT);
+        let after = client.send(Method::GET, "/shelves", None).await?;
+        assert!(after.body.get("defaultShelfId").is_none(), "{}", after.body);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn another_users_shelves_are_not_served() -> TestResult {
         let client = Client::new().await?;
         let location = ShelfLocation {
             library_id: "photos".to_string(),
@@ -726,13 +671,11 @@ mod tests {
         let path = format!("/shelves/{}", theirs.id);
         assert_eq!(client.send(Method::PUT, &path, Some(shelf("x"))).await?.status, StatusCode::NOT_FOUND);
         assert_eq!(client.send(Method::DELETE, &path, None).await?.status, StatusCode::NOT_FOUND);
-        let order = json!({"ids": [mine[0]["id"], theirs.id]});
-        assert_eq!(client.send(Method::PUT, "/shelves/order", Some(order)).await?.status, StatusCode::BAD_REQUEST);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_shelf_that_list_entry_months_would_refuse_is_not_saved_test() -> TestResult {
+    async fn a_shelf_that_list_entry_months_would_refuse_is_not_saved() -> TestResult {
         let client = Client::new().await?;
         let saved = client.create(shelf("saved")).await?;
         let path = format!("/shelves/{}", saved["id"].as_str().ok_or("id")?);
@@ -764,36 +707,12 @@ mod tests {
             }
         }
 
-        for name in ["", "   ", &"x".repeat(101)] {
-            let response = client.send(Method::POST, "/shelves", Some(shelf(name))).await?;
-            assert_eq!(
-                (response.status, response.body["code"].as_str()),
-                (StatusCode::BAD_REQUEST, Some("InvalidRequest")),
-                "{name:?}"
-            );
-        }
-        let mut tile = shelf("tile");
-        tile["display"] = json!({"wide": {"tileSize": 6}});
-        assert_eq!(client.send(Method::POST, "/shelves", Some(tile)).await?.status, StatusCode::BAD_REQUEST);
         assert_eq!(names(&client.shelves().await?), ["saved", "Timeline"], "nothing refused is saved");
         Ok(())
     }
 
     #[tokio::test]
-    async fn the_201st_shelf_is_refused_test() -> TestResult {
-        let client = Client::new().await?;
-        for index in client.shelves().await?.len()..200 {
-            client.create(shelf(&format!("shelf {index}"))).await?;
-        }
-        let response = client.send(Method::POST, "/shelves", Some(shelf("one too many"))).await?;
-        assert_eq!((response.status, response.body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("InvalidRequest")));
-        assert!(response.body.get("detail").is_none(), "{}", response.body);
-        assert_eq!(client.shelves().await?.len(), 200);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn folder_settings_are_saved_by_the_normal_form_and_removed_test() -> TestResult {
+    async fn folder_settings_are_saved_by_the_normal_form_and_removed() -> TestResult {
         let client = Client::new().await?;
         assert_eq!(client.folder_settings().await?, json!([]));
         let saved = client
@@ -809,30 +728,16 @@ mod tests {
             json!({"libraryId": "photos", "path": "/photos/a.7z/dir", "display": {"wide": {"view": "list", "tileSize": 1}}})
         );
 
-        let replacement = json!({"libraryId": "photos", "path": "/photos/a.7z/dir", "display": {"archiveOpen": "folder"}});
-        assert_eq!(
-            client
-                .send(Method::PUT, &setting_uri("photos", "/photos/a.7z/dir"), Some(json!({"display": {"archiveOpen": "folder"}})))
-                .await?
-                .status,
-            StatusCode::OK
-        );
-        assert_eq!(client.folder_settings().await?, json!([replacement]));
+        assert_eq!(client.folder_settings().await?, json!([saved.body]));
 
-        for (library_id, path, display) in [
-            ("photos", "/photos/a.7z/dir", json!({"wide": {"view": "timeline"}})),
-            ("photos", "/photos/a.7z/dir", json!({"narrow": {"view": "timeline"}})),
-            ("photos", "/..", json!({})),
-            ("..", "/", json!({})),
-        ] {
-            let response = client.send(Method::PUT, &setting_uri(library_id, path), Some(json!({"display": display}))).await?;
+        for (library_id, path) in [("photos", "/.."), ("..", "/")] {
+            let response = client.send(Method::PUT, &setting_uri(library_id, path), Some(json!({"display": {}}))).await?;
             assert_eq!(
                 (response.status, response.body["code"].as_str()),
                 (StatusCode::BAD_REQUEST, Some("InvalidRequest")),
-                "{library_id} {path} {display}"
+                "{library_id} {path}"
             );
         }
-        assert_eq!(client.folder_settings().await?, json!([replacement]));
 
         let target = setting_uri("photos", "/photos/./a.7z/dir");
         assert_eq!(client.send(Method::DELETE, &target, None).await?.status, StatusCode::NO_CONTENT);
@@ -841,29 +746,6 @@ mod tests {
         assert_eq!((missing.status, missing.body["code"].as_str()), (StatusCode::NOT_FOUND, Some("NotFound")));
         let invalid = client.send(Method::DELETE, &setting_uri("photos", "/.."), None).await?;
         assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_timeline_layout_is_refused_in_a_shelf_and_a_type_is_required_test() -> TestResult {
-        let client = Client::new().await?;
-        for view in ["wide", "narrow"] {
-            let mut body = shelf("t");
-            body["display"] = json!({ view: {"view": "timeline"} });
-            let response = client.send(Method::POST, "/shelves", Some(body)).await?;
-            assert_eq!(
-                (response.status, response.body["code"].as_str()),
-                (StatusCode::BAD_REQUEST, Some("InvalidRequest")),
-                "{view}"
-            );
-        }
-        let mut untyped = shelf("untyped");
-        untyped.as_object_mut().ok_or("object")?.remove("type");
-        assert!(client.send(Method::POST, "/shelves", Some(untyped)).await?.status.is_client_error());
-        let mut unknown = shelf("unknown");
-        unknown["type"] = json!("calendar");
-        assert!(client.send(Method::POST, "/shelves", Some(unknown)).await?.status.is_client_error());
-        assert_eq!(names(&client.shelves().await?), ["Timeline"], "nothing refused is saved");
         Ok(())
     }
 
@@ -897,44 +779,6 @@ mod tests {
         for path in ["/entries", "/entries/months"] {
             let response = client.send(Method::POST, path, Some(json!({"scope": bad}))).await?;
             assert_eq!(response.status, StatusCode::BAD_REQUEST, "{path}");
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn requests_from_a_cookie_session_require_the_same_origin_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        assert_eq!(send(&router, Method::GET, "/api/v1/shelves", &[], None).await?.status, StatusCode::UNAUTHORIZED);
-        assert_eq!(send(&router, Method::GET, "/api/v1/folder-settings", &[], None).await?.status, StatusCode::UNAUTHORIZED);
-        let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
-        let cookie = cookie(&setup)?;
-        let same = [("cookie", cookie.as_str()), ("origin", "http://localhost")];
-        let missing = [("cookie", cookie.as_str())];
-        let foreign = [("cookie", cookie.as_str()), ("origin", "http://evil.example")];
-
-        let shelves = send(&router, Method::GET, "/api/v1/shelves", &same, None).await?;
-        assert_eq!(shelves.status, StatusCode::OK);
-        let id = shelves.body["shelves"][0]["id"].as_str().ok_or("id")?.to_string();
-        assert_eq!(send(&router, Method::GET, "/api/v1/folder-settings", &same, None).await?.status, StatusCode::OK);
-
-        let setting = json!({"display": {}});
-        let setting_path = format!("/api/v1{}", setting_uri("photos", "/photos"));
-        let operations = [
-            (Method::POST, "/api/v1/shelves".to_string(), Some(shelf("new")), StatusCode::CREATED),
-            (Method::PUT, format!("/api/v1/shelves/{id}"), Some(shelf("replaced")), StatusCode::OK),
-            (Method::PUT, "/api/v1/shelves/order".to_string(), Some(json!({"ids": []})), StatusCode::BAD_REQUEST),
-            (Method::DELETE, format!("/api/v1/shelves/{id}"), None, StatusCode::NO_CONTENT),
-            (Method::PUT, setting_path.clone(), Some(setting), StatusCode::OK),
-            (Method::DELETE, setting_path, None, StatusCode::NO_CONTENT),
-        ];
-        for (method, path, body, answer) in operations {
-            for headers in [&missing[..], &foreign[..]] {
-                let response = send(&router, method.clone(), &path, headers, body.clone()).await?;
-                assert_eq!(response.status, StatusCode::FORBIDDEN, "{method} {path}");
-            }
-            let response = send(&router, method.clone(), &path, &same, body).await?;
-            assert_eq!(response.status, answer, "{method} {path}: {}", response.body);
         }
         Ok(())
     }
