@@ -699,6 +699,30 @@ mod tests {
         Ok(())
     }
 
+    // A skipped folder must keep its contents, or the move would lose them.
+    #[tokio::test]
+    async fn a_move_leaves_a_skipped_folder_where_it_is() -> TestResult {
+        // A move within a Library is a rename. A move to another Library goes entry by entry.
+        for library in ["test", "other"] {
+            let world = World::new().await?;
+            world.rated_file("test", "/a/x.jpg").await?;
+            world.set_folder_setting("test", "/a").await?;
+            let taken = world.disk(library, "/into/a");
+            std::fs::create_dir_all(&taken)?;
+
+            let destination = serde_json::json!({"libraryId": library, "folderPath": "/into"});
+            let request = TestRequests::transfer(&[("test", "/a", true)], destination, "skip");
+            let operation = completed(&world.state, &world.state.operations.move_entries(&request).await?.id).await?;
+
+            assert_eq!((operation.status, operation.skipped_count), (OperationStatus::Succeeded, 1), "{library}");
+            assert!(world.disk("test", "/a/x.jpg").is_file(), "{library}");
+            assert_eq!(std::fs::read_dir(&taken)?.count(), 0, "{library}: the folder in the way is left as it was");
+            assert!(world.rated("test", "/a/x.jpg").await?, "{library}");
+            assert_eq!(world.folder_settings().await?, ["test:/a"], "{library}");
+        }
+        Ok(())
+    }
+
     // A move that fails halfway must not lose the marks and settings of what stayed.
     #[cfg(unix)]
     #[tokio::test]
