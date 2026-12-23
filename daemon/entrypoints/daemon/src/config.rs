@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolves_the_bundled_files_by_distribution_test() -> TestResult {
+    async fn the_bundled_files_follow_the_distribution_unless_the_configuration_names_them() -> TestResult {
         let docker = load_for(BASE_TOML, Distribution::Docker).await?;
         assert_eq!(docker.distribution, Distribution::Docker);
         assert_eq!(docker.web.dir, Some(PathBuf::from("/opt/pxna/web")));
@@ -435,19 +435,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_check_defaults_on_and_can_be_turned_off_test() -> TestResult {
-        assert!(load(BASE_TOML).await?.update.check);
-        assert!(!load(&format!("{BASE_TOML}\n[update]\ncheck = false\n")).await?.update.check);
+    async fn an_omitted_setting_takes_its_default() -> TestResult {
+        let config = load(BASE_TOML).await?;
+        assert!(config.update.check);
+        assert_eq!(config.listing, ListingConfig::default());
+        assert_eq!(config.storage.archive, ArchiveOptions::default());
+        assert_eq!(config.thumbnail, ThumbnailOptions::default());
+        assert_eq!(config.thumbnail.display_sizes, [2048, 4096]);
+        assert_eq!(config.thumbnail.format, ImageFormatType::Webp);
+        assert_eq!((config.thumbnail.quality, config.thumbnail.display_quality), (80, 90));
+        assert_eq!(config.scheduler, WorkOptions::default());
+        assert_eq!(config.media, MediaOptions::default());
+        assert_eq!((config.logging.file, config.logging.performance), (None, false));
+        assert_eq!((config.web.dir, config.web.insecure_cookie), (None, false));
         Ok(())
     }
 
+    /// Each section leaves some keys out, which keep their defaults.
     #[tokio::test]
-    async fn listing_defaults_and_overrides_test() -> TestResult {
-        assert_eq!(load(BASE_TOML).await?.listing, ListingConfig::default());
+    async fn a_written_setting_replaces_its_default() -> TestResult {
+        let base = BASE_TOML.replace("json = false", "json = false\nfile = \"logs/pxna.log\"\nperformance = true");
         let config = load(&format!(
-            "{BASE_TOML}\n[listing]\nsnapshot_idle_secs = 7\nsnapshot_max_age_secs = 3\nsnapshot_capacity_entries = 20\nrecursive_max_entries = 10\n"
+            r#"{base}
+            [update]
+            check = false
+
+            [listing]
+            snapshot_idle_secs = 7
+            snapshot_max_age_secs = 3
+            snapshot_capacity_entries = 20
+            recursive_max_entries = 10
+
+            [storage.archive]
+            cache_capacity_bytes = 1024
+            extract_timeout_secs = 10
+            zip_legacy_encoding = "none"
+
+            [thumbnail]
+            sizes = [64, 256]
+            cache_capacity_bytes = 1024
+            quality = 30
+            display_quality = 100
+            video_timeout_secs = 5
+
+            [scheduler]
+            image_slots = 2
+            process_interactive_slots = 0
+            video_slots = 3
+            video_interactive_slots = 2
+
+            [media]
+            ffmpeg_path = "/opt/ffmpeg/bin/ffmpeg"
+
+            [web]
+            insecure_cookie = true
+
+            [[timeline.date_rules]]
+            path = "**"
+            name = 'IMG-(?P<date>\d{{8}})'
+            format = "%Y%m%d"
+            "#
         ))
         .await?;
+
+        assert!(!config.update.check);
         assert_eq!(
             config.listing,
             ListingConfig {
@@ -458,75 +509,16 @@ mod tests {
                 ..Default::default()
             }
         );
-        assert_eq!(
-            load(&format!("{BASE_TOML}\n[listing]\nsnapshot_idle_secs = 7\n")).await?.listing.snapshot_capacity_entries,
-            500_000
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn listing_rejects_invalid_values_test() -> TestResult {
-        for setting in [
-            "summary_index_capacity_bytes = 0",
-            "snapshot_idle_secs = 0",
-            "snapshot_max_age_secs = 0",
-            "recursive_max_entries = 0",
-            "snapshot_capacity_entries = 200000",
-            "recursive_max_entries = 500000",
-        ] {
-            let error = load(&format!("{BASE_TOML}\n[listing]\n{setting}\n")).await.expect_err(setting);
-            assert_eq!(*error.kind(), ErrorKind::InvalidFormat);
-        }
-        assert_eq!(*load(&format!("{BASE_TOML}\n[listing]\nunknown = 1\n")).await.unwrap_err().kind(), ErrorKind::SerdeError);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn storage_archive_defaults_when_omitted_test() -> TestResult {
-        let config = load(BASE_TOML).await?;
-        assert_eq!(config.storage.archive, ArchiveOptions::default());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn storage_archive_overrides_test() -> TestResult {
-        let toml = format!("{BASE_TOML}\n[storage.archive]\ncache_capacity_bytes = 1024\nextract_timeout_secs = 10\nzip_legacy_encoding = \"none\"\n");
-        let config = load(&toml).await?;
         assert_eq!(config.storage.archive.cache_capacity_bytes, 1024);
         assert_eq!(config.storage.archive.extract_timeout, std::time::Duration::from_secs(10));
         assert_eq!(config.storage.archive.zip_legacy_encoding, ZipLegacyEncoding::None);
         assert_eq!(config.storage.archive.max_nested_depth, ArchiveOptions::default().max_nested_depth);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn thumbnail_defaults_when_omitted_test() -> TestResult {
-        let config = load(BASE_TOML).await?;
-        assert_eq!(config.thumbnail, ThumbnailOptions::default());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn thumbnail_overrides_test() -> TestResult {
-        let toml = format!("{BASE_TOML}\n[thumbnail]\nsizes = [64, 256]\ncache_capacity_bytes = 1024\n");
-        let config = load(&toml).await?;
         assert_eq!(config.thumbnail.sizes, [64, 256]);
         assert_eq!(config.thumbnail.cache_capacity_bytes, 1024);
         assert_eq!(config.thumbnail.display_sizes, ThumbnailOptions::default().display_sizes);
-        assert_eq!(config.thumbnail.display_sizes, [2048, 4096]);
         assert_eq!(config.thumbnail.format, ImageFormatType::Webp);
-        assert_eq!((config.thumbnail.quality, config.thumbnail.display_quality), (80, 90));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn scheduler_defaults_overrides_and_moved_thumbnail_keys_test() -> TestResult {
-        assert_eq!(load(BASE_TOML).await?.scheduler, WorkOptions::default());
-        let config = load(&format!(
-            "{BASE_TOML}\n[scheduler]\nimage_slots = 2\nprocess_interactive_slots = 0\nvideo_slots = 3\nvideo_interactive_slots = 2\n"
-        ))
-        .await?;
+        assert_eq!((config.thumbnail.quality, config.thumbnail.display_quality), (30, 100));
+        assert_eq!(config.thumbnail.video_timeout, std::time::Duration::from_secs(5));
         assert_eq!(
             config.scheduler,
             WorkOptions {
@@ -537,15 +529,79 @@ mod tests {
                 ..Default::default()
             }
         );
-        load(&format!("{BASE_TOML}\n[scheduler]\nprocess_slots = 0\n"))
-            .await
-            .expect_err("a pool needs a shared slot");
-        load(&format!("{BASE_TOML}\n[scheduler]\nvideo_slots = 0\n"))
-            .await
-            .expect_err("the video pool needs a shared slot");
-        for key in ["max_concurrent_images", "max_concurrent_videos"] {
-            let error = load(&format!("{BASE_TOML}\n[thumbnail]\n{key} = 2\n")).await.expect_err("moved key");
-            let replacement = if key == "max_concurrent_videos" { "video_slots" } else { "image_slots" };
+        assert_eq!(config.media.ffmpeg_path, PathBuf::from("/opt/ffmpeg/bin/ffmpeg"));
+        assert_eq!(config.media.ffprobe_path, PathBuf::from("ffprobe"));
+        assert_eq!(config.media.heif_dec_path, PathBuf::from("heif-dec"));
+        assert!(config.logging.performance);
+        assert!(config.logging.file.is_some_and(|file| file.ends_with("logs/pxna.log")));
+        assert!(config.web.insecure_cookie);
+        assert_eq!(config.timeline.date_rules.len(), 1);
+        assert_eq!(config.timeline.date_rules[0].path, "**");
+
+        let partial = load(&format!("{BASE_TOML}\n[listing]\nsnapshot_idle_secs = 7\n")).await?;
+        assert_eq!(partial.listing.snapshot_capacity_entries, 500_000, "a key left out of a written section");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_thumbnail_format_name_is_read() -> TestResult {
+        for (value, expected) in [("webp", ImageFormatType::Webp), ("jpeg", ImageFormatType::Jpeg), ("png", ImageFormatType::Png)] {
+            let toml = format!("{BASE_TOML}\n[thumbnail]\nformat = \"{value}\"\n");
+            assert_eq!(load(&toml).await?.thumbnail.format, expected, "{value}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_invalid_value_is_refused() -> TestResult {
+        for (section, setting) in [
+            ("listing", "summary_index_capacity_bytes = 0"),
+            ("listing", "snapshot_idle_secs = 0"),
+            ("listing", "snapshot_max_age_secs = 0"),
+            ("listing", "recursive_max_entries = 0"),
+            ("listing", "snapshot_capacity_entries = 200000"),
+            ("listing", "recursive_max_entries = 500000"),
+            ("thumbnail", "sizes = []"),
+            ("thumbnail", "sizes = [0, 128]"),
+            ("thumbnail", "cache_capacity_bytes = 0"),
+            ("thumbnail", "video_timeout_secs = 0"),
+            ("thumbnail", "format = \"gif\""),
+            ("thumbnail", "format = \"unknown\""),
+            ("thumbnail", "quality = 0"),
+            ("thumbnail", "quality = 101"),
+            ("thumbnail", "display_quality = 0"),
+            ("thumbnail", "display_quality = 101"),
+            ("storage.archive", "cache_capacity_bytes = 0"),
+            ("storage.archive", "max_nested_depth = 0"),
+            ("storage.archive", "zip_legacy_encoding = \"utf16\""),
+            ("scheduler", "process_slots = 0"),
+            ("scheduler", "video_slots = 0"),
+            (
+                "[timeline.date_rules]",
+                "library = \"missing\"\npath = \"**\"\nname = 'IMG-(?P<date>\\d{8})'\nformat = \"%Y%m%d\"",
+            ),
+            ("[timeline.date_rules]", "path = \"**\"\nname = 'IMG-(\\d{8})'\nformat = \"%Y%m%d\""),
+        ] {
+            let error = load(&format!("{BASE_TOML}\n[{section}]\n{setting}\n")).await.expect_err(setting);
+            assert_eq!(*error.kind(), ErrorKind::InvalidFormat, "[{section}] {setting}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unknown_key_is_refused() -> TestResult {
+        for section in ["listing", "media", "thumbnail", "web", "storage.archive"] {
+            let error = load(&format!("{BASE_TOML}\n[{section}]\nunknown_key = 1\n")).await.expect_err(section);
+            assert_eq!(*error.kind(), ErrorKind::SerdeError, "{section}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_moved_thumbnail_key_names_its_replacement() -> TestResult {
+        for (key, replacement) in [("max_concurrent_images", "image_slots"), ("max_concurrent_videos", "video_slots")] {
+            let error = load(&format!("{BASE_TOML}\n[thumbnail]\n{key} = 2\n")).await.expect_err(key);
+            assert_eq!(*error.kind(), ErrorKind::InvalidFormat, "{key}");
             assert!(
                 error.message().unwrap_or_default().contains(&format!("replaced by {replacement} in [scheduler]")),
                 "{key}: {error:?}"
@@ -554,105 +610,28 @@ mod tests {
         Ok(())
     }
 
+    /// The engine tests cover which ids are valid. The load has to apply both of its checks.
     #[tokio::test]
-    async fn media_defaults_and_overrides_test() -> TestResult {
-        assert_eq!(load(BASE_TOML).await?.media, MediaOptions::default());
-
-        let toml = format!("{BASE_TOML}\n[media]\nffmpeg_path = \"/opt/ffmpeg/bin/ffmpeg\"\n[thumbnail]\nvideo_timeout_secs = 5\n");
-        let config = load(&toml).await?;
-        assert_eq!(config.media.ffmpeg_path, PathBuf::from("/opt/ffmpeg/bin/ffmpeg"));
-        assert_eq!(config.media.ffprobe_path, PathBuf::from("ffprobe"));
-        assert_eq!(config.media.heif_dec_path, PathBuf::from("heif-dec"));
-        assert_eq!(config.thumbnail.video_timeout, std::time::Duration::from_secs(5));
-
-        let toml = format!("{BASE_TOML}\n[media]\nunknown_key = 1\n");
-        load(&toml).await.expect_err("unknown key should be rejected");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn thumbnail_format_and_quality_override_test() -> TestResult {
-        for (value, expected) in [("webp", ImageFormatType::Webp), ("jpeg", ImageFormatType::Jpeg), ("png", ImageFormatType::Png)] {
-            let toml = format!("{BASE_TOML}\n[thumbnail]\nformat = \"{value}\"\n");
-            assert_eq!(load(&toml).await?.thumbnail.format, expected, "{value}");
+    async fn a_library_id_that_is_invalid_or_taken_is_refused() -> TestResult {
+        for id in ["other/2026", ".", "..", "photos"] {
+            let library = format!("\n[[libraries]]\nid = {id:?}\nname = \"Other\"\npath = \"/srv/other\"\n");
+            let error = load(&format!("{BASE_TOML}{library}")).await.expect_err(id);
+            assert_eq!(*error.kind(), ErrorKind::InvalidFormat, "{id}");
         }
-        let toml = format!("{BASE_TOML}\n[thumbnail]\nquality = 30\ndisplay_quality = 100\n");
-        let config = load(&toml).await?;
-        assert_eq!((config.thumbnail.quality, config.thumbnail.display_quality), (30, 100));
         Ok(())
     }
 
     #[tokio::test]
-    async fn thumbnail_rejects_invalid_values_test() -> TestResult {
-        for section in [
-            "sizes = []",
-            "sizes = [0, 128]",
-            "cache_capacity_bytes = 0",
-            "max_concurrent_images = 0",
-            "max_concurrent_videos = 0",
-            "video_timeout_secs = 0",
-            "format = \"gif\"",
-            "format = \"unknown\"",
-            "quality = 0",
-            "quality = 101",
-            "display_quality = 0",
-            "display_quality = 101",
-        ] {
-            let toml = format!("{BASE_TOML}\n[thumbnail]\n{section}\n");
-            let error = load(&toml).await.expect_err(section);
-            assert_eq!(*error.kind(), ErrorKind::InvalidFormat, "{section}");
-        }
-
-        let toml = format!("{BASE_TOML}\n[thumbnail]\nunknown_key = 1\n");
-        load(&toml).await.expect_err("unknown key should be rejected");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn logging_file_and_performance_default_off_and_override_test() -> TestResult {
-        let logging = load(BASE_TOML).await?.logging;
-        assert_eq!((logging.file, logging.performance), (None, false));
-
-        let config = load(&BASE_TOML.replace("json = false", "json = false\nfile = \"logs/pxna.log\"\nperformance = true")).await?;
-        assert!(config.logging.performance);
-        assert!(config.logging.file.is_some_and(|file| file.ends_with("logs/pxna.log")));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn web_dir_resolves_against_config_dir_test() -> TestResult {
-        assert_eq!(load(BASE_TOML).await?.web.dir, None);
-
+    async fn a_relative_path_starts_at_the_configuration_directory() -> TestResult {
         let dir = tempfile::tempdir()?;
         let toml = format!("{BASE_TOML}\n[web]\ndir = \"../ui-web/dist\"\n");
-        std::fs::File::create(dir.path().join(CONFIG_FILE_NAME))?.write_all(toml.as_bytes())?;
-        let config = DaemonConfig::load(dir.path()).await?;
-        assert_eq!(config.web.dir, Some(dir.path().join("../ui-web/dist")));
-        assert!(!config.web.insecure_cookie);
-
-        let toml = format!("{BASE_TOML}\n[web]\ninsecure_cookie = true\n");
-        assert!(load(&toml).await?.web.insecure_cookie);
-
-        let toml = format!("{BASE_TOML}\n[web]\nunknown_key = 1\n");
-        load(&toml).await.expect_err("unknown key should be rejected");
+        std::fs::write(dir.path().join(CONFIG_FILE_NAME), toml)?;
+        assert_eq!(DaemonConfig::load(dir.path()).await?.web.dir, Some(dir.path().join("../ui-web/dist")));
         Ok(())
     }
 
     #[tokio::test]
-    async fn storage_archive_rejects_invalid_values_test() -> TestResult {
-        for section in ["cache_capacity_bytes = 0", "max_nested_depth = 0", "zip_legacy_encoding = \"utf16\""] {
-            let toml = format!("{BASE_TOML}\n[storage.archive]\n{section}\n");
-            let error = load(&toml).await.expect_err(section);
-            assert_eq!(*error.kind(), ErrorKind::InvalidFormat, "{section}");
-        }
-
-        let toml = format!("{BASE_TOML}\n[storage.archive]\nunknown_key = 1\n");
-        load(&toml).await.expect_err("unknown key should be rejected");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn missing_config_is_not_created() -> TestResult {
+    async fn a_missing_configuration_file_is_not_created() -> TestResult {
         let dir = tempfile::tempdir()?;
         let config_dir = dir.path().join("missing");
         let error = DaemonConfig::load(&config_dir).await.expect_err("missing config");
@@ -662,75 +641,6 @@ mod tests {
         std::fs::write(dir.path().join("pxna.toml"), BASE_TOML)?;
         DaemonConfig::load(dir.path()).await.expect_err("the old name is ignored");
         assert!(!dir.path().join("config.toml").exists());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn load_when_library_id_is_invalid() -> TestResult {
-        let toml = r#"
-            [core]
-            state_dir = "./state"
-            listen_addr = "0.0.0.0:6050"
-
-            [logging]
-            level = "info"
-            json = false
-
-            [[libraries]]
-            id = "photos/2026"
-            name = "Photos"
-            path = "/srv/photos"
-        "#;
-
-        let dir = tempfile::tempdir()?;
-        std::fs::File::create(dir.path().join("config.toml"))?.write_all(toml.as_bytes())?;
-
-        let error = DaemonConfig::load(dir.path()).await.expect_err("invalid library id should be rejected");
-        assert_eq!(*error.kind(), ErrorKind::InvalidFormat);
-
-        Ok(())
-    }
-
-    fn library_toml(id: &str) -> String {
-        format!("\n[[libraries]]\nid = {id:?}\nname = \"Other\"\npath = \"/srv/other\"\n")
-    }
-
-    #[tokio::test]
-    async fn rejects_dot_segment_library_id_test() -> TestResult {
-        for id in [".", ".."] {
-            let toml = format!("{BASE_TOML}{}", library_toml(id));
-            let error = load(&toml).await.expect_err(id);
-            assert_eq!(*error.kind(), ErrorKind::InvalidFormat, "{id}");
-        }
-
-        let toml = format!("{BASE_TOML}{}", library_toml("..photos"));
-        assert_eq!(load(&toml).await?.libraries[1].id, "..photos", "dot で始まるだけの id は許可する");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn rejects_duplicated_library_id_test() -> TestResult {
-        let toml = format!("{BASE_TOML}{}", library_toml("photos"));
-        let error = load(&toml).await.expect_err("duplicated library id should be rejected");
-        assert_eq!(*error.kind(), ErrorKind::InvalidFormat);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn timeline_date_rules_are_parsed_and_validated_test() -> TestResult {
-        let toml = format!("{BASE_TOML}\n[[timeline.date_rules]]\npath = \"**\"\nname = 'IMG-(?P<date>\\d{{8}})'\nformat = \"%Y%m%d\"\n");
-        let config = load(&toml).await?;
-        assert_eq!(config.timeline.date_rules.len(), 1);
-        assert_eq!(config.timeline.date_rules[0].path, "**");
-
-        let unknown_library = format!("{BASE_TOML}\n[[timeline.date_rules]]\nlibrary = \"missing\"\npath = \"**\"\nname = 'IMG-(?P<date>\\d{{8}})'\nformat = \"%Y%m%d\"\n");
-        let error = load(&unknown_library).await.expect_err("unknown library");
-        assert_eq!(*error.kind(), ErrorKind::InvalidFormat);
-        assert!(error.message().unwrap_or_default().contains("library"));
-
-        let unnamed_capture = format!("{BASE_TOML}\n[[timeline.date_rules]]\npath = \"**\"\nname = 'IMG-(\\d{{8}})'\nformat = \"%Y%m%d\"\n");
-        let error = load(&unnamed_capture).await.expect_err("missing capture");
-        assert_eq!(*error.kind(), ErrorKind::InvalidFormat);
         Ok(())
     }
 }

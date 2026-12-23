@@ -44,3 +44,21 @@ impl LibraryConfig {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_id_is_a_url_path_segment_of_limited_length() {
+        let longest = "a".repeat(LIBRARY_ID_MAX_LENGTH);
+        for id in ["photos", "a.b_c-1", "..photos", longest.as_str()] {
+            assert!(LibraryConfig::validate_id(id).is_ok(), "{id:?}");
+        }
+        let too_long = "a".repeat(LIBRARY_ID_MAX_LENGTH + 1);
+        for id in ["", ".", "..", "a b", "photos/2026", "フォト", too_long.as_str()] {
+            let error = LibraryConfig::validate_id(id).expect_err(id);
+            assert_eq!(*error.kind(), ErrorKind::InvalidFormat, "{id:?}");
+        }
+    }
+}

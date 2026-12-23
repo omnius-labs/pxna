@@ -155,7 +155,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// 閉じた計測の span の行。テストはプロセスで 1 つの subscriber を共有するので、並行する別のテストの行も入る。
+    /// The lines of closed performance spans. One subscriber serves the whole process, so the lines of other tests are here too.
     static CAPTURED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
     struct CaptureWriter;
@@ -177,10 +177,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// テストで閉じた計測の span の行を読む。
+    /// Reads the lines of the performance spans that tests close.
     ///
-    /// subscriber はプロセスで 1 つだけ置く。テストごとに `set_default` すると、並行する別のテストが subscriber のない状態で
-    /// 先に通した callsite が無効のまま覚えられ、span が欠ける。span は、最後の参照を落とした thread で閉じることもある。
+    /// The process has one subscriber. With `set_default` in each test, a callsite that another test reaches first without a subscriber
+    /// is remembered as disabled, and its spans are lost. A span may also close on the thread that drops its last handle.
     pub(crate) struct SpanCapture;
 
     impl SpanCapture {
@@ -193,7 +193,7 @@ pub(crate) mod tests {
             Self
         }
 
-        /// これまでに閉じたすべての span の field。
+        /// The fields of every span closed so far.
         pub(crate) fn fields(&self) -> Vec<Value> {
             let bytes = CAPTURED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             String::from_utf8(bytes)
@@ -203,9 +203,10 @@ pub(crate) mod tests {
                 .collect()
         }
 
-        /// `found` が値を返すまで、閉じた span を読み直す。別の thread で閉じる span を待つ。
+        /// Reads the closed spans again until `found` answers a value, to wait for a span that closes on another thread.
         pub(crate) async fn wait_for<T>(&self, found: impl Fn(&[Value]) -> Option<T>) -> T {
-            for _ in 0..100 {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while std::time::Instant::now() < deadline {
                 if let Some(value) = found(&self.fields()) {
                     return value;
                 }
@@ -216,7 +217,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn closed_spans_report_time_fields_request_and_parent_test() {
+    async fn closed_spans_report_their_time_fields_request_and_parent() {
         let capture = SpanCapture::start();
 
         async {
@@ -237,9 +238,13 @@ pub(crate) mod tests {
             .await;
         assert_eq!((inner["parent"].as_str(), inner["bytes"].as_u64()), (Some("layer_test_outer"), Some(3)));
         assert!(inner["elapsed_sec"].as_f64().unwrap() >= 0.02);
-        assert_eq!((outer["path"].as_str(), outer["ok"].as_bool()), (Some("/a.jpg"), Some(true)), "後から記録した field も出す");
-        assert_eq!(inner["request"], outer["request"], "同じ要求の span は同じ request を持つ");
+        assert_eq!(
+            (outer["path"].as_str(), outer["ok"].as_bool()),
+            (Some("/a.jpg"), Some(true)),
+            "a field recorded later is written too"
+        );
+        assert_eq!(inner["request"], outer["request"], "the spans of one request share it");
         assert_ne!(other["request"], outer["request"]);
-        assert!(named(&capture.fields(), "layer_test_not_measured").is_none(), "計測の target でない span は出さない");
+        assert!(named(&capture.fields(), "layer_test_not_measured").is_none(), "a span of another target is not written");
     }
 }

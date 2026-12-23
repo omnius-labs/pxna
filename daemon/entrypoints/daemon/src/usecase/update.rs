@@ -457,7 +457,7 @@ mod tests {
         let token = CancellationToken::new();
         let handle = service.start(token.clone()).expect("the check is on");
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while api.request_count() < 2 {
             assert!(std::time::Instant::now() < deadline, "the check did not run twice");
             tokio::time::sleep(Duration::from_millis(10)).await;

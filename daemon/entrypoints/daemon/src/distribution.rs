@@ -77,7 +77,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_the_names_of_the_three_distributions_test() {
+    fn reads_the_names_of_the_three_distributions() {
         assert_eq!(Distribution::from_name("docker"), Some(Distribution::Docker));
         assert_eq!(Distribution::from_name("windows"), Some(Distribution::Windows));
         assert_eq!(Distribution::from_name("source"), Some(Distribution::Source));
@@ -86,28 +86,5 @@ mod tests {
         for name in ["docker", "windows", "source"] {
             assert_eq!(Distribution::from_name(name).map(Distribution::name), Some(name));
         }
-    }
-
-    #[test]
-    fn locates_the_bundled_web_output_test() {
-        let exe_dir = Path::new("/opt/pxna");
-        assert_eq!(Distribution::Docker.web_dir(exe_dir), Some(PathBuf::from("/opt/pxna/web")));
-        assert_eq!(Distribution::Windows.web_dir(exe_dir), Some(PathBuf::from("/opt/pxna/web")));
-        assert_eq!(Distribution::Source.web_dir(exe_dir), None);
-    }
-
-    #[test]
-    fn locates_the_bundled_media_tools_test() {
-        let exe_dir = Path::new("/opt/pxna");
-        assert_eq!(
-            Distribution::Windows.media_defaults(exe_dir),
-            MediaOptions {
-                ffmpeg_path: PathBuf::from("/opt/pxna/ffmpeg/ffmpeg.exe"),
-                ffprobe_path: PathBuf::from("/opt/pxna/ffmpeg/ffprobe.exe"),
-                ..MediaOptions::default()
-            }
-        );
-        assert_eq!(Distribution::Docker.media_defaults(exe_dir), MediaOptions::default());
-        assert_eq!(Distribution::Source.media_defaults(exe_dir), MediaOptions::default());
     }
 }

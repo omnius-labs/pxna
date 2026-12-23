@@ -89,40 +89,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_unsafe_requests_with_session_cookie_from_other_origins_test() -> TestResult {
-        assert_eq!(status(Method::POST, &[("cookie", SESSION_COOKIE)]).await?, StatusCode::FORBIDDEN, "Origin がない");
-        assert_eq!(
-            status(Method::POST, &[("cookie", SESSION_COOKIE), ("origin", "http://evil.example")]).await?,
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(status(Method::DELETE, &[("cookie", SESSION_COOKIE), ("origin", "null")]).await?, StatusCode::FORBIDDEN);
-        assert_eq!(
-            status(Method::POST, &[("cookie", "pxna_session=token"), ("origin", "http://evil.example")]).await?,
-            StatusCode::FORBIDDEN,
-            "insecure_cookie の cookie 名"
-        );
-        assert_eq!(
-            status(Method::PUT, &[("cookie", "theme=dark; __Host-pxna_session=token"), ("origin", "http://localhost")]).await?,
-            StatusCode::FORBIDDEN,
-            "port が違う"
-        );
+    async fn an_unsafe_request_with_a_session_cookie_from_another_origin_is_rejected() -> TestResult {
+        for (method, headers, case) in [
+            (Method::POST, &[("cookie", SESSION_COOKIE)][..], "no origin"),
+            (Method::POST, &[("cookie", SESSION_COOKIE), ("origin", "http://evil.example")], "another host"),
+            (Method::DELETE, &[("cookie", SESSION_COOKIE), ("origin", "null")], "a null origin"),
+            (
+                Method::POST,
+                &[("cookie", "pxna_session=token"), ("origin", "http://evil.example")],
+                "the insecure cookie name",
+            ),
+            (
+                Method::PUT,
+                &[("cookie", "theme=dark; __Host-pxna_session=token"), ("origin", "http://localhost")],
+                "another port",
+            ),
+        ] {
+            assert_eq!(status(method, headers).await?, StatusCode::FORBIDDEN, "{case}");
+        }
         Ok(())
     }
 
     #[tokio::test]
-    async fn allows_same_origin_safe_and_cookieless_requests_test() -> TestResult {
-        assert_eq!(
-            status(Method::POST, &[("cookie", SESSION_COOKIE), ("origin", "http://localhost:6050")]).await?,
-            StatusCode::OK
-        );
-        assert_eq!(status(Method::GET, &[("cookie", SESSION_COOKIE), ("origin", "http://evil.example")]).await?, StatusCode::OK);
-        assert_eq!(status(Method::HEAD, &[("cookie", SESSION_COOKIE)]).await?, StatusCode::OK);
-        assert_eq!(status(Method::POST, &[]).await?, StatusCode::OK, "setup とログインの前、bearer の要求");
-        assert_eq!(
-            status(Method::POST, &[("authorization", "Bearer token"), ("origin", "http://evil.example")]).await?,
-            StatusCode::OK
-        );
-        assert_eq!(status(Method::POST, &[("cookie", "theme=dark")]).await?, StatusCode::OK, "セッション以外の cookie");
+    async fn same_origin_safe_and_cookieless_requests_are_allowed() -> TestResult {
+        for (method, headers, case) in [
+            (Method::POST, &[("cookie", SESSION_COOKIE), ("origin", "http://localhost:6050")][..], "the same origin"),
+            (Method::GET, &[("cookie", SESSION_COOKIE), ("origin", "http://evil.example")], "a safe method"),
+            (Method::HEAD, &[("cookie", SESSION_COOKIE)], "a safe method without an origin"),
+            (Method::POST, &[], "before setup and login"),
+            (Method::POST, &[("authorization", "Bearer token"), ("origin", "http://evil.example")], "a bearer request"),
+            (Method::POST, &[("cookie", "theme=dark")], "a cookie that is not of a session"),
+        ] {
+            assert_eq!(status(method, headers).await?, StatusCode::OK, "{case}");
+        }
         Ok(())
     }
 }

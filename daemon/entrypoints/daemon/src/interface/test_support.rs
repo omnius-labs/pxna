@@ -50,7 +50,7 @@ mod support {
         )?))
     }
 
-    /// ハンドラを直接呼ぶテストが渡す、照合済みとみなしたユーザとセッション。
+    /// The user and session that a test calling a handler directly passes as already authenticated.
     pub(crate) fn claims() -> Claims {
         let now = Timestamp::now();
         Claims {
@@ -121,7 +121,7 @@ mod support {
         let status = response.status();
         let headers = response.headers().clone();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
-        // 画像の応答の本文は JSON ではないので、読めなければ `Null` にして、`bytes` から読む。
+        // An image body is not JSON. It becomes `Null` here and is read from `bytes`.
         let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         Ok(HttpResponse {
             status,
@@ -135,7 +135,7 @@ mod support {
         Some(json!({ "username": username, "password": password, "sessionTransport": transport }))
     }
 
-    /// `Set-Cookie` から cookie の `name=value` の部分だけを取り出し、要求の `Cookie` に使える形にする。
+    /// The `name=value` part of `Set-Cookie`, as a request sends it in `Cookie`.
     pub(crate) fn cookie(response: &HttpResponse) -> TestResult<String> {
         let set_cookie = response.set_cookie().ok_or("Set-Cookie is missing")?;
         Ok(set_cookie.split(';').next().ok_or("empty Set-Cookie")?.to_string())

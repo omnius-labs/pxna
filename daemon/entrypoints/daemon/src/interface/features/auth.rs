@@ -172,7 +172,7 @@ mod tests {
     use crate::interface::server::tests::*;
 
     #[tokio::test]
-    async fn login_test() -> TestResult {
+    async fn a_login_answers_a_token_or_a_cookie_by_its_transport() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
@@ -185,22 +185,35 @@ mod tests {
         let cookie_login = send(&router, Method::POST, "/api/v1/auth/login", &[], credentials("owner", "password1", "cookie")).await?;
         assert!(cookie_login.set_cookie().is_some_and(|value| value.contains("HttpOnly; Secure; SameSite=Strict")));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_wrong_password_and_an_unknown_user_are_answered_alike() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let router = router(&fixture);
+        send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
+
         let wrong_password = send(&router, Method::POST, "/api/v1/auth/login", &[], credentials("owner", "password2", "cookie")).await?;
         let unknown_user = send(&router, Method::POST, "/api/v1/auth/login", &[], credentials("nobody", "password1", "cookie")).await?;
         assert_eq!(wrong_password.status, StatusCode::UNAUTHORIZED);
         assert_eq!(unknown_user.status, StatusCode::UNAUTHORIZED);
-        // `requestId` は要求ごとに違うので、それを除いた本文を比べる。
+        // `requestId` differs for every request.
         let without_id = |body: &serde_json::Value| {
             let mut body = body.clone();
             body.as_object_mut().map(|body| body.remove("requestId"));
             body
         };
-        assert_eq!(without_id(&wrong_password.body), without_id(&unknown_user.body), "ユーザ名の有無を本文から区別できない");
+        assert_eq!(
+            without_id(&wrong_password.body),
+            without_id(&unknown_user.body),
+            "the body does not tell whether the user exists"
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn current_user_and_logout_test() -> TestResult {
+    async fn the_current_session_names_its_user_and_transport() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
@@ -213,6 +226,16 @@ mod tests {
         assert_eq!(me.body["session"]["transport"], "cookie");
         assert_eq!(me.body["session"]["status"], "active");
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_logout_ends_the_session_of_either_transport() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let router = router(&fixture);
+        let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
+        let cookie = cookie(&setup)?;
+
         let logout = send(
             &router,
             Method::DELETE,
@@ -222,7 +245,10 @@ mod tests {
         )
         .await?;
         assert_eq!(logout.status, StatusCode::NO_CONTENT);
-        assert!(logout.set_cookie().is_some_and(|value| value.ends_with("Max-Age=0")), "ブラウザに cookie を消させる");
+        assert!(
+            logout.set_cookie().is_some_and(|value| value.ends_with("Max-Age=0")),
+            "the browser is told to drop the cookie"
+        );
         assert_eq!(
             send(&router, Method::GET, "/api/v1/auth/session", &[("cookie", &cookie)], None).await?.status,
             StatusCode::UNAUTHORIZED
@@ -232,7 +258,7 @@ mod tests {
         let bearer = bearer(&login)?;
         let logout = send(&router, Method::DELETE, "/api/v1/auth/session", &[("authorization", &bearer)], None).await?;
         assert_eq!(logout.status, StatusCode::NO_CONTENT);
-        assert!(logout.set_cookie().is_none(), "bearer のセッションには cookie を返さない");
+        assert!(logout.set_cookie().is_none(), "a bearer session has no cookie");
         assert_eq!(
             send(&router, Method::GET, "/api/v1/auth/session", &[("authorization", &bearer)], None).await?.status,
             StatusCode::UNAUTHORIZED

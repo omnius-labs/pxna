@@ -53,7 +53,7 @@ mod tests {
 
     use crate::interface::server::tests::*;
 
-    /// `index.html` と 1 つの asset を置いた web の成果物の directory を作る。
+    /// A web build output with `index.html` and one asset.
     fn web_dist() -> TestResult<tempfile::TempDir> {
         let dist = tempfile::tempdir()?;
         std::fs::write(dist.path().join("index.html"), b"<!doctype html><title>pxna</title>")?;
@@ -63,7 +63,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn web_returns_index_for_web_routes_test() -> TestResult {
+    async fn a_web_route_answers_the_index() -> TestResult {
         let dist = web_dist()?;
         let fixture = fixture_with_web(ArchiveOptions::default(), Some(dist.path().to_path_buf())).await?;
         let router = router(&fixture);
@@ -78,7 +78,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn web_returns_assets_test() -> TestResult {
+    async fn an_asset_is_served_with_its_type() -> TestResult {
         let dist = web_dist()?;
         let fixture = fixture_with_web(ArchiveOptions::default(), Some(dist.path().to_path_buf())).await?;
 
@@ -90,7 +90,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn web_does_not_fall_back_under_api_test() -> TestResult {
+    async fn the_api_does_not_fall_back_to_the_web() -> TestResult {
         let dist = web_dist()?;
         let fixture = fixture_with_web(ArchiveOptions::default(), Some(dist.path().to_path_buf())).await?;
         let router = router(&fixture);
@@ -105,7 +105,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn web_is_not_served_without_dir_test() -> TestResult {
+    async fn nothing_is_served_without_a_web_directory() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let response = send(&router(&fixture), Method::GET, "/", &[], None).await?;
         assert_eq!(response.status, StatusCode::NOT_FOUND);

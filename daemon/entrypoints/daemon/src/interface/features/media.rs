@@ -224,7 +224,7 @@ mod tests {
     use crate::interface::server::tests::*;
 
     #[test]
-    fn media_info_counts_videos_and_unknown_files_in_the_video_pool_test() {
+    fn videos_and_unknown_files_are_probed_on_the_video_budget() {
         assert!(uses_video_pool(MediaKind::of_name("a/clip.MP4")));
         assert!(uses_video_pool(MediaKind::of_name("a/clip.unknown")));
         assert!(!uses_video_pool(MediaKind::of_name("a/photo.heic")));
@@ -261,7 +261,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn media_info_of_an_image_has_the_image_kind_and_no_video_test() -> TestResult {
+    async fn the_media_info_of_an_image_has_no_video() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let root = &fixture.server.state.conf.libraries[0].path;
         image::RgbaImage::new(40, 20).save(root.join("pic.png"))?;
@@ -276,8 +276,8 @@ mod tests {
         assert_eq!(media["kind"], "image");
         assert_eq!(media["image"]["contentType"], "image/png");
         assert_eq!((media["image"]["width"].as_u64(), media["image"]["height"].as_u64()), (Some(40), Some(20)));
-        assert_eq!(media["image"]["shooting"], json!({}), "Exif を持たない画像の撮影情報は空");
-        assert!(media.get("video").is_none(), "画像の応答は video を持たない");
+        assert_eq!(media["image"]["shooting"], json!({}), "an image without Exif has no shooting information");
+        assert!(media.get("video").is_none(), "an image has no video");
         assert!(media["image"]["shooting"].get("latitude").is_none());
 
         std::fs::write(root.join("broken.png"), b"not an image")?;
@@ -294,7 +294,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn video_http_auth_media_playlist_segment_and_close_test() -> TestResult {
+    async fn a_video_session_is_served_and_closed_over_http() -> TestResult {
         let available = ["ffmpeg", "ffprobe"]
             .iter()
             .all(|program| std::process::Command::new(program).arg("-version").output().is_ok_and(|output| output.status.success()));
@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(info.status, StatusCode::OK);
         assert_eq!(info.body["mediaInfo"]["kind"], "video");
         assert_eq!(info.body["mediaInfo"]["video"]["videoCodec"], "mpeg4");
-        assert!(info.body["mediaInfo"].get("image").is_none(), "動画の応答は image を持たない");
+        assert!(info.body["mediaInfo"].get("image").is_none(), "a video has no image");
         let created = send(&router, Method::POST, "/api/v1/libraries/photos/video/sessions", headers, Some(json!({"path":"/clip.mp4"}))).await?;
         assert_eq!(created.status, StatusCode::CREATED);
         let id = created.body["session"]["id"].as_str().ok_or("no id")?;
@@ -376,7 +376,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vp8_and_vp9_webm_are_accepted_and_vp9_starts_a_session_test() -> TestResult {
+    async fn vp8_and_vp9_webm_are_read_and_vp9_is_played() -> TestResult {
         let available = ["ffmpeg", "ffprobe"]
             .iter()
             .all(|program| std::process::Command::new(program).arg("-version").output().is_ok_and(|output| output.status.success()));

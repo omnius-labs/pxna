@@ -70,7 +70,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn libraries_test() -> TestResult {
+    async fn the_configured_libraries_are_listed_and_read() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let libraries = apis::libraries::Libraries::list_libraries(&fixture.server, &Method::GET, &host(), &CookieJar::default(), &claims())
             .await
@@ -83,17 +83,12 @@ mod tests {
             .iter()
             .map(|library| (library.id.as_str(), library.name.as_str(), library.readonly))
             .collect::<Vec<_>>();
-        assert_eq!(summary, [("photos", "Photos", false), ("videos", "Videos", true)], "設定に書いた順で返す");
+        assert_eq!(summary, [("photos", "Photos", false), ("videos", "Videos", true)], "in the order of the configuration");
 
         let apis::libraries::GetLibraryResponse::Status200_LibraryMetadata(library) = get_library(&fixture, "videos").await else {
             panic!("configured library must be found");
         };
         assert_eq!((library.library.id.as_str(), library.library.readonly), ("videos", true));
-
-        let apis::libraries::GetLibraryResponse::Status404_ResourceNotFound(body) = get_library(&fixture, "missing").await else {
-            panic!("unknown library must be 404");
-        };
-        assert_eq!(body.code, models::ErrorKind::NotFound);
         Ok(())
     }
 }

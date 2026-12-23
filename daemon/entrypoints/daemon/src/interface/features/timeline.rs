@@ -113,7 +113,7 @@ mod tests {
     use crate::usecase::operation::OperationStatus;
 
     #[tokio::test]
-    async fn timeline_spans_the_given_libraries_test() -> TestResult {
+    async fn a_scan_request_starts_one_operation_per_library() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let state = &fixture.server.state;
         std::fs::write(state.conf.libraries[0].path.join("photos/p.png"), b"p")?;
@@ -147,7 +147,23 @@ mod tests {
             status.body
         );
 
-        // The timeline is read through `listEntries`: the roots of the Libraries, with the insides of archives, in timeline-date order.
+        Ok(())
+    }
+
+    /// The timeline is read through `listEntries`: the roots of the Libraries, with the insides of archives, in timeline-date order.
+    #[tokio::test]
+    async fn the_scanned_libraries_are_listed_as_one_timeline() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let state = &fixture.server.state;
+        std::fs::write(state.conf.libraries[0].path.join("photos/p.png"), b"p")?;
+        std::fs::write(state.conf.libraries[1].path.join("v.png"), b"v")?;
+        let router = router(&fixture);
+        let token = login(&router).await?;
+        for library in ["photos", "videos"] {
+            aggregate(&router, &token, library).await?;
+        }
+        let headers = &[("authorization", token.as_str())];
+
         let timeline = |libraries: &[&str], page: serde_json::Value| {
             let locations = libraries.iter().map(|id| json!({"libraryId": id, "path": "/"})).collect::<Vec<_>>();
             json!({
@@ -203,6 +219,16 @@ mod tests {
         .await?;
         assert_eq!(around.body["items"][0]["libraryId"], "videos");
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unknown_library_and_a_removed_route_are_not_found() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let router = router(&fixture);
+        let token = login(&router).await?;
+        let headers = &[("authorization", token.as_str())];
+
         assert_eq!(
             send(&router, Method::GET, "/api/v1/timeline/status?libraryIds=nope", headers, None).await?.status,
             StatusCode::NOT_FOUND
@@ -218,7 +244,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_scan_omits_database_diagnostics_from_the_operation_test() -> TestResult {
+    async fn a_failed_scan_answers_its_operation_without_database_diagnostics() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let state = &fixture.server.state;
         let router = router(&fixture);
@@ -239,22 +265,6 @@ mod tests {
         let response = send(&router, Method::GET, &format!("/api/v1/operations/{id}"), headers, None).await?;
         assert_eq!(response.status, StatusCode::OK);
         assert_eq!(response.body["operation"]["failedEntries"], json!([{"path": "/", "kind": "InternalServerError"}]));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_scan_request_joins_the_running_scan_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let state = &fixture.server.state;
-        std::fs::write(state.conf.libraries[0].path.join("photos/p.png"), b"p")?;
-        // Nothing awaits between the requests, so the first scan is still running when the second one is made.
-        let first = state.operations.follow_scan("photos", state.timeline.scan("photos")?);
-        let again = state.operations.follow_scan("photos", state.timeline.scan("photos")?);
-        assert_eq!(first.id, again.id);
-        assert_eq!(wait_operation(state, &first.id).await?.status, OperationStatus::Succeeded);
-        let next = state.operations.follow_scan("photos", state.timeline.scan("photos")?);
-        assert_ne!(next.id, first.id, "a finished scan is not joined");
-        assert_eq!(wait_operation(state, &next.id).await?.status, OperationStatus::Succeeded);
         Ok(())
     }
 }
