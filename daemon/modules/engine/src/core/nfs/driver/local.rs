@@ -379,7 +379,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn summary_and_leaf_details_do_not_follow_links_test() -> TestResult {
+    async fn a_summary_and_the_details_of_a_link_do_not_follow_it() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("child"))?;
         std::fs::write(dir.path().join("image.zip"), b"not opened")?;
@@ -406,7 +406,7 @@ mod tests {
     /// APFS rejects a name that is not valid UTF-8 with `EILSEQ`, so only Linux and the BSDs can hold one.
     #[cfg(all(unix, not(target_os = "macos")))]
     #[tokio::test]
-    async fn summary_rejects_non_utf8_entries_test() -> TestResult {
+    async fn a_summary_rejects_a_name_that_is_not_utf8() -> TestResult {
         use std::os::unix::ffi::OsStringExt as _;
         let dir = tempfile::tempdir()?;
         let driver = driver();
@@ -421,7 +421,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn summary_rejects_special_entries_test() -> TestResult {
+    async fn a_summary_rejects_a_special_file() -> TestResult {
         let dir = tempfile::tempdir()?;
         let driver = driver();
         let socket = std::os::unix::net::UnixListener::bind(dir.path().join("socket"))?;
@@ -484,7 +484,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn follows_named_target_but_not_during_traversal_test() -> TestResult {
+    async fn a_link_is_followed_when_named_but_not_during_a_traversal() -> TestResult {
         let dir = tempfile::tempdir()?;
         let target = dir.path().join("target.txt");
         tokio::fs::write(&target, b"hello").await?;
@@ -517,7 +517,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn does_not_descend_into_linked_directory_test() -> TestResult {
+    async fn a_traversal_does_not_descend_into_a_linked_directory() -> TestResult {
         let dir = tempfile::tempdir()?;
         let sub = dir.path().join("sub");
         tokio::fs::create_dir(&sub).await?;
@@ -538,7 +538,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn broken_link_is_returned_without_target_kind_test() -> TestResult {
+    async fn a_broken_link_is_returned_without_a_target_kind() -> TestResult {
         let dir = tempfile::tempdir()?;
         let link = dir.path().join("broken");
         std::os::unix::fs::symlink(dir.path().join("missing"), &link)?;
