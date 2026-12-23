@@ -644,6 +644,20 @@ mod tests {
     }
 
     #[test]
+    fn summary_options_refuse_a_rating_or_tag_condition() {
+        for (rating, tags) in [(Some("good"), &[][..]), (None, &["trip"][..])] {
+            let request = Conditions {
+                rating,
+                tags,
+                ..Default::default()
+            }
+            .request();
+            let refused = SummaryOptions::from_entries(&request, &[]).err().map(|error| error.kind().clone());
+            assert_eq!(refused, Some(ErrorKind::InvalidInput), "{rating:?} {tags:?}");
+        }
+    }
+
+    #[test]
     fn summary_pages_leave_out_excluded_entries() -> TestResult {
         use EntryType::{File, Folder};
         let data = summary_data(&[("cache", Folder, false), ("a.txt", File, false), ("b.txt", File, false)]);

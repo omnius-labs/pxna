@@ -536,17 +536,19 @@ mod tests {
         state.rating_tags.set_rating(USER, LIBRARY, "/a.png", Some(Rating::Good)).await?;
         state.rating_tags.set_rating(USER, LIBRARY, "/b.png", Some(Rating::Bad)).await?;
         state.rating_tags.set_entry_tags(USER, LIBRARY, "/sub/d.png", &["trip".to_string()]).await?;
-        state.rating_tags.set_entry_tags(USER, LIBRARY, "/a.png", &["trip".to_string()]).await?;
+        state.rating_tags.set_entry_tags(USER, LIBRARY, "/a.png", &["trip".to_string(), "cat".to_string()]).await?;
 
-        let cases: [(Option<&str>, Option<&str>, &[&str], &[&str]); 9] = [
+        let cases: [(Option<&str>, Option<&str>, &[&str], &[&str]); 11] = [
             (None, Some("good"), &[], &["/a.png"]),
             (None, Some("bad"), &[], &["/b.png"]),
             (None, Some("none"), &[], &["/c.png", "/sub/d.png"]),
             (Some("d"), Some("none"), &[], &["/sub/d.png"]),
             (None, None, &["trip"], &["/a.png", "/sub/d.png"]),
+            (None, None, &["trip", "cat"], &["/a.png"]),
             (None, Some("good"), &["trip"], &["/a.png"]),
             (Some("a"), Some("good"), &[], &["/a.png"]),
             (Some("zzz"), Some("good"), &[], &[]),
+            (None, None, &["unused"], &[]),
             (Some("png"), Some("none"), &["trip"], &["/sub/d.png"]),
         ];
         for (query, rating, tags, expected) in cases {
@@ -561,11 +563,16 @@ mod tests {
             assert_eq!(paths(&listing), set(expected), "index: {query:?} {rating:?} {tags:?}");
         }
 
-        // A rating write changes the snapshot id and the result, because the version of ratings and tags is part of the combination.
+        // The snapshot id of a listing with a rating or tag condition ends in the version of ratings and tags, so that pages do not mix two versions.
+        let version = |listing: &Listing| listing.page.snapshot.rsplit_once(".m").map(|(_, version)| version.to_string());
+        assert_eq!(version(&search(&state, None, None, &[], false, "/").await?), None);
         let before = search(&state, None, Some("good"), &[], true, "/").await?;
+        let again = search(&state, None, Some("good"), &[], true, "/").await?;
+        assert!(version(&before).is_some(), "{}", before.page.snapshot);
+        assert_eq!(version(&before), version(&again), "without a write the version stays");
         state.rating_tags.set_rating(USER, LIBRARY, "/c.png", Some(Rating::Good)).await?;
         let after = search(&state, None, Some("good"), &[], true, "/").await?;
-        assert_ne!(before.page.snapshot, after.page.snapshot);
+        assert_ne!(version(&before), version(&after));
         assert_eq!(paths(&after), set(&["/a.png", "/c.png"]));
         let unrated = search(&state, None, Some("none"), &[], true, "/").await?;
         assert_eq!(paths(&unrated), set(&["/sub/d.png"]));

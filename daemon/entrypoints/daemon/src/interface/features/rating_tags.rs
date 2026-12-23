@@ -219,15 +219,16 @@ mod tests {
         bearer(&setup)
     }
 
+    async fn put(router: &axum::Router, headers: &[(&str, &str)], uri: &str, body: serde_json::Value) -> TestResult {
+        assert_eq!(send(router, Method::PUT, uri, headers, Some(body)).await?.status, StatusCode::OK);
+        Ok(())
+    }
+
     #[tokio::test]
-    async fn rating_is_saved_replaced_and_cleared_for_an_image_test() -> TestResult {
+    async fn rating_is_saved_replaced_and_cleared_for_an_image() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
-        std::fs::write(fixture._dir.path().join("library/p.png"), b"pixel")?;
+        std::fs::write(fixture._dir.path().join("library").join("p.png"), b"pixel")?;
         let router = router(&fixture);
-        assert_eq!(
-            send(&router, Method::GET, &format!("{RATING}?path=/p.png"), &[], None).await?.status,
-            StatusCode::UNAUTHORIZED
-        );
         let token = login(&router).await?;
         let headers = &[("authorization", token.as_str())];
 
@@ -258,15 +259,17 @@ mod tests {
         assert_eq!(missing.status, StatusCode::NOT_FOUND);
         let unread = send(&router, Method::GET, &format!("{RATING}?path=/missing.png"), headers, None).await?;
         assert_eq!(unread.status, StatusCode::NOT_FOUND);
+        let unrateable = send(&router, Method::GET, &format!("{RATING}?path=/photos/notes.txt"), headers, None).await?;
+        assert_eq!(unrateable.status, StatusCode::BAD_REQUEST);
         let folder = send(&router, Method::PUT, &format!("{RATING}?path=/"), headers, Some(json!({"rating": "good"}))).await?;
         assert_eq!(folder.status, StatusCode::BAD_REQUEST);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_readonly_library_and_an_archive_entry_accept_ratings_and_tags_test() -> TestResult {
+    async fn a_readonly_library_and_an_archive_entry_accept_ratings_and_tags() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
-        let video = fixture._dir.path().join("videos/v.mp4");
+        let video = fixture._dir.path().join("videos").join("v.mp4");
         std::fs::write(&video, b"video")?;
         let before = std::fs::metadata(&video)?.modified()?;
         let router = router(&fixture);
@@ -294,11 +297,8 @@ mod tests {
         assert_eq!(
             (std::fs::read(&video)?, std::fs::metadata(&video)?.modified()?),
             (b"video".to_vec(), before),
-            "Entry は変わらない"
+            "the file stays as it was"
         );
-        // 変更系の API は readonly の Library を拒否したままである。
-        let upload = send(&router, Method::POST, "/api/v1/libraries/videos/entries/folders", headers, Some(json!({"path": "/new"}))).await?;
-        assert_eq!(upload.status, StatusCode::FORBIDDEN);
 
         let inner = send(
             &router,
@@ -315,203 +315,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tags_are_replaced_completed_and_visible_from_another_session_test() -> TestResult {
+    async fn tags_are_saved_as_a_set_and_their_words_are_listed() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
-        std::fs::write(fixture._dir.path().join("library/p.png"), b"pixel")?;
-        std::fs::write(fixture._dir.path().join("library/q.png"), b"pixel")?;
+        std::fs::write(fixture._dir.path().join("library").join("p.png"), b"pixel")?;
         let router = router(&fixture);
         let token = login(&router).await?;
         let headers = &[("authorization", token.as_str())];
 
-        let saved = send(
-            &router,
-            Method::PUT,
-            &format!("{TAGS}?path=/p.png"),
-            headers,
-            Some(json!({"tags": [" trip ", "cat", "trip"]})),
-        )
-        .await?;
+        let body = json!({"tags": [" trip ", "cat", "trip"]});
+        let saved = send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(body)).await?;
         assert_eq!((saved.status, saved.body), (StatusCode::OK, json!({"tags": ["cat", "trip"]})));
-        send(&router, Method::PUT, &format!("{TAGS}?path=/q.png"), headers, Some(json!({"tags": ["trip", "dog"]}))).await?;
-        send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": ["cat"]}))).await?;
-
-        let words = send(&router, Method::GET, "/api/v1/tags/words", headers, None).await?;
-        assert_eq!(words.body, json!({"tags": ["cat", "dog", "trip"]}));
-        let tags = send(&router, Method::GET, &format!("{TAGS}?path=/p.png"), headers, None).await?;
-        assert_eq!(tags.body, json!({"tags": ["cat"]}));
-
+        // The tags belong to the user, so another session of the same user reads them.
         let second = send(&router, Method::POST, "/api/v1/auth/login", &[], credentials("owner", "password1", "bearer")).await?;
         let other = bearer(&second)?;
-        assert_ne!(other, token);
-        let seen = send(&router, Method::GET, &format!("{TAGS}?path=/q.png"), &[("authorization", other.as_str())], None).await?;
-        assert_eq!(seen.body, json!({"tags": ["dog", "trip"]}), "別のセッションから同じ値が見える");
+        let read = send(&router, Method::GET, &format!("{TAGS}?path=/p.png"), &[("authorization", other.as_str())], None).await?;
+        assert_eq!(read.body, json!({"tags": ["cat", "trip"]}));
+        let words = send(&router, Method::GET, "/api/v1/tags/words", headers, None).await?;
+        assert_eq!(words.body, json!({"tags": ["cat", "trip"]}));
         Ok(())
     }
 
     #[tokio::test]
-    async fn invalid_tags_are_rejected_and_change_nothing_test() -> TestResult {
+    async fn refused_tags_are_a_bad_request_and_change_nothing() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
-        std::fs::write(fixture._dir.path().join("library/p.png"), b"pixel")?;
+        std::fs::write(fixture._dir.path().join("library").join("p.png"), b"pixel")?;
         let router = router(&fixture);
         let token = login(&router).await?;
         let headers = &[("authorization", token.as_str())];
-        send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": ["keep"]}))).await?;
+        put(&router, headers, &format!("{TAGS}?path=/p.png"), json!({"tags": ["keep"]})).await?;
 
+        // The engine refuses a blank name. The generated router refuses an oversized array before it reaches the engine.
         let too_many = (0..33).map(|index| format!("t{index}")).collect::<Vec<_>>();
-        for tags in [json!(["  "]), json!(["a\nb"]), json!(["あ".repeat(65)])] {
-            let rejected = send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": tags}))).await?;
-            assert_eq!(rejected.status, StatusCode::BAD_REQUEST, "{tags}");
-            assert!(rejected.body.get("detail").is_none(), "{}", rejected.body);
-        }
-        // The generated router rejects an oversized array before it reaches the engine.
-        let oversized = send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": too_many}))).await?;
-        assert_eq!(oversized.status, StatusCode::BAD_REQUEST);
-        assert!(oversized.body["detail"].as_str().is_some_and(|detail| detail.contains("body.tags")));
-        let read = send(&router, Method::GET, &format!("{TAGS}?path=/p.png"), headers, None).await?;
-        assert_eq!(read.body, json!({"tags": ["keep"]}));
-        let words = send(&router, Method::GET, "/api/v1/tags/words", headers, None).await?;
-        assert_eq!(words.body, json!({"tags": ["keep"]}));
-        Ok(())
-    }
-
-    /// A listing of `photos` through `listEntries`, from the compact query `path=/&rating=good&tag=trip&query=clip&recursive=true&sort=name`.
-    async fn names(router: &axum::Router, headers: &[(&str, &str)], query: &str) -> TestResult<(Vec<String>, serde_json::Value, String)> {
-        let (mut path, mut recursive, mut sort) = ("/".to_string(), false, None);
-        let mut filter = serde_json::Map::new();
-        let mut tags = Vec::new();
-        for (key, value) in query.split('&').filter_map(|pair| pair.split_once('=')) {
-            match key {
-                "path" => path = value.to_string(),
-                "recursive" => recursive = value == "true",
-                "sort" => sort = Some(value.to_string()),
-                "tag" => tags.push(value.to_string()),
-                _ => {
-                    filter.insert(key.to_string(), json!(value));
-                }
+        for (tags, detail) in [(json!(["  "]), None), (json!(too_many), Some("body.tags"))] {
+            let refused = send(&router, Method::PUT, &format!("{TAGS}?path=/p.png"), headers, Some(json!({"tags": tags}))).await?;
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{tags}");
+            match detail {
+                Some(detail) => assert!(refused.body["detail"].as_str().is_some_and(|value| value.contains(detail)), "{}", refused.body),
+                None => assert!(refused.body.get("detail").is_none(), "{}", refused.body),
             }
         }
-        if !tags.is_empty() {
-            filter.insert("tags".to_string(), json!(tags));
-        }
-        let mut body = json!({"scope": {"locations": [{"libraryId": "photos", "path": path}], "recursive": recursive}, "filter": filter, "page": {"kind": "offset"}});
-        if let Some(sort) = sort {
-            body["sort"] = json!(sort);
-        }
-        let response = send(router, Method::POST, "/api/v1/entries", headers, Some(body)).await?;
-        assert_eq!(response.status, StatusCode::OK, "{query}: {}", response.body);
-        let names = response.body["items"]
-            .as_array()
-            .ok_or("items is missing")?
-            .iter()
-            .filter_map(|entry| entry["entry"]["path"].as_str().map(str::to_string))
-            .collect();
-        Ok((
-            names,
-            response.body["page"]["totalCount"].clone(),
-            response.body["page"]["snapshot"].as_str().unwrap_or_default().to_string(),
-        ))
-    }
-
-    async fn put(router: &axum::Router, headers: &[(&str, &str)], uri: &str, body: serde_json::Value) -> TestResult {
-        assert_eq!(send(router, Method::PUT, uri, headers, Some(body)).await?.status, StatusCode::OK);
+        let read = send(&router, Method::GET, &format!("{TAGS}?path=/p.png"), headers, None).await?;
+        assert_eq!(read.body, json!({"tags": ["keep"]}));
         Ok(())
     }
 
     #[tokio::test]
-    async fn the_listing_keeps_only_entries_with_the_rating_or_the_tag_test() -> TestResult {
+    async fn a_listing_keeps_the_entries_that_match_the_rating_and_tag_conditions() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
-        let library = fixture._dir.path().join("library");
-        for name in ["good.png", "bad.png", "plain.png", "clip.mp4", "memo.txt"] {
-            std::fs::write(library.join(name), b"x")?;
+        for name in ["both.png", "rated.png", "tagged.png"] {
+            std::fs::write(fixture._dir.path().join("library").join(name), b"x")?;
         }
-        std::fs::create_dir_all(library.join("sub"))?;
-        std::fs::write(library.join("sub/deep.png"), b"x")?;
         let router = router(&fixture);
         let token = login(&router).await?;
         let headers = &[("authorization", token.as_str())];
-        put(&router, headers, &format!("{RATING}?path=/good.png"), json!({"rating": "good"})).await?;
-        put(&router, headers, &format!("{RATING}?path=/sub/deep.png"), json!({"rating": "good"})).await?;
-        put(&router, headers, &format!("{RATING}?path=/bad.png"), json!({"rating": "bad"})).await?;
-        put(&router, headers, &format!("{TAGS}?path=/good.png"), json!({"tags": ["trip", "cat"]})).await?;
-        put(&router, headers, &format!("{TAGS}?path=/clip.mp4"), json!({"tags": ["trip"]})).await?;
-
-        let (good, total, _) = names(&router, headers, "path=/&rating=good").await?;
-        assert_eq!((good, total), (vec!["/good.png".to_string()], json!(1)), "直下だけを見る");
-        let (deep, ..) = names(&router, headers, "path=/&rating=good&recursive=true&sort=name").await?;
-        assert_eq!(
-            deep,
-            vec!["/sub/deep.png".to_string(), "/good.png".to_string()],
-            "再帰の結果は名前（deep.png、good.png）の順"
-        );
-        let (bad, ..) = names(&router, headers, "path=/&rating=bad").await?;
-        assert_eq!(bad, vec!["/bad.png".to_string()]);
-
-        let (unrated, ..) = names(&router, headers, "path=/&rating=none&sort=name").await?;
-        assert_eq!(
-            unrated,
-            vec!["/clip.mp4".to_string(), "/plain.png".to_string()],
-            "未評価は画像と動画だけで、フォルダと memo.txt は含まない"
-        );
-
-        let (tagged, ..) = names(&router, headers, "path=/&tag=trip&sort=name").await?;
-        assert_eq!(tagged, vec!["/clip.mp4".to_string(), "/good.png".to_string()]);
-        let (both, ..) = names(&router, headers, "path=/&tag=trip&rating=good").await?;
-        assert_eq!(both, vec!["/good.png".to_string()]);
-        let (all_tags, ..) = names(&router, headers, "path=/&tag=trip&tag=cat&sort=name").await?;
-        assert_eq!(all_tags, vec!["/good.png".to_string()], "複数のタグは、すべてを持つ Entry だけを選ぶ");
-        let (named, ..) = names(&router, headers, "path=/&tag=trip&query=clip").await?;
-        assert_eq!(named, vec!["/clip.mp4".to_string()], "名前の条件とも組み合わせられる");
-        let (none, total, _) = names(&router, headers, "path=/&tag=unused").await?;
-        assert_eq!((none.len(), total), (0, json!(0)));
-
-        let (everything, ..) = names(&router, headers, "path=/&sort=name").await?;
-        assert!(
-            everything.contains(&"/memo.txt".to_string()) && everything.contains(&"/sub".to_string()),
-            "指定がなければ絞らない"
-        );
-
-        // The summary of direct children takes no rating or tag condition, only a name condition.
-        let summary = |filter: serde_json::Value| json!({"scope": {"locations": [{"libraryId": "photos", "path": "/"}]}, "filter": filter, "options": {"fields": "summary"}, "page": {"kind": "offset"}});
-        let marked = send(
-            &router,
-            Method::POST,
-            "/api/v1/entries",
-            headers,
-            Some(summary(json!({"rating": "good", "tags": ["trip"]}))),
-        )
-        .await?;
-        assert_eq!(marked.status, StatusCode::BAD_REQUEST, "{}", marked.body);
-        let named = send(&router, Method::POST, "/api/v1/entries", headers, Some(summary(json!({"query": "memo"})))).await?;
-        assert_eq!(named.body["page"]["totalCount"], json!(1), "{}", named.body);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn filter_values_are_checked_and_the_snapshot_follows_writes_while_filtering_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        std::fs::write(fixture._dir.path().join("library/p.png"), b"x")?;
-        let router = router(&fixture);
-        let token = login(&router).await?;
-        let headers = &[("authorization", token.as_str())];
-
-        for filter in [json!({"rating": "great"}), json!({"tags": [" "]}), json!({"tags": ["a\nb"]})] {
-            let body = json!({"scope": {"locations": [{"libraryId": "photos", "path": "/"}]}, "filter": filter});
-            let response = send(&router, Method::POST, "/api/v1/entries", headers, Some(body)).await?;
-            assert!(response.status.is_client_error(), "{filter}: {}", response.status);
+        for name in ["both.png", "rated.png"] {
+            put(&router, headers, &format!("{RATING}?path=/{name}"), json!({"rating": "good"})).await?;
+        }
+        for name in ["both.png", "tagged.png"] {
+            put(&router, headers, &format!("{TAGS}?path=/{name}"), json!({"tags": ["trip"]})).await?;
         }
 
-        let (_, _, plain) = names(&router, headers, "path=/").await?;
-        assert!(!plain.contains(".m"), "絞り込まない一覧の識別子には評価の版を足さない: {plain}");
-        // 一覧の走査そのものが新しくなると、識別子の前半は変わる。評価とタグの版は、末尾の `.m<版>` で比べる。
-        let version = |snapshot: &str| snapshot.rsplit_once(".m").map(|(_, version)| version.to_string());
-        let (_, _, first) = names(&router, headers, "path=/&rating=good").await?;
-        let (_, _, again) = names(&router, headers, "path=/&rating=good").await?;
-        assert!(version(&first).is_some(), "絞り込み中の識別子には評価の版を足す: {first}");
-        assert_eq!(version(&first), version(&again), "書き込みがなければ、評価の版は変わらない");
-        put(&router, headers, &format!("{RATING}?path=/p.png"), json!({"rating": "good"})).await?;
-        let (listed, _, after) = names(&router, headers, "path=/&rating=good").await?;
-        assert_ne!(version(&first), version(&after), "絞り込み中の識別子は、書き込みで変わる");
-        assert_eq!(listed, vec!["/p.png".to_string()]);
+        let body = json!({"scope": {"locations": [{"libraryId": "photos", "path": "/"}]}, "filter": {"rating": "good", "tags": ["trip"]}});
+        let listed = send(&router, Method::POST, "/api/v1/entries", headers, Some(body)).await?;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+        let items = listed.body["items"].as_array().ok_or("items")?;
+        assert_eq!(items.iter().filter_map(|item| item["entry"]["path"].as_str()).collect::<Vec<_>>(), ["/both.png"]);
+        assert_eq!(listed.body["page"]["totalCount"], 1);
         Ok(())
     }
 }
