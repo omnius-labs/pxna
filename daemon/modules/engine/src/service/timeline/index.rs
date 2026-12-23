@@ -2046,7 +2046,9 @@ END
     fn a_month_ends_at_the_first_day_of_the_next_one() -> TestResult {
         assert_eq!(TimelineIndex::month_end("2024-02")?, "2024-03-01T00:00:00");
         assert_eq!(TimelineIndex::month_end("2024-12")?, "2025-01-01T00:00:00");
-        assert!(TimelineIndex::month_end("2024-13").is_err());
+        for month in ["2024-13", "2024-2", "202402"] {
+            assert!(TimelineIndex::month_end(month).is_err(), "{month}");
+        }
         Ok(())
     }
 

@@ -84,7 +84,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mixed_selection_is_copied_moved_and_deleted_in_one_request_each_test() -> TestResult {
+    async fn a_mixed_selection_is_copied_moved_and_deleted_in_one_request_each() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let root = fixture.server.state.conf.libraries[0].path.clone();
         std::fs::create_dir_all(root.join("album/sub"))?;
@@ -133,7 +133,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_move_within_a_library_answers_a_terminal_operation_test() -> TestResult {
+    async fn one_move_within_a_library_answers_a_terminal_operation() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let client = Client::new(&fixture).await?;
         let moved = client
@@ -161,7 +161,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_checks_before_a_command_starts_keep_their_statuses_test() -> TestResult {
+    async fn the_checks_before_a_command_starts_keep_their_statuses() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let client = Client::new(&fixture).await?;
         let cases = [

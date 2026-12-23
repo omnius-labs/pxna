@@ -169,13 +169,12 @@ mod tests {
     use crate::interface::server::tests::*;
 
     #[tokio::test]
-    async fn content_stream_ranges_empty_file_and_etag_test() -> TestResult {
+    async fn a_large_file_is_streamed_in_frames_and_a_range_of_it_is_not_capped() -> TestResult {
         use futures::StreamExt as _;
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "bearer")).await?;
         let bearer = bearer(&setup)?;
-        let headers = &[("authorization", bearer.as_str())];
         let root = &fixture.server.state.conf.libraries[0].path;
         let large_len = 256 * 1024 * 1024;
         std::fs::File::create(root.join("large.bin"))?.set_len(large_len)?;
@@ -200,9 +199,21 @@ mod tests {
             .body(Body::empty())?;
         let range = router.clone().oneshot(range).await?;
         assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
-        assert_eq!(range.headers()[http::header::CONTENT_LENGTH], large_len.to_string(), "Range を旧 128 MiB 上限で切らない");
-        drop(range);
-        std::fs::write(root.join("empty.bin"), b"")?;
+        assert_eq!(
+            range.headers()[http::header::CONTENT_LENGTH],
+            large_len.to_string(),
+            "a range is not cut at the former limit of 128 MiB"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_empty_file_is_read_whole_and_satisfies_no_range() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let router = router(&fixture);
+        let bearer = login(&router).await?;
+        let headers = &[("authorization", bearer.as_str())];
+        std::fs::write(fixture.server.state.conf.libraries[0].path.join("empty.bin"), b"")?;
         let empty = send(&router, Method::GET, "/api/v1/libraries/photos/entries/content?path=/empty.bin", headers, None).await?;
         assert_eq!(empty.status, StatusCode::OK);
         assert_eq!(empty.header("content-length"), Some("0"));
@@ -216,28 +227,31 @@ mod tests {
         .await?;
         assert_eq!(unsatisfied.status, StatusCode::RANGE_NOT_SATISFIABLE);
         assert_eq!(unsatisfied.header("content-range"), Some("bytes */0"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_etag_of_a_file_changes_with_its_content() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let router = router(&fixture);
+        let bearer = login(&router).await?;
+        let headers = &[("authorization", bearer.as_str())];
         let uri = "/api/v1/libraries/photos/entries/content?path=/photos/notes.txt";
         let original = send(&router, Method::GET, uri, headers, None).await?;
         let repeated = send(&router, Method::GET, uri, headers, None).await?;
         assert!(original.header("etag").is_some());
         assert_eq!(original.header("etag"), repeated.header("etag"));
-        std::fs::write(root.join("photos/notes.txt"), b"changed content")?;
+        std::fs::write(fixture.server.state.conf.libraries[0].path.join("photos").join("notes.txt"), b"changed content")?;
         let changed = send(&router, Method::GET, uri, headers, None).await?;
         assert_ne!(original.header("etag"), changed.header("etag"));
         Ok(())
     }
 
-    async fn read(fixture: &Fixture, path: &str, range: Option<&str>) -> apis::entries::ReadFileContentResponse {
-        let header = models::ReadFileContentHeaderParams { range: range.map(str::to_string) };
-        let params = models::ReadFileContentPathParams { library_id: "photos".to_string() };
-        let query = models::ReadFileContentQueryParams {
-            path: path.to_string(),
-            offset: None,
-            limit: None,
-        };
-        apis::entries::Entries::read_file_content(&fixture.server, &Method::GET, &host(), &CookieJar::default(), &claims(), &header, &params, &query)
-            .await
-            .unwrap()
+    async fn read(router: &axum::Router, token: &str, path: &str, range: Option<&str>) -> TestResult<HttpResponse> {
+        let uri = format!("/api/v1/libraries/photos/entries/content?path={path}");
+        let mut headers = vec![("authorization", token)];
+        headers.extend(range.map(|range| ("range", range)));
+        send(router, Method::GET, &uri, &headers, None).await
     }
 
     async fn get_entry(fixture: &Fixture, path: &str, view: Option<models::EntryView>) -> apis::entries::GetEntryMetadataResponse {
@@ -248,96 +262,71 @@ mod tests {
             .unwrap()
     }
 
-    fn error_kind(response: apis::entries::ReadFileContentResponse) -> Option<(u16, models::ErrorKind)> {
-        use apis::entries::ReadFileContentResponse as R;
-        match response {
-            R::Status400_InvalidRequest(body) => Some((400, body.code)),
-            R::Status403_TheRequestedResourceCannotBeAccessedOrWritten(body) => Some((403, body.code)),
-            R::Status404_ResourceNotFound(body) => Some((404, body.code)),
-            R::Status409_TheRequestConflictsWithTheCurrentStateOfTheTarget(body) => Some((409, body.code)),
-            R::Status416_RequestedByteRangeCannotBeSatisfied(body) => Some((416, body.code)),
-            R::Status500_InternalServerError(body) => Some((500, body.code)),
-            _ => None,
-        }
-    }
-
     #[tokio::test]
-    async fn archive_file_itself_test() -> TestResult {
+    async fn an_archive_is_read_as_its_own_bytes() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
-        let apis::entries::ReadFileContentResponse::Status200_FullOrRequestedFileBytes { body, .. } = read(&fixture, "/photos/a.7z", None).await else {
-            panic!("file endpoint must return the archive bytes");
-        };
-        assert_eq!(body.0, std::fs::read(&fixture.archive)?);
+        let router = router(&fixture);
+        let bearer = login(&router).await?;
+        let response = read(&router, &bearer, "/photos/a.7z", None).await?;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+        assert_eq!(response.bytes, std::fs::read(&fixture.archive)?);
         Ok(())
     }
 
     #[tokio::test]
-    async fn archive_inner_content_test() -> TestResult {
+    async fn a_file_inside_an_archive_is_read_at_any_depth_allowed() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
-        let apis::entries::ReadFileContentResponse::Status200_FullOrRequestedFileBytes { body, .. } = read(&fixture, "/photos/a.7z/dir/x.png", None).await else {
-            panic!("inner file must be readable");
-        };
-        assert_eq!(body.0, b"pixel");
-
-        let apis::entries::ReadFileContentResponse::Status200_FullOrRequestedFileBytes { body, .. } = read(&fixture, "/photos/outer.7z/inner.7z/x.png", None).await else {
-            panic!("nested inner file must be readable");
-        };
-        assert_eq!(body.0, b"inner pixel");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn archive_inner_range_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let apis::entries::ReadFileContentResponse::Status206_PartialFileBytes { body, content_range, .. } = read(&fixture, "/photos/a.7z/dir/x.png", Some("bytes=1-3")).await
-        else {
-            panic!("range request must return 206");
-        };
-        assert_eq!(body.0, b"ixe");
-        assert_eq!(content_range.as_deref(), Some("bytes 1-3/5"));
-
-        assert_eq!(
-            error_kind(read(&fixture, "/photos/a.7z/dir/x.png", Some("bytes=10-")).await),
-            Some((416, models::ErrorKind::RangeNotSatisfiable))
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn library_boundary_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        for path in ["/../state/storage/archive/cache.sqlite3", "/photos/../../x", "/C:/Windows"] {
-            assert_eq!(error_kind(read(&fixture, path, None).await), Some((400, models::ErrorKind::InvalidRequest)), "{path}");
+        let router = router(&fixture);
+        let bearer = login(&router).await?;
+        for (path, content) in [("/photos/a.7z/dir/x.png", &b"pixel"[..]), ("/photos/outer.7z/inner.7z/x.png", b"inner pixel")] {
+            let response = read(&router, &bearer, path, None).await?;
+            assert_eq!(response.status, StatusCode::OK, "{path}: {}", response.body);
+            assert_eq!(response.bytes, content, "{path}");
         }
         Ok(())
     }
 
     #[tokio::test]
-    async fn not_an_archive_test() -> TestResult {
+    async fn a_range_of_a_file_inside_an_archive_is_served() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
-        assert_eq!(
-            error_kind(read(&fixture, "/photos/notes.txt/x", None).await),
-            Some((400, models::ErrorKind::UnsupportedType))
-        );
+        let router = router(&fixture);
+        let bearer = login(&router).await?;
+        let response = read(&router, &bearer, "/photos/a.7z/dir/x.png", Some("bytes=1-3")).await?;
+        assert_eq!(response.status, StatusCode::PARTIAL_CONTENT, "{}", response.body);
+        assert_eq!(response.bytes, b"ixe");
+        assert_eq!(response.header("content-range"), Some("bytes 1-3/5"));
+
+        let beyond = read(&router, &bearer, "/photos/a.7z/dir/x.png", Some("bytes=10-")).await?;
+        assert_eq!(beyond.status, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(beyond.body["code"], "RangeNotSatisfiable");
         Ok(())
     }
 
     #[tokio::test]
-    async fn max_depth_test() -> TestResult {
+    async fn a_refused_read_answers_the_status_and_code_of_its_reason() -> TestResult {
         let fixture = fixture(ArchiveOptions {
             max_nested_depth: 1,
             ..ArchiveOptions::default()
         })
         .await?;
-        assert_eq!(
-            error_kind(read(&fixture, "/photos/outer.7z/inner.7z/x.png", None).await),
-            Some((400, models::ErrorKind::LimitExceeded))
-        );
+        let router = router(&fixture);
+        let bearer = login(&router).await?;
+        for (path, code) in [
+            ("/../state/storage/archive/cache.sqlite3", "InvalidRequest"),
+            ("/photos/../../x", "InvalidRequest"),
+            ("/C:/Windows", "InvalidRequest"),
+            ("/photos/notes.txt/x", "UnsupportedType"),
+            ("/photos/outer.7z/inner.7z/x.png", "LimitExceeded"),
+        ] {
+            let response = read(&router, &bearer, path, None).await?;
+            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(response.body["code"], code, "{path}");
+        }
         Ok(())
     }
 
     #[tokio::test]
-    async fn create_publishes_under_another_name_and_a_write_refuses_rename_test() -> TestResult {
+    async fn a_created_file_is_published_under_another_name_when_its_name_is_taken() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "bearer")).await?;
@@ -361,6 +350,14 @@ mod tests {
         .await?;
         assert_eq!(fresh.body["entry"]["path"], "/photos/fresh.txt", "a free path is used as it is");
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_write_of_content_refuses_to_rename() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let router = router(&fixture);
+        let bearer = login(&router).await?;
         let rename = binary(
             &router,
             "/api/v1/libraries/photos/entries/content?path=/photos/notes.txt&conflict=rename",
@@ -374,7 +371,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn metadata_reads_the_face_the_view_names_test() -> TestResult {
+    async fn metadata_reads_the_face_the_view_names() -> TestResult {
         use models::EntryView::{File, Folder};
         let fixture = fixture(ArchiveOptions::default()).await?;
         for (path, view, archive) in [

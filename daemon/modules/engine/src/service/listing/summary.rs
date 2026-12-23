@@ -658,6 +658,29 @@ mod tests {
     }
 
     #[test]
+    fn summary_options_take_one_location_and_its_direct_children_only() {
+        type Change<'a> = &'a dyn Fn(&mut ListRequest);
+        let refused: [(&str, Change); 4] = [
+            ("two locations", &|request| {
+                let location = request.scope.locations[0].clone();
+                request.scope.locations.push(location);
+            }),
+            ("recursion", &|request| request.scope.recursive = Some(true)),
+            ("a kind other than folders and archives", &|request| {
+                request.filter.as_mut().unwrap().kinds = Some(vec!["image".to_string()])
+            }),
+            ("a cursor page", &|request| request.page.as_mut().unwrap().kind = PageKind::Cursor),
+        ];
+        for (case, change) in refused {
+            let mut request = Conditions::default().request();
+            assert!(SummaryOptions::from_entries(&request, &[]).is_ok(), "{case}");
+            change(&mut request);
+            let error = SummaryOptions::from_entries(&request, &[]).map(|_| ()).unwrap_err();
+            assert_eq!(*error.kind(), ErrorKind::InvalidInput, "{case}");
+        }
+    }
+
+    #[test]
     fn summary_pages_leave_out_excluded_entries() -> TestResult {
         use EntryType::{File, Folder};
         let data = summary_data(&[("cache", Folder, false), ("a.txt", File, false), ("b.txt", File, false)]);

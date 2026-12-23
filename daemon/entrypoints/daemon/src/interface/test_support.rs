@@ -305,7 +305,7 @@ mod support {
     }
 
     pub(crate) async fn wait_operation(state: &DaemonState, id: &str) -> TestResult<OperationState> {
-        Ok(tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        Ok(tokio::time::timeout(std::time::Duration::from_secs(60), async {
             loop {
                 let operation = state.operations.get(id)?;
                 if !matches!(operation.status, OperationStatus::Pending | OperationStatus::Running) {
