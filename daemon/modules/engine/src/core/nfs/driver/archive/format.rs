@@ -57,20 +57,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_supported_signatures_test() {
-        assert_eq!(ArchiveFormat::detect(b"PK\x03\x04data").unwrap(), ArchiveFormat::Zip);
-        assert_eq!(ArchiveFormat::detect(b"PK\x05\x06data").unwrap(), ArchiveFormat::Zip);
-        assert_eq!(ArchiveFormat::detect(b"PK\x07\x08data").unwrap(), ArchiveFormat::Zip);
-        assert_eq!(ArchiveFormat::detect(b"7z\xBC\xAF\x27\x1Cdata").unwrap(), ArchiveFormat::SevenZip);
+    fn detects_the_format_by_its_signature() {
+        for (bytes, expected) in [
+            (&b"PK\x03\x04data"[..], Ok(ArchiveFormat::Zip)),
+            (b"PK\x05\x06data", Ok(ArchiveFormat::Zip)),
+            (b"PK\x07\x08data", Ok(ArchiveFormat::Zip)),
+            (b"7z\xBC\xAF\x27\x1Cdata", Ok(ArchiveFormat::SevenZip)),
+            (b"not an archive", Err(ErrorKind::UnsupportedType)),
+        ] {
+            let detected = ArchiveFormat::detect(bytes).map_err(|error| error.kind().clone());
+            assert_eq!(detected, expected, "{bytes:?}");
+        }
     }
 
     #[test]
-    fn rejects_unknown_signature_test() {
-        assert_eq!(ArchiveFormat::detect(b"not an archive").unwrap_err().kind(), &ErrorKind::UnsupportedType);
-    }
-
-    #[test]
-    fn rejects_known_extension_mismatch_test() {
+    fn rejects_the_extension_of_another_format() {
         assert_eq!(
             ArchiveFormat::SevenZip.validate_extension(Path::new("a.zip")).unwrap_err().kind(),
             &ErrorKind::InvalidFormat
@@ -81,7 +82,7 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_supported_extensions_test() {
+    fn recognizes_the_supported_extensions() {
         assert!(ArchiveFormat::supports_path("/data/a.zip"));
         assert!(ArchiveFormat::supports_path("/data/a.ZIP"));
         assert!(ArchiveFormat::supports_path("a.7z"));

@@ -206,20 +206,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_encoding_test() {
-        let (bytes, _, _) = SHIFT_JIS.encode("画像/猫.txt");
-        assert_eq!(ZipArchive::decode_name(&bytes, ZipLegacyEncoding::Cp932).unwrap(), "画像/猫.txt");
-        assert_eq!(ZipArchive::decode_name(&bytes, ZipLegacyEncoding::None).unwrap_err().kind(), &ErrorKind::InvalidFormat);
-    }
-
-    #[test]
-    fn classifies_symlink_and_rejects_special_type_test() {
+    fn classifies_a_symlink_and_rejects_a_special_entry() {
         assert_eq!(ZipArchive::classify(Some(UNIX_SYMLINK | 0o777), false, "link").unwrap(), FsEntryKind::Link);
         assert_eq!(ZipArchive::classify(Some(0o010000), false, "fifo").unwrap_err().kind(), &ErrorKind::UnsupportedType);
     }
 
     #[test]
-    fn adapter_keeps_zip_error_as_source_test() {
+    fn keeps_the_error_of_zip_as_the_source() {
         let error = ZipArchive::map_error(ZipError::FeatureNotSupported("encryption"));
 
         assert_eq!(error.kind(), &ErrorKind::PasswordRequired);

@@ -178,10 +178,7 @@ impl<V> IndexCacheState<V> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::atomic::{AtomicUsize, Ordering},
-        time::Duration,
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::core::nfs::SourceFingerprint;
@@ -204,23 +201,16 @@ mod tests {
         cache
             .get_or_inspect(identity(name), move || async move {
                 calls.fetch_add(1, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                // Stays pending once, so that a second caller arrives while this one is inspecting.
+                tokio::task::yield_now().await;
                 result()
             })
             .await
     }
 
+    /// Concurrency: two requests for one archive must not inspect it twice.
     #[tokio::test]
-    async fn hit_does_not_inspect_again_test() {
-        let cache = IndexCache::new(100);
-        let calls = Arc::new(AtomicUsize::new(0));
-        open(&cache, "a", &calls, || Ok(Sized(10))).await.unwrap();
-        open(&cache, "a", &calls, || Ok(Sized(10))).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn concurrent_miss_is_single_flight_test() {
+    async fn concurrent_misses_inspect_once() {
         let cache = Arc::new(IndexCache::new(100));
         let calls = Arc::new(AtomicUsize::new(0));
         let (a, b) = tokio::join!(open(&cache, "a", &calls, || Ok(Sized(10))), open(&cache, "a", &calls, || Ok(Sized(10))));
@@ -229,7 +219,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deterministic_failure_is_negative_cached_test() {
+    async fn a_failure_that_would_repeat_is_cached() {
         let cache = IndexCache::new(1024);
         let calls = Arc::new(AtomicUsize::new(0));
         let broken = || Err(Error::new(ErrorKind::InvalidFormat).with_internal_message("broken"));
@@ -241,7 +231,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn io_failure_is_not_cached_test() {
+    async fn a_failure_of_io_is_not_cached() {
         let cache = IndexCache::new(1024);
         let calls = Arc::new(AtomicUsize::new(0));
         let io_error = || Err(Error::new(ErrorKind::IoError));
@@ -251,7 +241,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn evicts_least_recently_used_test() {
+    async fn the_least_recently_used_value_is_evicted() {
         let cache = IndexCache::new(20);
         let calls = Arc::new(AtomicUsize::new(0));
         open(&cache, "a", &calls, || Ok(Sized(10))).await.unwrap();
@@ -261,13 +251,13 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
         open(&cache, "a", &calls, || Ok(Sized(10))).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 3, "最近使った a は残る");
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "`a`, used recently, stays");
         open(&cache, "b", &calls, || Ok(Sized(10))).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 4, "最も古い b が外れている");
+        assert_eq!(calls.load(Ordering::SeqCst), 4, "`b`, the oldest, is gone");
     }
 
     #[tokio::test]
-    async fn oversized_value_is_not_cached_test() {
+    async fn a_value_larger_than_the_capacity_is_not_cached() {
         let cache = IndexCache::new(5);
         let calls = Arc::new(AtomicUsize::new(0));
         open(&cache, "a", &calls, || Ok(Sized(10))).await.unwrap();

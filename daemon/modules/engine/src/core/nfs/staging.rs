@@ -320,123 +320,88 @@ mod tests {
         Ok(staging)
     }
 
+    fn published(dst: &Path, replaced: bool) -> Publish {
+        Publish::Published {
+            dst: dst.to_str().unwrap().to_string(),
+            replaced,
+        }
+    }
+
+    /// The name and the content of every file in `dir`, in name order.
+    fn files(dir: &Path) -> TestResult<Vec<(String, Vec<u8>)>> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            files.push((entry.file_name().to_string_lossy().into_owned(), std::fs::read(entry.path())?));
+        }
+        files.sort();
+        Ok(files)
+    }
+
+    fn file(name: &str, content: &[u8]) -> (String, Vec<u8>) {
+        (name.to_string(), content.to_vec())
+    }
+
+    /// Data loss: publishing is how staged content reaches a file of the user.
     #[tokio::test]
-    async fn mutation_publication_fail_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let dst = dir.path().join("photo.jpg");
+    async fn a_publication_to_a_free_name_takes_it() -> TestResult {
+        for policy in [ConflictPolicy::Fail, ConflictPolicy::Skip, ConflictPolicy::Overwrite, ConflictPolicy::Rename] {
+            let dir = tempfile::tempdir()?;
+            let dst = dir.path().join("photo.jpg");
 
-        let staging = staged(dir.path(), b"new").await?;
-        let published = staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await?;
-        assert_eq!(
-            published,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: false
-            }
-        );
-        assert_eq!(tokio::fs::read(&dst).await?, b"new");
-
-        let staging = staged(dir.path(), b"newer").await?;
-        let e = staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await.unwrap_err();
-        assert_eq!(*e.kind(), ErrorKind::AlreadyExists);
-        assert_eq!(tokio::fs::read(&dst).await?, b"new", "既存を壊さない");
-
+            let staging = staged(dir.path(), b"new").await?;
+            assert_eq!(staging.publish(dst.to_str().unwrap(), policy).await?, published(&dst, false), "{policy:?}");
+            assert_eq!(files(dir.path())?, [file("photo.jpg", b"new")], "{policy:?}");
+        }
         Ok(())
     }
 
+    /// Data loss: only `Overwrite` may change the file that is there.
     #[tokio::test]
-    async fn mutation_publication_skip_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let dst = dir.path().join("photo.jpg");
+    async fn a_publication_onto_an_existing_file_follows_the_conflict_policy() -> TestResult {
+        for (policy, expected, left) in [
+            (ConflictPolicy::Fail, Err(ErrorKind::AlreadyExists), vec![file("photo.jpg", b"old")]),
+            (ConflictPolicy::Skip, Ok(None), vec![file("photo.jpg", b"old")]),
+            (ConflictPolicy::Overwrite, Ok(Some(("photo.jpg", true))), vec![file("photo.jpg", b"new")]),
+            (
+                ConflictPolicy::Rename,
+                Ok(Some(("photo (1).jpg", false))),
+                vec![file("photo (1).jpg", b"new"), file("photo.jpg", b"old")],
+            ),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let expected = expected.map(|taken: Option<(&str, bool)>| taken.map_or(Publish::Skipped, |(name, replaced)| published(&dir.path().join(name), replaced)));
+            let dst = dir.path().join("photo.jpg");
+            std::fs::write(&dst, b"old")?;
 
-        let staging = staged(dir.path(), b"new").await?;
-        assert_eq!(
-            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Skip).await?,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: false
-            }
-        );
-
-        let staging = staged(dir.path(), b"newer").await?;
-        let staging_path = staging.path().to_path_buf();
-        assert_eq!(staging.publish(dst.to_str().unwrap(), ConflictPolicy::Skip).await?, Publish::Skipped);
-        assert_eq!(tokio::fs::read(&dst).await?, b"new", "既存に触れない");
-        assert!(!staging_path.exists(), "skip した staging は削除される");
-
+            let staging = staged(dir.path(), b"new").await?;
+            let outcome = staging.publish(dst.to_str().unwrap(), policy).await.map_err(|error| error.kind().clone());
+            assert_eq!(outcome, expected, "{policy:?}");
+            assert_eq!(files(dir.path())?, left, "{policy:?}");
+        }
         Ok(())
     }
 
+    /// Data loss: a number that is taken belongs to another file.
     #[tokio::test]
-    async fn mutation_publication_overwrite_test() -> TestResult {
+    async fn a_renamed_publication_takes_the_next_free_number() -> TestResult {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
-
-        let staging = staged(dir.path(), b"new").await?;
-        assert_eq!(
-            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: false
-            },
-            "a vacant name is created even with overwrite"
-        );
-
-        let staging = staged(dir.path(), b"newer").await?;
-        assert_eq!(
-            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: true
-            }
-        );
-        assert_eq!(tokio::fs::read(&dst).await?, b"newer");
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn mutation_publication_rename_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let dst = dir.path().join("photo.jpg");
-
-        let staging = staged(dir.path(), b"a").await?;
-        assert_eq!(
-            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: false
-            }
-        );
-
-        let staging = staged(dir.path(), b"b").await?;
-        let expected = dir.path().join("photo (1).jpg");
-        assert_eq!(
-            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
-            Publish::Published {
-                dst: expected.to_str().unwrap().to_string(),
-                replaced: false
-            }
-        );
-        assert_eq!(tokio::fs::read(&dst).await?, b"a");
-        assert_eq!(tokio::fs::read(&expected).await?, b"b");
+        std::fs::write(&dst, b"a")?;
+        std::fs::write(dir.path().join("photo (1).jpg"), b"b")?;
 
         let staging = staged(dir.path(), b"c").await?;
-        let expected = dir.path().join("photo (2).jpg");
         assert_eq!(
             staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
-            Publish::Published {
-                dst: expected.to_str().unwrap().to_string(),
-                replaced: false
-            }
+            published(&dir.path().join("photo (2).jpg"), false)
         );
-
+        assert_eq!(files(dir.path())?, [file("photo (1).jpg", b"b"), file("photo (2).jpg", b"c"), file("photo.jpg", b"a")]);
         Ok(())
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn mutation_publication_overwrite_replaces_a_link_itself_test() -> TestResult {
+    async fn an_overwrite_replaces_a_link_itself_and_not_its_target() -> TestResult {
         let dir = tempfile::tempdir()?;
         let target = dir.path().join("target.jpg");
         let dst = dir.path().join("photo.jpg");
@@ -444,50 +409,40 @@ mod tests {
         std::os::unix::fs::symlink(&target, &dst)?;
 
         let staging = staged(dir.path(), b"new").await?;
-        assert_eq!(
-            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?,
-            Publish::Published {
-                dst: dst.to_str().unwrap().to_string(),
-                replaced: true
-            }
-        );
+        assert_eq!(staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?, published(&dst, true));
         assert!(!tokio::fs::symlink_metadata(&dst).await?.is_symlink(), "the link entry itself is replaced");
         assert_eq!(tokio::fs::read(&dst).await?, b"new");
         assert_eq!(tokio::fs::read(&target).await?, b"target", "the link target is untouched");
-
         Ok(())
     }
 
     #[test]
-    fn candidate_name_test() {
-        assert_eq!(StagingPublisher::candidate_name("photo.jpg", 1), "photo (1).jpg");
-        assert_eq!(StagingPublisher::candidate_name("folder", 1), "folder (1)");
-        assert_eq!(StagingPublisher::candidate_name(".profile", 1), ".profile (1)");
-        assert_eq!(StagingPublisher::candidate_name("archive.tar.gz", 3), "archive.tar (3).gz");
+    fn a_candidate_name_numbers_the_name_before_its_extension() {
+        for (name, number, candidate) in [
+            ("photo.jpg", 1, "photo (1).jpg"),
+            ("folder", 1, "folder (1)"),
+            (".profile", 1, ".profile (1)"),
+            ("archive.tar.gz", 3, "archive.tar (3).gz"),
+        ] {
+            assert_eq!(StagingPublisher::candidate_name(name, number), candidate, "{name}");
+        }
     }
 
     #[tokio::test]
-    async fn staging_location_test() -> TestResult {
+    async fn a_staging_file_is_beside_its_destination_until_it_is_published() -> TestResult {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
 
-        let mut staging = StagingFile::create(dir.path(), "0001", live()).await?;
-        staging.write_all(b"new").await?;
-
-        let staging_path = staging.path().to_path_buf();
-        assert_eq!(staging_path.parent(), Some(dir.path()), "destination と同じ directory に作る");
-        assert!(staging_path.file_name().and_then(|n| n.to_str()).unwrap().starts_with(STAGING_PREFIX));
-        assert!(!dst.exists(), "publish 前に destination へ現れない");
-
-        staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await?;
-        assert!(dst.exists());
-        assert!(!staging_path.exists());
-
+        let staging = staged(dir.path(), b"new").await?;
+        assert_eq!(staging.len(), 3);
+        assert_eq!(staging.path().parent(), Some(dir.path()), "in the directory of the destination");
+        assert!(staging.path().file_name().and_then(|n| n.to_str()).unwrap().starts_with(STAGING_PREFIX));
+        assert!(!dst.exists(), "nothing appears at the destination before the publication");
         Ok(())
     }
 
     #[tokio::test]
-    async fn staging_is_removed_on_drop_test() -> TestResult {
+    async fn a_dropped_staging_file_is_removed() -> TestResult {
         let dir = tempfile::tempdir()?;
 
         let staging = staged(dir.path(), b"new").await?;
@@ -496,12 +451,12 @@ mod tests {
 
         drop(staging);
         assert!(!staging_path.exists());
-
         Ok(())
     }
 
+    /// Concurrency: a caller that is dropped while the file is being created must not leave the file behind.
     #[test]
-    fn staging_is_removed_when_its_creation_is_dropped_test() -> TestResult {
+    fn dropping_the_creation_of_a_staging_file_removes_it() -> TestResult {
         let dir = tempfile::tempdir()?;
         let live = live();
 
@@ -516,55 +471,52 @@ mod tests {
 
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
         assert!(live.lock().is_empty());
-
         Ok(())
     }
 
     #[tokio::test]
-    async fn publish_rejects_destination_outside_of_directory_test() -> TestResult {
+    async fn a_destination_outside_the_staging_directory_is_refused() -> TestResult {
         let dir = tempfile::tempdir()?;
         let other = dir.path().join("sub");
         tokio::fs::create_dir(&other).await?;
 
         let staging = staged(dir.path(), b"new").await?;
         let dst = other.join("photo.jpg");
-        let e = staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await.unwrap_err();
-        assert_eq!(*e.kind(), ErrorKind::InvalidInput);
-
+        let error = staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await.unwrap_err();
+        assert_eq!(*error.kind(), ErrorKind::InvalidInput);
         Ok(())
     }
 
+    /// Data loss: the sweep deletes files in a folder of the user.
     #[tokio::test]
-    async fn sweep_removes_only_old_orphans_test() -> TestResult {
+    async fn a_sweep_removes_only_old_orphans() -> TestResult {
         let dir = tempfile::tempdir()?;
         let live = live();
+        let old_time = SystemTime::now() - STAGING_MAX_AGE - Duration::from_secs(60);
+        let age = |path: &Path| std::fs::File::options().write(true).open(path)?.set_modified(old_time);
 
-        // 生存中の staging
+        // A staging file in use, as old as the orphan.
         let alive = StagingFile::create(dir.path(), "alive", live.clone()).await?;
         let alive_path = alive.path().to_path_buf();
+        age(&alive_path)?;
 
-        // 古い孤児
         let old = dir.path().join(format!("{STAGING_PREFIX}old"));
         tokio::fs::write(&old, b"x").await?;
-        std::fs::File::options()
-            .write(true)
-            .open(&old)?
-            .set_modified(SystemTime::now() - STAGING_MAX_AGE - Duration::from_secs(60))?;
+        age(&old)?;
 
-        // 新しい孤児
         let fresh = dir.path().join(format!("{STAGING_PREFIX}fresh"));
         tokio::fs::write(&fresh, b"x").await?;
 
-        // staging ではない file
         let normal = dir.path().join("photo.jpg");
         tokio::fs::write(&normal, b"x").await?;
+        age(&normal)?;
 
         let removed = StagingSweeper::sweep(dir.path(), &live, SystemTime::now() - STAGING_MAX_AGE).await?;
         assert_eq!(removed, 1);
-        assert!(!old.exists(), "古い孤児を削除する");
-        assert!(fresh.exists(), "新しい孤児は残す");
-        assert!(alive_path.exists(), "生存中の staging は残す");
-        assert!(normal.exists(), "staging でない file には触れない");
+        assert!(!old.exists(), "an old orphan is removed");
+        assert!(fresh.exists(), "a fresh orphan stays");
+        assert!(alive_path.exists(), "a staging file in use stays");
+        assert!(normal.exists(), "a file that is not a staging file stays");
 
         drop(alive);
         Ok(())

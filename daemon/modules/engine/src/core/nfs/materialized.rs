@@ -148,7 +148,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn borrowed_lease_keeps_file_test() -> TestResult {
+    async fn a_borrowed_file_stays_after_its_handles_are_dropped() -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("a.txt");
         tokio::fs::write(&path, b"hello").await?;
@@ -163,8 +163,9 @@ mod tests {
         Ok(())
     }
 
+    /// Concurrency: a reader that holds a clone must not lose the file.
     #[tokio::test]
-    async fn owned_temp_is_removed_after_last_clone_test() -> TestResult {
+    async fn an_owned_temp_is_removed_with_its_last_clone() -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("a.tmp");
         tokio::fs::write(&path, b"hello").await?;
@@ -172,15 +173,15 @@ mod tests {
         let a = MaterializedFile::owned_temp(&path);
         let b = a.clone();
         drop(a);
-        assert!(path.exists(), "clone が残っている間は削除しない");
+        assert!(path.exists(), "kept while a clone is alive");
         drop(b);
-        assert!(!path.exists(), "最後の clone が drop されたら削除する");
+        assert!(!path.exists(), "removed when the last clone is dropped");
 
         Ok(())
     }
 
     #[tokio::test]
-    async fn opened_file_holds_lease_test() -> TestResult {
+    async fn an_opened_file_keeps_its_temp_alive() -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("a.tmp");
         tokio::fs::write(&path, b"hello").await?;
@@ -188,7 +189,7 @@ mod tests {
         let materialized = MaterializedFile::owned_temp(&path);
         let mut opened = materialized.open().await?;
         drop(materialized);
-        assert!(path.exists(), "OpenedFile が lease を保持している");
+        assert!(path.exists(), "the opened file holds the lease");
 
         let mut buf = String::new();
         opened.read_to_string(&mut buf).await?;
