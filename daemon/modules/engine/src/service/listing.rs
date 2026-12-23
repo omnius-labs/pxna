@@ -1145,14 +1145,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_recursive_walk_skips_hidden_folders() -> TestResult {
+    async fn a_recursive_walk_skips_hidden_folders_and_files() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir_all(dir.path().join("library/.hidden/deep"))?;
         std::fs::create_dir_all(dir.path().join("library/visible"))?;
         std::fs::write(dir.path().join("library/.hidden/deep/secret.txt"), b"secret")?;
         std::fs::write(dir.path().join("library/visible/show.txt"), b"show")?;
+        std::fs::write(dir.path().join("library/visible/.secret.txt"), b"secret")?;
         assert_eq!(walk_library(dir.path(), false, 100).await?.0, ["/visible", "/visible/show.txt"]);
-        assert_eq!(walk_library(dir.path(), true, 100).await?.0.len(), 5);
+        assert_eq!(walk_library(dir.path(), true, 100).await?.0.len(), 6);
         Ok(())
     }
 }

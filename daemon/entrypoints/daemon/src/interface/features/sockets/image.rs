@@ -143,7 +143,7 @@ mod tests {
                     if let Ok(socket) = self.try_open(Some(&self.cookie), Some(&origin), None).await {
                         return socket;
                     }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             })
             .await?)
@@ -307,16 +307,24 @@ mod tests {
             Ok(())
         }
 
-        /// Expects the answer to a new item of a missing file to be the next thing that arrives, so that nothing the daemon queued before it is left.
-        async fn expect_nothing_more(socket: &mut Socket, id: u64) -> TestResult {
-            Wire::want(socket, vec![Wire::wanted(id, "/photos/missing.png", "thumbnail", "visible", 0)]).await?;
-            loop {
-                match Wire::next_event(socket).await? {
-                    Event::Text(ServerMessage::Failed { id: failed, .. }) if failed == id => return Ok(()),
-                    Event::Ping => {}
-                    other => return Err(format!("something else arrived: {other:?}").into()),
+        /// Expects the image of a new item to be all that arrives, so that nothing the daemon queued before it is left.
+        /// `cached` is an image in the cache. The daemon sends text first and images by class and order, so this item, which comes last in both, follows everything queued.
+        async fn expect_nothing_more(socket: &mut Socket, id: u64, cached: &str) -> TestResult {
+            Wire::want(socket, vec![Wire::wanted(id, cached, "thumbnail", "prefetch", u32::MAX)]).await?;
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    match Wire::next_event(socket).await? {
+                        Event::Frame(header, chunk) if header.id == id => {
+                            if header.offset + chunk.len() as u64 == header.total {
+                                return Ok(());
+                            }
+                        }
+                        Event::Ping => {}
+                        other => return Err(format!("something else arrived: {other:?}").into()),
+                    }
                 }
-            }
+            })
+            .await?
         }
 
         async fn expect_close(socket: &mut Socket) -> TestResult<Option<u16>> {
@@ -371,13 +379,7 @@ mod tests {
 
         drop(first);
         // The place frees when the daemon notices the connection ended.
-        let origin = format!("http://{}", harness.addr);
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while harness.try_open(Some(&harness.cookie), Some(&origin), None).await.is_err() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await?;
+        harness.open_when_free().await?;
         Ok(())
     }
 
@@ -516,7 +518,7 @@ mod tests {
             }
         }
         assert_eq!(texts, [ServerMessage::Unchanged { id: 2 }]);
-        Wire::expect_nothing_more(&mut socket, 4).await?;
+        Wire::expect_nothing_more(&mut socket, 4, "/photos/a.png").await?;
         Ok(())
     }
 
@@ -664,7 +666,7 @@ mod tests {
         // Background starts only when nothing above it runs or waits.
         Wire::until(|| harness.pool().try_acquire(WorkClass::Background).is_some()).await;
         assert_eq!(harness.cached_files(), 2 * one_job, "only one more job ran than the warm-up");
-        Wire::expect_nothing_more(&mut socket, 10).await?;
+        Wire::expect_nothing_more(&mut socket, 10, "/photos/5.png").await?;
         Ok(())
     }
 
@@ -735,7 +737,10 @@ mod tests {
         )
         .await?;
         Wire::drop_items(&mut socket, &[1, 99]).await?;
-        Wire::expect_nothing_more(&mut socket, 2).await?;
+        // No image can be made while the slots are taken, so an answer in text shows that the socket is open and that nothing came before it.
+        Wire::want(&mut socket, vec![Wire::wanted(2, "/photos/missing.png", "thumbnail", "visible", 0)]).await?;
+        let next = Wire::next_event(&mut socket).await?;
+        assert!(matches!(next, Event::Text(ServerMessage::Failed { id: 2, .. })), "{next:?}");
         Ok(())
     }
 

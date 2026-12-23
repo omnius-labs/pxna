@@ -844,6 +844,10 @@ mod tests {
 
         let direct = client.list(body(under_x(false, false), json!({}), json!({}))).await?;
         assert_eq!(listed(&direct)?, ["photos:/x/a.txt", "photos:/x/pack.7z", "photos:/x/sub"]);
+        let archive_root = json!({"locations": [place("photos", "/x/pack.7z")]});
+        let in_archive = client.list(body(archive_root, json!({}), json!({}))).await?;
+        assert_eq!(listed(&in_archive)?, ["photos:/x/pack.7z/dir", "photos:/x/pack.7z/y.txt"]);
+        assert_eq!(in_archive["items"][0]["entry"]["kind"], "folder", "{in_archive}");
         let hidden = client.list(body(under_x(true, false), json!({"kinds": ["image"]}), json!({"includeHidden": true}))).await?;
         assert_eq!(listed(&hidden)?, ["photos:/x/sub/.dot.png", "photos:/x/sub/deep.png"]);
         let folders_first = client.list(body(under_x(false, false), json!({}), json!({"foldersFirst": true}))).await?;
