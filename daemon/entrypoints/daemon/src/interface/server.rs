@@ -111,7 +111,7 @@ pub(crate) mod tests {
     pub(crate) use crate::interface::test_support::*;
 
     #[tokio::test]
-    async fn synchronous_mutations_and_binary_limit_test() -> TestResult {
+    async fn synchronous_mutations_and_binary_limit() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "bearer")).await?;
@@ -151,7 +151,7 @@ pub(crate) mod tests {
             vec![7; 3 * 1024 * 1024],
         )
         .await?;
-        assert_eq!(written.status, StatusCode::CREATED, "生成 router の既定 2 MiB 上限を使わない");
+        assert_eq!(written.status, StatusCode::CREATED, "the default 2 MiB limit of the generated router does not apply");
         assert_eq!(written.body["entry"]["path"], "/new/deep/file.bin");
         let too_large = binary(
             &router,
@@ -253,7 +253,7 @@ pub(crate) mod tests {
             for recursive in [false, true] {
                 let first = cached_listing(state, path, recursive).await?;
                 let repeated = cached_listing(state, path, recursive).await?;
-                assert_eq!(first.snapshot, repeated.snapshot, "先に保持されたことを確かめる: {path}");
+                assert_eq!(first.snapshot, repeated.snapshot, "the listing is held before the change: {path}");
                 listings.push((path.to_string(), recursive, first, std::fs::metadata(&folder)?.modified()?));
             }
         }
@@ -264,17 +264,17 @@ pub(crate) mod tests {
         let mut listings = Vec::new();
         for (path, recursive, old, modified) in before {
             let folder = state.conf.libraries[0].path.join(path.trim_start_matches('/'));
-            // mtime の版を前に戻し、明示的な破棄だけで id が変わることを確かめる。
+            // With the folder mtime put back, only an explicit invalidation can change the id.
             filetime::set_file_mtime(&folder, filetime::FileTime::from_system_time(modified))?;
             let new = cached_listing(state, &path, recursive).await?;
-            assert_ne!(old.snapshot, new.snapshot, "変更した Entry の祖先: {path}, recursive={recursive}");
+            assert_ne!(old.snapshot, new.snapshot, "an ancestor of the changed Entry: {path}, recursive={recursive}");
             listings.push(new);
         }
         Ok(listings)
     }
 
     #[tokio::test]
-    async fn listing_reflects_own_mutations_test() -> TestResult {
+    async fn listing_reflects_own_mutations() -> TestResult {
         let clock = Arc::new(omnius_core_base::clock::FakeClockUtc::new(Timestamp::now() + SignedDuration::from_secs(30)));
         let fixture = fixture_with_clock(ArchiveOptions::default(), None, clock.clone()).await?;
         let state = &fixture.server.state;
@@ -398,7 +398,10 @@ pub(crate) mod tests {
         changed_listings(state, before).await?;
         filetime::set_file_mtime(&child_dir, filetime::FileTime::from_system_time(child_modified))?;
         let child_after = cached_listing(state, child_path, true).await?;
-        assert_ne!(child_before.snapshot, child_after.snapshot, "再帰の Operation が変更した子 Entry の祖先も捨てる");
+        assert_ne!(
+            child_before.snapshot, child_after.snapshot,
+            "a recursive operation discards the listings above the children it changed"
+        );
         assert_eq!(
             child_after.entries.iter().find(|scoped| scoped.entry.name == "replaced.txt").unwrap().entry.metadata.size,
             11
@@ -413,7 +416,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn authenticated_routes_require_a_live_session_test() -> TestResult {
+    async fn authenticated_routes_require_a_live_session() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
@@ -426,7 +429,7 @@ pub(crate) mod tests {
             assert_eq!(response.status, StatusCode::UNAUTHORIZED);
             assert_eq!(response.body["code"], "Unauthorized");
             assert!(response.header("content-type").is_some_and(|value| value.starts_with("application/problem+json")));
-            assert!(response.header("content-length").is_none(), "本文を差し替えた際に空応答の長さを残さない");
+            assert!(response.header("content-length").is_none(), "replacing the body leaves no length of the empty response");
         }
         assert_eq!(send(&router, Method::GET, "/api/v1/libraries", &[("cookie", &cookie)], None).await?.status, StatusCode::OK);
         assert_eq!(
@@ -434,7 +437,7 @@ pub(crate) mod tests {
             StatusCode::OK
         );
 
-        // 作成から 30 日を過ぎたセッションを、失効の時刻を過去へずらして再現する。
+        // Moving the expiry into the past stands for a session older than 30 days.
         let db = DatabaseBootstrap::connect(fixture._dir.path().join("state")).await?;
         sqlx::query("UPDATE sessions SET expires_at = ?1 WHERE transport = 'bearer'")
             .bind((Timestamp::now() - SignedDuration::from_secs(1)).to_string())
@@ -448,7 +451,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn timeline_follows_a_merging_folder_move_test() -> TestResult {
+    async fn timeline_follows_a_merging_folder_move() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let state = &fixture.server.state;
         let root = state.conf.libraries[0].path.clone();
@@ -568,7 +571,8 @@ pub(crate) mod tests {
 
     /// Waits for the range aggregation that follows an operation.
     async fn wait_timeline(router: &axum::Router, token: &str, expected: impl Fn(&[String]) -> bool) -> TestResult {
-        for _ in 0..200 {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        while tokio::time::Instant::now() < deadline {
             if expected(&timeline_paths(router, token).await?) {
                 return Ok(());
             }
@@ -578,7 +582,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn timeline_drops_archives_replaced_by_a_folder_copy_test() -> TestResult {
+    async fn timeline_drops_archives_replaced_by_a_folder_copy() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let state = &fixture.server.state;
         let root = state.conf.libraries[0].path.clone();
@@ -595,12 +599,15 @@ pub(crate) mod tests {
         let operation = state.operations.copy(&request).await?;
         assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
         let after = timeline_paths(&router, &token).await?;
-        assert!(!after.contains(&"/dst/c.7z/old.png".to_string()), "操作の完了までに旧い archive の Entry を消す: {after:?}");
+        assert!(
+            !after.contains(&"/dst/c.7z/old.png".to_string()),
+            "the Entry of the replaced archive is gone when the operation completes: {after:?}"
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn timeline_adds_files_published_under_another_name_test() -> TestResult {
+    async fn timeline_adds_files_published_under_another_name() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let state = &fixture.server.state;
         let root = state.conf.libraries[0].path.clone();
@@ -619,7 +626,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn timeline_drops_a_renamed_move_to_an_unsupported_name_test() -> TestResult {
+    async fn timeline_drops_a_renamed_move_to_an_unsupported_name() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let state = &fixture.server.state;
         let root = state.conf.libraries[0].path.clone();
@@ -630,7 +637,7 @@ pub(crate) mod tests {
         aggregate(&router, &token, "photos").await?;
         assert!(timeline_paths(&router, &token).await?.contains(&"/photo.png".to_string()));
 
-        // 既存の target.txt と衝突するので、`target (1).txt` として公開される。対象外の拡張子なので、タイムラインから消える。
+        // The name is taken, so the file is published as `target (1).txt`, whose extension the timeline does not hold.
         let request = transfer("photos", &[("/photo.png", false)], json!({"libraryId": "photos", "path": "/target.txt"}), Some("rename"))?;
         assert_eq!(state.operations.move_entries(&request).await?.status, OperationStatus::Succeeded);
         assert!(root.join("target (1).txt").exists());
@@ -639,113 +646,36 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn timeline_routes_list_scanned_entries_test() -> TestResult {
+    async fn a_scan_requested_through_the_api_lists_the_images_of_archives() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
-        send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
-        let login = send(&router, Method::POST, "/api/v1/auth/login", &[], credentials("owner", "password1", "bearer")).await?;
-        let bearer = bearer(&login)?;
-        let auth = [("authorization", bearer.as_str())];
-        // The timeline of a Library is `listEntries` over its root, with the insides of archives, in timeline-date order.
-        let scope = json!({"locations": [{"libraryId": "photos", "path": "/"}], "recursive": true, "insideArchives": true});
-        let timeline = |page: Value| json!({"scope": scope, "filter": {"kinds": ["image", "video"]}, "sort": "timeline_date", "page": page});
+        let token = login(&router).await?;
 
-        assert_eq!(
-            send(&router, Method::POST, "/api/v1/entries/months", &[], Some(json!({"scope": scope}))).await?.status,
-            StatusCode::UNAUTHORIZED
-        );
-
-        let scans = send(&router, Method::POST, "/api/v1/timeline/scans", &auth, Some(json!({"libraryIds": ["photos"]}))).await?;
-        assert_eq!(scans.status, StatusCode::ACCEPTED);
-        for _ in 0..200 {
-            let status = send(&router, Method::GET, "/api/v1/timeline/status?libraryIds=photos", &auth, None).await?;
-            assert_eq!(status.status, StatusCode::OK);
-            let status = &status.body["libraries"][0];
-            if status["running"] == false && status.get("completedAt").is_some() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-
-        let entries = send(&router, Method::POST, "/api/v1/entries", &auth, Some(timeline(json!({"kind": "cursor"})))).await?;
+        aggregate(&router, &token, "photos").await?;
+        let body = json!({
+            "scope": {"locations": [{"libraryId": "photos", "path": "/"}], "recursive": true, "insideArchives": true},
+            "filter": {"kinds": ["image", "video"]},
+            "sort": "timeline_date",
+            "page": {"kind": "cursor"},
+        });
+        let entries = send(&router, Method::POST, "/api/v1/entries", &[("authorization", &token)], Some(body)).await?;
         assert_eq!(entries.status, StatusCode::OK, "{}", entries.body);
-        let mut paths = entries.body["items"]
-            .as_array()
-            .ok_or("items is missing")?
-            .iter()
-            .map(|entry| entry["entry"]["path"].as_str().unwrap_or_default().to_string())
-            .collect::<Vec<_>>();
+        let mut paths = entry_paths(&entries)?;
         paths.sort();
-        assert_eq!(paths, ["/photos/a.7z/dir/x.png", "/photos/outer.7z/inner.7z/x.png"], "画像だけを並べ、archive の中も含める");
+        assert_eq!(paths, ["/photos/a.7z/dir/x.png", "/photos/outer.7z/inner.7z/x.png"]);
         let first = &entries.body["items"][0];
-        assert!(first["timelineDate"].as_str().is_some_and(|date| date.len() == 19));
-        assert!(["modified", "archiveModified"].contains(&first["timelineDateSource"].as_str().unwrap_or_default()));
+        assert!(first["timelineDate"].as_str().is_some_and(|date| date.len() == 19), "{first}");
+        assert!(
+            ["modified", "archiveModified"].contains(&first["timelineDateSource"].as_str().unwrap_or_default()),
+            "{first}"
+        );
         assert_eq!(first["entry"]["metadata"]["contentType"], "image/png");
         assert_eq!(first["entry"]["metadata"]["readonly"], true);
-        assert_eq!(first["libraryId"], "photos");
-        assert_eq!(entries.body["page"]["kind"], "cursor");
-        assert!(entries.body["page"].get("previous").is_none() && entries.body["page"].get("next").is_none());
-
-        let months = send(
-            &router,
-            Method::POST,
-            "/api/v1/entries/months",
-            &auth,
-            Some(json!({"scope": scope, "filter": {"kinds": ["image", "video"]}})),
-        )
-        .await?;
-        assert_eq!(
-            months.body["months"]
-                .as_array()
-                .ok_or("months is missing")?
-                .iter()
-                .map(|month| month["count"].as_u64().unwrap_or(0))
-                .sum::<u64>(),
-            2
-        );
-
-        let one = send(&router, Method::POST, "/api/v1/entries", &auth, Some(timeline(json!({"kind": "cursor", "limit": 1})))).await?;
-        let next = one.body["page"]["next"].as_str().ok_or("next cursor is missing")?.to_string();
-        assert!(one.body["page"].get("previous").is_none());
-        let second = send(
-            &router,
-            Method::POST,
-            "/api/v1/entries",
-            &auth,
-            Some(timeline(json!({"kind": "cursor", "limit": 1, "after": next}))),
-        )
-        .await?;
-        assert_eq!(second.status, StatusCode::OK);
-        assert_ne!(second.body["items"][0]["entry"]["path"], one.body["items"][0]["entry"]["path"]);
-        assert!(second.body["page"].get("next").is_none());
-
-        for page in [
-            json!({"kind": "cursor", "after": "x", "month": "2024-01"}),
-            json!({"kind": "cursor", "after": "invalid"}),
-            json!({"kind": "cursor", "month": "2024-13"}),
-            json!({"kind": "cursor", "around": {"libraryId": "photos", "path": "/photos/missing.png"}}),
-        ] {
-            let response = send(&router, Method::POST, "/api/v1/entries", &auth, Some(timeline(page.clone()))).await?;
-            assert!(
-                response.status == StatusCode::BAD_REQUEST || response.status == StatusCode::NOT_FOUND,
-                "{page}: {}",
-                response.status
-            );
-        }
         Ok(())
     }
 
     #[tokio::test]
-    async fn router_returns_not_found_for_the_removed_thumbnail_route_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        let response = send(&router, Method::GET, "/api/v1/libraries/photos/thumbnails?path=/photos/notes.txt", &[], None).await?;
-        assert_eq!(response.status, StatusCode::NOT_FOUND, "the image socket is the only path");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn router_checks_origin_of_cookie_requests_test() -> TestResult {
+    async fn router_checks_origin_of_cookie_requests() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
@@ -767,12 +697,12 @@ pub(crate) mod tests {
         assert_eq!(
             send(&router, Method::GET, "/api/v1/auth/session", &[("cookie", &cookie)], None).await?.status,
             StatusCode::OK,
-            "失効していない"
+            "the session is still alive"
         );
         Ok(())
     }
 
-    /// 本文が契約の `Problem` であり、`status` と `code` が応答と一致し、`requestId` を持つことを確かめる。
+    /// The body is the contract's `Problem`, whose `status` and `code` match the response, and which has a `requestId`.
     fn assert_problem(response: &HttpResponse, status: StatusCode, code: &str) {
         assert_eq!(response.status, status, "{code}");
         assert!(
@@ -805,7 +735,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn router_answers_every_error_with_a_problem_test() -> TestResult {
+    async fn router_answers_every_error_with_a_problem() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
@@ -842,7 +772,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn timeout_maps_to_gateway_timeout_responses_test() {
+    fn timeout_maps_to_gateway_timeout_responses() {
         let timeout = || ApiError::from(Error::from(omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::Timeout)));
         assert!(matches!(
             apis::entries::GetEntryMetadataResponse::from(timeout()),

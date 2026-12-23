@@ -567,6 +567,8 @@ mod tests {
             ("photos", "/photos/a.7z/dir/x.png"),
             ("videos", "/photos/p1.png"),
             ("photos", "/missing.png"),
+            ("photos", "/"),
+            ("nolibrary", "/x.png"),
         ] {
             let error = page(state, &["photos", "videos"], &options, &around(library, path), 3).await.unwrap_err();
             assert_eq!(*error.kind(), ErrorKind::NotFound, "{library}{path}");
@@ -834,6 +836,15 @@ mod tests {
             timeline.months(&scope, &selections, &good).await?,
             [("2024-03".to_string(), 1), ("2024-01".to_string(), 1), ("2023-12".to_string(), 1)]
         );
+        // The order is kept for later pages, so a write of ratings must replace it.
+        state.rating_tags.set_rating("owner", "videos", "/x/v1.mp4", Some(Rating::Good)).await?;
+        let mut selections = HashMap::new();
+        for library in ["photos", "videos"] {
+            selections.insert(library.to_string(), good.marks().select(&state.rating_tags, "owner", library).await?);
+        }
+        let found = timeline.page(&scope, &selections, &good, &TimelineAnchor::Newest, 100).await?;
+        assert_eq!(listed(&found), strings(&["photos:/photos/p1.png", "videos:/x/v1.mp4", "photos:/top.png", "videos:/v2.png"]));
+
         let unrated = options(true, false, None, Some("none"), &["image"]);
         let mut selections = HashMap::new();
         for library in ["photos", "videos"] {

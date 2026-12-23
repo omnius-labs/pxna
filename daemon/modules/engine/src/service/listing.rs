@@ -964,6 +964,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn from_entries_refuses_what_a_listing_does_not_take() {
+        let base = |timeline: bool| {
+            let mut request = Conditions::default().request();
+            request.options = None;
+            request.sort = timeline.then(|| "timeline_date".to_string());
+            request.page = Some(PageRequest::new(if timeline { PageKind::Cursor } else { PageKind::Offset }));
+            request
+        };
+        let text = |value: &str| Some(value.to_string());
+        let option = |folders_first: Option<bool>, include_hidden: Option<bool>| {
+            Some(ListRequestOptions {
+                folders_first,
+                include_hidden,
+                fields: None,
+            })
+        };
+        let filter = |request: &mut ListRequest, rating: Option<&str>, kind: Option<&str>| {
+            let filter = request.filter.as_mut().unwrap();
+            filter.rating = rating.map(str::to_string);
+            filter.kinds = kind.map(|kind| vec![kind.to_string()]);
+        };
+        type Change<'a> = &'a dyn Fn(&mut ListRequest);
+        let refused: [(&str, bool, Change); 14] = [
+            ("an unknown sort", false, &|request| request.sort = text("bogus")),
+            ("the name of the Layout as a sort", false, &|request| request.sort = text("timeline")),
+            ("an unknown order", false, &|request| request.order = text("sideways")),
+            ("an unknown kind", false, &|request| filter(request, None, Some("bogus"))),
+            ("a kind in another case", false, &|request| filter(request, None, Some("Image"))),
+            ("an unknown rating", false, &|request| filter(request, Some("great"), None)),
+            ("a cursor page in another order", false, &|request| request.page = Some(PageRequest::new(PageKind::Cursor))),
+            ("an ascending timeline", true, &|request| request.order = text("asc")),
+            ("folders first in a timeline", true, &|request| request.options = option(Some(true), None)),
+            ("folders not first in a timeline", true, &|request| request.options = option(Some(false), None)),
+            ("hidden Entries in a timeline", true, &|request| request.options = option(None, Some(true))),
+            ("an offset page in a timeline", true, &|request| request.page = Some(PageRequest::new(PageKind::Offset))),
+            ("an offset of zero in a timeline", true, &|request| request.page.as_mut().unwrap().offset = Some(0)),
+            ("an offset in a timeline", true, &|request| request.page.as_mut().unwrap().offset = Some(5)),
+        ];
+        for (case, timeline, change) in refused {
+            assert!(ListOptions::from_entries(&base(timeline)).is_ok(), "{case}");
+            let mut request = base(timeline);
+            change(&mut request);
+            let error = ListOptions::from_entries(&request).map(|_| ()).unwrap_err();
+            assert_eq!(*error.kind(), ErrorKind::InvalidInput, "{case}");
+        }
+        let mut descending = base(true);
+        descending.order = text("desc");
+        assert!(ListOptions::from_entries(&descending).is_ok());
+    }
+
     async fn storage(root: &Path, options: ArchiveOptions) -> Result<Arc<StorageService>> {
         let provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(1), 16)));
         let budget = Arc::new(WorkBudget::default());

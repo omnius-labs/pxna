@@ -226,6 +226,7 @@ mod tests {
         let (results, snapshots) = three_locations().await;
         assert!(results.locate(&options(0, 2, None), "a", "/missing.png").is_none());
         assert!(results.locate(&options(0, 2, None), "c", "/1.png").is_none());
+        assert!(results.locate(&options(0, 2, None), "a", "/").is_none(), "the root of a Library is not in the sequence");
         let source = ListingSource::new(location("b"), snapshots[2].clone(), options(0, 1, Some("same")), true);
         let filtered = ScopeResults::new(vec![source], vec![]);
         assert!(filtered.locate(&options(0, 2, None), "b", "/4.png").is_none(), "an Entry outside the Filter");

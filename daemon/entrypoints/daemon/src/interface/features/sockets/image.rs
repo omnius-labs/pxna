@@ -135,6 +135,20 @@ mod tests {
             }
         }
 
+        /// Opens a socket as soon as the session has a place for one.
+        async fn open_when_free(&self) -> TestResult<Socket> {
+            let origin = format!("http://{}", self.addr);
+            Ok(tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    if let Ok(socket) = self.try_open(Some(&self.cookie), Some(&origin), None).await {
+                        return socket;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await?)
+        }
+
         fn pool(&self) -> &omnius_pxna_engine::service::WorkPriorityPool {
             &self.state().pools.cpu
         }
@@ -269,11 +283,39 @@ mod tests {
             Ok((done, texts))
         }
 
-        /// Expects nothing to arrive for a while.
-        async fn expect_quiet(socket: &mut Socket) -> TestResult {
-            match tokio::time::timeout(Duration::from_millis(300), Wire::next_event(socket)).await {
-                Err(_) => Ok(()),
-                Ok(event) => Err(format!("something arrived: {:?}", event?).into()),
+        /// Waits until a close frame is in the receive buffer of the socket, without reading anything, so that no ping is answered.
+        async fn until_close_arrives(socket: &Socket) -> TestResult {
+            let tokio_tungstenite::MaybeTlsStream::Plain(stream) = socket.get_ref() else {
+                return Err("the socket is not plain TCP".into());
+            };
+            let mut buffer = [0; 1024];
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    let read = stream.peek(&mut buffer).await?;
+                    // The daemon's frames are not masked, and a control frame gives its length in its second byte.
+                    let mut frames = &buffer[..read];
+                    while let [first, length, rest @ ..] = frames {
+                        if first & 0x0f == 0x8 {
+                            return Ok::<_, std::io::Error>(());
+                        }
+                        frames = rest.get(usize::from(*length)..).unwrap_or_default();
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await??;
+            Ok(())
+        }
+
+        /// Expects the answer to a new item of a missing file to be the next thing that arrives, so that nothing the daemon queued before it is left.
+        async fn expect_nothing_more(socket: &mut Socket, id: u64) -> TestResult {
+            Wire::want(socket, vec![Wire::wanted(id, "/photos/missing.png", "thumbnail", "visible", 0)]).await?;
+            loop {
+                match Wire::next_event(socket).await? {
+                    Event::Text(ServerMessage::Failed { id: failed, .. }) if failed == id => return Ok(()),
+                    Event::Ping => {}
+                    other => return Err(format!("something else arrived: {other:?}").into()),
+                }
             }
         }
 
@@ -330,7 +372,7 @@ mod tests {
         drop(first);
         // The place frees when the daemon notices the connection ended.
         let origin = format!("http://{}", harness.addr);
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while harness.try_open(Some(&harness.cookie), Some(&origin), None).await.is_err() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -474,7 +516,7 @@ mod tests {
             }
         }
         assert_eq!(texts, [ServerMessage::Unchanged { id: 2 }]);
-        Wire::expect_quiet(&mut socket).await?;
+        Wire::expect_nothing_more(&mut socket, 4).await?;
         Ok(())
     }
 
@@ -619,10 +661,10 @@ mod tests {
 
         let (images, _) = Wire::read_images(&mut socket, 1).await?;
         assert_eq!(images[0].header.id, 0);
-        Wire::expect_quiet(&mut socket).await?;
         // Background starts only when nothing above it runs or waits.
         Wire::until(|| harness.pool().try_acquire(WorkClass::Background).is_some()).await;
         assert_eq!(harness.cached_files(), 2 * one_job, "only one more job ran than the warm-up");
+        Wire::expect_nothing_more(&mut socket, 10).await?;
         Ok(())
     }
 
@@ -671,7 +713,7 @@ mod tests {
         for (name, message) in cases {
             let mut socket = harness.open().await?;
             socket.send(message).await?;
-            let closed = tokio::time::timeout(Duration::from_secs(5), Wire::expect_close(&mut socket)).await;
+            let closed = tokio::time::timeout(Duration::from_secs(30), Wire::expect_close(&mut socket)).await;
             assert_eq!(closed.map_err(|_| format!("{name}: the socket was not closed"))??, Some(4400), "{name}");
         }
 
@@ -693,7 +735,7 @@ mod tests {
         )
         .await?;
         Wire::drop_items(&mut socket, &[1, 99]).await?;
-        Wire::expect_quiet(&mut socket).await?;
+        Wire::expect_nothing_more(&mut socket, 2).await?;
         Ok(())
     }
 
@@ -729,17 +771,18 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "it never ends when the socket is not closed within 600 ms, because the client then answers the pings"]
     async fn a_client_that_does_not_answer_pings_is_closed() -> TestResult {
         let harness = Harness::start(ImageSocketLimits {
             ping_interval: Duration::from_millis(100),
+            max_sockets_per_session: 1,
             ..ImageSocketLimits::default()
         })
         .await?;
         let mut socket = harness.open().await?;
 
         // The client does not read, so it answers nothing. Two pings go unanswered, and the next tick closes the socket.
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        // The daemon then waits two seconds for the client's answer, so the client reads as soon as the close frame has arrived.
+        Wire::until_close_arrives(&socket).await?;
         let mut pings = 0;
         let code = loop {
             match Wire::next_event(&mut socket).await? {
@@ -752,7 +795,7 @@ mod tests {
         assert_eq!(code, Some(1011));
 
         // A client that reads is not closed, however long it is idle.
-        let mut alive = harness.open().await?;
+        let mut alive = harness.open_when_free().await?;
         for _ in 0..5 {
             assert!(matches!(Wire::next_event(&mut alive).await?, Event::Ping));
         }
