@@ -260,26 +260,31 @@ mod tests {
             let mut partial: HashMap<u64, Received> = HashMap::new();
             let mut done = Vec::new();
             let mut texts = Vec::new();
-            while done.len() < count {
-                match Wire::next_event(socket).await? {
-                    Event::Text(text) => texts.push(text),
-                    Event::Frame(header, chunk) => {
-                        let received = partial.entry(header.id).or_insert_with(|| Received {
-                            header: header.clone(),
-                            bytes: Vec::new(),
-                            frames: 0,
-                        });
-                        assert_eq!(header.offset as usize, received.bytes.len(), "the chunks of an image come in order");
-                        received.bytes.extend_from_slice(&chunk);
-                        received.frames += 1;
-                        if received.bytes.len() as u64 == header.total {
-                            done.push(partial.remove(&header.id).expect("the image is being received"));
+            // The limit is for all of the images: a ping would restart a limit on each message.
+            tokio::time::timeout(Duration::from_secs(60), async {
+                while done.len() < count {
+                    match Wire::next_event(socket).await? {
+                        Event::Text(text) => texts.push(text),
+                        Event::Frame(header, chunk) => {
+                            let received = partial.entry(header.id).or_insert_with(|| Received {
+                                header: header.clone(),
+                                bytes: Vec::new(),
+                                frames: 0,
+                            });
+                            assert_eq!(header.offset as usize, received.bytes.len(), "the chunks of an image come in order");
+                            received.bytes.extend_from_slice(&chunk);
+                            received.frames += 1;
+                            if received.bytes.len() as u64 == header.total {
+                                done.push(partial.remove(&header.id).expect("the image is being received"));
+                            }
                         }
+                        Event::Ping => {}
+                        Event::Closed(code) => return Err(format!("the socket closed with {code:?}").into()),
                     }
-                    Event::Ping => {}
-                    Event::Closed(code) => return Err(format!("the socket closed with {code:?}").into()),
                 }
-            }
+                TestResult::Ok(())
+            })
+            .await??;
             Ok((done, texts))
         }
 
@@ -328,12 +333,15 @@ mod tests {
         }
 
         async fn expect_close(socket: &mut Socket) -> TestResult<Option<u16>> {
-            loop {
-                match Wire::next_event(socket).await? {
-                    Event::Closed(code) => return Ok(code),
-                    Event::Ping | Event::Text(_) | Event::Frame(..) => {}
+            tokio::time::timeout(Duration::from_secs(60), async {
+                loop {
+                    match Wire::next_event(socket).await? {
+                        Event::Closed(code) => return Ok(code),
+                        Event::Ping | Event::Text(_) | Event::Frame(..) => {}
+                    }
                 }
-            }
+            })
+            .await?
         }
     }
 
@@ -510,13 +518,17 @@ mod tests {
         assert_eq!(images[0].header.id, 3);
         assert_eq!(images[0].header.etag.as_deref(), Some(etag.as_str()));
         let mut texts = texts;
-        while texts.is_empty() {
-            match Wire::next_event(&mut socket).await? {
-                Event::Text(text) => texts.push(text),
-                Event::Ping => {}
-                other => panic!("expected unchanged, got {other:?}"),
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while texts.is_empty() {
+                match Wire::next_event(&mut socket).await? {
+                    Event::Text(text) => texts.push(text),
+                    Event::Ping => {}
+                    other => panic!("expected unchanged, got {other:?}"),
+                }
             }
-        }
+            TestResult::Ok(())
+        })
+        .await??;
         assert_eq!(texts, [ServerMessage::Unchanged { id: 2 }]);
         Wire::expect_nothing_more(&mut socket, 4, "/photos/a.png").await?;
         Ok(())
