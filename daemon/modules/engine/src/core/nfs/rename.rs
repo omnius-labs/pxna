@@ -138,7 +138,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renames_when_destination_is_absent_test() -> TestResult {
+    fn renames_when_the_destination_is_absent() -> TestResult {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("src");
         let dst = dir.path().join("dst");
@@ -151,32 +151,21 @@ mod tests {
         Ok(())
     }
 
+    /// Data loss: neither the primitive of the OS nor the fallback may replace a file.
     #[test]
-    fn reports_existing_destination_without_replacing_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let src = dir.path().join("src");
-        let dst = dir.path().join("dst");
-        std::fs::write(&src, b"a")?;
-        std::fs::write(&dst, b"b")?;
+    fn an_existing_destination_is_reported_and_left_alone() -> TestResult {
+        let renames: [(&str, fn(&Path, &Path) -> Result<RenameOutcome>); 2] = [("primitive", rename_no_replace), ("fallback", rename_no_replace_fallback)];
+        for (name, rename) in renames {
+            let dir = tempfile::tempdir()?;
+            let src = dir.path().join("src");
+            let dst = dir.path().join("dst");
+            std::fs::write(&src, b"a")?;
+            std::fs::write(&dst, b"b")?;
 
-        assert_eq!(rename_no_replace(&src, &dst)?, RenameOutcome::AlreadyExists);
-        assert_eq!(std::fs::read(&dst)?, b"b", "既存 destination を置換しない");
-        assert!(src.exists(), "source を残す");
-
-        Ok(())
-    }
-
-    #[test]
-    fn fallback_reports_existing_destination_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let src = dir.path().join("src");
-        let dst = dir.path().join("dst");
-        std::fs::write(&src, b"a")?;
-        std::fs::write(&dst, b"b")?;
-
-        assert_eq!(rename_no_replace_fallback(&src, &dst)?, RenameOutcome::AlreadyExists);
-        assert_eq!(std::fs::read(&dst)?, b"b");
-
+            assert_eq!(rename(&src, &dst)?, RenameOutcome::AlreadyExists, "{name}");
+            assert_eq!(std::fs::read(&dst)?, b"b", "{name}");
+            assert_eq!(std::fs::read(&src)?, b"a", "{name}");
+        }
         Ok(())
     }
 }

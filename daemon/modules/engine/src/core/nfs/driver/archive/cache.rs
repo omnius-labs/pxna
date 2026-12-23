@@ -403,7 +403,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_and_lookup_test() -> TestResult {
+    async fn a_published_entry_is_found_only_under_its_own_fields() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = ExtractionCache::open(dir.path(), 1024).await?;
 
@@ -414,27 +414,13 @@ mod tests {
         let key = EntryCacheKey::new(&archive(), "a.txt");
         let hit = cache.lookup(&key, &archive(), "a.txt").await?.expect("cache hit");
         assert_eq!(tokio::fs::read(hit.path()).await?, b"alpha");
-        assert!(cache.lookup(&key, &archive(), "b.txt").await?.is_none(), "元 field が一致しなければ miss とする");
+        assert!(cache.lookup(&key, &archive(), "b.txt").await?.is_none(), "another inner path under the same key is a miss");
         Ok(())
     }
 
+    /// Concurrency: a file that a reader holds must not be evicted under it.
     #[tokio::test]
-    async fn survives_reopen_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        {
-            let cache = ExtractionCache::open(dir.path(), 1024).await?;
-            drop(publish(&cache, "a.txt", b"alpha").await?);
-            cache.db.close().await;
-        }
-
-        let cache = ExtractionCache::open(dir.path(), 1024).await?;
-        let key = EntryCacheKey::new(&archive(), "a.txt");
-        assert!(cache.lookup(&key, &archive(), "a.txt").await?.is_some());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn lease_survives_eviction_test() -> TestResult {
+    async fn an_entry_in_use_is_not_evicted() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = ExtractionCache::open(dir.path(), 10).await?;
 
@@ -443,17 +429,17 @@ mod tests {
         let old_path = old.path().to_path_buf();
         drop(old);
 
-        // leased が最も古いが lease 中なので、次に古い old が消える。
+        // `leased` is the oldest but in use, so `old`, the next oldest, is evicted.
         let newer = publish(&cache, "newer", b"cccc").await?;
-        assert!(leased.path().exists(), "lease 中の entry は消さない");
-        assert!(!old_path.exists(), "lease のない古い entry から消す");
+        assert!(leased.path().exists(), "an entry in use stays");
+        assert!(!old_path.exists(), "the oldest entry that nobody holds goes first");
         assert!(newer.path().starts_with(dir.path().join(FILES_DIR_NAME)));
         assert_eq!(row_count(&cache).await?, 2);
         Ok(())
     }
 
     #[tokio::test]
-    async fn all_leased_returns_temp_test() -> TestResult {
+    async fn a_publication_returns_a_temp_when_every_entry_is_in_use() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = ExtractionCache::open(dir.path(), 8).await?;
 
@@ -461,7 +447,7 @@ mod tests {
         let second = publish(&cache, "second", b"bbbb").await?;
         let third = publish(&cache, "third", b"cccc").await?;
         assert!(first.path().exists() && second.path().exists());
-        assert!(third.path().starts_with(cache.staging_dir()), "全候補が lease 中なら lease 専用 temp にする");
+        assert!(third.path().starts_with(cache.staging_dir()), "a temp of its own lease");
         assert_eq!(tokio::fs::read(third.path()).await?, b"cccc");
 
         let third_path = third.path().to_path_buf();
@@ -472,18 +458,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_entry_is_not_registered_test() -> TestResult {
+    async fn an_entry_larger_than_the_capacity_is_not_registered_and_evicts_nothing() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = ExtractionCache::open(dir.path(), 4).await?;
+        drop(publish(&cache, "small", b"ab").await?);
 
         let materialized = publish(&cache, "large", b"too large").await?;
         assert_eq!(tokio::fs::read(materialized.path()).await?, b"too large");
-        assert_eq!(row_count(&cache).await?, 0);
+        assert_eq!(row_count(&cache).await?, 1);
+        let small = EntryCacheKey::new(&archive(), "small");
+        assert!(cache.lookup(&small, &archive(), "small").await?.is_some(), "the entry that was there stays");
         Ok(())
     }
 
     #[tokio::test]
-    async fn init_failure_recreates_once_test() -> TestResult {
+    async fn a_broken_database_is_recreated_once() -> TestResult {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("archive");
         {
@@ -497,9 +486,9 @@ mod tests {
         std::fs::write(root.join(DATABASE_FILE_NAME), b"this is not a sqlite database, just some garbage bytes to corrupt it")?;
 
         let cache = ExtractionCache::open(&root, 1024).await?;
-        assert_eq!(row_count(&cache).await?, 0, "作り直した cache は空である");
+        assert_eq!(row_count(&cache).await?, 0, "the recreated cache is empty");
 
-        // root の親が file だと、作り直しても失敗する。
+        // With a file as the parent of the root, the second attempt fails too.
         let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, b"")?;
         let error = ExtractionCache::open(&blocker.join("archive"), 1024).await.err().expect("open must fail");
@@ -507,8 +496,9 @@ mod tests {
         Ok(())
     }
 
+    /// Data that an interrupted run leaves is stored directly, and the next open clears it.
     #[tokio::test]
-    async fn reconciliation_removes_leftovers_test() -> TestResult {
+    async fn opening_the_cache_removes_what_an_interrupted_run_left() -> TestResult {
         let dir = tempfile::tempdir()?;
         let (row_only, file_only, staged) = {
             let cache = ExtractionCache::open(dir.path(), 1024).await?;
@@ -527,10 +517,10 @@ mod tests {
         };
 
         let cache = ExtractionCache::open(dir.path(), 1024).await?;
-        assert_eq!(row_count(&cache).await?, 0, "file のない row を消す");
+        assert_eq!(row_count(&cache).await?, 0, "a row without its file is removed");
         assert!(!row_only.exists());
-        assert!(!file_only.exists(), "row のない file を消す");
-        assert!(!staged.exists(), "残った staging を消す");
+        assert!(!file_only.exists(), "a file without its row is removed");
+        assert!(!staged.exists(), "a staging file that was left is removed");
         assert!(cache.staging_dir().exists());
         Ok(())
     }

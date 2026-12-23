@@ -49,13 +49,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_slashes_prefix_and_directory_suffix_test() {
+    fn normalizes_separators_the_dot_prefix_and_the_folder_suffix() {
         assert_eq!(ArchiveEntryPath::normalize("././a\\b/", true).unwrap(), "a/b");
         assert_eq!(ArchiveEntryPath::normalize("a/b", false).unwrap(), "a/b");
     }
 
     #[test]
-    fn rejects_invalid_paths_test() {
+    fn rejects_an_invalid_path() {
         for path in ["/a", "C:/a", "a//b", "a/./b", "a/../b", "a\0b", "./", "a//"] {
             assert_eq!(ArchiveEntryPath::normalize(path, path == "./").unwrap_err().kind(), &ErrorKind::InvalidFormat, "{path:?}");
         }
