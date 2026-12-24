@@ -673,6 +673,14 @@ mod tests {
         let root = page(state, &["photos"], &inside, &TimelineAnchor::Newest, 100).await?;
         let covered = page(state, &["photos", archive], &inside, &TimelineAnchor::Newest, 100).await?;
         assert_eq!(listed(&covered), listed(&root));
+
+        // The months add up the locations, so a location inside an archive that is a location too would be counted twice.
+        let nested = "photos/photos/pack.7z/nested.7z";
+        assert_eq!(
+            months(state, &[archive, nested], &options).await?,
+            months(state, &[archive], &options).await?,
+            "a location inside an archive location adds nothing to the months"
+        );
         Ok(())
     }
 
