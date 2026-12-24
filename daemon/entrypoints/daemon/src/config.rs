@@ -581,6 +581,10 @@ mod tests {
                 "library = \"missing\"\npath = \"**\"\nname = 'IMG-(?P<date>\\d{8})'\nformat = \"%Y%m%d\"",
             ),
             ("[timeline.date_rules]", "path = \"**\"\nname = 'IMG-(\\d{8})'\nformat = \"%Y%m%d\""),
+            (
+                "[timeline.date_rules]",
+                "path = \"**\"\nname = 'IMG-(?P<date>\\d{8})'\nformat = \"%Y%m%d\"\ntime_zone = \"Not/AZone\"",
+            ),
         ] {
             let error = load(&format!("{BASE_TOML}\n[{section}]\n{setting}\n")).await.expect_err(setting);
             assert_eq!(*error.kind(), ErrorKind::InvalidFormat, "[{section}] {setting}");

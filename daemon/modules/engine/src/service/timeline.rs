@@ -1205,6 +1205,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_insides_stop_at_the_nested_depth_limit() -> TestResult {
+        let fixture = Fixture::new()?;
+        // The limit is 4, so the archive at the fourth depth is opened and the fifth is held as an Entry without contents.
+        let mut inside = zip_bytes(&fixture, &[("deepest.txt", b"x".to_vec())])?;
+        for level in (2..=5).rev() {
+            inside = zip_bytes(&fixture, &[(format!("a{level}.zip").as_str(), inside)])?;
+        }
+        std::fs::write(fixture.path("a1.zip"), inside)?;
+        let names = fixture.names().await;
+        let service = fixture.service_with_names("UTC", 0, Vec::new(), names.clone()).await?;
+        wait_scan(&service).await?;
+        assert_eq!(
+            held(&names, LIBRARY).await?,
+            sorted(vec![
+                "/a1.zip:Archive",
+                "/a1.zip/a2.zip:Archive",
+                "/a1.zip/a2.zip/a3.zip:Archive",
+                "/a1.zip/a2.zip/a3.zip/a4.zip:Archive",
+                "/a1.zip/a2.zip/a3.zip/a4.zip/a5.zip:Archive"
+            ]),
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn an_unchanged_archive_is_not_read_again_and_a_replaced_one_is_read_alone() -> TestResult {
         let fixture = Fixture::new()?;
         archive_library(&fixture)?;
