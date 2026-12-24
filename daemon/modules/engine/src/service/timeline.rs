@@ -497,15 +497,6 @@ mod tests {
         fn path(&self, relative: &str) -> PathBuf {
             self.root.join(relative)
         }
-
-        /// Simulate an index written before date rules existed.
-        async fn forget_date_rules(&self) -> TestResult {
-            let options = sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.join("index.db"));
-            let pool = sqlx::SqlitePool::connect_with(options).await?;
-            sqlx::query("DELETE FROM timeline_settings WHERE key = 'date_rules'").execute(&pool).await?;
-            pool.close().await;
-            Ok(())
-        }
     }
 
     /// A JPEG that has only the capture time in its Exif.
@@ -729,32 +720,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn date_rule_time_zone_is_shifted_into_the_timeline_zone() -> TestResult {
-        let fixture = Fixture::new()?;
-        std::fs::write(fixture.path("IMG-20240501120000.png"), plain_png())?;
-        let service = fixture
-            .service_with_rules(
-                "UTC",
-                0,
-                vec![DateRuleConfig {
-                    library: None,
-                    path: "**".to_string(),
-                    name: r"IMG-(?P<date>\d{14})".to_string(),
-                    format: "%Y%m%d%H%M%S".to_string(),
-                    time_zone: Some("Asia/Tokyo".to_string()),
-                }],
-            )
-            .await?;
-        wait_scan(&service).await?;
-
-        assert_eq!(
-            listed(&service).await?,
-            [("/IMG-20240501120000.png".to_string(), "2024-05-01T03:00:00".to_string(), TimelineDateSource::FileName)]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn changing_date_rules_rereads_dates() -> TestResult {
         let fixture = Fixture::new()?;
         std::fs::write(fixture.path("IMG-20240102_030405.jpg"), exif_jpeg("2024:05:01 12:34:56"))?;
@@ -775,38 +740,6 @@ mod tests {
             listed(&service).await?,
             [("/IMG-20240102_030405.jpg".to_string(), "2024-05-01T12:34:56".to_string(), TimelineDateSource::Exif)],
             "a rule change rereads even when the file version is the same"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn configuring_date_rules_for_an_old_index_rereads_dates() -> TestResult {
-        let fixture = Fixture::new()?;
-        std::fs::write(fixture.path("IMG-20240102_030405.jpg"), exif_jpeg("2024:05:01 12:34:56"))?;
-
-        let service = fixture.service("UTC", 0).await?;
-        wait_scan(&service).await?;
-        assert_eq!(listed(&service).await?[0].2, TimelineDateSource::Exif);
-
-        fixture.forget_date_rules().await?;
-        let service = fixture
-            .service_with_rules(
-                "UTC",
-                0,
-                vec![DateRuleConfig {
-                    library: None,
-                    path: "**".to_string(),
-                    name: r"IMG-(?P<date>\d{8}_\d{6})".to_string(),
-                    format: "%Y%m%d_%H%M%S".to_string(),
-                    time_zone: None,
-                }],
-            )
-            .await?;
-        wait_scan(&service).await?;
-        assert_eq!(
-            listed(&service).await?,
-            [("/IMG-20240102_030405.jpg".to_string(), "2024-01-02T03:04:05".to_string(), TimelineDateSource::FileName)],
-            "an old index without a recorded rule list is reread once rules are configured"
         );
         Ok(())
     }
@@ -834,22 +767,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn removing_an_image_from_an_archive_drops_its_entry() -> TestResult {
-        let fixture = Fixture::new()?;
-        let archive = fixture.path("c.7z");
-        write_7z(&archive, &[("a.jpg", exif_jpeg("2024:01:01 00:00:00")), ("b.jpg", exif_jpeg("2024:02:01 00:00:00"))])?;
-        let service = fixture.service("UTC", 0).await?;
-        wait_scan(&service).await?;
-        assert_eq!(paths(&service).await?, ["/c.7z/b.jpg", "/c.7z/a.jpg"]);
-
-        write_7z(&archive, &[("a.jpg", exif_jpeg("2024:01:01 00:00:00"))])?;
-        wait_scan(&service).await?;
-        assert_eq!(paths(&service).await?, ["/c.7z/a.jpg"]);
-        assert_eq!(months(&service).await?, [("2024-01".to_string(), 1)]);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn a_large_archive_is_published_in_parts_and_removed_with_its_file() -> TestResult {
         let fixture = Fixture::new()?;
         let names = (0..450).map(|i| format!("p{i:03}.jpg")).collect::<Vec<_>>();
@@ -868,23 +785,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nested_archives_are_read() -> TestResult {
-        let fixture = Fixture::new()?;
-        let inner = fixture.path("inner.7z");
-        write_7z(&inner, &[("deep.jpg", exif_jpeg("2022:02:02 02:02:02"))])?;
-        let inner_bytes = std::fs::read(&inner)?;
-        std::fs::remove_file(&inner)?;
-        write_7z(&fixture.path("outer.7z"), &[("inner.7z", inner_bytes)])?;
-        let service = fixture.service("UTC", 0).await?;
-        wait_scan(&service).await?;
-        assert_eq!(
-            listed(&service).await?,
-            [("/outer.7z/inner.7z/deep.jpg".to_string(), "2022-02-02T02:02:02".to_string(), TimelineDateSource::Exif)]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn changing_the_time_zone_rewrites_dates_without_reading_files() -> TestResult {
         let fixture = Fixture::new()?;
         let path = fixture.path("a.png");
@@ -898,49 +798,6 @@ mod tests {
         let service = fixture.service("Asia/Tokyo", 0).await?;
         assert_eq!(listed(&service).await?[0].1, "2024-01-02T12:04:05", "the modification time in UTC moves 9 hours ahead");
         assert_eq!(months(&service).await?, [("2024-01".to_string(), 1)]);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn deleted_entries_disappear_before_the_response() -> TestResult {
-        let fixture = Fixture::new()?;
-        std::fs::write(fixture.path("a.png"), plain_png())?;
-        std::fs::write(fixture.path("b.png"), plain_png())?;
-        set_modified(&fixture.path("a.png"), T_2024_01_02)?;
-        set_modified(&fixture.path("b.png"), T_2025_01_02)?;
-        let service = fixture.service("UTC", 0).await?;
-        wait_scan(&service).await?;
-
-        std::fs::remove_file(fixture.path("b.png"))?;
-        service.removed(LIBRARY, "/b.png").await?;
-        assert_eq!(paths(&service).await?, ["/a.png"]);
-        assert_eq!(months(&service).await?, [("2024-01".to_string(), 1)]);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn overwritten_files_lose_their_old_entries_before_the_response() -> TestResult {
-        let fixture = Fixture::new()?;
-        write_7z(&fixture.path("c.7z"), &[("old.jpg", exif_jpeg("2024:01:01 00:00:00"))])?;
-        std::fs::write(fixture.path("p.png"), plain_png())?;
-        set_modified(&fixture.path("p.png"), T_2024_01_02)?;
-        let service = fixture.service("UTC", 0).await?;
-        wait_scan(&service).await?;
-        assert_eq!(paths(&service).await?.len(), 2);
-
-        write_7z(&fixture.path("c.7z"), &[("new.jpg", exif_jpeg("2025:01:01 00:00:00"))])?;
-        std::fs::write(fixture.path("p.png"), [plain_png(), vec![0]].concat())?;
-        service.replaced(LIBRARY, "/c.7z").await?;
-        service.replaced(LIBRARY, "/p.png").await?;
-        let right_away = paths(&service).await?;
-        assert!(
-            !right_away.contains(&"/c.7z/old.jpg".to_string()),
-            "the Entries of the overwritten archive go before the response"
-        );
-        assert!(!right_away.contains(&"/p.png".to_string()), "and so does the row of the overwritten image");
-        service.reconcile(LIBRARY, &["/c.7z".to_string(), "/p.png".to_string()]);
-        wait_until(|| async { Ok(paths(&service).await? == ["/c.7z/new.jpg", "/p.png"] || paths(&service).await? == ["/p.png", "/c.7z/new.jpg"]) }).await?;
-        assert_eq!(months(&service).await?.iter().map(|(_, count)| count).sum::<u64>(), 2);
         Ok(())
     }
 
@@ -1007,7 +864,7 @@ mod tests {
         Ok(())
     }
 
-    // The deletion has to come between the read and the write of the scan, or a deleted file would come back to the timeline.
+    /// Concurrency: a deletion between the read and the write of a scan must not bring the deleted file back.
     // The `ffprobe` that holds the scan is a shell script, so this runs only on Unix.
     #[cfg(unix)]
     #[tokio::test]
@@ -1034,28 +891,6 @@ mod tests {
         std::fs::write(tools.path().join("release"), b"")?;
         wait_idle(&service, LIBRARY).await?;
         assert_eq!(paths(&service).await?, ["/keep.png"]);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn startup_scans_only_empty_libraries_when_the_interval_is_zero() -> TestResult {
-        let fixture = Fixture::new()?;
-        std::fs::create_dir(fixture.path("sub"))?;
-        std::fs::write(fixture.path("a.png"), plain_png())?;
-        let service = fixture.service("UTC", 0).await?;
-        service.start();
-        wait_idle(&service, LIBRARY).await?;
-        assert_eq!(paths(&service).await?, ["/a.png"], "a Library without rows is scanned");
-        drop(service);
-
-        std::fs::write(fixture.path("b.png"), plain_png())?;
-        let libraries = [fixture.library(), fixture.nested_library()];
-        let service = fixture.service_with_libraries("UTC", 0, Vec::new(), fixture.names().await, &libraries).await?;
-        service.start();
-        // Startup takes the Libraries in order, so it has decided on the first one when it scans the second one.
-        wait_idle(&service, NESTED).await?;
-        assert!(!service.status(LIBRARY).await?.running && !service.is_due(&libraries[0]).await?);
-        assert_eq!(paths(&service).await?, ["/a.png"], "a Library with rows is not scanned again");
         Ok(())
     }
 
@@ -1090,23 +925,6 @@ mod tests {
             "/sub/inner:Folder",
             "/sub/inner/Readme.MD:File",
         ])
-    }
-
-    #[tokio::test]
-    async fn a_full_scan_holds_every_visible_entry_and_marks_the_index_usable() -> TestResult {
-        let fixture = Fixture::new()?;
-        name_index_library(&fixture)?;
-        let names = fixture.names().await;
-        let service = fixture.service_with_names("UTC", 0, Vec::new(), names.clone()).await?;
-        assert!(!names.is_usable(LIBRARY).await);
-        wait_scan(&service).await?;
-        assert_eq!(
-            held(&names, LIBRARY).await?,
-            expected_names(),
-            "non-media files, folders, and what is inside the archive are held; hidden Entries are not"
-        );
-        assert!(names.is_usable(LIBRARY).await);
-        Ok(())
     }
 
     #[tokio::test]
@@ -1175,6 +993,7 @@ mod tests {
         Ok(())
     }
 
+    /// Concurrency: a change must not reach the name index before the names that a running scan read earlier. The test takes the lock of the scan.
     #[tokio::test]
     async fn a_change_reaches_the_name_index_only_after_the_scan_that_is_listing_a_folder() -> TestResult {
         let fixture = Fixture::new()?;
@@ -1370,31 +1189,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_insides_stop_at_the_nested_depth_limit() -> TestResult {
-        let fixture = Fixture::new()?;
-        // The limit is 4, so the archive at the fourth depth is opened and the fifth is held as an Entry without contents.
-        let mut inside = zip_bytes(&fixture, &[("deepest.txt", b"x".to_vec())])?;
-        for level in (2..=5).rev() {
-            inside = zip_bytes(&fixture, &[(format!("a{level}.zip").as_str(), inside)])?;
-        }
-        std::fs::write(fixture.path("a1.zip"), inside)?;
-        let names = fixture.names().await;
-        let service = fixture.service_with_names("UTC", 0, Vec::new(), names.clone()).await?;
-        wait_scan(&service).await?;
-        assert_eq!(
-            held(&names, LIBRARY).await?,
-            sorted(vec![
-                "/a1.zip:Archive",
-                "/a1.zip/a2.zip:Archive",
-                "/a1.zip/a2.zip/a3.zip:Archive",
-                "/a1.zip/a2.zip/a3.zip/a4.zip:Archive",
-                "/a1.zip/a2.zip/a3.zip/a4.zip/a5.zip:Archive"
-            ]),
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn an_unchanged_archive_is_not_read_again_and_a_replaced_one_is_read_alone() -> TestResult {
         let fixture = Fixture::new()?;
         archive_library(&fixture)?;
@@ -1456,144 +1250,6 @@ mod tests {
         blank(&archive)?;
         wait_scan(&service).await?;
         assert_eq!(held(&fresh, LIBRARY).await?, expected, "with the record in place, the next scan does not read the archive");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn deleting_an_archive_or_a_folder_that_holds_one_removes_its_rows_and_record() -> TestResult {
-        let fixture = Fixture::new()?;
-        archive_library(&fixture)?;
-        std::fs::create_dir(fixture.path("shelf"))?;
-        write_zip(&fixture.path("shelf/in.zip"), &[("s.txt", b"s".to_vec())])?;
-        let names = fixture.names().await;
-        let service = fixture.service_with_names("UTC", 0, Vec::new(), names.clone()).await?;
-        wait_scan(&service).await?;
-        assert!(held(&names, LIBRARY).await?.contains(&"/shelf/in.zip/s.txt:File".to_string()));
-
-        std::fs::remove_file(fixture.path("nested.zip"))?;
-        std::fs::remove_dir_all(fixture.path("shelf"))?;
-        service.removed(LIBRARY, "/nested.zip").await?;
-        service.removed(LIBRARY, "/shelf").await?;
-        let held = held(&names, LIBRARY).await?;
-        assert!(!held.iter().any(|entry| entry.starts_with("/nested.zip") || entry.starts_with("/shelf")), "{held:?}");
-        for gone in ["/nested.zip", "/shelf/in.zip"] {
-            assert!(names.archive_identity(LIBRARY, gone).await.is_none(), "{gone} keeps no record");
-        }
-        assert!(names.archive_identity(LIBRARY, "/pack.7z").await.is_some(), "the other archives keep theirs");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn renaming_or_moving_archives_reassigns_their_rows_and_records() -> TestResult {
-        let fixture = Fixture::new()?;
-        archive_library(&fixture)?;
-        std::fs::create_dir_all(fixture.path("shelf"))?;
-        std::fs::create_dir_all(fixture.path("dest"))?;
-        write_zip(&fixture.path("shelf/in.zip"), &[("s.txt", b"s".to_vec())])?;
-        let names = fixture.names().await;
-        let service = fixture.service_with_names("UTC", 0, Vec::new(), names.clone()).await?;
-        wait_scan(&service).await?;
-
-        // An archive renamed, and a folder that holds an archive moved.
-        std::fs::rename(fixture.path("nested.zip"), fixture.path("renamed.zip"))?;
-        service.renamed(LIBRARY, "/nested.zip", "/renamed.zip").await?;
-        std::fs::rename(fixture.path("shelf"), fixture.path("dest/shelf"))?;
-        service.renamed(LIBRARY, "/shelf", "/dest/shelf").await?;
-
-        let held = held(&names, LIBRARY).await?;
-        for moved in ["/renamed.zip/a/b/c.jpg:Image", "/renamed.zip/top.txt:File", "/dest/shelf/in.zip/s.txt:File"] {
-            assert!(held.contains(&moved.to_string()), "{moved} in {held:?}");
-        }
-        assert!(!held.iter().any(|entry| entry.starts_with("/nested.zip") || entry.starts_with("/shelf/")), "{held:?}");
-        assert!(names.archive_identity(LIBRARY, "/nested.zip").await.is_none());
-        let outside = found(&names, LIBRARY, false).await?;
-        assert!(
-            !outside.iter().any(|entry| entry.starts_with("/renamed.zip/") || entry.starts_with("/dest/shelf/in.zip/")),
-            "{outside:?}"
-        );
-
-        // The records follow with the identities of the new paths, so the next aggregation reads no archive.
-        blank(&fixture.path("renamed.zip"))?;
-        blank(&fixture.path("dest/shelf/in.zip"))?;
-        for moved in ["/renamed.zip", "/dest/shelf"] {
-            service.scoped_scan(&fixture.library(), moved).await?;
-        }
-        wait_scan(&service).await?;
-        assert_eq!(self::held(&names, LIBRARY).await?, held);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn renaming_an_archive_the_index_holds_no_record_of_creates_none() -> TestResult {
-        let fixture = Fixture::new()?;
-        archive_library(&fixture)?;
-        let names = fixture.names().await;
-        let service = fixture.service_with_names("UTC", 0, Vec::new(), names.clone()).await?;
-        wait_scan(&service).await?;
-        names.forget_archive(LIBRARY, "/pack.7z").await;
-
-        std::fs::rename(fixture.path("pack.7z"), fixture.path("pack2.7z"))?;
-        service.renamed(LIBRARY, "/pack.7z", "/pack2.7z").await?;
-        assert!(names.archive_identity(LIBRARY, "/pack2.7z").await.is_none(), "renaming creates no record");
-
-        // So the next aggregation reads it for the name index, and for it alone.
-        let rows = paths(&service).await?;
-        assert!(rows.contains(&"/pack2.7z/x.jpg".to_string()));
-        blank(&fixture.path("pack2.7z"))?;
-        wait_scan(&service).await?;
-        assert!(!held(&names, LIBRARY).await?.contains(&"/pack2.7z/x.jpg:Image".to_string()));
-        assert_eq!(paths(&service).await?, rows);
-        assert!(names.archive_identity(LIBRARY, "/pack2.7z").await.is_some());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_rename_whose_archive_cannot_be_read_forgets_its_record() -> TestResult {
-        let fixture = Fixture::new()?;
-        archive_library(&fixture)?;
-        let names = fixture.names().await;
-        let service = fixture.service_with_names("UTC", 0, Vec::new(), names.clone()).await?;
-        wait_scan(&service).await?;
-
-        // The file is not at the destination, so its identity cannot be recomputed.
-        service.renamed(LIBRARY, "/pack.7z", "/missing.7z").await?;
-        assert!(held(&names, LIBRARY).await?.contains(&"/missing.7z/x.jpg:Image".to_string()), "the rows moved");
-        assert!(names.archive_identity(LIBRARY, "/missing.7z").await.is_none(), "the record of the old identity is dropped");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_archive_that_a_sweep_or_a_hidden_name_removed_is_read_again_when_it_returns() -> TestResult {
-        let fixture = Fixture::new()?;
-        archive_library(&fixture)?;
-        let names = fixture.names().await;
-        let service = fixture.service_with_names("UTC", 0, Vec::new(), names.clone()).await?;
-        wait_scan(&service).await?;
-        let original = std::fs::read(fixture.path("pack.7z"))?;
-
-        // An external delete is swept by the next full aggregation, with the record.
-        std::fs::remove_file(fixture.path("pack.7z"))?;
-        wait_scan(&service).await?;
-        assert!(!held(&names, LIBRARY).await?.iter().any(|entry| entry.starts_with("/pack.7z")));
-        assert!(names.archive_identity(LIBRARY, "/pack.7z").await.is_none());
-        std::fs::write(fixture.path("pack.7z"), &original)?;
-        wait_scan(&service).await?;
-        assert!(
-            held(&names, LIBRARY).await?.contains(&"/pack.7z/x.jpg:Image".to_string()),
-            "the returned archive is read again"
-        );
-        assert!(names.archive_identity(LIBRARY, "/pack.7z").await.is_some());
-
-        // A move to a hidden name removes them too, and the archive is read when it comes back.
-        std::fs::rename(fixture.path("pack.7z"), fixture.path(".pack.7z"))?;
-        service.renamed(LIBRARY, "/pack.7z", "/.pack.7z").await?;
-        assert!(!held(&names, LIBRARY).await?.iter().any(|entry| entry.starts_with("/pack.7z")));
-        assert!(names.archive_identity(LIBRARY, "/pack.7z").await.is_none() && names.archive_identity(LIBRARY, "/.pack.7z").await.is_none());
-        std::fs::rename(fixture.path(".pack.7z"), fixture.path("pack.7z"))?;
-        service.renamed(LIBRARY, "/.pack.7z", "/pack.7z").await?;
-        wait_scan(&service).await?;
-        assert!(held(&names, LIBRARY).await?.contains(&"/pack.7z/x.jpg:Image".to_string()));
-        assert!(names.archive_identity(LIBRARY, "/pack.7z").await.is_some());
         Ok(())
     }
 

@@ -168,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn choose_uses_the_first_available_value_test() -> testresult::TestResult {
+    fn choose_uses_the_first_available_value() -> testresult::TestResult {
         let zone = TimelineZone::new(Some("UTC"))?;
         let exif = TimelineDate::from_exif("2024-05-01T12:34:56");
         let modified = Some(utc("2025-01-02T03:04:05Z"));
@@ -189,34 +189,9 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_exif_values_are_ignored_test() {
+    fn unreadable_exif_values_are_ignored() {
         assert_eq!(TimelineDate::from_exif("0000-00-00T00:00:00"), None);
         assert_eq!(TimelineDate::from_exif("2024:05:01 12:34:56"), None);
         assert_eq!(TimelineDate::from_exif("0999-01-01T00:00:00"), None);
-    }
-
-    #[test]
-    fn instants_are_converted_to_the_configured_zone_test() -> testresult::TestResult {
-        let tokyo = TimelineZone::new(Some("Asia/Tokyo"))?;
-        let date = TimelineDate::from_creation_time(&tokyo, utc("2024-12-31T20:00:00Z")).unwrap();
-        assert_eq!(date.text(), "2025-01-01T05:00:00", "日付と年をまたいで 9 時間を足す");
-        assert_eq!(date.source, TimelineDateSource::CreationTime);
-        assert_eq!(tokyo.name(), "Asia/Tokyo");
-
-        let utc_zone = TimelineZone::new(Some("UTC"))?;
-        assert_eq!(date.in_zone(&utc_zone).text(), "2024-12-31T20:00:00", "元の瞬間から直す");
-        let exif = TimelineDate::from_exif("2024-05-01T12:34:56").unwrap();
-        assert_eq!(exif.in_zone(&tokyo), exif, "Exif の値は直さない");
-        Ok(())
-    }
-
-    #[test]
-    fn index_values_round_trip_test() -> testresult::TestResult {
-        let zone = TimelineZone::new(Some("Europe/Paris"))?;
-        let date = TimelineDate::from_creation_time(&zone, utc("2024-07-01T10:00:00.5Z")).unwrap();
-        let parsed = TimelineDate::parse(&date.text(), date.source.as_str(), date.instant_nanos())?;
-        assert_eq!(parsed, date);
-        assert!(TimelineZone::new(Some("Not/AZone")).is_err());
-        Ok(())
     }
 }

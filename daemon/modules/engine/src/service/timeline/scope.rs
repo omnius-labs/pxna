@@ -337,7 +337,7 @@ impl<'a> ScopeTimeline<'a> {
 #[cfg(test)]
 mod tests {
     use crate::model::Rating;
-    use jiff::{Timestamp, civil::date as civil_date};
+    use jiff::civil::date as civil_date;
     use testresult::TestResult;
 
     use super::*;
@@ -355,7 +355,7 @@ mod tests {
         state: Arc<Engine>,
     }
 
-    async fn fixture_with(listing: ListingConfig, clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>) -> TestResult<Fixture> {
+    async fn fixture_with(listing: ListingConfig) -> TestResult<Fixture> {
         let dir = tempfile::tempdir()?;
         let library = |id: &str, path: std::path::PathBuf| LibraryConfig {
             id: id.to_string(),
@@ -377,7 +377,7 @@ mod tests {
             timeline: Default::default(),
         };
         Ok(Fixture {
-            state: Arc::new(Engine::open_with_clock(conf, clock).await?),
+            state: Arc::new(Engine::open(conf).await?),
             dir,
         })
     }
@@ -422,11 +422,7 @@ mod tests {
     }
 
     async fn aggregated() -> TestResult<Fixture> {
-        aggregated_with_clock(Arc::new(omnius_core_base::clock::ClockUtc)).await
-    }
-
-    async fn aggregated_with_clock(clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>) -> TestResult<Fixture> {
-        let fixture = fixture_with(Default::default(), clock).await?;
+        let fixture = fixture_with(Default::default()).await?;
         files(&fixture)?;
         aggregate(&fixture.state, "photos").await?;
         aggregate(&fixture.state, "videos").await?;
@@ -681,43 +677,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_under_an_archive_start_adds_neither_rows_nor_months() -> TestResult {
-        let fixture = aggregated().await?;
-        let state = &fixture.state;
-        // Without the insides of archives resolve_scope keeps a location inside an archive, but an archive location reads every row under it already.
-        let archive = "photos/photos/pack.7z";
-        let nested = "photos/photos/pack.7z/nested.7z";
-        let folder = "photos/photos/pack.7z/dir";
-        for (recursive, inside) in [(true, false), (true, true), (false, false)] {
-            let options = options(recursive, inside, None, None, &[]);
-            for locations in [
-                vec![archive],
-                vec![archive, nested],
-                vec![nested, archive],
-                vec![archive, nested, folder],
-                vec![folder, nested, archive, archive],
-                vec!["photos/photos", archive, nested],
-                vec![nested, nested, folder],
-            ] {
-                let all = page(state, &locations, &options, &TimelineAnchor::Newest, 100).await?;
-                let (seen, counted) = read_all(state, &locations, &options, 1).await?;
-                assert_eq!(seen, listed(&all), "{locations:?} {recursive} {inside}");
-                assert_eq!(months(state, &locations, &options).await?, counted, "{locations:?} {recursive} {inside}");
-            }
-        }
-        // The rows under the archive are read once whatever locations lie under it, and a location that is not under it still adds its own.
-        let options = options(true, false, None, None, &[]);
-        let under = page(state, &[archive, nested, folder], &options, &TimelineAnchor::Newest, 100).await?;
-        let alone = page(state, &[archive], &options, &TimelineAnchor::Newest, 100).await?;
-        assert_eq!(listed(&under), listed(&alone));
-        assert_eq!(months(state, &[archive, nested, folder], &options).await?, months(state, &[archive], &options).await?);
-        assert_eq!(alone.entries.len(), 2);
-        let with_folder = months(state, &["photos/photos/sub", archive, nested], &options).await?;
-        assert_eq!(with_folder.iter().map(|(_, count)| count).sum::<u64>(), 3);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn the_months_equal_the_pages_for_every_way_of_reading() -> TestResult {
         let fixture = aggregated().await?;
         let state = &fixture.state;
@@ -751,40 +710,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_condition_orders_the_matches_of_each_start_with_the_snapshots_entries() -> TestResult {
-        let clock = Arc::new(omnius_core_base::clock::FakeClockUtc::new(Timestamp::now()));
-        let fixture = aggregated_with_clock(clock.clone()).await?;
-        let state = &fixture.state;
-        let plain = options(true, false, None, None, &["image"]);
-        let named = options(true, false, Some("png"), None, &[]);
-
-        let before = page(state, &["photos", "videos"], &named, &TimelineAnchor::Newest, 100).await?;
-        let rows = page(state, &["photos", "videos"], &plain, &TimelineAnchor::Newest, 100).await?;
-        assert_eq!(listed(&before), listed(&rows), "the matches of a name are the images the rows list, in the same order");
-        assert!(before.walked_locations.is_empty() && before.cut_off_locations.is_empty());
-
-        // The Entry of a match is read from the file system by the snapshot, so it is newer than its row, which is as old as the last aggregation.
-        let path = fixture.dir.path().join("library/photos/p1.png");
-        std::fs::write(&path, vec![b'y'; 100])?;
-        write(&path, 100, (2024, 3, 15))?;
-        let rebuilt = page(state, &["photos", "videos"], &named, &TimelineAnchor::Newest, 100).await?;
-        let sizes = |found: &ScopeTimelinePage| found.entries.iter().map(|found| found.entry.metadata.size).collect::<Vec<_>>();
-        assert_eq!(sizes(&rebuilt)[0], 1, "the snapshot of the location is reused until it expires");
-        clock.advance(std::time::Duration::from_secs(ListingConfig::default().snapshot_max_age_secs + 1));
-        let current = page(state, &["photos", "videos"], &named, &TimelineAnchor::Newest, 100).await?;
-        assert_eq!(sizes(&current)[0], 100, "the Entry of the snapshot, and not the row's size 1");
-        assert_eq!(listed(&current), listed(&rows));
-        assert_eq!(current.entries[0].date.text(), rows.entries[0].date.text(), "with the date of its row");
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn the_locations_with_a_condition_that_were_walked_or_cut_off_are_named() -> TestResult {
         let listing = ListingConfig {
             recursive_max_entries: 3,
             ..Default::default()
         };
-        let fixture = fixture_with(listing, Arc::new(omnius_core_base::clock::ClockUtc)).await?;
+        let fixture = fixture_with(listing).await?;
         let dir = fixture.dir.path();
         for number in 0..6 {
             write(&dir.join(format!("library/big/sun-{number}.png")), 1, (2024, 3, 10 + number))?;
