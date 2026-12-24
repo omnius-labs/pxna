@@ -1778,6 +1778,13 @@ mod tests {
         Ok(found)
     }
 
+    async fn looked_up(index: &NameIndex, paths: &[&str], terms: &[&str], kinds: EntryKinds, inside_archives: bool) -> TestResult<BTreeSet<String>> {
+        let paths = paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+        let terms = terms.iter().map(|term| term.to_string()).collect::<Vec<_>>();
+        let hits = index.lookup(LIB, &paths, &terms, kinds, inside_archives).await.expect("the index can answer");
+        Ok(hits.into_iter().map(|hit| hit.path).collect())
+    }
+
     #[tokio::test]
     async fn a_search_returns_the_insides_of_archives_only_when_they_are_read() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -1815,6 +1822,69 @@ mod tests {
             set(&["/pack.zip/dir/b.txt", "/pack.zip/dir/b.mp4"])
         );
         assert!(searched(&index, "/pack.zip/dir", &[], all, false).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_search_returns_only_the_kinds_asked_for() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let index = open(&dir).await;
+        library_with_archives(&index).await;
+        let kinds = |kinds: &[EntryKind]| EntryKinds::of(kinds.iter().copied());
+
+        assert_eq!(searched(&index, "/", &[], kinds(&[EntryKind::Folder]), true).await?, set(&["/plain", "/pack.zip/dir"]));
+        assert_eq!(searched(&index, "/", &[], kinds(&[EntryKind::Folder]), false).await?, set(&["/plain"]));
+        assert_eq!(
+            searched(&index, "/", &[], kinds(&[EntryKind::Archive]), true).await?,
+            set(&["/pack.zip", "/pack.zip/inner.zip"])
+        );
+        assert_eq!(searched(&index, "/", &[], kinds(&[EntryKind::Archive]), false).await?, set(&["/pack.zip"]));
+        assert_eq!(
+            searched(&index, "/", &[], kinds(&[EntryKind::Image, EntryKind::Video]), true).await?,
+            set(&["/top.png", "/top.mp4", "/pack.zip/a.png", "/pack.zip/dir/b.mp4", "/pack.zip/inner.zip/c.png"])
+        );
+        assert_eq!(searched(&index, "/", &[], kinds(&[EntryKind::Video]), false).await?, set(&["/top.mp4"]));
+        assert_eq!(
+            searched(&index, "/", &[], kinds(&[EntryKind::Other]), true).await?,
+            set(&["/top.txt", "/plain/p.txt", "/pack.zip/a.txt", "/pack.zip/dir/b.txt"])
+        );
+        assert_eq!(
+            searched(&index, "/", &["txt"], kinds(&[EntryKind::Other, EntryKind::Folder]), false).await?,
+            set(&["/top.txt", "/plain/p.txt"])
+        );
+        assert!(searched(&index, "/", &[], EntryKinds::default(), true).await?.is_empty(), "no kind is no match");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_lookup_by_path_takes_the_kinds_and_the_insides_into_account() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let index = open(&dir).await;
+        library_with_archives(&index).await;
+        let paths = [
+            "/top.png",
+            "/top.txt",
+            "/pack.zip/a.png",
+            "/pack.zip/dir/b.mp4",
+            "/pack.zip/inner.zip/c.png",
+            "/missing.png",
+        ];
+
+        assert_eq!(looked_up(&index, &paths, &[], EntryKinds::media(), false).await?, set(&["/top.png"]));
+        assert_eq!(
+            looked_up(&index, &paths, &[], EntryKinds::media(), true).await?,
+            set(&["/top.png", "/pack.zip/a.png", "/pack.zip/dir/b.mp4", "/pack.zip/inner.zip/c.png"])
+        );
+        assert_eq!(
+            looked_up(&index, &paths, &[], EntryKinds::of([EntryKind::Video]), true).await?,
+            set(&["/pack.zip/dir/b.mp4"])
+        );
+        assert_eq!(
+            looked_up(&index, &paths, &["png"], EntryKinds::media(), true).await?,
+            set(&["/top.png", "/pack.zip/a.png", "/pack.zip/inner.zip/c.png"])
+        );
+        assert_eq!(looked_up(&index, &paths, &[], EntryKinds::all(), false).await?, set(&["/top.png", "/top.txt"]));
+        assert!(looked_up(&index, &paths, &[], EntryKinds::default(), true).await?.is_empty());
         Ok(())
     }
 
