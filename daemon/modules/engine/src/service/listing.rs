@@ -971,6 +971,16 @@ mod tests {
         Ok((paths, scanned.read_archives))
     }
     #[tokio::test]
+    async fn a_walk_of_an_archive_location_lists_a_nested_archive_as_one_entry_without_the_insides() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir(dir.path().join("library"))?;
+        write_nested_archives(&dir.path().join("library"))?;
+        let (paths, read_archives) = walk_archive_location(dir.path(), 4, false).await?;
+        assert_eq!(paths, ["/pack.7z/a.txt", "/pack.7z/dir", "/pack.7z/dir/b.png", "/pack.7z/nested.7z"]);
+        assert!(!read_archives);
+        Ok(())
+    }
+    #[tokio::test]
     async fn a_walk_that_reads_nested_archives_stops_at_the_depth_limit() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("library"))?;

@@ -1573,6 +1573,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_swept_folder_takes_everything_under_it() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let index = open(&dir).await;
+        index.replace_children(LIB, "/", &folders(&["gone", "stay"]), 1).await;
+        index.replace_children(LIB, "/gone", &[folders(&["deep"]), files(&["a.txt"])].concat(), 1).await;
+        index.replace_children(LIB, "/gone/deep", &files(&["b.txt"]), 1).await;
+        // Something under the vanished folder was stamped by a range aggregation of the new generation.
+        index.upsert(LIB, "/gone/deep/b.txt", NameKind::File, 2).await;
+        index.replace_children(LIB, "/", &folders(&["stay"]), 2).await;
+        index.sweep(LIB, "/", 2).await;
+        assert_eq!(held(&index, LIB).await?, set(&["/stay:0"]));
+        assert_eq!(count(&index, "name_folders").await?, 2, "the root and /stay");
+        assert_consistent(&index).await
+    }
+
+    #[tokio::test]
     async fn keep_protects_a_folder_that_could_not_be_read() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
@@ -1656,6 +1672,19 @@ mod tests {
         assert_eq!(held(&index, LIB).await?, set(&["/a.txt:1"]));
         assert!(index.is_usable(LIB).await, "an impossible rename does not stop the index");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_file_replaced_by_a_folder_and_back_changes_kind() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let index = open(&dir).await;
+        index.replace_children(LIB, "/", &files(&["thing"]), 1).await;
+        index.replace_children(LIB, "/", &folders(&["thing"]), 2).await;
+        index.replace_children(LIB, "/thing", &files(&["inside.txt"]), 2).await;
+        assert_eq!(held(&index, LIB).await?, set(&["/thing:0", "/thing/inside.txt:1"]));
+        index.replace_children(LIB, "/", &files(&["thing"]), 3).await;
+        assert_eq!(held(&index, LIB).await?, set(&["/thing:1"]), "what was inside the folder is gone with it");
+        assert_consistent(&index).await
     }
 
     #[tokio::test]
