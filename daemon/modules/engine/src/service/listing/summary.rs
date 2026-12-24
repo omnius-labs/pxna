@@ -628,6 +628,20 @@ mod tests {
     }
 
     #[test]
+    fn summary_options_refuse_a_rating_or_tag_condition() {
+        for (rating, tags) in [(Some("good"), &[][..]), (None, &["trip"][..])] {
+            let request = Conditions {
+                rating,
+                tags,
+                ..Default::default()
+            }
+            .request();
+            let refused = SummaryOptions::from_entries(&request, &[]).err().map(|error| error.kind().clone());
+            assert_eq!(refused, Some(ErrorKind::InvalidInput), "{rating:?} {tags:?}");
+        }
+    }
+
+    #[test]
     fn summary_options_take_one_location_and_its_direct_children_only() {
         type Change<'a> = &'a dyn Fn(&mut ListRequest);
         let refused: [(&str, Change); 4] = [

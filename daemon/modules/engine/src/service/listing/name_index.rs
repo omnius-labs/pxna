@@ -1633,6 +1633,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rename_replaces_what_was_at_the_destination() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let index = open(&dir).await;
+        index.replace_children(LIB, "/", &folders(&["src", "dst"]), 1).await;
+        index.replace_children(LIB, "/src", &files(&["new.txt"]), 1).await;
+        index.replace_children(LIB, "/dst", &files(&["old.txt"]), 1).await;
+        index.rename(LIB, "/src", "/dst").await;
+        assert_eq!(held(&index, LIB).await?, set(&["/dst:0", "/dst/new.txt:1"]));
+        assert_consistent(&index).await
+    }
+
+    #[tokio::test]
     async fn rename_of_an_entry_the_index_does_not_hold_changes_nothing() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
