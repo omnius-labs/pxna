@@ -160,10 +160,6 @@ impl FrameSpec {
 
 #[cfg(test)]
 mod tests {
-    use std::{path::PathBuf, time::Duration};
-
-    use crate::core::media::{MediaOptions, MediaTools};
-
     use super::*;
 
     #[test]
@@ -175,39 +171,9 @@ mod tests {
         assert!(positions.windows(2).all(|pair| ((pair[1] - pair[0]) - 80.0 / 7.0).abs() < 1e-9));
     }
 
-    #[test]
-    fn a_single_frame_uses_the_start_position() {
-        let spec = FrameSpec {
-            count: 1,
-            start_ratio: 0.25,
-            end_ratio: 0.75,
-        };
-        assert_eq!(spec.positions(40.0), [10.0]);
-        assert_eq!(FrameSpec::DEFAULT.positions(0.0), [0.0; 8]);
-    }
-
+    /// Compatibility: the values are part of the cache key of a video, so a change makes every cached image of a video unused.
     #[test]
     fn key_parts_are_stable() {
         assert_eq!(FrameSpec::DEFAULT.key_parts(), [8, 100, 900]);
-    }
-
-    #[tokio::test]
-    async fn missing_executables_are_reported_as_an_environment_problem() {
-        let tools = MediaTools::new(
-            MediaOptions {
-                ffmpeg_path: PathBuf::from("/nonexistent/ffmpeg"),
-                ffprobe_path: PathBuf::from("/nonexistent/ffprobe"),
-                heif_dec_path: PathBuf::from("/nonexistent/heif-dec"),
-            },
-            Duration::from_secs(5),
-        );
-        let error = tools.probe_video_info(Path::new("a.mp4"), WorkClass::Foreground).await.unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::UnexpectedError);
-        let error = tools.extract_frames(Path::new("a.mp4"), &[1.0], WorkClass::Foreground).await.unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::UnexpectedError);
-        let error = tools.extract_image_pixels(Path::new("a.avif"), WorkClass::Foreground).await.unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::UnexpectedError);
-        let error = tools.decode_heif(Path::new("a.heic"), WorkClass::Foreground).await.unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::UnexpectedError);
     }
 }

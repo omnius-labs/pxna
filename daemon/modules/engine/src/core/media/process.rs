@@ -63,7 +63,7 @@ mod tests {
 
     #[cfg(unix)]
     async fn niceness(class: WorkClass) -> i32 {
-        // 引数なしの nice は macOS では使い方を表示して失敗するため、自分の nice 値を ps で読む。
+        // `nice` without arguments prints its usage and fails on macOS, so the shell reads its own niceness with `ps`.
         let mut command = Command::new("sh");
         command.args(["-c", "ps -o nice= -p $$"]);
         let output = run(command, Duration::from_secs(10), class).await.unwrap();
@@ -72,7 +72,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn background_runs_nicer_than_foreground_test() {
+    async fn background_runs_nicer_than_foreground() {
         let foreground = niceness(WorkClass::Foreground).await;
         assert_eq!(niceness(WorkClass::Interactive).await, foreground);
         let background = niceness(WorkClass::Background).await;

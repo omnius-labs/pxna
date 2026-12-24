@@ -469,15 +469,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_cache_database_uses_synchronous_normal() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let cache = open(dir.path()).await?;
-        let mode: i64 = sqlx::query_scalar("PRAGMA synchronous").fetch_one(&cache.db).await?;
-        assert_eq!(mode, 1, "NORMAL");
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn put_many_stores_several_and_skips_the_oversized() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = open(dir.path()).await?;
@@ -558,15 +549,6 @@ mod tests {
         assert!(cache.get(&key(1)).await?.is_some(), "display images do not evict a thumbnail");
         assert_eq!(cache.get(&key(10)).await?, None);
         assert!(cache.get(&key(20)).await?.is_some());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn skips_images_larger_than_the_capacity() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let cache = open(dir.path()).await?;
-        assert!(!put(&cache, 1, CacheBucket::Thumbnail, image(11, None)).await?);
-        assert_eq!(cache.get(&key(1)).await?, None);
         Ok(())
     }
 

@@ -194,7 +194,7 @@ impl CreationTime {
 mod tests {
     use super::*;
     #[test]
-    fn media_information_selects_video_and_preserves_optional_audio_test() -> testresult::TestResult {
+    fn media_information_selects_video_and_preserves_optional_audio() -> testresult::TestResult {
         let bytes = br#"{"format":{"format_name":"mov,mp4,m4a","duration":"7.5"},"streams":[{"codec_type":"video","codec_name":"h264","profile":"High","level":40,"width":640,"height":360,"avg_frame_rate":"30000/1001"},{"codec_type":"audio","codec_name":"aac","profile":"LC"}]}"#;
         let info = VideoInfo::parse(bytes)?;
         assert_eq!(info.content_type, "video/mp4; codecs=\"avc1.640028,mp4a.40.2\"");
@@ -206,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_video_level_is_treated_as_absent_test() -> testresult::TestResult {
+    fn a_negative_video_level_is_treated_as_absent() -> testresult::TestResult {
         let vp9 = br#"{"format":{"format_name":"matroska,webm","duration":"2.0"},"streams":[{"codec_type":"video","codec_name":"vp9","level":-99,"width":320,"height":240,"avg_frame_rate":"30/1"}]}"#;
         let info = VideoInfo::parse(vp9)?;
         assert_eq!((info.video_codec.as_str(), info.duration_secs), ("vp9", 2.0));
@@ -218,13 +218,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_video_probe_output_is_a_server_error_test() {
+    fn an_unreadable_video_probe_output_is_a_server_error() {
         let error = VideoInfo::parse(b"not json").unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::UnexpectedError);
     }
 
     #[test]
-    fn creation_time_prefers_the_container_and_ignores_epoch_values_test() {
+    fn creation_time_prefers_the_container_and_ignores_epoch_values() {
         let both = br#"{"streams":[{"tags":{"creation_time":"2023-01-02T03:04:05.000000Z"}}],"format":{"tags":{"creation_time":"2024-05-01T12:34:56.000000Z"}}}"#;
         assert_eq!(CreationTime::parse(both).map(|time| time.to_string()), Some("2024-05-01T12:34:56Z".to_string()));
         let stream_only = br#"{"streams":[{},{"tags":{"creation_time":"2023-01-02T03:04:05Z"}}],"format":{"tags":{}}}"#;

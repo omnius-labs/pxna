@@ -313,7 +313,7 @@ mod tests {
 
     use super::*;
 
-    /// 指定した Exif の項目を持つ JPEG を作る。ASCII の項目は文字列、有理数の項目は (分子, 分母) で渡す。
+    /// Makes a JPEG with the given Exif fields. ASCII fields are passed as strings and rational fields as (numerator, denominator).
     fn jpeg_with_exif(width: u32, height: u32, orientation: u16, ascii: &[(u16, &str)], rationals: &[(u16, (u32, u32))], iso: Option<u16>) -> TestResult<Vec<u8>> {
         let mut jpeg = Vec::new();
         JpegEncoder::new(&mut jpeg).write_image(
@@ -323,7 +323,7 @@ mod tests {
             image::ExtendedColorType::Rgb8,
         )?;
 
-        // リトルエンディアンの TIFF。IFD0 に向き、Make、Model を、Exif IFD に残りを置く。
+        // A little-endian TIFF. IFD0 holds the orientation, Make, and Model, and the Exif IFD holds the rest.
         struct Entry {
             tag: u16,
             kind: u16,
@@ -368,7 +368,7 @@ mod tests {
         }
         ifd0.sort_by_key(|entry| entry.tag);
         exif_ifd.sort_by_key(|entry| entry.tag);
-        // Exif IFD へのポインタを IFD0 に足す。値は後で埋める。
+        // Adds the pointer to the Exif IFD to IFD0. Its value is filled in later.
         ifd0.push(Entry {
             tag: 0x8769,
             kind: 4,
@@ -433,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_shooting_information_from_exif_test() -> TestResult {
+    fn reads_the_shooting_information_from_exif() -> TestResult {
         let dir = tempfile::tempdir()?;
         let bytes = jpeg_with_exif(
             40,
@@ -463,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn swaps_the_size_when_the_orientation_turns_the_image_test() -> TestResult {
+    fn swaps_the_size_when_the_orientation_turns_the_image() -> TestResult {
         let dir = tempfile::tempdir()?;
         for (orientation, expected) in [(1, (40, 20)), (3, (40, 20)), (6, (20, 40)), (8, (20, 40))] {
             let path = write(&dir, "a.jpg", &jpeg_with_exif(40, 20, orientation, &[], &[], None)?)?;
@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn an_image_without_exif_has_empty_shooting_information_test() -> TestResult {
+    fn an_image_without_exif_has_empty_shooting_information() -> TestResult {
         let dir = tempfile::tempdir()?;
         let png = dir.path().join("a.png");
         image::RgbaImage::new(8, 4).save(&png)?;
@@ -482,12 +482,12 @@ mod tests {
 
         let gif = dir.path().join("a.gif");
         image::RgbaImage::new(8, 4).save(&gif)?;
-        assert_eq!(ImageInspector::read_exif(&gif), ImageExif::default(), "kamadak-exif が読まない形式");
+        assert_eq!(ImageInspector::read_exif(&gif), ImageExif::default(), "a format that kamadak-exif does not read");
         Ok(())
     }
 
     #[test]
-    fn a_malformed_datetime_is_dropped_test() {
+    fn a_malformed_datetime_is_dropped() {
         assert_eq!(ImageInspector::iso_datetime("2024:05:01 12:34:56"), Some("2024-05-01T12:34:56".to_string()));
         for value in ["", "2024-05-01 12:34:56", "2024:05:01", "2024:05:01 12:34", "xxxx:05:01 12:34:56"] {
             assert_eq!(ImageInspector::iso_datetime(value), None, "{value}");
@@ -495,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_size_of_the_first_video_stream_test() -> TestResult {
+    fn parses_the_size_of_the_first_video_stream() -> TestResult {
         let bytes = br#"{"streams":[{"codec_type":"audio"},{"codec_type":"video","width":4032,"height":3024}]}"#;
         assert_eq!(ImageInfo::parse_probe_size(bytes)?, (4032, 3024, 0, false));
         assert!(ImageInfo::parse_probe_size(br#"{"streams":[]}"#).is_err());
@@ -504,19 +504,19 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_image_probe_output_is_a_server_error_test() {
+    fn an_unreadable_image_probe_output_is_a_server_error() {
         let error = ImageInfo::parse_probe_size(b"not json").unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::UnexpectedError);
     }
 
-    /// 回転の値は、ffprobe の Display Matrix が返す、符号つきの度数である。
+    /// The rotation is in signed degrees, as ffprobe returns it in a Display Matrix.
     fn parse_with_side_data(side_data: &str) -> Result<(u32, u32, u16, bool)> {
         let json = format!(r#"{{"streams":[{{"codec_type":"video","width":64,"height":32,"side_data_list":{side_data}}}]}}"#);
         ImageInfo::parse_probe_size(json.as_bytes())
     }
 
     #[test]
-    fn normalizes_the_display_matrix_rotation_without_swapping_the_size_test() -> TestResult {
+    fn normalizes_the_display_matrix_rotation_without_swapping_the_size() -> TestResult {
         for (value, expected) in [(90, 90), (-90, 270), (180, 180), (-180, 180), (270, 270), (-270, 90), (0, 0), (360, 0)] {
             let side_data = format!(r#"[{{"side_data_type":"Display Matrix","rotation":{value}}}]"#);
             assert_eq!(parse_with_side_data(&side_data)?, (64, 32, expected, false), "rotation {value}");
@@ -526,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_unusable_rotation_is_zero_test() -> TestResult {
+    fn a_missing_or_unusable_rotation_is_zero() -> TestResult {
         for side_data in [
             "[]",
             r#"[{"side_data_type":"Display Matrix"}]"#,
@@ -542,8 +542,8 @@ mod tests {
     }
 
     #[test]
-    fn a_tile_grid_gives_the_size_of_the_assembled_image_test() -> TestResult {
-        // ffprobe 9.0 が、512×512 のタイル 6 枚で 1280×960 を符号化し、`irot` で 90 度回す HEIC に返す形。
+    fn a_tile_grid_gives_the_size_of_the_assembled_image() -> TestResult {
+        // The shape ffprobe 9.0 returns for a HEIC that encodes 1280×960 in six tiles of 512×512 and turns it by 90 degrees with `irot`.
         let bytes = br#"{"streams":[{"codec_type":"video","width":512,"height":512},{"codec_type":"video","width":512,"height":512}],
             "stream_groups":[{"type":"Tile Grid","components":[{"nb_tiles":6,"coded_width":1536,"coded_height":1024,"width":1280,"height":960,
             "side_data_list":[{"side_data_type":"Display Matrix","rotation":90}]}]}]}"#;
@@ -557,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gray_video_stream_next_to_a_color_stream_is_an_alpha_image_test() -> TestResult {
+    fn a_gray_video_stream_next_to_a_color_stream_is_an_alpha_image() -> TestResult {
         let untiled = br#"{"streams":[{"codec_type":"video","width":512,"height":512,"pix_fmt":"yuvj420p"},{"codec_type":"video","width":512,"height":512,"pix_fmt":"gray"}]}"#;
         assert_eq!(ImageInfo::parse_probe_size(untiled)?, (512, 512, 0, true));
 
@@ -578,12 +578,12 @@ mod tests {
         assert_eq!(ImageInfo::parse_probe_size(embedded)?, (512, 512, 0, false));
 
         let gray_and_gray = br#"{"streams":[{"codec_type":"video","width":512,"height":512,"pix_fmt":"gray"},{"codec_type":"video","width":512,"height":512,"pix_fmt":"gray"}]}"#;
-        assert_eq!(ImageInfo::parse_probe_size(gray_and_gray)?, (512, 512, 0, true), "モノクロ画像 + モノクロのアルファ");
+        assert_eq!(ImageInfo::parse_probe_size(gray_and_gray)?, (512, 512, 0, true), "a gray image with a gray alpha");
         Ok(())
     }
 
     #[test]
-    fn ffprobe_9_1_gives_the_rotation_of_a_tile_grid_on_the_group_test() -> TestResult {
+    fn ffprobe_9_1_gives_the_rotation_of_a_tile_grid_on_the_group() -> TestResult {
         // The shape of ffprobe 9.1 for tests/fixtures/grid-rot90.heic, cut to two of its six tiles: the Display Matrix moved from the component to the group.
         let bytes = br#"{"streams":[{"index":0,"codec_type":"video","width":512,"height":512},{"index":1,"codec_type":"video","width":512,"height":512}],
             "stream_groups":[{"index":0,"type":"Tile Grid","disposition":{"default":1,"dependent":0},
@@ -595,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn ffprobe_9_1_pairs_the_primary_image_with_its_alpha_in_an_alpha_group_test() -> TestResult {
+    fn ffprobe_9_1_pairs_the_primary_image_with_its_alpha_in_an_alpha_group() -> TestResult {
         // The shape of ffprobe 9.1 for tests/fixtures/alpha.heic: the color stream and the alpha stream are the members of an Alpha group.
         let untiled = br#"{"streams":[
             {"index":0,"codec_type":"video","width":512,"height":512,"pix_fmt":"yuvj420p","disposition":{"default":1,"dependent":0}},
@@ -676,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn the_auxiliary_images_of_an_iphone_heic_are_not_alpha_test() -> TestResult {
+    fn the_auxiliary_images_of_an_iphone_heic_are_not_alpha() -> TestResult {
         // The shape ffprobe 9.0 returns for an iPhone HEIC, cut to two tiles per grid and one segmentation matte.
         // The primary grid and the HDR gain map grid are made of `dependent` tiles, the thumbnail stands alone,
         // and the depth map (768x576) and the mattes (2016x1512) are gray streams of their own sizes.

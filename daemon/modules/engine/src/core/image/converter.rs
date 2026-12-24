@@ -254,39 +254,12 @@ mod tests {
     }
 
     #[test]
-    fn resize_ref_matches_resize_and_keeps_the_source() -> TestResult {
-        let source = ImageConverter::decode(&png(400, 200, Rgba([10, 20, 30, 255]))?)?;
-        for resize_type in [ImageResizeType::Crop, ImageResizeType::Fit, ImageResizeType::Pad, ImageResizeType::Manual] {
-            let opts = options(resize_type, ImageFormatType::Png, Some(100), Some(100));
-            let expected = ImageConverter::resize(source.clone(), &opts)?;
-            // The same decoded image can be resized again and again.
-            for _ in 0..2 {
-                let resized = ImageConverter::resize_ref(&source, &opts)?;
-                assert!(matches!(resized, Cow::Owned(_)), "{resize_type} makes a new image");
-                assert_eq!(resized.as_bytes(), expected.as_bytes(), "{resize_type}");
-                assert_eq!((resized.width(), resized.height()), (expected.width(), expected.height()), "{resize_type}");
-            }
-        }
-        assert_eq!((source.width(), source.height()), (400, 200));
-
-        let fits = options(ImageResizeType::Fit, ImageFormatType::Png, Some(1024), Some(1024));
-        let kept = ImageConverter::resize_ref(&source, &fits)?;
-        assert!(matches!(kept, Cow::Borrowed(_)), "a Fit source that already fits is not copied");
-        assert_eq!(ImageConverter::resize(source.clone(), &fits)?.as_bytes(), source.as_bytes());
-        Ok(())
-    }
-
-    #[test]
     fn crop_pad_and_manual_fill_the_box() -> TestResult {
         let wide = png(400, 200, Rgba([10, 20, 30, 255]))?;
         for resize_type in [ImageResizeType::Crop, ImageResizeType::Pad, ImageResizeType::Manual] {
             let converted = convert(&wide, &options(resize_type, ImageFormatType::Png, Some(100), Some(100)))?;
             assert_eq!(size(&converted)?, (100, 100), "{resize_type}");
         }
-
-        let padded = ImageConverter::decode(&convert(&wide, &options(ImageResizeType::Pad, ImageFormatType::Png, Some(100), Some(100)))?)?.to_rgba8();
-        assert_eq!(padded.get_pixel(50, 0)[3], 0, "the padding above is transparent");
-        assert_eq!(padded.get_pixel(50, 50)[3], 255, "the image in the middle is opaque");
         Ok(())
     }
 

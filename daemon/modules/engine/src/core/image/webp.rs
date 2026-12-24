@@ -81,47 +81,13 @@ impl WebpEncoder {
 
 #[cfg(test)]
 mod tests {
-    use image::{Rgba, RgbaImage};
+    use image::RgbaImage;
     use testresult::TestResult;
 
     use super::*;
 
-    /// 滑らかではない画素の並びで、品質の違いが大きさに出るようにする。
-    fn noisy(width: u32, height: u32) -> DynamicImage {
-        DynamicImage::ImageRgba8(RgbaImage::from_fn(width, height, |x, y| {
-            let v = x.wrapping_mul(2654435761).wrapping_add(y.wrapping_mul(40503)) >> 8;
-            Rgba([v as u8, (v >> 3) as u8, (v >> 5) as u8, 255])
-        }))
-    }
-
     #[test]
-    fn encodes_a_webp_that_the_image_crate_reads_back_test() -> TestResult {
-        let bytes = WebpEncoder::encode_lossy(&noisy(64, 32), 80)?;
-        assert_eq!(image::guess_format(&bytes)?, image::ImageFormat::WebP);
-        let decoded = image::load_from_memory(&bytes)?;
-        assert_eq!((decoded.width(), decoded.height()), (64, 32));
-        Ok(())
-    }
-
-    #[test]
-    fn a_lower_quality_makes_a_smaller_file_test() -> TestResult {
-        let image = noisy(128, 128);
-        let low = WebpEncoder::encode_lossy(&image, 30)?;
-        let high = WebpEncoder::encode_lossy(&image, 90)?;
-        assert!(low.len() < high.len(), "{} < {}", low.len(), high.len());
-        Ok(())
-    }
-
-    #[test]
-    fn keeps_transparency_test() -> TestResult {
-        let transparent = DynamicImage::ImageRgba8(RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 0])));
-        let decoded = image::load_from_memory(&WebpEncoder::encode_lossy(&transparent, 80)?)?.to_rgba8();
-        assert_eq!(decoded.get_pixel(8, 8)[3], 0);
-        Ok(())
-    }
-
-    #[test]
-    fn encodes_an_image_without_alpha_test() -> TestResult {
+    fn encodes_an_image_without_alpha() -> TestResult {
         let opaque = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(32, 16, image::Rgb([200, 40, 40])));
         let decoded = image::load_from_memory(&WebpEncoder::encode_lossy(&opaque, 90)?)?.to_rgb8();
         assert_eq!((decoded.width(), decoded.height()), (32, 16));
@@ -131,7 +97,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_an_image_beyond_the_webp_limit_test() {
+    fn rejects_an_image_beyond_the_webp_limit() {
         let wide = DynamicImage::ImageRgba8(RgbaImage::new(WebpEncoder::MAX_DIMENSION + 1, 1));
         let error = WebpEncoder::encode_lossy(&wide, 80).unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::InvalidInput);

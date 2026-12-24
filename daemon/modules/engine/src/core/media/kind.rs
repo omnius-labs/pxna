@@ -81,7 +81,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifies_by_extension_ignoring_case_test() {
+    fn classifies_by_extension_ignoring_case() {
         assert_eq!(MediaKind::of_name("a.PNG"), Some(MediaKind::Image));
         assert_eq!(MediaKind::of_name("photo.final.jpeg"), Some(MediaKind::Image));
         assert_eq!(MediaKind::of_name("IMG_0001.HEIC"), Some(MediaKind::HeifImage));
@@ -90,7 +90,7 @@ mod tests {
     }
 
     #[test]
-    fn returns_content_type_by_extension_test() {
+    fn returns_content_type_by_extension() {
         assert_eq!(MediaKind::content_type("a.png"), Some("image/png"));
         assert_eq!(MediaKind::content_type("a.JPG"), Some("image/jpeg"));
         assert_eq!(MediaKind::content_type("IMG_0001.HEIC"), Some("image/heic"));
@@ -100,7 +100,7 @@ mod tests {
     }
 
     #[test]
-    fn content_type_prefix_matches_kind_test() {
+    fn content_type_prefix_matches_kind() {
         for (extension, kind, content_type) in MediaKind::TABLE {
             let name = format!("a.{extension}");
             assert_eq!(MediaKind::of_name(&name), Some(*kind), "{name}");
@@ -110,7 +110,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_names_without_a_known_extension_test() {
+    fn rejects_names_without_a_known_extension() {
         for name in ["notes.txt", "archive.zip", "png", "", "noext."] {
             assert_eq!(MediaKind::of_name(name), None, "{name}");
         }

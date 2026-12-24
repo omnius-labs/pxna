@@ -39,19 +39,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rounds_up_to_the_smallest_step_test() -> TestResult {
+    fn rounds_up_to_the_smallest_step() -> TestResult {
         let steps = SizeSteps::new(vec![512, 128, 1024, 256, 256])?;
         assert_eq!(steps.round_up(1), 128);
         assert_eq!(steps.round_up(128), 128);
         assert_eq!(steps.round_up(129), 256);
         assert_eq!(steps.round_up(300), 512);
         assert_eq!(steps.round_up(1024), 1024);
-        assert_eq!(steps.round_up(2000), 1024, "最大の段階を超える要求は最大の段階に丸める");
+        assert_eq!(steps.round_up(2000), 1024, "a request beyond the largest step gets the largest step");
         Ok(())
     }
 
     #[test]
-    fn smallest_returns_the_first_steps_in_order_test() -> TestResult {
+    fn smallest_returns_the_first_steps_in_order() -> TestResult {
         let steps = SizeSteps::new(vec![512, 128, 1024, 256])?;
         assert_eq!(steps.smallest(3), [128, 256, 512]);
         assert_eq!(steps.smallest(0), [] as [u32; 0]);
@@ -61,7 +61,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_empty_and_zero_steps_test() {
+    fn rejects_empty_and_zero_steps() {
         assert_eq!(*SizeSteps::new(vec![]).unwrap_err().kind(), ErrorKind::InvalidInput);
         assert_eq!(*SizeSteps::new(vec![128, 0]).unwrap_err().kind(), ErrorKind::InvalidInput);
     }
