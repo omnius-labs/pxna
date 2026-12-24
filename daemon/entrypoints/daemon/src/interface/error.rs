@@ -194,6 +194,22 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_timeout_answers_a_gateway_timeout_problem() -> testresult::TestResult {
+        let error: Error = omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::Timeout)
+            .with_message("extract timed out")
+            .into();
+        let response = ApiError::from(error).into_response();
+        assert_eq!(response.status(), http::StatusCode::GATEWAY_TIMEOUT);
+
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(body["code"], "Timeout");
+        assert_eq!(body["status"], 504);
+        assert_eq!(body["detail"], "extract timed out");
+        Ok(())
+    }
+
     #[test]
     fn an_internal_error_does_not_show_its_message() {
         let error: Error = omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::IoError)
