@@ -260,6 +260,10 @@ mod tests {
             let converted = convert(&wide, &options(resize_type, ImageFormatType::Png, Some(100), Some(100)))?;
             assert_eq!(size(&converted)?, (100, 100), "{resize_type}");
         }
+
+        let padded = ImageConverter::decode(&convert(&wide, &options(ImageResizeType::Pad, ImageFormatType::Png, Some(100), Some(100)))?)?.to_rgba8();
+        assert_eq!(padded.get_pixel(50, 0)[3], 0, "the padding above is transparent");
+        assert_eq!(padded.get_pixel(50, 50)[3], 255, "the image in the middle is opaque");
         Ok(())
     }
 

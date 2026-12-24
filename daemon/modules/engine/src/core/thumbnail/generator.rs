@@ -2170,6 +2170,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cached_companion_is_not_made_again() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let file = fixture.png("a.png", 1000, 500)?;
+        let source = fixture.source_of(&nested(&file)).await?;
+        let cache = &fixture.generator.inner.cache;
+        let stored = CachedImage {
+            bytes: Bytes::from_static(b"already cached"),
+            frame_count: None,
+        };
+        let cached = companion_key(&source, MediaKind::Image, ImageResizeType::Crop, 256);
+        cache.put_many(&[(&cached, CacheBucket::Thumbnail, &stored)]).await?;
+
+        fixture.generate(&file, &webp(1024, ImageResizeType::Crop)).await?;
+        assert_eq!(cache.get(&cached).await?, Some(stored));
+        let missing = companion_key(&source, MediaKind::Image, ImageResizeType::Fit, 256);
+        assert!(cache.contains(&missing).await?, "the companions that were missing are made");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_companion_that_fails_to_convert_is_dropped_and_the_primary_survives() -> TestResult {
         let fixture = Fixture::new().await?;
         let file = fixture.png("a.png", 1000, 500)?;
