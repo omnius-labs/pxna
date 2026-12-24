@@ -120,7 +120,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_bearer_token_test() {
+    fn reads_the_token_of_a_bearer_header_only() {
         let mut headers = HeaderMap::new();
         assert_eq!(BearerToken::parse(&headers), None);
 
@@ -135,23 +135,15 @@ mod tests {
     }
 
     #[test]
-    fn formats_session_cookies_test() {
-        assert_eq!(
-            SessionCookie::new(false).issue("token"),
-            "__Host-pxna_session=token; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000"
-        );
-        assert_eq!(
-            SessionCookie::new(false).clear(),
-            "__Host-pxna_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
-        );
-    }
-
-    #[test]
-    fn formats_insecure_session_cookies_test() {
-        assert_eq!(
-            SessionCookie::new(true).issue("token"),
-            "pxna_session=token; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"
-        );
-        assert_eq!(SessionCookie::new(true).clear(), "pxna_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+    fn a_session_cookie_is_secure_unless_configured_otherwise() {
+        for (insecure, name, secure) in [(false, "__Host-pxna_session", " Secure;"), (true, "pxna_session", "")] {
+            let cookie = SessionCookie::new(insecure);
+            assert_eq!(
+                cookie.issue("token"),
+                format!("{name}=token; Path=/; HttpOnly;{secure} SameSite=Strict; Max-Age=2592000"),
+                "{insecure}"
+            );
+            assert_eq!(cookie.clear(), format!("{name}=; Path=/; HttpOnly;{secure} SameSite=Strict; Max-Age=0"), "{insecure}");
+        }
     }
 }

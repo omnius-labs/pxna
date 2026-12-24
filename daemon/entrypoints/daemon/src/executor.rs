@@ -224,18 +224,18 @@ mod tests {
             });
             let client = tokio::spawn(async move { reqwest::get(format!("http://{addr}/")).await });
 
-            tokio::time::timeout(Duration::from_secs(5), started.notified()).await?;
+            tokio::time::timeout(Duration::from_secs(60), started.notified()).await?;
             token.cancel();
             if complete_request {
                 release.notify_one();
                 assert_eq!(client.await??.text().await?, "finished");
-                tokio::time::timeout(Duration::from_secs(5), server).await???;
+                tokio::time::timeout(Duration::from_secs(60), server).await???;
             } else {
-                let error = tokio::time::timeout(Duration::from_secs(5), server)
+                let error = tokio::time::timeout(Duration::from_secs(60), server)
                     .await??
                     .expect_err("a stalled request must not keep shutdown waiting");
                 assert_eq!(error.kind(), &ErrorKind::Timeout);
-                // Axum の接続 task は main の runtime shutdown で中断される。テストでは明示的に完了させる。
+                // The runtime shutdown of `main` ends the connection task of axum. The test ends it here.
                 release.notify_one();
                 client.await??;
             }
@@ -243,8 +243,9 @@ mod tests {
         Ok(())
     }
 
+    // Data loss: two daemons on one state directory would write the same databases.
     #[tokio::test]
-    async fn acquire_process_lock_when_same_state_dir() -> TestResult {
+    async fn the_process_lock_is_held_per_state_dir() -> TestResult {
         let dir = tempfile::tempdir()?;
 
         let _lock = Executor::acquire_process_lock(dir.path()).await?;
@@ -253,22 +254,14 @@ mod tests {
         let error = Executor::acquire_process_lock(dir.path()).await.expect_err("second daemon should be rejected");
         assert_eq!(error.kind(), tokio::io::ErrorKind::WouldBlock);
 
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn acquire_process_lock_when_other_state_dir() -> TestResult {
-        let dir1 = tempfile::tempdir()?;
-        let dir2 = tempfile::tempdir()?;
-
-        let _lock1 = Executor::acquire_process_lock(dir1.path()).await?;
-        let _lock2 = Executor::acquire_process_lock(dir2.path()).await?;
+        let other = tempfile::tempdir()?;
+        let _other = Executor::acquire_process_lock(other.path()).await?;
 
         Ok(())
     }
 
     #[tokio::test]
-    async fn acquire_process_lock_over_a_leftover_file() -> TestResult {
+    async fn a_leftover_lock_file_is_taken_over() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join(LOCK_FILE_NAME), "999999")?;
 

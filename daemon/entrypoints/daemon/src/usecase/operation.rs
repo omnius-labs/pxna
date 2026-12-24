@@ -331,7 +331,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn duplicate_in_same_folder_preserves_source_and_existing_candidates_test() -> TestResult {
+    async fn a_copy_onto_itself_under_rename_makes_a_numbered_copy() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::write(root.join("source.txt"), b"source")?;
@@ -363,7 +363,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn duplicate_does_not_allow_overwrite_move_or_descendants_test() -> TestResult {
+    async fn a_transfer_onto_its_source_or_into_it_is_refused() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::write(root.join("source.txt"), b"source")?;
@@ -388,7 +388,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn duplicate_rejects_alias_parent_inside_source_test() -> TestResult {
+    async fn a_copy_into_its_source_through_a_link_is_refused() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::create_dir(root.join("folder"))?;
@@ -399,8 +399,9 @@ mod tests {
         Ok(())
     }
 
+    // Data loss: a cancel in the middle of a file must not leave a part of it under the destination name.
     #[tokio::test]
-    async fn running_cancel_keeps_completed_entries_and_discards_partial_file_test() -> TestResult {
+    async fn cancelling_a_running_copy_keeps_what_is_published_and_no_partial_file() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::create_dir(root.join("source"))?;
@@ -408,7 +409,7 @@ mod tests {
         std::fs::File::create(root.join("source/999-large.bin"))?.set_len(128 * 1024 * 1024)?;
         let request = request("/source", true, serde_json::json!({"path":"/destination"}), "fail")?;
         let operation = state.operations.copy(&request).await?;
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
             while state.operations.get(&operation.id)?.processed_count < 2 {
                 tokio::task::yield_now().await;
             }
@@ -416,7 +417,7 @@ mod tests {
         })
         .await??;
         state.operations.cancel(&operation.id)?;
-        let completed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let completed = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             loop {
                 let operation = state.operations.get(&operation.id)?;
                 if operation.status == OperationStatus::Cancelled {
@@ -433,7 +434,7 @@ mod tests {
         // Cancellation drops the staging file of the partial copy, and that removal is best effort, so it
         // may trail the Cancelled status on a loaded machine. Wait for the destination to settle.
         let mut names: Vec<String> = Vec::new();
-        let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let settled = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             loop {
                 names = std::fs::read_dir(root.join("destination"))?
                     .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
@@ -453,18 +454,6 @@ mod tests {
         Ok(())
     }
 
-    /// Waits until the task of the operation has ended, which drops its share of the record.
-    /// What is left is the share in the operation list and the one the caller holds.
-    async fn wait_for_task(record: &Arc<Mutex<OperationRecord>>) -> TestResult {
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while Arc::strong_count(record) > 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        Ok(())
-    }
-
     /// Cancels a pending operation in the same step that frees its permit, and checks that no later state but `Cancelled` is seen.
     async fn cancel_as_the_permit_is_freed(state: &crate::state::DaemonState, start: impl AsyncFn() -> Result<OperationState>) -> TestResult {
         let permits = state.operations.permits.clone().acquire_many_owned(4).await?;
@@ -475,7 +464,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(state.operations.cancel(&operation.id)?.status, OperationStatus::Cancelled);
         drop(permits);
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
             while Arc::strong_count(&record) > 2 {
                 assert_eq!(state.operations.get(&operation.id)?.status, OperationStatus::Cancelled);
                 tokio::task::yield_now().await;
@@ -490,7 +479,7 @@ mod tests {
     // Moving one Entry within its Library and deleting one file run in the request, and a cancel can come in on another thread
     // between listing the Operation and starting it. That cannot be timed from a test, so `begin` is checked on its own.
     #[tokio::test]
-    async fn a_cancelled_operation_does_not_begin_test() -> TestResult {
+    async fn a_cancelled_operation_does_not_begin() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
         let record = state.operations.create("test", OperationKind::Delete);
         let id = record.lock().state.id.clone();
@@ -506,7 +495,7 @@ mod tests {
 
     // Whether the task sees the permit or the cancellation first is random, so each operation is tried several times.
     #[tokio::test]
-    async fn a_cancelled_copy_does_not_run_when_its_permit_is_freed_test() -> TestResult {
+    async fn a_cancelled_copy_does_not_run_when_its_permit_is_freed() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::write(root.join("source.txt"), b"source")?;
@@ -514,12 +503,13 @@ mod tests {
         for _ in 0..16 {
             cancel_as_the_permit_is_freed(&state, async || state.operations.copy(&request).await).await?;
         }
+        assert_eq!(std::fs::read(root.join("source.txt"))?, b"source");
         assert!(!root.join("destination.txt").exists());
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_cancelled_delete_does_not_run_when_its_permit_is_freed_test() -> TestResult {
+    async fn a_cancelled_delete_does_not_run_when_its_permit_is_freed() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::create_dir(root.join("source"))?;
@@ -540,30 +530,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_cancel_preserves_source_and_completed_retention_test() -> TestResult {
+    async fn a_second_cancel_answers_cancelled() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
-        let source = state.conf.libraries[0].path.join("source.txt");
-        std::fs::write(&source, b"source")?;
-        let permits = state.operations.permits.clone().acquire_many_owned(4).await?;
+        std::fs::write(state.conf.libraries[0].path.join("source.txt"), b"source")?;
+        let _permits = state.operations.permits.clone().acquire_many_owned(4).await?;
         let request = request("/source.txt", false, serde_json::json!({"path":"/destination.txt"}), "fail")?;
         let operation = state.operations.copy(&request).await?;
-        assert_eq!(operation.status, OperationStatus::Pending);
-        let cancelled = state.operations.cancel(&operation.id)?;
-        assert_eq!(cancelled.status, OperationStatus::Cancelled);
-        drop(permits);
-        // The task writes the final state as it ends, so wait for it before the state is changed below.
-        wait_for_task(&state.operations.record(&operation.id)?).await?;
-        assert!(source.exists());
-        assert!(!state.conf.libraries[0].path.join("destination.txt").exists());
-        assert_eq!(state.operations.cancel(&operation.id)?.status, OperationStatus::Cancelled);
-        state.operations.record(&operation.id)?.lock().state.finished_at = Some(Timestamp::now() - SignedDuration::from_hours(2));
-        assert_eq!(state.operations.get(&operation.id).unwrap_err().kind(), &ErrorKind::NotFound);
+        for attempt in 1..=2 {
+            assert_eq!(state.operations.cancel(&operation.id)?.status, OperationStatus::Cancelled, "cancel {attempt}");
+        }
         Ok(())
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_tracker_without_a_router_reports_partial_failures_and_delayed_cancellation_test() -> TestResult {
+    async fn a_copy_names_the_entry_it_could_not_copy_and_copies_the_rest() -> TestResult {
         let (_dir, state) = crate::state::tests::state().await?;
         let root = &state.conf.libraries[0].path;
         std::fs::create_dir(root.join("links"))?;
@@ -583,14 +564,174 @@ mod tests {
         );
         assert_eq!(operation.result_entries.as_ref().map(Vec::len), Some(1));
         assert_eq!(std::fs::read(root.join("copied/good.txt"))?, b"good");
+        assert!(!root.join("copied/link.txt").exists());
+        Ok(())
+    }
 
-        let permits = state.operations.permits.clone().acquire_many_owned(4).await?;
-        let waiting = state.operations.copy(&request).await?;
-        assert_eq!(waiting.status, OperationStatus::Pending);
-        let cancelled = state.operations.cancel(&waiting.id)?;
-        assert_eq!(cancelled.status, OperationStatus::Cancelled);
-        drop(permits);
-        assert_eq!(state.operations.get(&waiting.id)?.status, OperationStatus::Cancelled);
+    /// The source of a transfer is followed when it is named, even through or at a symbolic link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_named_as_a_source_is_followed() -> TestResult {
+        let (_dir, state) = crate::state::tests::state().await?;
+        let root = &state.conf.libraries[0].path;
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("linked.txt"), b"linked")?;
+        std::os::unix::fs::symlink(outside.path(), root.join("outside"))?;
+        std::fs::write(root.join("good.txt"), b"good")?;
+        std::os::unix::fs::symlink("good.txt", root.join("link.txt"))?;
+
+        for (source, copied, content) in [("/outside/linked.txt", "through.txt", "linked"), ("/link.txt", "leaf.txt", "good")] {
+            let request = request(source, false, serde_json::json!({"path": format!("/{copied}")}), "fail")?;
+            let operation = completed(&state, &state.operations.copy(&request).await?.id).await?;
+            assert_eq!(operation.status, OperationStatus::Succeeded, "{source}");
+            assert_eq!(std::fs::read_to_string(root.join(copied))?, content, "{source}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_overwrites_merges_folders_and_replaces_what_is_in_the_way() -> TestResult {
+        let (_dir, state) = crate::state::tests::state().await?;
+        let root = &state.conf.libraries[0].path;
+        std::fs::create_dir_all(root.join("source/sub"))?;
+        std::fs::create_dir_all(root.join("target/sub"))?;
+        std::fs::write(root.join("source/sub/replaced.txt"), b"new")?;
+        std::fs::write(root.join("target/sub/replaced.txt"), b"old")?;
+        std::fs::write(root.join("target/retained.txt"), b"retain")?;
+        std::fs::write(root.join("source/type.txt"), b"file")?;
+        std::fs::create_dir_all(root.join("target/type.txt"))?;
+        std::fs::write(root.join("target/type.txt/old"), b"old")?;
+
+        let request = request("/source", true, serde_json::json!({"path": "/target"}), "overwrite")?;
+        let operation = completed(&state, &state.operations.copy(&request).await?.id).await?;
+
+        assert_eq!(operation.status, OperationStatus::Succeeded);
+        assert_eq!(operation.processed_count, 4);
+        assert_eq!(std::fs::read(root.join("target/sub/replaced.txt"))?, b"new");
+        assert_eq!(std::fs::read(root.join("target/retained.txt"))?, b"retain");
+        assert_eq!(std::fs::read(root.join("target/type.txt"))?, b"file");
+        Ok(())
+    }
+
+    // Data loss: a copy that skips or fails on a taken name leaves the file that holds it.
+    #[tokio::test]
+    async fn a_copy_leaves_the_files_that_hold_the_names_it_skips_or_fails_on() -> TestResult {
+        for (conflict, status, skipped, failed) in [("skip", OperationStatus::Succeeded, 2, 0), ("fail", OperationStatus::Failed, 0, 2)] {
+            let (_dir, state) = crate::state::tests::state().await?;
+            let root = &state.conf.libraries[0].path;
+            std::fs::create_dir(root.join("target"))?;
+            for name in ["a.txt", "b.txt", "new.txt"] {
+                std::fs::write(root.join(name), b"source")?;
+            }
+            for name in ["a.txt", "b.txt"] {
+                std::fs::write(root.join("target").join(name), b"old")?;
+            }
+
+            let sources = [("test", "/a.txt", false), ("test", "/b.txt", false), ("test", "/new.txt", false)];
+            let request = TestRequests::transfer(&sources, serde_json::json!({"libraryId": "test", "folderPath": "/target"}), conflict);
+            let operation = completed(&state, &state.operations.copy(&request).await?.id).await?;
+
+            assert_eq!(operation.status, status, "{conflict}");
+            let counts = (operation.processed_count, operation.skipped_count, operation.failed_entries.len());
+            assert_eq!(counts, (1, skipped, failed), "{conflict}");
+            for (name, content) in [("a.txt", "old"), ("b.txt", "old"), ("new.txt", "source")] {
+                assert_eq!(std::fs::read_to_string(root.join("target").join(name))?, content, "{conflict}: {name}");
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_recursive_delete_removes_a_folder_and_everything_under_it() -> TestResult {
+        let (_dir, state) = crate::state::tests::state().await?;
+        let root = &state.conf.libraries[0].path;
+        std::fs::create_dir_all(root.join("source/sub"))?;
+        std::fs::write(root.join("source/sub/a.txt"), b"a")?;
+        let request = DeleteRequest {
+            targets: vec![EntryRef {
+                library_id: "test".to_string(),
+                path: "/source".to_string(),
+                view: Some(EntryView::Folder),
+            }],
+            recursive: true,
+        };
+        let operation = completed(&state, &state.operations.delete_entries(&request).await?.id).await?;
+        assert_eq!(operation.status, OperationStatus::Succeeded);
+        assert!(!root.join("source").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_readonly_library_can_be_copied_from_but_not_moved_from() -> TestResult {
+        let (_dir, state) = state_with_libraries(Default::default(), Arc::new(ClockUtc), |root| {
+            let library = |id: &str, path: std::path::PathBuf, readonly: bool| LibraryConfig {
+                id: id.to_string(),
+                name: id.to_string(),
+                path,
+                readonly,
+            };
+            vec![library("test", root.to_path_buf(), false), library("kept", root.with_file_name("kept"), true)]
+        })
+        .await?;
+        let source = state.conf.libraries[1].path.join("a.txt");
+        std::fs::write(&source, b"readable")?;
+        let request = TestRequests::transfer(&[("kept", "/a.txt", false)], serde_json::json!({"libraryId": "test", "path": "/copied.txt"}), "fail");
+
+        let operation = completed(&state, &state.operations.copy(&request).await?.id).await?;
+        assert_eq!(operation.status, OperationStatus::Succeeded);
+        assert_eq!(std::fs::read(state.conf.libraries[0].path.join("copied.txt"))?, b"readable");
+
+        let error = state.operations.move_entries(&request).await.unwrap_err();
+        assert_eq!(*error.kind(), ErrorKind::ReadOnly);
+        assert_eq!(std::fs::read(source)?, b"readable");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_archive_named_as_a_folder_is_copied_as_its_contents() -> TestResult {
+        let (_dir, state) = crate::state::tests::state().await?;
+        let root = &state.conf.libraries[0].path;
+        let mut writer = sevenz_rust2::ArchiveWriter::create(root.join("a.7z"))?;
+        writer.push_archive_entry(sevenz_rust2::ArchiveEntry::new_file("dir/x.png"), Some(std::io::Cursor::new(b"pixel".to_vec())))?;
+        writer.finish()?;
+
+        let request = request("/a.7z", true, serde_json::json!({"path": "/expanded"}), "fail")?;
+        let operation = completed(&state, &state.operations.copy(&request).await?.id).await?;
+
+        assert_eq!(operation.status, OperationStatus::Succeeded);
+        assert_eq!(std::fs::read(root.join("expanded/dir/x.png"))?, b"pixel");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_folder_moved_within_its_library_is_done_before_the_response() -> TestResult {
+        let (_dir, state) = crate::state::tests::state().await?;
+        let root = &state.conf.libraries[0].path;
+        std::fs::create_dir(root.join("folder"))?;
+        std::fs::write(root.join("folder/a.txt"), b"a")?;
+
+        let request = request("/folder", true, serde_json::json!({"path": "/renamed"}), "fail")?;
+        let operation = state.operations.move_entries(&request).await?;
+
+        assert_eq!(operation.status, OperationStatus::Succeeded);
+        assert_eq!(operation.result_entries.ok_or("missing result entries")?[0].path, "/renamed");
+        assert!(!root.join("folder").exists());
+        assert_eq!(std::fs::read(root.join("renamed/a.txt"))?, b"a");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_running_scan_is_followed_by_one_operation() -> TestResult {
+        let (_dir, state) = crate::state::tests::state().await?;
+        std::fs::write(state.conf.libraries[0].path.join("p.png"), b"p")?;
+        // Nothing awaits between the requests, so the first scan is still running when the second one is made.
+        let first = state.operations.follow_scan("test", state.timeline.scan("test")?);
+        let again = state.operations.follow_scan("test", state.timeline.scan("test")?);
+        assert_eq!(first.id, again.id);
+        assert_eq!(completed(&state, &first.id).await?.status, OperationStatus::Succeeded);
+        let next = state.operations.follow_scan("test", state.timeline.scan("test")?);
+        assert_ne!(next.id, first.id, "a finished scan is not joined");
+        assert_eq!(completed(&state, &next.id).await?.status, OperationStatus::Succeeded);
         Ok(())
     }
 

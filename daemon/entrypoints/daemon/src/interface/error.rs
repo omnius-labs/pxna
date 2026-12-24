@@ -170,7 +170,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engine_errors_map_to_api_status_test() {
+    fn an_engine_error_maps_to_its_status_and_code() {
         let cases = [
             (omnius_pxna_engine::ErrorKind::UnsupportedType, ApiStatus::BadRequest, ApiErrorKind::UnsupportedType),
             (omnius_pxna_engine::ErrorKind::LimitExceeded, ApiStatus::BadRequest, ApiErrorKind::LimitExceeded),
@@ -195,7 +195,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn timeout_response_is_gateway_timeout_test() -> testresult::TestResult {
+    async fn a_timeout_answers_a_gateway_timeout_problem() -> testresult::TestResult {
         let error: Error = omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::Timeout)
             .with_message("extract timed out")
             .into();
@@ -211,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn internal_error_does_not_leak_message_test() {
+    fn an_internal_error_does_not_show_its_message() {
         let error: Error = omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::IoError)
             .with_message("/host/secret/path")
             .into();

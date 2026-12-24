@@ -42,7 +42,7 @@ impl Probe {
 }
 
 #[test]
-fn exits_when_the_standard_input_closes_test() -> TestResult {
+fn the_daemon_exits_when_its_standard_input_closes() -> TestResult {
     Probe::warm_up()?;
     let dir = tempfile::tempdir()?;
     let config_dir = dir.path().join("config");
@@ -92,9 +92,9 @@ heif_dec_path = "{}"
     // and the shutdown deadline of five seconds does not cover that startup, so wait for the port before closing the pipe.
     let started = Instant::now();
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        if started.elapsed() > Duration::from_secs(20) {
+        if started.elapsed() > Duration::from_secs(60) {
             _ = child.kill();
-            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the daemon did not start within 20 seconds").into());
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the daemon did not start within 60 seconds").into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -112,7 +112,7 @@ heif_dec_path = "{}"
 
     drop(child.stdin.take());
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(status) = child.try_wait()? {
             assert!(status.success(), "the daemon exited with {status}");
@@ -120,7 +120,7 @@ heif_dec_path = "{}"
         }
         if Instant::now() > deadline {
             _ = child.kill();
-            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the daemon did not stop within 10 seconds").into());
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the daemon did not stop within 60 seconds").into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }

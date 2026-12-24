@@ -74,20 +74,16 @@ mod tests {
     }
 
     #[test]
-    fn a_rotation_is_returned_only_when_the_image_has_one_without_touching_the_size_test() {
-        let summary = |rotation| image_model(rotation).map(|model| (model.width, model.height, model.rotation));
-        assert_eq!(summary(0), Some((64, 32, None)));
-        assert_eq!(summary(90), Some((64, 32, Some(90))));
-        assert_eq!(summary(180), Some((64, 32, Some(180))));
-        assert_eq!(summary(270), Some((64, 32, Some(270))));
-    }
-
-    #[test]
-    fn an_image_without_a_rotation_has_no_rotation_property_in_json_test() -> testresult::TestResult {
-        let json = serde_json::to_value(image_model(0).ok_or("an image must give an image model")?)?;
-        assert!(json.get("rotation").is_none());
-        let json = serde_json::to_value(image_model(90).ok_or("an image must give an image model")?)?;
-        assert_eq!(json["rotation"], 90);
+    fn a_rotation_is_answered_only_when_the_image_has_one() -> testresult::TestResult {
+        for rotation in [0, 90, 180, 270] {
+            let json = serde_json::to_value(image_model(rotation).ok_or("an image must give an image model")?)?;
+            assert_eq!(
+                json.get("rotation").and_then(|value| value.as_u64()),
+                (rotation != 0).then_some(u64::from(rotation)),
+                "{rotation}"
+            );
+            assert_eq!((json["width"].as_u64(), json["height"].as_u64()), (Some(64), Some(32)), "{rotation}");
+        }
         Ok(())
     }
 }

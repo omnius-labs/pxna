@@ -418,6 +418,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_destination_outside_the_library_is_refused() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let error = fixture.service.destination(LIBRARY, "/../changed.txt").await.expect_err("outside the library");
+        assert_eq!(*error.kind(), ErrorKind::InvalidInput);
+        Ok(())
+    }
+
+    /// The owner may link to a folder elsewhere, and writes through the link reach it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_write_goes_through_a_linked_folder() -> TestResult {
+        let fixture = Fixture::new().await?;
+        let outside = tempfile::tempdir()?;
+        std::os::unix::fs::symlink(outside.path(), fixture.path("outside"))?;
+        fixture.service.write(LIBRARY, "/outside/changed.txt", b"owner link", ConflictPolicy::Fail).await?;
+        assert_eq!(std::fs::read(outside.path().join("changed.txt"))?, b"owner link");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn mutation_scope_records_each_commit_once_and_in_order() -> TestResult {
         let fixture = Fixture::new().await?;
         let fixture = &fixture;

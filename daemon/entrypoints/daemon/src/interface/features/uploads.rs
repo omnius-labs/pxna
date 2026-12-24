@@ -169,89 +169,90 @@ mod tests {
     use super::*;
     use crate::interface::server::tests::*;
 
+    const UPLOADS: &str = "/api/v1/libraries/photos/uploads";
+
+    struct Client {
+        fixture: Fixture,
+        router: axum::Router,
+        bearer: String,
+    }
+
+    impl Client {
+        async fn new() -> TestResult<Self> {
+            let fixture = fixture(ArchiveOptions::default()).await?;
+            let router = router(&fixture);
+            let bearer = login(&router).await?;
+            Ok(Self { fixture, router, bearer })
+        }
+
+        async fn send(&self, method: Method, uri: &str, body: Option<serde_json::Value>) -> TestResult<HttpResponse> {
+            send(&self.router, method, uri, &[("authorization", self.bearer.as_str())], body).await
+        }
+
+        /// Starts an upload of `size` bytes to `path`, and answers its URI.
+        async fn create(&self, path: &str, size: u64) -> TestResult<String> {
+            let created = self.send(Method::POST, UPLOADS, Some(json!({"path": path, "size": size}))).await?;
+            assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+            let id = created.body["upload"]["id"].as_str().ok_or("missing upload id")?;
+            Ok(format!("{UPLOADS}/{id}"))
+        }
+
+        fn root(&self) -> &std::path::Path {
+            &self.fixture.server.state.conf.libraries[0].path
+        }
+
+        fn assert_no_staging_file(&self) -> TestResult {
+            for entry in std::fs::read_dir(self.root())? {
+                let name = entry?.file_name();
+                assert!(!name.to_string_lossy().starts_with(".pxna-tmp-"), "{name:?}");
+            }
+            Ok(())
+        }
+    }
+
     #[tokio::test]
-    async fn uploads_resume_recheck_conflict_and_abort_test() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "bearer")).await?;
-        let bearer = bearer(&setup)?;
-        let headers = &[("authorization", bearer.as_str())];
-        let created = send(
-            &router,
-            Method::POST,
-            "/api/v1/libraries/photos/uploads",
-            headers,
-            Some(json!({"path":"/upload.bin","size":4})),
-        )
-        .await?;
-        assert_eq!(created.status, StatusCode::CREATED);
-        let id = created.body["upload"]["id"].as_str().ok_or("missing upload id")?;
-        let base = format!("/api/v1/libraries/photos/uploads/{id}");
-        assert_eq!(
-            binary(&router, &format!("{base}/content?offset=1"), &bearer, b"ab".to_vec()).await?.status,
-            StatusCode::CONFLICT
-        );
-        assert_eq!(
-            binary(&router, &format!("{base}/content?offset=0"), &bearer, b"ab".to_vec()).await?.status,
-            StatusCode::NO_CONTENT
-        );
-        let resumed = send(&router, Method::GET, &base, headers, None).await?;
-        assert_eq!(resumed.body["upload"]["committedSize"], 2);
-        assert_eq!(send(&router, Method::POST, &format!("{base}/commit"), headers, None).await?.status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            binary(&router, &format!("{base}/content?offset=2"), &bearer, b"cde".to_vec()).await?.status,
-            StatusCode::BAD_REQUEST
-        );
-        assert_eq!(
-            binary(&router, &format!("{base}/content?offset=2"), &bearer, b"cd".to_vec()).await?.status,
-            StatusCode::NO_CONTENT
-        );
-        assert_eq!(send(&router, Method::POST, &format!("{base}/commit"), headers, None).await?.status, StatusCode::CREATED);
-        assert_eq!(std::fs::read(fixture.server.state.conf.libraries[0].path.join("upload.bin"))?, b"abcd");
-        let second = send(
-            &router,
-            Method::POST,
-            "/api/v1/libraries/photos/uploads",
-            headers,
-            Some(json!({"path":"/collision.bin","size":0})),
-        )
-        .await?;
-        let id = second.body["upload"]["id"].as_str().ok_or("missing id")?;
-        std::fs::write(fixture.server.state.conf.libraries[0].path.join("collision.bin"), b"existing")?;
-        assert_eq!(
-            send(&router, Method::POST, &format!("/api/v1/libraries/photos/uploads/{id}/commit"), headers, None)
-                .await?
-                .status,
-            StatusCode::CONFLICT
-        );
-        assert_eq!(std::fs::read(fixture.server.state.conf.libraries[0].path.join("collision.bin"))?, b"existing");
-        let third = send(
-            &router,
-            Method::POST,
-            "/api/v1/libraries/photos/uploads",
-            headers,
-            Some(json!({"path":"/aborted.bin","size":10})),
-        )
-        .await?;
-        let id = third.body["upload"]["id"].as_str().ok_or("missing id")?;
-        assert_eq!(
-            send(&router, Method::GET, &format!("/api/v1/libraries/videos/uploads/{id}"), headers, None).await?.status,
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            send(&router, Method::DELETE, &format!("/api/v1/libraries/photos/uploads/{id}"), headers, None)
-                .await?
-                .status,
-            StatusCode::NO_CONTENT
-        );
-        assert!(!fixture.server.state.conf.libraries[0].path.join("aborted.bin").exists());
-        assert_eq!(
-            std::fs::read_dir(&fixture.server.state.conf.libraries[0].path)?
-                .filter_map(|entry| entry.ok())
-                .filter(|entry| entry.file_name().to_string_lossy().starts_with(".pxna-tmp-"))
-                .count(),
-            0
-        );
-        Ok(())
+    async fn an_upload_resumes_at_the_committed_size_and_publishes_when_complete() -> TestResult {
+        let client = Client::new().await?;
+        let base = client.create("/upload.bin", 4).await?;
+        let write = |offset: u64, bytes: &[u8]| {
+            let uri = format!("{base}/content?offset={offset}");
+            let bytes = bytes.to_vec();
+            let client = &client;
+            async move { TestResult::Ok(binary(&client.router, &uri, &client.bearer, bytes).await?.status) }
+        };
+
+        assert_eq!(write(1, b"ab").await?, StatusCode::CONFLICT);
+        assert_eq!(write(0, b"ab").await?, StatusCode::NO_CONTENT);
+        assert_eq!(client.send(Method::GET, &base, None).await?.body["upload"]["committedSize"], 2);
+        assert_eq!(client.send(Method::POST, &format!("{base}/commit"), None).await?.status, StatusCode::BAD_REQUEST);
+        assert_eq!(write(2, b"cde").await?, StatusCode::BAD_REQUEST);
+        assert_eq!(write(2, b"cd").await?, StatusCode::NO_CONTENT);
+        assert_eq!(client.send(Method::POST, &format!("{base}/commit"), None).await?.status, StatusCode::CREATED);
+        assert_eq!(std::fs::read(client.root().join("upload.bin"))?, b"abcd");
+        client.assert_no_staging_file()
+    }
+
+    // Data loss: a commit must not replace a file that took the name while the upload ran.
+    #[tokio::test]
+    async fn a_commit_onto_a_name_taken_since_the_start_is_a_conflict() -> TestResult {
+        let client = Client::new().await?;
+        let base = client.create("/collision.bin", 0).await?;
+        std::fs::write(client.root().join("collision.bin"), b"existing")?;
+
+        assert_eq!(client.send(Method::POST, &format!("{base}/commit"), None).await?.status, StatusCode::CONFLICT);
+        assert_eq!(std::fs::read(client.root().join("collision.bin"))?, b"existing");
+        client.assert_no_staging_file()
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_aborted_in_its_own_library_and_leaves_no_file() -> TestResult {
+        let client = Client::new().await?;
+        let base = client.create("/aborted.bin", 10).await?;
+
+        let elsewhere = base.replace("/photos/", "/videos/");
+        assert_eq!(client.send(Method::GET, &elsewhere, None).await?.status, StatusCode::NOT_FOUND);
+        assert_eq!(client.send(Method::DELETE, &base, None).await?.status, StatusCode::NO_CONTENT);
+        assert!(!client.root().join("aborted.bin").exists());
+        client.assert_no_staging_file()
     }
 }

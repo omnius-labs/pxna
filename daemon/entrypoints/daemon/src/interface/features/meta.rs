@@ -61,26 +61,22 @@ mod tests {
     use super::*;
     use crate::interface::server::tests::*;
 
-    #[test]
-    fn generated_input_validator_accepts_valid_and_rejects_empty_credentials_test() {
-        use validator::Validate;
-
-        let valid: models::InitialSetupRequest = serde_json::from_value(serde_json::json!({
-            "username": "alice", "password": "password1", "sessionTransport": "cookie"
-        }))
-        .unwrap();
-        assert!(valid.validate().is_ok());
-        let invalid: models::InitialSetupRequest = serde_json::from_value(serde_json::json!({
-            "username": "", "password": "", "sessionTransport": "cookie"
-        }))
-        .unwrap();
-        let errors = invalid.validate().unwrap_err();
-        assert!(errors.field_errors().contains_key("username"));
-        assert!(errors.field_errors().contains_key("password"));
+    #[tokio::test]
+    async fn a_setup_with_empty_credentials_is_refused() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let router = router(&fixture);
+        for (username, password) in [("", "password1"), ("alice", "")] {
+            let response = send(&router, Method::POST, "/api/v1/setup", &[], credentials(username, password, "cookie")).await?;
+            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{username:?} {password:?}");
+        }
+        let status = send(&router, Method::GET, "/api/v1/setup/status", &[], None).await?;
+        assert_eq!(status.body["initialized"].as_bool(), Some(false));
+        Ok(())
     }
 
+    // Concurrency: two first users must not both become the owner.
     #[tokio::test]
-    async fn setup_registers_one_owner_test() -> TestResult {
+    async fn concurrent_setups_register_one_owner() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
 
@@ -96,7 +92,7 @@ mod tests {
         assert_eq!(responses.iter().map(|response| response.status.as_u16()).collect::<Vec<_>>(), [201, 409]);
         let [created, conflict] = &responses;
         assert!(created.set_cookie().is_some_and(|value| value.starts_with("__Host-pxna_session=")));
-        assert!(created.body.get("accessToken").is_none(), "cookie のセッションは token を本文に載せない");
+        assert!(created.body.get("accessToken").is_none(), "a cookie session has no token in the body");
         assert_eq!(conflict.body["code"], "AlreadyInitialized");
 
         let status = send(&router, Method::GET, "/api/v1/setup/status", &[], None).await?;
@@ -105,7 +101,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn version_requires_a_session_test() -> TestResult {
+    async fn the_version_requires_a_session() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
 
@@ -115,7 +111,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn version_reports_the_check_result_test() -> TestResult {
+    async fn the_version_reports_the_newer_release_of_the_last_check() -> TestResult {
         use crate::{
             distribution::Distribution,
             usecase::update::{UpdateService, fake_api::FakeApi},
@@ -144,33 +140,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn version_reports_no_newer_release_and_a_turned_off_check_test() -> TestResult {
+    async fn the_version_leaves_out_the_latest_release_when_there_is_none() -> TestResult {
         use crate::{
             distribution::Distribution,
             usecase::update::{UpdateService, fake_api::FakeApi},
         };
 
         let api = FakeApi::start(StatusCode::OK, crate::usecase::update::fake_api::release("v0.2.0")).await?;
-        let mut fixture = fixture(ArchiveOptions::default()).await?;
-        set_update(&mut fixture, UpdateService::new(true, Distribution::Docker, "v0.3.0", &api.base));
-        check_for_updates(&fixture).await?;
-        let on_router = router(&fixture);
-        let created = send(&on_router, Method::POST, "/api/v1/setup", &[], credentials("alice", "password1", "cookie")).await?;
-        let session_cookie = cookie(&created)?;
-        let response = send(&on_router, Method::GET, "/api/v1/version", &[("cookie", &session_cookie)], None).await?;
-        assert_eq!(response.status, StatusCode::OK);
-        assert_eq!(response.body["distribution"], "docker");
-        assert!(response.body.get("latest").is_none());
-
-        let mut off_fixture = crate::interface::server::tests::fixture(ArchiveOptions::default()).await?;
-        set_update(&mut off_fixture, UpdateService::new(false, Distribution::Source, "v0.1.0", &api.base));
-        let off_router = router(&off_fixture);
-        let created = send(&off_router, Method::POST, "/api/v1/setup", &[], credentials("alice", "password1", "cookie")).await?;
-        let session_cookie = cookie(&created)?;
-        let response = send(&off_router, Method::GET, "/api/v1/version", &[("cookie", &session_cookie)], None).await?;
-        assert_eq!(response.status, StatusCode::OK);
-        assert_eq!(response.body["checkEnabled"], false);
-        assert!(response.body.get("latest").is_none());
+        for (distribution, version, enabled, name) in [(Distribution::Docker, "v0.3.0", true, "docker"), (Distribution::Source, "v0.1.0", false, "source")] {
+            let mut fixture = fixture(ArchiveOptions::default()).await?;
+            set_update(&mut fixture, UpdateService::new(enabled, distribution, version, &api.base));
+            if enabled {
+                check_for_updates(&fixture).await?;
+            }
+            let router = router(&fixture);
+            let created = send(&router, Method::POST, "/api/v1/setup", &[], credentials("alice", "password1", "cookie")).await?;
+            let session_cookie = cookie(&created)?;
+            let response = send(&router, Method::GET, "/api/v1/version", &[("cookie", &session_cookie)], None).await?;
+            assert_eq!(response.status, StatusCode::OK, "{name}");
+            assert_eq!(response.body["distribution"], name);
+            assert_eq!(response.body["checkEnabled"], enabled, "{name}");
+            assert!(response.body.get("latest").is_none(), "{name}");
+        }
         api.stop();
         Ok(())
     }

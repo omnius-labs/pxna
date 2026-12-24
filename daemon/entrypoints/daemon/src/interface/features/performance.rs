@@ -57,7 +57,7 @@ mod tests {
     use crate::interface::server::tests::*;
 
     #[tokio::test]
-    async fn client_timings_are_accepted_and_capabilities_report_the_setting_test() -> TestResult {
+    async fn capabilities_report_that_performance_logging_is_off_by_default() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
@@ -65,7 +65,17 @@ mod tests {
         let headers = [("cookie", cookie.as_str()), ("origin", "http://localhost")];
 
         let capabilities = send(&router, Method::GET, "/api/v1/capabilities", &headers, None).await?;
-        assert_eq!(capabilities.body["performanceLogging"], json!(false), "既定では計測を有効にしない");
+        assert_eq!(capabilities.body["performanceLogging"], json!(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_timings_are_accepted_from_a_session_only() -> TestResult {
+        let fixture = fixture(ArchiveOptions::default()).await?;
+        let router = router(&fixture);
+        let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
+        let cookie = cookie(&setup)?;
+        let headers = [("cookie", cookie.as_str()), ("origin", "http://localhost")];
 
         let timing = json!({ "timings": [{ "operation": "display_image", "libraryId": "photos", "path": "/a.jpg", "durationMs": 12.5, "waitingMs": 10.0, "cached": false }, { "operation": "video_start", "libraryId": "photos", "path": "/a.mp4", "durationMs": 800.0, "mode": "hls-js" }] });
         let accepted = send(&router, Method::POST, "/api/v1/performance/client-timings", &headers, Some(timing.clone())).await?;
