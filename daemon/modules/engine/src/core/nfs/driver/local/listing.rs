@@ -311,6 +311,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_summary_reads_no_attributes() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("file.zip"), b"")?;
+        let (reader, _entered) = BlockedReader::new();
+        reader.release();
+        let runtime = runtime(reader.clone());
+        let directory = runtime.open_directory(dir.path().to_path_buf(), CancellationToken::new(), WorkClass::Foreground).await?;
+        let summaries = runtime.read_summaries(directory, CancellationToken::new(), WorkClass::Foreground).await?;
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(reader.calls.load(Ordering::SeqCst), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_listing_waits_for_a_slot_of_the_streams() -> TestResult {
         let runtime = LocalListingRuntime::new(Arc::new(WorkBudget::default()));
         let held = fill(runtime.budget.streams());
