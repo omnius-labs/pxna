@@ -194,4 +194,9 @@ mod tests {
         assert_eq!(TimelineDate::from_exif("2024:05:01 12:34:56"), None);
         assert_eq!(TimelineDate::from_exif("0999-01-01T00:00:00"), None);
     }
+
+    #[test]
+    fn an_unknown_time_zone_is_refused() {
+        assert!(TimelineZone::new(Some("Not/AZone")).is_err());
+    }
 }

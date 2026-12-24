@@ -767,6 +767,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn removing_an_image_from_an_archive_drops_its_entry() -> TestResult {
+        let fixture = Fixture::new()?;
+        let archive = fixture.path("c.7z");
+        write_7z(&archive, &[("a.jpg", exif_jpeg("2024:01:01 00:00:00")), ("b.jpg", exif_jpeg("2024:02:01 00:00:00"))])?;
+        let service = fixture.service("UTC", 0).await?;
+        wait_scan(&service).await?;
+        assert_eq!(paths(&service).await?, ["/c.7z/b.jpg", "/c.7z/a.jpg"]);
+
+        write_7z(&archive, &[("a.jpg", exif_jpeg("2024:01:01 00:00:00"))])?;
+        wait_scan(&service).await?;
+        assert_eq!(paths(&service).await?, ["/c.7z/a.jpg"]);
+        assert_eq!(months(&service).await?, [("2024-01".to_string(), 1)]);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_large_archive_is_published_in_parts_and_removed_with_its_file() -> TestResult {
         let fixture = Fixture::new()?;
         let names = (0..450).map(|i| format!("p{i:03}.jpg")).collect::<Vec<_>>();
