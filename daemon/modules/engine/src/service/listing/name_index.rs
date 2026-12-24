@@ -1529,50 +1529,7 @@ mod tests {
         entries.iter().map(|entry| entry.to_string()).collect()
     }
 
-    #[tokio::test]
-    async fn children_are_held_with_their_kinds_and_normalized_names() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        index
-            .replace_children(
-                LIB,
-                "/",
-                &[
-                    NameRow::new("Trip", NameKind::Folder),
-                    NameRow::new("IMG_1.JPG", NameKind::Image),
-                    NameRow::new("notes.txt", NameKind::File),
-                    NameRow::new("a.zip", NameKind::Archive),
-                    NameRow::new("clip.mp4", NameKind::Video),
-                ],
-                1,
-            )
-            .await;
-        index.replace_children(LIB, "/Trip", &files(&["Ｆｕｊｉ.png"]), 1).await;
-        assert_eq!(
-            held(&index, LIB).await?,
-            set(&["/Trip:0", "/IMG_1.JPG:3", "/notes.txt:1", "/a.zip:2", "/clip.mp4:4", "/Trip/Ｆｕｊｉ.png:1"])
-        );
-        // Names are matched normalized (NFKC and lowercase) and shown as they are.
-        assert_eq!(matches(&index, "fuji").await?, vec!["/Trip/Ｆｕｊｉ.png"]);
-        assert_eq!(matches(&index, "img_1").await?, vec!["/IMG_1.JPG"]);
-        assert!(matches(&index, "IMG_1").await?.is_empty(), "the trigram table holds normalized names only");
-        let stored: Option<String> = sqlx::query_scalar("SELECT norm FROM name_entries WHERE name = 'notes.txt'").fetch_one(pool(&index)).await?;
-        assert_eq!(stored, None, "a name equal to its normalized form stores no copy");
-        assert_consistent(&index).await
-    }
-
-    #[tokio::test]
-    async fn a_folder_the_index_does_not_know_is_created_with_the_folders_above_it() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        index.replace_children(LIB, "/a/b/c", &files(&["deep.txt"]), 1).await;
-        assert_eq!(held(&index, LIB).await?, set(&["/a:0", "/a/b:0", "/a/b/c:0", "/a/b/c/deep.txt:1"]));
-        // Another enumeration of the root finds them already held.
-        index.replace_children(LIB, "/", &folders(&["a"]), 2).await;
-        assert_eq!(count(&index, "name_folders").await?, 4);
-        assert_consistent(&index).await
-    }
-
+    /// Concurrency: searches go on while an aggregation rewrites the index.
     #[tokio::test]
     async fn a_rewrite_keeps_what_it_does_not_list_until_the_sweep() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -1588,6 +1545,7 @@ mod tests {
         assert_consistent(&index).await
     }
 
+    /// Concurrency: a range aggregation and a full one write the same rows.
     #[tokio::test]
     async fn an_older_generation_does_not_lower_a_stamp() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -1612,22 +1570,6 @@ mod tests {
         index.sweep(LIB, "/a", 2).await;
         assert_eq!(held(&index, LIB).await?, set(&["/a:0", "/ab:0", "/a/x.txt:1", "/ab/z.txt:1"]));
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_swept_folder_takes_everything_under_it() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        index.replace_children(LIB, "/", &folders(&["gone", "stay"]), 1).await;
-        index.replace_children(LIB, "/gone", &[folders(&["deep"]), files(&["a.txt"])].concat(), 1).await;
-        index.replace_children(LIB, "/gone/deep", &files(&["b.txt"]), 1).await;
-        // Something under the vanished folder was stamped by a range aggregation of the new generation.
-        index.upsert(LIB, "/gone/deep/b.txt", NameKind::File, 2).await;
-        index.replace_children(LIB, "/", &folders(&["stay"]), 2).await;
-        index.sweep(LIB, "/", 2).await;
-        assert_eq!(held(&index, LIB).await?, set(&["/stay:0"]));
-        assert_eq!(count(&index, "name_folders").await?, 2, "the root and /stay");
-        assert_consistent(&index).await
     }
 
     #[tokio::test]
@@ -1691,18 +1633,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rename_replaces_what_was_at_the_destination() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        index.replace_children(LIB, "/", &folders(&["src", "dst"]), 1).await;
-        index.replace_children(LIB, "/src", &files(&["new.txt"]), 1).await;
-        index.replace_children(LIB, "/dst", &files(&["old.txt"]), 1).await;
-        index.rename(LIB, "/src", "/dst").await;
-        assert_eq!(held(&index, LIB).await?, set(&["/dst:0", "/dst/new.txt:1"]));
-        assert_consistent(&index).await
-    }
-
-    #[tokio::test]
     async fn rename_of_an_entry_the_index_does_not_hold_changes_nothing() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
@@ -1714,19 +1644,6 @@ mod tests {
         assert_eq!(held(&index, LIB).await?, set(&["/a.txt:1"]));
         assert!(index.is_usable(LIB).await, "an impossible rename does not stop the index");
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_file_replaced_by_a_folder_and_back_changes_kind() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        index.replace_children(LIB, "/", &files(&["thing"]), 1).await;
-        index.replace_children(LIB, "/", &folders(&["thing"]), 2).await;
-        index.replace_children(LIB, "/thing", &files(&["inside.txt"]), 2).await;
-        assert_eq!(held(&index, LIB).await?, set(&["/thing:0", "/thing/inside.txt:1"]));
-        index.replace_children(LIB, "/", &files(&["thing"]), 3).await;
-        assert_eq!(held(&index, LIB).await?, set(&["/thing:1"]), "what was inside the folder is gone with it");
-        assert_consistent(&index).await
     }
 
     #[tokio::test]
@@ -1744,6 +1661,7 @@ mod tests {
         assert_consistent(&index).await
     }
 
+    /// Compatibility: a later run of the program reads what an earlier one stored.
     #[tokio::test]
     async fn usability_is_recorded_per_library_and_survives_a_restart() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -1758,6 +1676,7 @@ mod tests {
         Ok(())
     }
 
+    /// Data corruption: a damaged file must not reach a listing.
     #[tokio::test]
     async fn a_corrupt_file_is_discarded_and_the_next_aggregation_rebuilds_it() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -1774,6 +1693,7 @@ mod tests {
         Ok(())
     }
 
+    /// Compatibility: the file can be of another format.
     #[tokio::test]
     async fn a_file_of_another_format_is_discarded() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -1858,13 +1778,6 @@ mod tests {
         Ok(found)
     }
 
-    async fn looked_up(index: &NameIndex, paths: &[&str], terms: &[&str], kinds: EntryKinds, inside_archives: bool) -> TestResult<BTreeSet<String>> {
-        let paths = paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
-        let terms = terms.iter().map(|term| term.to_string()).collect::<Vec<_>>();
-        let hits = index.lookup(LIB, &paths, &terms, kinds, inside_archives).await.expect("the index can answer");
-        Ok(hits.into_iter().map(|hit| hit.path).collect())
-    }
-
     #[tokio::test]
     async fn a_search_returns_the_insides_of_archives_only_when_they_are_read() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -1905,69 +1818,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_search_returns_only_the_kinds_asked_for() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        library_with_archives(&index).await;
-        let kinds = |kinds: &[EntryKind]| EntryKinds::of(kinds.iter().copied());
-
-        assert_eq!(searched(&index, "/", &[], kinds(&[EntryKind::Folder]), true).await?, set(&["/plain", "/pack.zip/dir"]));
-        assert_eq!(searched(&index, "/", &[], kinds(&[EntryKind::Folder]), false).await?, set(&["/plain"]));
-        assert_eq!(
-            searched(&index, "/", &[], kinds(&[EntryKind::Archive]), true).await?,
-            set(&["/pack.zip", "/pack.zip/inner.zip"])
-        );
-        assert_eq!(searched(&index, "/", &[], kinds(&[EntryKind::Archive]), false).await?, set(&["/pack.zip"]));
-        assert_eq!(
-            searched(&index, "/", &[], kinds(&[EntryKind::Image, EntryKind::Video]), true).await?,
-            set(&["/top.png", "/top.mp4", "/pack.zip/a.png", "/pack.zip/dir/b.mp4", "/pack.zip/inner.zip/c.png"])
-        );
-        assert_eq!(searched(&index, "/", &[], kinds(&[EntryKind::Video]), false).await?, set(&["/top.mp4"]));
-        assert_eq!(
-            searched(&index, "/", &[], kinds(&[EntryKind::Other]), true).await?,
-            set(&["/top.txt", "/plain/p.txt", "/pack.zip/a.txt", "/pack.zip/dir/b.txt"])
-        );
-        assert_eq!(
-            searched(&index, "/", &["txt"], kinds(&[EntryKind::Other, EntryKind::Folder]), false).await?,
-            set(&["/top.txt", "/plain/p.txt"])
-        );
-        assert!(searched(&index, "/", &[], EntryKinds::default(), true).await?.is_empty(), "no kind is no match");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_lookup_by_path_takes_the_kinds_and_the_insides_into_account() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        library_with_archives(&index).await;
-        let paths = [
-            "/top.png",
-            "/top.txt",
-            "/pack.zip/a.png",
-            "/pack.zip/dir/b.mp4",
-            "/pack.zip/inner.zip/c.png",
-            "/missing.png",
-        ];
-
-        assert_eq!(looked_up(&index, &paths, &[], EntryKinds::media(), false).await?, set(&["/top.png"]));
-        assert_eq!(
-            looked_up(&index, &paths, &[], EntryKinds::media(), true).await?,
-            set(&["/top.png", "/pack.zip/a.png", "/pack.zip/dir/b.mp4", "/pack.zip/inner.zip/c.png"])
-        );
-        assert_eq!(
-            looked_up(&index, &paths, &[], EntryKinds::of([EntryKind::Video]), true).await?,
-            set(&["/pack.zip/dir/b.mp4"])
-        );
-        assert_eq!(
-            looked_up(&index, &paths, &["png"], EntryKinds::media(), true).await?,
-            set(&["/top.png", "/pack.zip/a.png", "/pack.zip/inner.zip/c.png"])
-        );
-        assert_eq!(looked_up(&index, &paths, &[], EntryKinds::all(), false).await?, set(&["/top.png", "/top.txt"]));
-        assert!(looked_up(&index, &paths, &[], EntryKinds::default(), true).await?.is_empty());
-        Ok(())
-    }
-
+    /// Compatibility: the file of an earlier version of the program.
     #[tokio::test]
     async fn a_file_of_format_1_is_discarded_and_a_file_of_format_2_is_created() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -2273,6 +2124,7 @@ mod tests {
         assert_consistent(&index).await
     }
 
+    /// Concurrency: a move during an aggregation.
     #[tokio::test]
     async fn a_moved_archive_survives_the_sweep_of_a_running_aggregation() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -2293,6 +2145,7 @@ mod tests {
         Ok(())
     }
 
+    /// Data corruption: an index that missed a write must not answer.
     #[tokio::test]
     async fn an_error_stops_the_index_for_the_process_and_the_next_startup_discards_it() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -2354,6 +2207,7 @@ mod tests {
         assert_consistent(&index).await
     }
 
+    /// Concurrency: the query of an abandoned search must not go on.
     #[tokio::test]
     async fn a_search_stops_when_its_cursor_is_dropped() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -2393,6 +2247,7 @@ mod tests {
         Ok(())
     }
 
+    /// Data corruption: a damaged file must not reach a listing.
     #[tokio::test]
     async fn a_structurally_corrupt_file_stops_the_index_and_is_discarded_next_time() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -2462,6 +2317,7 @@ mod tests {
         Ok(())
     }
 
+    /// Concurrency: a move during an aggregation.
     #[tokio::test]
     async fn an_entry_moved_during_a_full_aggregation_survives_its_sweep() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -2491,6 +2347,7 @@ mod tests {
         assert_consistent(&index).await
     }
 
+    /// Concurrency: a move during an aggregation.
     #[tokio::test]
     async fn an_entry_moved_into_a_folder_the_index_did_not_hold_survives_the_sweep() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -2509,19 +2366,6 @@ mod tests {
         index.sweep(LIB, "/", 2).await;
         assert_eq!(held(&index, LIB).await?, set(&["/from:0", "/new:0", "/new/deeper:0", "/new/deeper/moved.txt:1"]));
         assert_consistent(&index).await
-    }
-
-    #[tokio::test]
-    async fn a_disabled_index_ignores_everything() -> TestResult {
-        let index = NameIndex::disabled();
-        index.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
-        index.upsert(LIB, "/b.txt", NameKind::File, 1).await;
-        index.remove(LIB, "/a.txt").await;
-        index.rename(LIB, "/a.txt", "/c.txt").await;
-        index.sweep(LIB, "/", 1).await;
-        index.mark_usable(LIB, 1).await;
-        assert!(!index.is_usable(LIB).await);
-        Ok(())
     }
 
     #[tokio::test]

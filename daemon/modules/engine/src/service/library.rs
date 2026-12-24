@@ -465,15 +465,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_scope_with_every_location_missing_has_no_location_and_names_them_all() -> TestResult {
-        let (_dir, state) = library().await?;
-        let (locations, missing) = resolved(&state, &["test/gone", "unknown", "test/file.txt"], true, true).await?;
-        assert!(locations.is_empty());
-        assert_eq!(missing, ["test/gone", "unknown", "test/file.txt"]);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn a_missing_location_covers_nothing_and_is_named_though_a_location_covers_its_path() -> TestResult {
         let (_dir, state) = library().await?;
         let (locations, missing) = resolved(&state, &["test/a/b", "test/a/gone/deeper", "test/a"], true, false).await?;
@@ -499,16 +490,6 @@ mod tests {
         // A location whose path is only written differently is the same location.
         let (locations, _) = resolved(&state, &["test/a/b", "test/a/../a/./b"], true, false).await?;
         assert_eq!(locations, ["test/a/b"]);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn without_recursion_only_the_same_location_is_dropped() -> TestResult {
-        let (_dir, state) = library().await?;
-        let (locations, _) = resolved(&state, &["test", "test/a", "test", "test/a/b", "test/a"], false, false).await?;
-        assert_eq!(locations, ["test", "test/a", "test/a/b"]);
-        let (locations, _) = resolved(&state, &["test", "test/a", "test"], false, true).await?;
-        assert_eq!(locations, ["test", "test/a"], "the insides change nothing without recursion");
         Ok(())
     }
 

@@ -215,6 +215,16 @@ mod tests {
         for (change, at) in [
             ("deleted", LibraryChange::FileDeleted(views.at("data", "/srv/data/sub/x.jpg"))),
             ("replaced", LibraryChange::FileModified(views.at("data", "/srv/data/sub/x.jpg"))),
+            (
+                // The source is outside `sub`, so no mark is carried into it and the old one has to be forgotten.
+                "moved over",
+                LibraryChange::Moved {
+                    from: views.at("data", "/srv/data/y.jpg"),
+                    to: views.at("data", "/srv/data/sub/x.jpg"),
+                    folder: false,
+                    replaced: true,
+                },
+            ),
         ] {
             let fixture = Fixture::new().await?;
             for (library, path) in [("sub", "/x.jpg"), ("data", "/sub/x.jpg"), ("same", "/sub/x.jpg"), ("data", "/x.jpg")] {

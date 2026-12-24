@@ -493,6 +493,7 @@ mod tests {
         }
     }
 
+    /// Concurrency: a walk that nobody waits for must not go on.
     #[tokio::test]
     async fn walk_stops_when_all_waiters_leave() {
         let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
@@ -526,6 +527,7 @@ mod tests {
         assert_eq!(rebuilt.entries.len(), 1);
     }
 
+    /// Concurrency: requests for one folder at the same time.
     #[tokio::test]
     async fn simultaneous_requests_share_one_walk() -> TestResult {
         let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
@@ -624,6 +626,7 @@ mod tests {
         Ok(())
     }
 
+    /// Concurrency: a walk that began before a change must not bring the old listing back.
     #[tokio::test]
     async fn invalidated_walk_cannot_restore_old_snapshot() -> TestResult {
         let (_dir, snapshots) = snapshots(Default::default(), clock()).await;

@@ -161,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn library_views_cover_equal_and_nested_roots_test() -> Result<()> {
+    fn library_views_cover_equal_and_nested_roots() -> Result<()> {
         let endpoint = roots().endpoint("sub", Path::new("/srv/data/sub/x.jpg"))?;
         let views = endpoint.views.iter().map(|view| (view.library.as_str(), view.path.as_str())).collect::<Vec<_>>();
         assert_eq!(views, [("sub", "/x.jpg"), ("data", "/sub/x.jpg"), ("same", "/sub/x.jpg")]);
@@ -169,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn library_views_mark_a_covered_root_test() -> Result<()> {
+    fn library_views_mark_a_covered_root() -> Result<()> {
         let endpoint = roots().endpoint("data", Path::new("/srv/data/sub"))?;
         let views = endpoint.views.iter().map(|view| (view.library.as_str(), view.path.as_str())).collect::<Vec<_>>();
         assert_eq!(views, [("data", "/sub"), ("same", "/sub"), ("sub", "/")], "a prefix sibling is not matched");
@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn view_moves_use_each_endpoint_once_test() -> Result<()> {
+    fn view_moves_use_each_endpoint_once() -> Result<()> {
         let roots = roots();
         // Moving `sub/a.jpg` to `b.jpg` through `sub` -> `data`: `sub` loses the source, `same` sees both ends.
         let from = roots.endpoint("sub", Path::new("/srv/data/sub/a.jpg"))?;
@@ -195,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn library_views_reject_a_path_outside_the_requested_library_test() {
+    fn library_views_reject_a_path_outside_the_requested_library() {
         assert!(roots().endpoint("sub", Path::new("/srv/data/a.jpg")).is_err());
         assert!(roots().endpoint("data", Path::new("/srv/data")).is_err(), "a Library's own root is not an Entry");
     }

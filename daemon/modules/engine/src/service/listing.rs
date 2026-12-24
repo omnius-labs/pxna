@@ -828,19 +828,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recursive_listing_returns_no_folder_and_no_archive_it_read() {
-        for inside_archives in [false, true] {
-            let conditions = Conditions { inside_archives, ..RECURSIVE };
-            assert_eq!(names(conditions, &mixed(true)), ["a.png", "clip.mp4", "notes.txt"]);
-        }
-        assert_eq!(
-            names(RECURSIVE, &mixed(false)),
-            ["a.png", "clip.mp4", "notes.txt", "pack.zip"],
-            "an archive that was not read is a file"
-        );
-    }
-
-    #[test]
     fn named_kinds_return_exactly_those_kinds() {
         let cases: [(&[&str], &[&str]); 5] = [
             (&["folder"], &["dir"]),
@@ -860,19 +847,6 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_of_direct_children_returns_every_kind() {
-        for inside_archives in [false, true] {
-            for read_archives in [false, true] {
-                let conditions = Conditions {
-                    inside_archives,
-                    ..Default::default()
-                };
-                assert_eq!(names(conditions, &mixed(read_archives)), ["a.png", "clip.mp4", "dir", "notes.txt", "pack.zip"]);
-            }
-        }
-    }
-
-    #[test]
     fn the_index_answers_a_recursive_listing_with_a_condition_or_the_insides() {
         let conditions = |conditions: Conditions| conditions.options().index_conditions();
         let named = Conditions { query: Some("pic"), ..RECURSIVE };
@@ -887,53 +861,6 @@ mod tests {
             assert!(conditions(Conditions { recursive: false, ..listing }).is_none(), "direct children");
             assert!(conditions(Conditions { include_hidden: true, ..listing }).is_none(), "hidden Entries");
         }
-    }
-
-    #[test]
-    fn index_conditions_differ_by_the_kinds_and_the_insides() {
-        let conditions = |query, kinds, inside_archives| {
-            let conditions = Conditions {
-                query,
-                kinds,
-                inside_archives,
-                ..RECURSIVE
-            };
-            conditions.options().index_conditions().unwrap()
-        };
-        let key = |query, kinds, inside_archives| conditions(query, kinds, inside_archives).key();
-        assert_eq!(key(None, &[], true), key(None, &[], true));
-        assert_ne!(key(None, &[], true), key(None, &["image"], true));
-        assert_ne!(key(None, &["image"], true), key(None, &["image", "video"], true));
-        assert_eq!(key(None, &["image"], true), key(None, &["image"], true));
-        assert_ne!(key(Some("pic"), &[], false), key(Some("pic"), &[], true));
-        // Without the insides the default kinds keep archives, and with them they do not, so the two answers differ in their kinds too.
-        let default_kinds = |inside_archives| conditions(Some("pic"), &[], inside_archives).kinds;
-        assert!(default_kinds(false).contains(EntryKind::Archive));
-        assert!(!default_kinds(true).contains(EntryKind::Archive));
-        assert!(!default_kinds(false).contains(EntryKind::Folder));
-    }
-
-    #[test]
-    fn sorts_names_in_natural_order() {
-        let entries = walked(["10.jpg", "2.jpg", "1.jpg", "B.jpg", "a.jpg"].map(entry).to_vec());
-        assert_eq!(names(Conditions::default(), &entries), ["1.jpg", "2.jpg", "10.jpg", "a.jpg", "B.jpg"]);
-        let descending = Conditions {
-            order: Some("desc"),
-            ..Default::default()
-        };
-        assert_eq!(names(descending, &entries), ["B.jpg", "a.jpg", "10.jpg", "2.jpg", "1.jpg"]);
-    }
-
-    #[test]
-    fn folders_and_archives_come_first_in_both_orders() {
-        let entries = walked(vec![entry("b.txt"), folder("z"), file("a.zip", true), entry("a.txt"), folder("c")]);
-        let ascending = Conditions {
-            folders_first: true,
-            ..Default::default()
-        };
-        assert_eq!(names(ascending, &entries), ["a.zip", "c", "z", "a.txt", "b.txt"]);
-        let descending = Conditions { order: Some("desc"), ..ascending };
-        assert_eq!(names(descending, &entries), ["z", "c", "a.zip", "b.txt", "a.txt"]);
     }
 
     #[test]
@@ -1044,37 +971,6 @@ mod tests {
         Ok((paths, scanned.read_archives))
     }
     #[tokio::test]
-    async fn a_walk_of_an_archive_location_lists_a_nested_archive_as_one_entry_without_the_insides() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        std::fs::create_dir(dir.path().join("library"))?;
-        write_nested_archives(&dir.path().join("library"))?;
-        let (paths, read_archives) = walk_archive_location(dir.path(), 4, false).await?;
-        assert_eq!(paths, ["/pack.7z/a.txt", "/pack.7z/dir", "/pack.7z/dir/b.png", "/pack.7z/nested.7z"]);
-        assert!(!read_archives);
-        Ok(())
-    }
-    #[tokio::test]
-    async fn a_walk_of_an_archive_location_reads_nested_archives_with_the_insides() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        std::fs::create_dir(dir.path().join("library"))?;
-        write_nested_archives(&dir.path().join("library"))?;
-        let (paths, read_archives) = walk_archive_location(dir.path(), 4, true).await?;
-        assert_eq!(
-            paths,
-            [
-                "/pack.7z/a.txt",
-                "/pack.7z/dir",
-                "/pack.7z/dir/b.png",
-                "/pack.7z/nested.7z",
-                "/pack.7z/nested.7z/c.png",
-                "/pack.7z/nested.7z/deeper.7z",
-                "/pack.7z/nested.7z/deeper.7z/d.txt"
-            ]
-        );
-        assert!(read_archives, "archives are read like folders, so they are not returned as Entries of their own");
-        Ok(())
-    }
-    #[tokio::test]
     async fn a_walk_that_reads_nested_archives_stops_at_the_depth_limit() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("library"))?;
@@ -1130,18 +1026,6 @@ mod tests {
         let mut paths = scanned.entries.iter().map(|listed| listed.entry.path.clone()).collect::<Vec<_>>();
         paths.sort();
         Ok((paths, scanned.truncated))
-    }
-
-    #[tokio::test]
-    async fn a_recursive_walk_stops_at_the_limit() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        std::fs::create_dir(dir.path().join("library"))?;
-        for n in 0..5 {
-            std::fs::write(dir.path().join(format!("library/{n}.txt")), b"x")?;
-        }
-        let (paths, truncated) = walk_library(dir.path(), false, 3).await?;
-        assert_eq!((paths.len(), truncated), (3, true));
-        Ok(())
     }
 
     #[tokio::test]

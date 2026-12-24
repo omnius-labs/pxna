@@ -113,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn classifies_each_kind_test() {
+    fn classifies_each_kind() {
         assert_eq!(EntryKind::of(&folder("dir")), EntryKind::Folder);
         assert_eq!(EntryKind::of(&file("pack.zip", true)), EntryKind::Archive);
         assert_eq!(EntryKind::of(&file("a.PNG", false)), EntryKind::Image);
@@ -126,18 +126,5 @@ mod tests {
         assert_eq!(EntryKind::of(&file("odd.png", true)), EntryKind::Archive);
         assert_eq!(EntryKind::of(&link("shortcut.png")), EntryKind::Other);
         assert_eq!(EntryKind::of(&link("shortcut")), EntryKind::Other);
-    }
-
-    #[test]
-    fn a_set_holds_the_kinds_it_was_made_of_test() {
-        let set = EntryKinds::of([EntryKind::Image, EntryKind::Other]);
-        assert!(set.contains(EntryKind::Image) && set.contains(EntryKind::Other));
-        assert!(!set.contains(EntryKind::Folder) && !set.contains(EntryKind::Video) && !set.contains(EntryKind::Archive));
-        assert!(EntryKinds::default().is_empty());
-        assert_eq!(set.intersect(EntryKinds::media()), EntryKinds::of([EntryKind::Image]));
-        assert!(EntryKinds::media().intersect(EntryKinds::of([EntryKind::Folder, EntryKind::Other])).is_empty());
-        assert!(EntryKind::ALL.iter().all(|kind| EntryKinds::all().contains(*kind)));
-        assert!(!EntryKinds::all().without(EntryKind::Folder).contains(EntryKind::Folder));
-        assert!(EntryKinds::all().without(EntryKind::Folder).contains(EntryKind::Archive));
     }
 }

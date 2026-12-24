@@ -189,7 +189,7 @@ mod tests {
     }
     #[tokio::test]
     #[ignore = "the 50 ms limit of the child probe runs out on a loaded machine"]
-    async fn shallow_probe_files_empty_hidden_archive_link_and_limit_test() -> TestResult {
+    async fn shallow_probe_files_empty_hidden_archive_link_and_limit() -> TestResult {
         let dir = tempfile::tempdir()?;
         let (_state, browser) = browser(dir.path()).await;
         for name in ["empty", "files", "folder", "archive", "hidden", "many", "link"] {
@@ -222,7 +222,7 @@ mod tests {
     }
     #[tokio::test]
     #[ignore = "the 50 ms limit of the child probe runs out on a loaded machine"]
-    async fn version_ttl_mutation_and_recent_updates_test() -> TestResult {
+    async fn version_ttl_mutation_and_recent_updates() -> TestResult {
         let dir = tempfile::tempdir()?;
         let (_state, browser) = browser(dir.path()).await;
         assert_eq!(value(&browser, "/", false).await, None);
@@ -251,7 +251,7 @@ mod tests {
     }
     #[tokio::test]
     #[ignore = "the 50 ms limit of the child probe runs out on a loaded machine"]
-    async fn probe_timeout_keeps_worker_until_real_exit_and_cancels_next_work_test() -> TestResult {
+    async fn probe_timeout_keeps_worker_until_real_exit_and_cancels_next_work() -> TestResult {
         /// Turns a wait that would never end into a failure of the test.
         const HANG: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -287,7 +287,7 @@ mod archive_tests {
     use testresult::TestResult;
     #[tokio::test]
     #[ignore = "the 50 ms limit of the child probe runs out on a loaded machine"]
-    async fn probe_uses_cached_archive_and_fresh_summary_without_new_inspection_test() -> TestResult {
+    async fn probe_uses_cached_archive_and_fresh_summary_without_new_inspection() -> TestResult {
         let dir = tempfile::tempdir()?;
         let archive = dir.path().join("pack.7z");
         let mut writer = sevenz_rust2::ArchiveWriter::create(&archive)?;

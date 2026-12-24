@@ -127,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_byte_ranges_test() {
+    fn parses_byte_ranges() {
         assert_eq!(resolve("bytes=0-4", 10), Some(Some((0, 4))));
         assert_eq!(resolve("bytes=5-", 10), Some(Some((5, 9))));
         assert_eq!(resolve("bytes=-3", 10), Some(Some((7, 9))));
@@ -140,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_window_without_valid_range_test() -> testresult::TestResult {
+    fn falls_back_to_window_without_valid_range() -> testresult::TestResult {
         let range = ReadRange::parse(Some("items=0-1"), Some(4), Some(100))?;
         assert_eq!(range, ReadRange::Window { offset: 4, limit: 100 });
         assert!(!range.is_partial());

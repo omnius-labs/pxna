@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn a_star_stays_in_one_segment_and_a_double_star_crosses_segments_test() -> TestResult {
+    fn a_star_stays_in_one_segment_and_a_double_star_crosses_segments() -> TestResult {
         let one = patterns(&["a/*.tmp"])?;
         assert!(one.is_excluded("a/x.tmp"));
         assert!(!one.is_excluded("a/b/x.tmp"));
@@ -209,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn the_other_glob_forms_match_case_insensitively_test() -> TestResult {
+    fn the_other_glob_forms_match_case_insensitively() -> TestResult {
         let set = patterns(&["**/?.txt", "**/[ab].png", "**/{one,two}.jpg"])?;
         assert!(set.is_excluded("x/Q.txt"));
         assert!(set.is_excluded("x/a.PNG"));
@@ -219,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trailing_double_star_excludes_its_folder_and_a_partial_pattern_does_not_test() -> TestResult {
+    fn a_trailing_double_star_excludes_its_folder_and_a_partial_pattern_does_not() -> TestResult {
         let all = patterns(&["**/@eaDir/**"])?;
         assert!(all.is_excluded("@eaDir"));
         assert!(all.is_excluded("a/@eaDir/x.jpg"));
@@ -233,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn a_library_name_scopes_a_pattern_and_a_leading_double_star_forces_every_library_test() -> TestResult {
+    fn a_library_name_scopes_a_pattern_and_a_leading_double_star_forces_every_library() -> TestResult {
         let book = ExcludePatternBook::parse(
             &["Contents/cache/**".to_string(), "**/Contents/cache/**".to_string()],
             &[library("contents", "Contents"), library("other", "Other")],
@@ -246,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_pattern_is_refused_test() {
+    fn an_invalid_pattern_is_refused() {
         assert!(ExcludePatterns::parse(&["[".to_string()]).is_err());
         assert!(ExcludePatterns::parse(&["{a,b".to_string()]).is_err());
         assert!(ExcludePatterns::parse(&vec!["**".to_string(); MAX_EXCLUDE_PATTERNS + 1]).is_err());
