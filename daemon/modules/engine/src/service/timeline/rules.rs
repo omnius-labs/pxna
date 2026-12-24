@@ -191,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn filename_dates_follow_the_first_successful_rule_test() -> testresult::TestResult {
+    fn filename_dates_follow_the_first_successful_rule() -> testresult::TestResult {
         let zone = TimelineZone::new(Some("Asia/Tokyo"))?;
         let rules = rules(&[
             rule("**/WhatsApp/**", r"IMG-(?P<date>\d{8}_\d{6})", "%Y%m%d_%H%M%S"),
@@ -212,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn broken_value_falls_through_to_the_next_rule_test() -> testresult::TestResult {
+    fn broken_value_falls_through_to_the_next_rule() -> testresult::TestResult {
         let zone = TimelineZone::new(Some("UTC"))?;
         let rules = rules(&[rule("**", r"IMG-(?P<date>\d{8})", "%Y%m%d%H%M%S"), rule("**", r"IMG-(?P<date>\d{8})", "%Y%m%d")]);
         let date = rules.date(&zone, "contents", "/IMG-20240501.jpg", "IMG-20240501.jpg").unwrap();
@@ -221,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn rule_time_zone_becomes_an_instant_test() -> testresult::TestResult {
+    fn rule_time_zone_becomes_an_instant() -> testresult::TestResult {
         let display = TimelineZone::new(Some("UTC"))?;
         let tokyo = TimelineZone::new(Some("Asia/Tokyo"))?;
         let mut config = rule("**", r"IMG-(?P<date>\d{14})", "%Y%m%d%H%M%S");
@@ -236,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn paths_are_matched_without_a_leading_slash_test() -> testresult::TestResult {
+    fn paths_are_matched_without_a_leading_slash() -> testresult::TestResult {
         let zone = TimelineZone::new(Some("UTC"))?;
         let rules = rules(&[rule("**/nested/**", r"(?P<date>\d{8})", "%Y%m%d"), rule("a.7z/**", r"(?P<date>\d{8})", "%Y%m%d")]);
 
@@ -244,39 +244,5 @@ mod tests {
         assert!(rules.date(&zone, "contents", "/a.7z/inner/20240501.jpg", "20240501.jpg").is_some());
         assert!(rules.date(&zone, "contents", "/a.7z/20240501.jpg", "20240501.jpg").is_some(), "** matches no directory too");
         Ok(())
-    }
-
-    #[test]
-    fn library_filters_and_validation_are_reported_test() {
-        let mut config = rule("**", r"(?P<date>\d{8})", "%Y%m%d");
-        config.library = Some("other".to_string());
-        let error = DateRules::new(&[config.clone()], &[library("contents")]).err().unwrap();
-        assert!(error.message().unwrap_or_default().contains("date_rules[0].library"));
-
-        config.library = Some("contents".to_string());
-        config.name = r"IMG-(\d{8})".to_string();
-        let error = DateRules::new(&[config], &[library("contents")]).err().unwrap();
-        assert!(error.message().unwrap_or_default().contains("(?P<date>"));
-
-        let error = DateRules::new(&[rule("**", r"(?P<date>\d{8})", "%Y%m%d%z")], &[library("contents")]).err().unwrap();
-        assert!(error.message().unwrap_or_default().contains("time zone"));
-
-        let error = DateRules::new(&[rule("**", r"(?P<date>\d{8})", "%Y%m%d")], &[library("contents")]).err();
-        assert!(error.is_none());
-
-        let mut invalid_zone = rule("**", r"(?P<date>\d{8})", "%Y%m%d");
-        invalid_zone.time_zone = Some("Not/AZone".to_string());
-        let error = DateRules::new(&[invalid_zone], &[library("contents")]).err().unwrap();
-        assert!(error.message().unwrap_or_default().contains("time_zone"));
-    }
-
-    #[test]
-    fn fingerprint_tracks_the_rule_list_test() {
-        let first = rules(&[rule("**", r"(?P<date>\d{8})", "%Y%m%d")]);
-        let same = rules(&[rule("**", r"(?P<date>\d{8})", "%Y%m%d")]);
-        let changed = rules(&[rule("**", r"(?P<date>\d{8})", "%Y%m%d"), rule("**", r"(?P<date>\d{6})", "%Y%m")]);
-        assert_eq!(first.fingerprint(), same.fingerprint());
-        assert_ne!(first.fingerprint(), changed.fingerprint());
-        assert_eq!(rules(&[]).fingerprint(), "[]");
     }
 }

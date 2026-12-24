@@ -695,6 +695,7 @@ mod tests {
         Ok(())
     }
 
+    /// Concurrency: scans must not take the slots of requests in the foreground. The test holds a slot of the budget.
     #[tokio::test]
     async fn exif_reads_and_probes_share_the_background_budget() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -742,6 +743,7 @@ mod tests {
         Ok(())
     }
 
+    /// Concurrency: the listing of a scan must wait for a background slot. The test holds it.
     #[tokio::test]
     async fn a_local_listing_runs_on_the_background_budget() -> TestResult {
         let dir = tempfile::tempdir()?;
