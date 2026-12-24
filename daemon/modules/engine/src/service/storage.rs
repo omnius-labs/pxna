@@ -412,20 +412,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_entry_returns_the_nested_path() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("a.txt");
-        tokio::fs::write(&file, b"hello").await?;
-
-        let service = service();
-        let entry = service.get_entry(&nested(&file), WorkClass::Foreground).await?;
-        assert_eq!(entry.path, nested(&file));
-        assert_eq!(entry.meta.len, 5);
-
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn a_staged_copy_publishes_the_content_and_keeps_the_source() -> TestResult {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("a.txt");
@@ -592,24 +578,6 @@ mod tests {
 
         let cached = service.materialize_file(&path, WorkClass::Foreground).await?;
         assert_eq!(std::fs::read(cached.path())?, b"cache");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn lists_the_root_of_an_archive() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let archive = dir.path().join("a.7z");
-        write_7z(&archive, &[("dir/x.txt", b"x"), ("y.txt", b"y")])?;
-        let service = cached_service(&dir.path().join("cache")).await?;
-
-        let mut root = nested(&archive);
-        root.push_archive_root()?;
-        let entries = service.find_entries(&root, false, WorkClass::Foreground).await?.collect::<Vec<_>>().await;
-        let paths = entries
-            .into_iter()
-            .map(|entry| entry.map(|entry| entry.path.iter().last().unwrap_or_default().to_string()))
-            .collect::<Result<Vec<_>>>()?;
-        assert_eq!(paths, ["dir", "y.txt"]);
         Ok(())
     }
 

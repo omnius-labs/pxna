@@ -28,11 +28,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generates_unique_url_safe_tokens_test() -> testresult::TestResult {
+    fn generates_unique_url_safe_tokens() -> testresult::TestResult {
         let a = SessionToken::generate()?;
         let b = SessionToken::generate()?;
         assert_ne!(a, b);
-        assert_eq!(a.len(), 43, "32 byte を padding なしの base64url で表す");
+        assert_eq!(a.len(), 43, "32 bytes in base64url without padding");
         assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')));
         assert_eq!(SessionToken::hash(&a).len(), 32);
         Ok(())

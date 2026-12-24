@@ -330,7 +330,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migration_database_error_keeps_kind_and_source_test() {
+    fn migration_database_error_keeps_kind_and_source() {
         let source = omnius_core_migration::Error::new(omnius_core_migration::ErrorKind::DatabaseError);
         let error = Error::from(source);
 
