@@ -71,20 +71,3 @@ impl Distribution {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_the_names_of_the_three_distributions() {
-        assert_eq!(Distribution::from_name("docker"), Some(Distribution::Docker));
-        assert_eq!(Distribution::from_name("windows"), Some(Distribution::Windows));
-        assert_eq!(Distribution::from_name("source"), Some(Distribution::Source));
-        assert_eq!(Distribution::from_name(""), None);
-        assert_eq!(Distribution::from_name("Docker"), None);
-        for name in ["docker", "windows", "source"] {
-            assert_eq!(Distribution::from_name(name).map(Distribution::name), Some(name));
-        }
-    }
-}

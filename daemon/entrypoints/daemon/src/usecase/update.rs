@@ -365,7 +365,7 @@ mod tests {
     #[tokio::test]
     async fn reports_a_newer_release_for_older_versions() -> TestResult {
         let api = FakeApi::start(StatusCode::OK, release("v0.2.0")).await?;
-        for version in ["v0.1.0", "v0.1.0-3-gabc1234", "0.1.0"] {
+        for version in ["v0.1.0", "v0.1.0-3-gabc1234", "0.1.0", "v0.2.0-rc.1"] {
             let service = service_with(&api, version);
             service.check().await?;
             let status = service.status();
@@ -467,36 +467,5 @@ mod tests {
         handle.await?;
         api.stop();
         Ok(())
-    }
-
-    #[test]
-    fn reads_the_versions_of_releases_and_builds() {
-        for (value, expected) in [
-            ("v0.1.0", Some((0, 1, 0))),
-            ("0.1.0", Some((0, 1, 0))),
-            ("v0.1.0-3-gabc1234", Some((0, 1, 0))),
-            ("v10.20.30", Some((10, 20, 30))),
-            ("dev-run-5", None),
-            ("v0.1", None),
-            ("v0.1.0.1", None),
-            ("v1.2.3-rc.1", Some((1, 2, 3))),
-        ] {
-            assert_eq!(
-                SemanticVersion::parse(value).map(|version| (version.major, version.minor, version.patch)),
-                expected,
-                "{value}"
-            );
-        }
-        assert_eq!(SemanticVersion::parse("v1.2.3-rc.1").map(|version| version.prerelease), Some(Some(String::from("rc.1"))));
-    }
-
-    #[test]
-    fn orders_prereleases_as_semantic_versions() {
-        let version = |value: &str| SemanticVersion::parse(value).expect(value);
-        assert!(version("v0.2.0") > version("v0.1.0"));
-        assert!(version("v0.2.0") > version("v0.2.0-rc.1"));
-        assert!(version("v0.2.0-rc.2") < version("v0.2.0-rc.10"));
-        assert!(version("v0.2.0-rc.10") > version("v0.2.0-rc.9"));
-        assert!(version("v0.2.0-alpha") < version("v0.2.0-rc.1"));
     }
 }

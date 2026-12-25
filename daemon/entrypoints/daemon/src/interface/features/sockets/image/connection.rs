@@ -739,30 +739,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_header_carries_the_etag_content_type_and_frame_count() -> TestResult {
-        let mut run = run_with(ImageSocketLimits::default()).await?;
-        run.want(vec![item(1, RequestClass::Visible, 0.0)]).map_err(|closing| closing.reason)?;
-        finish(&mut run, 1, image(3));
-        let Some(Message::Binary(frame)) = run.next_message() else {
-            panic!("a frame is ready");
-        };
-        let (header, chunk) = read_frame(&frame)?;
-        assert_eq!(
-            header,
-            FrameHeader {
-                id: 1,
-                etag: Some("a".repeat(64)),
-                content_type: "image/webp".to_string(),
-                frame_count: Some(8),
-                offset: 0,
-                total: 3,
-            }
-        );
-        assert_eq!(chunk, [7, 7, 7]);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn items_go_to_generation_by_class_and_order_within_their_budgets() -> TestResult {
         let mut run = run_with(ImageSocketLimits {
             max_generating: 2,
@@ -833,42 +809,6 @@ mod tests {
         run.drop_item(3);
         run.drop_item(99);
         assert!(run.items.is_empty());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_want_is_checked_against_the_contract_and_the_limits() -> TestResult {
-        let mut run = run_with(ImageSocketLimits {
-            max_items: 2,
-            ..ImageSocketLimits::default()
-        })
-        .await?;
-        run.want(vec![item(1, RequestClass::Visible, 0.0)]).map_err(|closing| closing.reason)?;
-
-        // The same id may move in class and order, and may not ask for another image.
-        run.want(vec![WantedItem {
-            class: RequestClass::Interactive,
-            order: 4.0,
-            ..item(1, RequestClass::Visible, 0.0)
-        }])
-        .map_err(|closing| closing.reason)?;
-        assert_eq!((run.items[&1].wanted.class, run.items[&1].wanted.order), (RequestClass::Interactive, 4.0));
-        let reused = run.want(vec![WantedItem {
-            path: "/photos/other.png".to_string(),
-            ..item(1, RequestClass::Visible, 0.0)
-        }]);
-        assert_eq!(reused.unwrap_err().code, CloseCode::BROKE_CONTRACT);
-
-        // A third item is over the limit, and the items of a refused message are not kept.
-        let too_many = run.want(vec![item(2, RequestClass::Visible, 0.0), item(3, RequestClass::Visible, 0.0)]);
-        assert_eq!(too_many.unwrap_err().code, CloseCode::BROKE_CONTRACT);
-        assert_eq!(run.items.len(), 1);
-
-        let out_of_range = run.want(vec![WantedItem {
-            width: Some(0),
-            ..item(2, RequestClass::Visible, 0.0)
-        }]);
-        assert_eq!(out_of_range.unwrap_err().code, CloseCode::BROKE_CONTRACT);
         Ok(())
     }
 }

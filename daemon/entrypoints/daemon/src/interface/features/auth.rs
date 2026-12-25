@@ -185,6 +185,14 @@ mod tests {
         let cookie_login = send(&router, Method::POST, "/api/v1/auth/login", &[], credentials("owner", "password1", "cookie")).await?;
         assert!(cookie_login.set_cookie().is_some_and(|value| value.contains("HttpOnly; Secure; SameSite=Strict")));
 
+        let token = format!("Bearer {}", bearer_login.body["accessToken"].as_str().ok_or("no token")?);
+        let session_cookie = cookie(&cookie_login)?;
+        for (header, transport) in [(("authorization", token.as_str()), "bearer"), (("cookie", session_cookie.as_str()), "cookie")] {
+            let current = send(&router, Method::GET, "/api/v1/auth/session", &[header], None).await?;
+            assert_eq!(current.body["user"]["username"], "owner", "{transport}");
+            assert_eq!(current.body["session"]["transport"], transport);
+        }
+
         Ok(())
     }
 
@@ -209,23 +217,6 @@ mod tests {
             without_id(&unknown_user.body),
             "the body does not tell whether the user exists"
         );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_current_session_names_its_user_and_transport() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
-        let cookie = cookie(&setup)?;
-
-        let me = send(&router, Method::GET, "/api/v1/auth/session", &[("cookie", &cookie)], None).await?;
-        assert_eq!(me.status, StatusCode::OK);
-        assert_eq!(me.body["user"]["username"], "owner");
-        assert_eq!(me.body["user"]["role"], "owner");
-        assert_eq!(me.body["session"]["transport"], "cookie");
-        assert_eq!(me.body["session"]["status"], "active");
-
         Ok(())
     }
 

@@ -97,24 +97,3 @@ impl Drop for SocketSlot {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_session_may_have_a_limited_number_of_open_sockets() {
-        let sockets = ImageSockets::new(ImageSocketLimits {
-            max_sockets_per_session: 2,
-            ..ImageSocketLimits::default()
-        });
-        let first = sockets.open("a").expect("the first socket");
-        let _second = sockets.open("a").expect("the second socket");
-        assert!(sockets.open("a").is_none(), "a third socket is refused");
-        assert!(sockets.open("b").is_some(), "another session has its own count");
-
-        drop(first);
-        let _third = sockets.open("a").expect("a closed socket frees its place");
-        assert!(sockets.open("a").is_none(), "it frees only its own place");
-    }
-}

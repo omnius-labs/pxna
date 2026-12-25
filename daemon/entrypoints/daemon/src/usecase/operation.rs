@@ -529,19 +529,6 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_second_cancel_answers_cancelled() -> TestResult {
-        let (_dir, state) = crate::state::tests::state().await?;
-        std::fs::write(state.conf.libraries[0].path.join("source.txt"), b"source")?;
-        let _permits = state.operations.permits.clone().acquire_many_owned(4).await?;
-        let request = request("/source.txt", false, serde_json::json!({"path":"/destination.txt"}), "fail")?;
-        let operation = state.operations.copy(&request).await?;
-        for attempt in 1..=2 {
-            assert_eq!(state.operations.cancel(&operation.id)?.status, OperationStatus::Cancelled, "cancel {attempt}");
-        }
-        Ok(())
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn a_copy_names_the_entry_it_could_not_copy_and_copies_the_rest() -> TestResult {

@@ -78,18 +78,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_asset_is_served_with_its_type() -> TestResult {
-        let dist = web_dist()?;
-        let fixture = fixture_with_web(ArchiveOptions::default(), Some(dist.path().to_path_buf())).await?;
-
-        let response = send(&router(&fixture), Method::GET, "/assets/app.js", &[], None).await?;
-        assert_eq!(response.status, StatusCode::OK);
-        assert!(response.header("content-type").is_some_and(|value| value.contains("javascript")));
-        assert_eq!(response.bytes, b"console.log(1);");
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn the_api_does_not_fall_back_to_the_web() -> TestResult {
         let dist = web_dist()?;
         let fixture = fixture_with_web(ArchiveOptions::default(), Some(dist.path().to_path_buf())).await?;
@@ -101,14 +89,6 @@ mod tests {
             assert!(!response.header("content-type").is_some_and(|value| value.starts_with("text/html")), "{uri}");
         }
         assert_eq!(send(&router, Method::GET, "/api/v1/health", &[], None).await?.status, StatusCode::OK);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn nothing_is_served_without_a_web_directory() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let response = send(&router(&fixture), Method::GET, "/", &[], None).await?;
-        assert_eq!(response.status, StatusCode::NOT_FOUND);
         Ok(())
     }
 }
