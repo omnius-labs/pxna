@@ -123,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn joins_archive_segments_to_library_relative_path_test() -> TestResult {
+    fn joins_archive_segments_to_library_relative_path() -> TestResult {
         let root = std::env::current_dir()?.join("library");
         let converter = EntryConverter::new(&root);
 
@@ -138,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn hides_link_target_outside_of_library_test() -> TestResult {
+    fn hides_link_target_outside_of_library() -> TestResult {
         let root = std::env::current_dir()?.join("library");
         let converter = EntryConverter::new(&root);
         let link = root.join("photos").join("link");

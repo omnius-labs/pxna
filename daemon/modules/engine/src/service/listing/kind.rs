@@ -113,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn classifies_each_kind_test() {
+    fn classifies_each_kind() {
         assert_eq!(EntryKind::of(&folder("dir")), EntryKind::Folder);
         assert_eq!(EntryKind::of(&file("pack.zip", true)), EntryKind::Archive);
         assert_eq!(EntryKind::of(&file("a.PNG", false)), EntryKind::Image);
@@ -129,7 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn a_set_holds_the_kinds_it_was_made_of_test() {
+    fn a_set_holds_the_kinds_it_was_made_of() {
         let set = EntryKinds::of([EntryKind::Image, EntryKind::Other]);
         assert!(set.contains(EntryKind::Image) && set.contains(EntryKind::Other));
         assert!(!set.contains(EntryKind::Folder) && !set.contains(EntryKind::Video) && !set.contains(EntryKind::Archive));

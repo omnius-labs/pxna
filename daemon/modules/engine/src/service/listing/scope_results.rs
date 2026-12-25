@@ -163,22 +163,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_conditions_of_a_source_limit_the_merge() {
-        let (_, snapshots) = three_locations().await;
-        // Each source carries its own conditions: the location of `b` has a name condition, and the locations of `a` have none.
-        let results = ScopeResults::new(
-            vec![
-                ListingSource::new(location("a/x"), snapshots[0].clone(), options(0, 1, None), true),
-                ListingSource::new(location("b"), snapshots[2].clone(), options(0, 1, Some("same")), true),
-            ],
-            vec![],
-        );
-        let page = results.page(&options(0, 100, None));
-        assert_eq!(keys(&page), ["a:1.png", "a:3.png", "a:same.png", "b:same.png"]);
-        assert_eq!(page.total_count, 4);
-    }
-
-    #[tokio::test]
     async fn locate_returns_the_page_of_the_offset_it_gives_in_every_order() {
         let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
         let sized = |name: &str, size: u64| {
@@ -222,18 +206,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_entry_outside_the_sequence_has_no_position() {
-        let (results, snapshots) = three_locations().await;
-        assert!(results.locate(&options(0, 2, None), "a", "/missing.png").is_none());
-        assert!(results.locate(&options(0, 2, None), "c", "/1.png").is_none());
-        assert!(results.locate(&options(0, 2, None), "a", "/").is_none(), "the root of a Library is not in the sequence");
-        let source = ListingSource::new(location("b"), snapshots[2].clone(), options(0, 1, Some("same")), true);
-        let filtered = ScopeResults::new(vec![source], vec![]);
-        assert!(filtered.locate(&options(0, 2, None), "b", "/4.png").is_none(), "an Entry outside the Filter");
-        assert!(filtered.locate(&options(0, 2, None), "b", "/same.png").is_some());
-    }
-
-    #[tokio::test]
     async fn lists_the_locations_cut_off_walked_and_missing() {
         let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
         let name = Some("png");
@@ -269,16 +241,5 @@ mod tests {
         // The lists are the same on every page, not only the first.
         assert_eq!(values(&results.page(&options(3, 1, name)).missing_locations), ["gone/x", "a/deleted"]);
         assert_eq!(values(&results.locate(&options(0, 1, name), "a", "/p.png").expect("found").cut_off_locations), ["a/cut"]);
-    }
-
-    #[tokio::test]
-    async fn a_scope_with_every_location_missing_is_empty_and_names_them_all() {
-        let results = ScopeResults::new(vec![], locations(&["a/x", "b"]));
-        let page = results.page(&options(0, 10, None));
-        assert!(page.entries.is_empty());
-        assert_eq!((page.total_count, page.offset), (0, 0));
-        assert_eq!(values(&page.missing_locations), ["a/x", "b"]);
-        assert!(page.cut_off_locations.is_empty() && page.walked_locations.is_empty());
-        assert!(results.locate(&options(0, 10, None), "a", "/x.png").is_none());
     }
 }

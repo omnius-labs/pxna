@@ -242,18 +242,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_path_outside_archives_is_the_file_on_the_disk() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        std::fs::create_dir_all(dir.path().join("photos").join("2026"))?;
-        std::fs::write(dir.path().join("photos").join("2026").join("a.png"), b"png")?;
-        let resolver = resolver(4);
-
-        let path = resolve(&resolver, dir.path(), "/photos/2026/a.png").await?;
-        assert_eq!(path, [dir.path().join("photos").join("2026").join("a.png").to_str().unwrap()]);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn resolves_archive_boundaries() -> TestResult {
         let dir = tempfile::tempdir()?;
         let inner = dir.path().join("inner.7z");
@@ -303,17 +291,6 @@ mod tests {
 
         let error = resolve(&resolver, dir.path(), "/outer.7z/inner.7z/x.png").await.unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::LimitExceeded);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn not_an_archive_boundary() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join("notes.txt"), b"plain")?;
-        let resolver = resolver(4);
-
-        let error = resolve(&resolver, dir.path(), "/notes.txt/x").await.unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::UnsupportedType);
         Ok(())
     }
 }

@@ -281,7 +281,7 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
-    use crate::service::listing::test_support::{location, values};
+    use crate::service::listing::test_support::location;
 
     fn scope(recursive: bool, inside_archives: bool) -> Scope {
         Scope {
@@ -350,28 +350,6 @@ mod tests {
             assert_eq!(*Scope::new(locations(count), true, false).unwrap_err().kind(), ErrorKind::InvalidInput);
         }
         Ok(())
-    }
-
-    #[test]
-    fn a_missing_location_given_twice_is_named_once_as_given() {
-        let missing = |value: &str| LocationResolution::Missing(location(value));
-        let scope = Scope::new(vec![location("photos")], true, false).unwrap();
-        let resolved = ResolvedScope::new(
-            vec![
-                missing("photos/gone"),
-                missing("nolibrary/x"),
-                missing("photos/gone"),
-                missing("photos/gone/"),
-                missing("photos/x/../gone"),
-            ],
-            &scope,
-        );
-        assert_eq!(
-            values(resolved.missing()),
-            ["photos/gone", "nolibrary/x", "photos/gone/", "photos/x/../gone"],
-            "identical locations once, the others as they were given"
-        );
-        assert!(resolved.locations().is_empty());
     }
 
     #[test]

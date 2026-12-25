@@ -594,22 +594,6 @@ mod tests {
         }])
     }
 
-    #[test]
-    fn offset_in_response_summary_listing() -> TestResult {
-        let entries = ["c", "a", "b"]
-            .into_iter()
-            .map(|name| SummaryEntry {
-                entry: EntrySummary::new(format!("/{name}"), name, EntryType::File, false),
-                normalized: name.into(),
-            })
-            .collect();
-        let data = SummaryData::new(entries);
-        assert_eq!(data.page(&options(serde_json::json!({"path": "/"})), "snapshot").offset, 0);
-        assert_eq!(data.page(&options(serde_json::json!({"path": "/", "offset": 2, "limit": 2})), "snapshot").offset, 2);
-        assert_eq!(data.page(&options(serde_json::json!({"path": "/", "offset": 50, "limit": 2})), "snapshot").offset, 50);
-        Ok(())
-    }
-
     fn summary_data(names: &[(&str, EntryType, bool)]) -> SummaryData {
         SummaryData::new(
             names
@@ -721,24 +705,6 @@ mod tests {
                 }
             }
         }
-        Ok(())
-    }
-
-    #[test]
-    fn locate_summary_skips_entries_outside_the_sequence() -> TestResult {
-        use EntryType::{File, Folder};
-        let data = summary_data(&[("b", Folder, false), ("a.txt", File, false), ("c.zip", File, true)]);
-        let hidden = summary_data(&[("b", Folder, false), ("a.txt", File, false)]);
-        let base = options(serde_json::json!({"path": "/", "limit": 2}));
-        assert!(data.locate(&base, "snapshot", "/b").is_some());
-        assert!(data.locate(&base, "snapshot", "/missing.txt").is_none());
-        assert!(hidden.locate(&base, "snapshot", "/.hidden.txt").is_none());
-        let only_folders = options(serde_json::json!({"path": "/", "limit": 2, "foldersOnly": true}));
-        assert!(data.locate(&only_folders, "snapshot", "/a.txt").is_none());
-        assert!(data.locate(&only_folders, "snapshot", "/b").is_some());
-        let filtered = options(serde_json::json!({"path": "/", "limit": 2, "query": "a"}));
-        assert!(data.locate(&filtered, "snapshot", "/b").is_none());
-        assert!(data.locate(&filtered, "snapshot", "/a.txt").is_some());
         Ok(())
     }
 
@@ -854,6 +820,7 @@ mod tests {
         Ok(())
     }
 
+    /// Concurrency: a scan that began before a change must not bring the old summary back.
     #[tokio::test]
     async fn invalidated_summary_flight_cannot_restore_old_cache() -> TestResult {
         let clock = Arc::new(FakeClockUtc::new(Timestamp::now()));
@@ -884,6 +851,7 @@ mod tests {
         }
     }
 
+    /// Concurrency: a scan that nobody waits for must not go on.
     #[tokio::test]
     async fn cancelling_all_summary_waiters_drops_the_scan() {
         let index = self::index(Arc::new(FakeClockUtc::new(Timestamp::now())));

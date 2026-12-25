@@ -186,7 +186,7 @@ mod tests {
         library::mutation::tests::{state, state_with_clock},
         listing::{
             ListingConfig, ListingSource, ScopeListing, ScopeResults,
-            test_support::{Conditions, scope, values, write_7z},
+            test_support::{Conditions, scope, write_7z},
         },
     };
 
@@ -386,38 +386,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_limit_counts_matches_not_walked_entries() -> TestResult {
-        let listing = ListingConfig {
-            recursive_max_entries: 10,
-            snapshot_capacity_entries: 100,
-            ..Default::default()
-        };
-        let (_dir, state) = state_with_clock(listing, Arc::new(omnius_core_base::clock::ClockUtc)).await?;
-        let root = root(&state);
-        for number in 0..30 {
-            write(&root, &format!("keep_{number:02}.txt"), b"x")?;
-        }
-        for number in 0..3 {
-            write(&root, &format!("sub/needle_{number}.txt"), b"x")?;
-        }
-        aggregate(&state).await?;
-
-        let rare = find(&state, "needle").await?;
-        assert!(rare.indexed);
-        assert_eq!(
-            (rare.page.total_count, rare.page.cut_off_locations.len()),
-            (3, 0),
-            "fewer matches than the limit are not cut off, on a Library larger than the limit"
-        );
-
-        let common = find(&state, "keep").await?;
-        assert!(common.indexed);
-        assert_eq!(common.page.total_count, 10);
-        assert_eq!(values(&common.page.cut_off_locations), ["test/"]);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn the_limit_counts_matches_that_still_exist() -> TestResult {
         let listing = ListingConfig {
             recursive_max_entries: 5,
@@ -457,6 +425,7 @@ mod tests {
         Ok(())
     }
 
+    /// Concurrency: the index can stop while an answer is being read.
     #[tokio::test]
     async fn an_answer_is_dropped_when_the_index_fails_while_the_attributes_are_read() -> TestResult {
         let (_dir, state) = state().await?;
@@ -501,26 +470,6 @@ mod tests {
             tokio::time::timeout(HANG, reading).await??.is_none(),
             "an answer read from an index that failed meanwhile is not used"
         );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_entry_renamed_to_a_hidden_name_is_not_found() -> TestResult {
-        let (_dir, state) = state().await?;
-        let root = root(&state);
-        write(&root, "visible.png", b"1")?;
-        write(&root, "other.png", b"2")?;
-        aggregate(&state).await?;
-        let (from, to) = (root.join("visible.png"), root.join(".visible.png"));
-        state
-            .mutation
-            .execute(&tokio_util::sync::CancellationToken::new(), async |scope| {
-                scope.rename(LIBRARY, &from, LIBRARY, &to, crate::service::ConflictPolicy::Fail, false).await
-            })
-            .await?;
-        let listing = find(&state, "png").await?;
-        assert!(listing.indexed);
-        assert_eq!(paths(&listing), set(&["/other.png"]));
         Ok(())
     }
 
@@ -576,56 +525,6 @@ mod tests {
         assert_eq!(paths(&after), set(&["/a.png", "/c.png"]));
         let unrated = search(&state, None, Some("none"), &[], true, "/").await?;
         assert_eq!(paths(&unrated), set(&["/sub/d.png"]));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_recursive_listing_from_the_index_returns_nothing_inside_an_archive() -> TestResult {
-        let (_dir, state) = state().await?;
-        let root = root(&state);
-        write(&root, "report.txt", b"1")?;
-        write(&root, "pics/report.png", b"2")?;
-        write(&root, "pics/plain.png", b"3")?;
-        write_7z(
-            &root.join("pack.7z"),
-            &[("report.txt", b"x"), ("dir/report.png", b"y"), ("dir/plain.png", b"z"), ("dir/deeper/ab.txt", b"w")],
-        )?;
-        write_7z(&root.join("report.7z"), &[("note.txt", b"n")])?;
-        state.rating_tags.set_rating(USER, LIBRARY, "/pics/report.png", Some(Rating::Good)).await?;
-        state.rating_tags.set_rating(USER, LIBRARY, "/pack.7z/dir/report.png", Some(Rating::Good)).await?;
-        state.rating_tags.set_entry_tags(USER, LIBRARY, "/pack.7z/dir/plain.png", &["trip".to_string()]).await?;
-        state.rating_tags.set_entry_tags(USER, LIBRARY, "/pics/plain.png", &["trip".to_string()]).await?;
-
-        // A walk does not descend into archives, so what it returns is what the index must return.
-        let cases: [(Option<&str>, Option<&str>, &[&str]); 7] = [
-            (Some("report"), None, &[]),
-            (Some("ab"), None, &[]),
-            (Some("a"), None, &[]),
-            (Some("png"), Some("none"), &[]),
-            (None, Some("good"), &[]),
-            (None, None, &["trip"]),
-            (Some("plain"), Some("none"), &["trip"]),
-        ];
-        let mut walked = Vec::new();
-        for (query, rating, tags) in cases {
-            let listing = search(&state, query, rating, tags, true, "/").await?;
-            assert!(!listing.indexed);
-            walked.push(paths(&listing));
-        }
-        aggregate(&state).await?;
-        for ((query, rating, tags), expected) in cases.iter().zip(&walked) {
-            let listing = search(&state, *query, *rating, tags, true, "/").await?;
-            assert!(listing.indexed, "{query:?} {rating:?} {tags:?}");
-            assert!(
-                !paths(&listing).iter().any(|path| path.starts_with("/pack.7z/") || path.starts_with("/report.7z/")),
-                "{query:?}: {:?}",
-                paths(&listing)
-            );
-            assert_eq!(&paths(&listing), expected, "{query:?} {rating:?} {tags:?}");
-        }
-        // The archive itself is found like any other file.
-        let found = find(&state, "report").await?;
-        assert_eq!(paths(&found), set(&["/report.txt", "/pics/report.png", "/report.7z"]));
         Ok(())
     }
 

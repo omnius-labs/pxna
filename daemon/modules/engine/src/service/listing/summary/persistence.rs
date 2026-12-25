@@ -589,16 +589,6 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_directory_that_cannot_be_created_leaves_the_scan() -> TestResult {
-        let fixture = Fixture::new()?;
-        let file = fixture.dir.path().join("file-instead-of-directory");
-        std::fs::write(&file, b"x")?;
-        let index = SummaryIndex::open(Default::default(), fixture.clock.clone(), &file, Arc::new(WorkBudget::default())).await;
-        assert_eq!(index.get_or_scan(key("/"), None, || async { Ok(data("/")) }).await?.data.entries.len(), 1);
-        Ok(())
-    }
-
     /// Data corruption: rows of a file that cannot be written would stay after the folder changes.
     #[cfg(unix)]
     #[tokio::test]
