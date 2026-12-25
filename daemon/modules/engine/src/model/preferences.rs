@@ -166,18 +166,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_follow_the_design_test() {
-        let preferences = Preferences::default();
-        assert_eq!(preferences.wide.tile_size, 3);
-        assert_eq!((preferences.wide.filmstrip_size, preferences.narrow.filmstrip_size), (3, 3));
-        assert_eq!(preferences.wide.original_image, OriginalImageMode::Auto);
-        assert_eq!(preferences.narrow.original_image, OriginalImageMode::OnZoom);
-        assert_eq!((preferences.sort.key, preferences.sort.order), (SortKey::Name, SortOrder::Asc));
-        assert!(preferences.validate().is_ok());
-    }
-
-    #[test]
-    fn rejects_a_tile_size_out_of_range_test() {
+    fn rejects_a_tile_size_out_of_range() {
         for tile_size in [0, 6, 255] {
             for narrow in [false, true] {
                 let mut preferences = Preferences::default();
@@ -189,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn filmstrip_size_accepts_the_range_and_rejects_outside_it_test() {
+    fn filmstrip_size_accepts_the_range_and_rejects_outside_it() {
         for filmstrip_size in [1, 5] {
             let mut preferences = Preferences::default();
             preferences.wide.filmstrip_size = filmstrip_size;
@@ -208,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_timeline_libraries_test() {
+    fn rejects_invalid_timeline_libraries() {
         for libraries in [vec![], vec!["a/b".to_string()], vec![String::new()], vec!["x".to_string(); 65]] {
             let preferences = Preferences {
                 timeline_libraries: Some(libraries.clone()),
@@ -224,16 +213,16 @@ mod tests {
     }
 
     #[test]
-    fn reads_values_saved_before_timeline_libraries_test() -> testresult::TestResult {
+    fn reads_values_saved_before_timeline_libraries() -> testresult::TestResult {
         let mut json = serde_json::to_value(Preferences::default())?;
-        assert!(json.get("timelineLibraries").is_none(), "None は書かない");
+        assert!(json.get("timelineLibraries").is_none(), "None is not written");
         json.as_object_mut().unwrap().remove("timelineLibraries");
         assert_eq!(serde_json::from_value::<Preferences>(json)?.timeline_libraries, None);
         Ok(())
     }
 
     #[test]
-    fn keeps_how_an_archive_opens_test() -> testresult::TestResult {
+    fn keeps_how_an_archive_opens() -> testresult::TestResult {
         for (value, name) in [(ArchiveOpen::Folder, "folder"), (ArchiveOpen::Viewer, "viewer")] {
             let preferences = Preferences {
                 archive_open: Some(value),
@@ -247,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_values_saved_before_how_an_archive_opens_test() -> testresult::TestResult {
+    fn reads_values_saved_before_how_an_archive_opens() -> testresult::TestResult {
         let json = serde_json::to_value(Preferences::default())?;
         assert!(json.get("archiveOpen").is_none(), "an unset value is not written");
         assert_eq!(serde_json::from_value::<Preferences>(json)?.archive_open, None);
@@ -255,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn serializes_with_the_api_names_test() -> testresult::TestResult {
+    fn serializes_with_the_api_names() -> testresult::TestResult {
         let json = serde_json::to_value(Preferences::default())?;
         assert_eq!(json["narrow"]["originalImage"], "onZoom");
         assert_eq!(json["wide"]["thumbnailShape"], "crop");

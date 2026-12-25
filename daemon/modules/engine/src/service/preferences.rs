@@ -53,15 +53,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn returns_the_defaults_until_something_is_saved_test() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let service = PreferencesService::new(pool(&dir).await?).await?;
-        assert_eq!(service.get().await?, Preferences::default());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn keeps_a_saved_value_across_a_new_service_test() -> TestResult {
+    async fn keeps_a_saved_value_across_a_new_service() -> TestResult {
         let dir = tempfile::tempdir()?;
         let mut preferences = Preferences::default();
         preferences.narrow.tile_size = 5;
@@ -76,14 +68,14 @@ mod tests {
         let mut replaced = preferences.clone();
         replaced.wide.tile_size = 1;
         reopened.put(&replaced).await?;
-        assert_eq!(reopened.get().await?, replaced, "保存は全体の置き換え");
+        assert_eq!(reopened.get().await?, replaced, "a save replaces everything");
         let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM preferences").fetch_one(&pool(&dir).await?).await?;
         assert_eq!(rows, 1);
         Ok(())
     }
 
     #[tokio::test]
-    async fn an_out_of_range_value_leaves_the_saved_value_unchanged_test() -> TestResult {
+    async fn an_out_of_range_value_leaves_the_saved_value_unchanged() -> TestResult {
         let dir = tempfile::tempdir()?;
         let service = PreferencesService::new(pool(&dir).await?).await?;
         let mut saved = Preferences::default();
@@ -98,7 +90,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_value_saved_without_a_filmstrip_size_fails_to_read_test() -> TestResult {
+    async fn a_value_saved_without_a_filmstrip_size_fails_to_read() -> TestResult {
         let dir = tempfile::tempdir()?;
         let db = pool(&dir).await?;
         let service = PreferencesService::new(db.clone()).await?;

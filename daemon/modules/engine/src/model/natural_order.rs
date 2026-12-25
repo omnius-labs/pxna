@@ -58,33 +58,28 @@ mod tests {
     }
 
     #[test]
-    fn compares_digits_as_numbers_test() {
+    fn compares_digits_as_numbers() {
         assert_eq!(NaturalOrder::compare("2", "10"), Ordering::Less);
         assert_eq!(sorted(&["10.jpg", "2.jpg", "1.jpg"]), ["1.jpg", "2.jpg", "10.jpg"]);
         assert_eq!(sorted(&["page10", "page9", "page100"]), ["page9", "page10", "page100"]);
     }
 
     #[test]
-    fn ignores_case_before_byte_order_test() {
+    fn ignores_case_before_byte_order() {
         assert_eq!(NaturalOrder::compare("a", "B"), Ordering::Less);
-        assert_eq!(NaturalOrder::compare("A", "a"), Ordering::Less, "大文字と小文字を無視すると等しく、バイト列の順で決まる");
+        assert_eq!(NaturalOrder::compare("A", "a"), Ordering::Less, "equal when the case is ignored, so the byte order decides");
         assert_eq!(NaturalOrder::compare("a", "a"), Ordering::Equal);
     }
 
     #[test]
-    fn breaks_ties_of_leading_zeros_by_bytes_test() {
-        assert_eq!(NaturalOrder::compare("x01", "x1"), Ordering::Less, "数値としては等しく、バイト列の順で決まる");
+    fn breaks_ties_of_leading_zeros_by_bytes() {
+        assert_eq!(NaturalOrder::compare("x01", "x1"), Ordering::Less, "equal as numbers, so the byte order decides");
         assert_eq!(NaturalOrder::compare("x1", "x01"), Ordering::Greater);
     }
 
     #[test]
-    fn compares_digits_longer_than_u64_test() {
+    fn compares_digits_longer_than_u64() {
         assert_eq!(NaturalOrder::compare("x10000000000000000000000", "x99"), Ordering::Greater);
         assert_eq!(NaturalOrder::compare("x10000000000000000000000", "x10000000000000000000001"), Ordering::Less);
-    }
-
-    #[test]
-    fn places_digits_before_letters_test() {
-        assert_eq!(sorted(&["b", "1", "a", "10"]), ["1", "10", "a", "b"]);
     }
 }

@@ -34,7 +34,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn verifies_only_the_original_password_test() -> testresult::TestResult {
+    async fn verifies_only_the_original_password() -> testresult::TestResult {
         let hash = PasswordDigest::hash("correct horse").await?;
         assert!(hash.starts_with("$argon2id$"));
         assert!(!hash.contains("correct horse"));

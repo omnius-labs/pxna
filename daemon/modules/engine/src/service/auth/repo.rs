@@ -252,7 +252,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn stored_timestamp_reads_text_written_before_jiff_test() -> TestResult {
+    async fn stored_timestamp_reads_text_written_before_jiff() -> TestResult {
         let db = SqlitePool::connect("sqlite::memory:").await?;
         for text in [
             "2026-09-30T00:00:00Z",

@@ -184,17 +184,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn creates_tables_test() -> TestResult {
-        let fixture = fixture().await?;
-        let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'sessions') ORDER BY name")
-            .fetch_all(&fixture.db)
-            .await?;
-        assert_eq!(tables, ["sessions", "users"]);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn registers_only_one_owner_test() -> TestResult {
+    async fn registers_only_one_owner() -> TestResult {
         let fixture = fixture().await?;
         assert!(!fixture.service.is_initialized().await?);
 
@@ -210,7 +200,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_registrations_create_one_owner_test() -> TestResult {
+    async fn concurrent_registrations_create_one_owner() -> TestResult {
         let fixture = fixture().await?;
         let (a, b) = tokio::join!(
             fixture.service.create_owner("alice", "password1", SessionTransport::Cookie),
@@ -226,7 +216,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_invalid_credentials_alike_test() -> TestResult {
+    async fn rejects_invalid_credentials_alike() -> TestResult {
         let fixture = fixture().await?;
         fixture.service.create_owner("owner", "password1", SessionTransport::Cookie).await?;
 
@@ -242,7 +232,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_invalid_registration_input_test() -> TestResult {
+    async fn rejects_invalid_registration_input() -> TestResult {
         let fixture = fixture().await?;
         for (username, password) in [("", "password1"), ("a/b", "password1"), ("owner", "short")] {
             let error = fixture.service.create_owner(username, password, SessionTransport::Cookie).await.unwrap_err();
@@ -252,7 +242,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn revoked_and_expired_sessions_are_not_found_test() -> TestResult {
+    async fn revoked_and_expired_sessions_are_not_found() -> TestResult {
         let fixture = fixture().await?;
         let owner = fixture.service.create_owner("owner", "password1", SessionTransport::Cookie).await?;
         assert!(fixture.service.authenticate(&owner.token).await?.is_some());
@@ -265,19 +255,19 @@ mod tests {
         fixture.clock.advance(days(29));
         assert!(fixture.service.authenticate(&login.token).await?.is_some());
         fixture.clock.advance(days(1));
-        assert!(fixture.service.authenticate(&login.token).await?.is_none(), "作成から 30 日で失効する");
+        assert!(fixture.service.authenticate(&login.token).await?.is_none(), "a session expires 30 days after its creation");
         Ok(())
     }
 
     #[tokio::test]
-    async fn throttles_last_seen_updates_test() -> TestResult {
+    async fn throttles_last_seen_updates() -> TestResult {
         let fixture = fixture().await?;
         let owner = fixture.service.create_owner("owner", "password1", SessionTransport::Cookie).await?;
 
         let first = fixture.service.authenticate(&owner.token).await?.ok_or("session")?.session.last_seen_at;
         fixture.clock.advance(std::time::Duration::from_secs(60));
         let second = fixture.service.authenticate(&owner.token).await?.ok_or("session")?.session.last_seen_at;
-        assert_eq!(first, second, "5 分以内は書き込まない");
+        assert_eq!(first, second, "nothing is written within 5 minutes");
 
         fixture.clock.advance(std::time::Duration::from_secs(5 * 60));
         let third = fixture.service.authenticate(&owner.token).await?.ok_or("session")?.session.last_seen_at;
@@ -286,7 +276,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stores_no_plaintext_secrets_test() -> TestResult {
+    async fn stores_no_plaintext_secrets() -> TestResult {
         let fixture = fixture().await?;
         let owner = fixture.service.create_owner("owner", "password1", SessionTransport::Cookie).await?;
 

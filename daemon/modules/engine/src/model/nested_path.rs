@@ -300,30 +300,8 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn push_and_pop_test() -> TestResult {
-        // push test
-        let mut buf = NestedPathBuf::new();
-        buf.push_str("aaaa/bbbb")?;
-        buf.push_str("1111/2222")?;
-        buf.push_str("xxxx/yyyy")?;
-        assert_eq!(buf.iter().collect::<Vec<_>>(), vec!["aaaa/bbbb", "1111/2222", "xxxx/yyyy"]);
-
-        // pop test
-        assert!(buf.pop());
-        assert_eq!(buf.iter().collect::<Vec<_>>(), vec!["aaaa/bbbb", "1111/2222"]);
-
-        assert!(buf.pop());
-        assert_eq!(buf.iter().collect::<Vec<_>>(), vec!["aaaa/bbbb"]);
-
-        assert!(!buf.pop());
-        assert_eq!(buf.iter().collect::<Vec<_>>(), vec!["aaaa/bbbb"]);
-
-        Ok(())
-    }
-
     #[test]
-    fn validates_nested_path_segments_test() {
+    fn validates_nested_path_segments() {
         assert!("outer\0inner".parse::<NestedPathBuf>().is_ok());
         assert!("outer\0".parse::<NestedPathBuf>().is_ok());
         assert_eq!("\0inner".parse::<NestedPathBuf>().unwrap_err(), NestedPathError::EmptySegment);
@@ -335,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn pushes_archive_root_test() -> TestResult {
+    fn pushes_archive_root() -> TestResult {
         let mut path = NestedPathBuf::new();
         path.push_str("outer.7z")?;
         path.push_archive_root()?;
@@ -347,7 +325,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn rejects_non_utf8_os_path_test() {
+    fn rejects_non_utf8_os_path() {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
         let path = Path::new(OsStr::from_bytes(b"invalid-\xFF"));

@@ -192,7 +192,7 @@ mod tests {
     use testresult::TestResult;
 
     #[tokio::test]
-    async fn offset_race_and_expiry_discard_staging_test() -> TestResult {
+    async fn offset_race_and_expiry_discard_staging() -> TestResult {
         let (_dir, state) = crate::service::library::mutation::tests::state().await?;
         let request = UploadRequest {
             path: "/file.bin".to_string(),

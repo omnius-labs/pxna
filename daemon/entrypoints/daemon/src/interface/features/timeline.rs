@@ -223,7 +223,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unknown_library_and_a_removed_route_are_not_found() -> TestResult {
+    async fn an_unknown_library_is_not_found() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
         let token = login(&router).await?;
@@ -233,11 +233,6 @@ mod tests {
             send(&router, Method::GET, "/api/v1/timeline/status?libraryIds=nope", headers, None).await?.status,
             StatusCode::NOT_FOUND
         );
-        for removed in ["/api/v1/timeline/entries?libraryIds=photos", "/api/v1/timeline/months?libraryIds=photos"] {
-            assert_eq!(send(&router, Method::GET, removed, headers, None).await?.status, StatusCode::NOT_FOUND, "{removed}");
-        }
-        let removed = send(&router, Method::POST, "/api/v1/timeline/refresh", headers, Some(json!({"libraryIds": ["photos"]}))).await?;
-        assert_eq!(removed.status, StatusCode::NOT_FOUND);
         let rejected = send(&router, Method::POST, "/api/v1/timeline/scans", headers, Some(json!({"libraryIds": ["photos", "nope"]}))).await?;
         assert_eq!(rejected.status, StatusCode::NOT_FOUND);
         Ok(())

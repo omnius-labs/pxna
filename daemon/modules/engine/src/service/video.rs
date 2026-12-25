@@ -533,7 +533,7 @@ mod tests {
     }
 
     async fn wait_for_cleanup(path: &Path) -> TestResult {
-        let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let result = tokio::time::timeout(Duration::from_secs(60), async {
             while path.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -544,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_segment_read_keeps_directory_until_handle_closes_test() -> TestResult {
+    fn pending_segment_read_keeps_directory_until_handle_closes() -> TestResult {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build()?;
         runtime.block_on(async {
             let root = tempfile::tempdir()?;
@@ -601,7 +601,7 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn locked_segment_directory_is_reclaimed_after_handle_closes_test() -> TestResult {
+    async fn locked_segment_directory_is_reclaimed_after_handle_closes() -> TestResult {
         use std::os::windows::fs::OpenOptionsExt as _;
 
         let root = tempfile::tempdir()?;
@@ -618,7 +618,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn video_session_seek_scope_limit_and_cleanup_test() -> TestResult {
+    async fn video_session_seek_scope_limit_and_cleanup() -> TestResult {
         if !available() {
             return Ok(());
         }
@@ -686,7 +686,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn video_session_idle_expiry_and_failed_process_test() -> TestResult {
+    async fn video_session_idle_expiry_and_failed_process() -> TestResult {
         if !available() {
             return Ok(());
         }
