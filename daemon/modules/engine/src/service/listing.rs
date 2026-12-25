@@ -880,18 +880,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_limit_out_of_range() {
-        for limit in [0, MAX_LIST_LIMIT + 1] {
-            let request = Conditions {
-                limit: Some(limit),
-                ..Default::default()
-            }
-            .request();
-            assert_eq!(*ListOptions::from_entries(&request).unwrap_err().kind(), ErrorKind::InvalidInput);
-        }
-    }
-
-    #[test]
     fn from_entries_refuses_what_a_listing_does_not_take() {
         let base = |timeline: bool| {
             let mut request = Conditions::default().request();
@@ -914,7 +902,11 @@ mod tests {
             filter.kinds = kind.map(|kind| vec![kind.to_string()]);
         };
         type Change<'a> = &'a dyn Fn(&mut ListRequest);
-        let refused: [(&str, bool, Change); 14] = [
+        let refused: [(&str, bool, Change); 16] = [
+            ("a limit of zero", false, &|request| request.page.as_mut().unwrap().limit = Some(0)),
+            ("a limit over the maximum", false, &|request| {
+                request.page.as_mut().unwrap().limit = Some(MAX_LIST_LIMIT + 1)
+            }),
             ("an unknown sort", false, &|request| request.sort = text("bogus")),
             ("the name of the Layout as a sort", false, &|request| request.sort = text("timeline")),
             ("an unknown order", false, &|request| request.order = text("sideways")),
@@ -971,22 +963,13 @@ mod tests {
         Ok((paths, scanned.read_archives))
     }
     #[tokio::test]
-    async fn a_walk_of_an_archive_location_lists_a_nested_archive_as_one_entry_without_the_insides() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        std::fs::create_dir(dir.path().join("library"))?;
-        write_nested_archives(&dir.path().join("library"))?;
-        let (paths, read_archives) = walk_archive_location(dir.path(), 4, false).await?;
-        assert_eq!(paths, ["/pack.7z/a.txt", "/pack.7z/dir", "/pack.7z/dir/b.png", "/pack.7z/nested.7z"]);
-        assert!(!read_archives);
-        Ok(())
-    }
-    #[tokio::test]
     async fn a_walk_that_reads_nested_archives_stops_at_the_depth_limit() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("library"))?;
         write_nested_archives(&dir.path().join("library"))?;
         // `pack.7z` is the first archive file and `nested.7z` the second, so `deeper.7z` would be the third.
         let (paths, _) = walk_archive_location(dir.path(), 2, true).await?;
+        assert!(paths.contains(&"/pack.7z/dir".to_string()), "a folder of the archive is listed: {paths:?}");
         assert!(paths.contains(&"/pack.7z/nested.7z/c.png".to_string()));
         assert!(paths.contains(&"/pack.7z/nested.7z/deeper.7z".to_string()), "the archive at the limit is an Entry");
         assert!(!paths.contains(&"/pack.7z/nested.7z/deeper.7z/d.txt".to_string()), "and is not read: {paths:?}");

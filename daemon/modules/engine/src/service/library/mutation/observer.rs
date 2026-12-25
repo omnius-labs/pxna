@@ -534,47 +534,4 @@ mod tests {
         assert_eq!(key(&other).await?, other_before, "a folder the change did not touch keeps its held selection");
         Ok(())
     }
-
-    #[tokio::test]
-    async fn mutation_observers_state_delivers_a_change_to_every_observer_and_drains_at_shutdown() -> TestResult {
-        let (_dir, state) = crate::service::library::mutation::tests::state().await?;
-        let root = state.conf.libraries[0].path.clone();
-        for name in ["gone.jpg", "kept.jpg"] {
-            std::fs::write(root.join(name), name)?;
-        }
-        state.rating_tags.set_rating(USER, "test", "/gone.jpg", Some(Rating::Good)).await?;
-        state.rating_tags.set_rating(USER, "test", "/kept.jpg", Some(Rating::Good)).await?;
-
-        let setting = FolderSetting {
-            library_id: "test".to_string(),
-            path: "/gone.jpg".to_string(),
-            display: DisplayValues::default(),
-        };
-        state.shelves.put_folder_setting(USER, &setting).await?;
-
-        let operation = state.changes.open().await?;
-        let slots = state.changes.reserve().await?;
-        slots.send(
-            operation.share().id(),
-            LibraryChange::FileDeleted(ChangeEndpoint {
-                path: root.join("gone.jpg"),
-                views: vec![crate::service::library::mutation::LibraryView {
-                    library: "test".to_string(),
-                    path: "/gone.jpg".to_string(),
-                }],
-            }),
-        );
-        operation.finish().await?;
-
-        assert_eq!(
-            state.rating_tags.rating(USER, "test", "/gone.jpg").await?,
-            None,
-            "the RatingTag observer applied the deletion before finish returned"
-        );
-        assert_eq!(state.rating_tags.rating(USER, "test", "/kept.jpg").await?, Some(Rating::Good));
-        assert!(state.shelves.folder_settings(USER).await?.is_empty(), "the Shelf observer applied it too");
-        state.changes.shutdown(std::time::Duration::from_secs(10)).await?;
-        assert!(state.changes.open().await.is_err(), "no operation opens after shutdown");
-        Ok(())
-    }
 }

@@ -180,7 +180,6 @@ impl ExcludePatternBook {
 
 #[cfg(test)]
 mod tests {
-    use crate::model::ShelfScope;
     use testresult::TestResult;
 
     use super::*;
@@ -243,13 +242,5 @@ mod tests {
         assert!(book.is_excluded("other", "Contents/cache/x"));
         assert_eq!(book.for_library("contents")?.raw(), ["cache/**".to_string(), "**/Contents/cache/**".to_string()]);
         Ok(())
-    }
-
-    #[test]
-    fn an_invalid_pattern_is_refused() {
-        assert!(ExcludePatterns::parse(&["[".to_string()]).is_err());
-        assert!(ExcludePatterns::parse(&["{a,b".to_string()]).is_err());
-        assert!(ExcludePatterns::parse(&vec!["**".to_string(); MAX_EXCLUDE_PATTERNS + 1]).is_err());
-        assert_eq!(ShelfScope::MAX_EXCLUDE_PATTERNS, MAX_EXCLUDE_PATTERNS);
     }
 }

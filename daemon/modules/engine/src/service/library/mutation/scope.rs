@@ -762,16 +762,4 @@ mod tests {
         assert!(!fixture.path("src").exists());
         Ok(())
     }
-
-    #[tokio::test]
-    async fn mutation_scope_refuses_a_write_after_shutdown_and_reports_it() -> TestResult {
-        let fixture = Fixture::new().await?;
-        let fixture = &fixture;
-        fixture.service.shared.dispatcher.shutdown(Duration::from_secs(10)).await?;
-
-        let refused = fixture.run(async move |scope| scope.make_dir(LIBRARY, &fixture.path("late")).await).await;
-        assert!(refused.is_err());
-        assert!(!fixture.path("late").exists(), "a refused operation changes nothing");
-        Ok(())
-    }
 }

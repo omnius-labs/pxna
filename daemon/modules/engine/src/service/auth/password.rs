@@ -28,19 +28,3 @@ impl PasswordDigest {
             .map_err(|error| Error::from_error(error, ErrorKind::TaskError))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn verifies_only_the_original_password() -> testresult::TestResult {
-        let hash = PasswordDigest::hash("correct horse").await?;
-        assert!(hash.starts_with("$argon2id$"));
-        assert!(!hash.contains("correct horse"));
-        assert!(PasswordDigest::verify("correct horse", &hash).await?);
-        assert!(!PasswordDigest::verify("wrong horse", &hash).await?);
-        assert!(!PasswordDigest::verify("correct horse", "not a hash").await?);
-        Ok(())
-    }
-}

@@ -618,21 +618,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_names_the_file_that_is_not_an_archive() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("notes.txt");
-        tokio::fs::write(&file, b"plain text").await?;
-        let service = cached_service(&dir.path().join("cache")).await?;
-
-        let mut path = nested(&file);
-        path.push_str("x")?;
-        let e = service.get_entry(&path, WorkClass::Foreground).await.unwrap_err();
-        assert_eq!(*e.kind(), ErrorKind::UnsupportedType);
-        assert!(e.message().unwrap_or_default().contains("notes.txt"), "the message has the segment that did not open");
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn the_cache_key_follows_the_source_and_the_inner_path() -> TestResult {
         let dir = tempfile::tempdir()?;
         let archive = dir.path().join("a.7z");

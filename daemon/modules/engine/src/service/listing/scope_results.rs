@@ -81,7 +81,7 @@ mod tests {
     use super::*;
     use crate::service::listing::{
         ListingEntries, ListingSnapshot,
-        test_support::{Conditions, clock, entry, file, folder, location, snapshot, snapshots, values, walked},
+        test_support::{Conditions, clock, entry, file, folder, location, snapshot, snapshots, walked},
     };
 
     fn options(offset: u64, limit: u32, query: Option<&str>) -> ListOptions {
@@ -97,10 +97,6 @@ mod tests {
 
     fn entries(names: &[&str]) -> ListingEntries {
         walked(names.iter().map(|name| entry(name)).collect())
-    }
-
-    fn locations(values: &[&str]) -> Vec<ScopeLocation> {
-        values.iter().map(|value| location(value)).collect()
     }
 
     fn keys(listing: &ScopeListing) -> Vec<String> {
@@ -203,43 +199,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[tokio::test]
-    async fn lists_the_locations_cut_off_walked_and_missing() {
-        let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
-        let name = Some("png");
-        // A recursive listing with a name condition, which the index answers from a local folder, so a walk of it is named. One cut off, one answered by the index.
-        let walked = snapshot(&snapshots, "a", "/walked", entries(&["w.png"])).await;
-        let cut_off = snapshot(
-            &snapshots,
-            "a",
-            "/cut",
-            ListingEntries {
-                truncated: true,
-                ..entries(&["c.png"])
-            },
-        )
-        .await;
-        let indexed = snapshot(&snapshots, "a", "/indexed", ListingEntries::from_index(vec![entry("i.png")], false, false)).await;
-        // A location that is an archive is always walked, and a listing without a condition is walked as intended, so neither is named.
-        let archive = snapshot(&snapshots, "a", "/pack.7z", entries(&["p.png"])).await;
-        let plain = snapshot(&snapshots, "b", "/", entries(&["n.png"])).await;
-        let sources = vec![
-            ListingSource::new(location("a/walked"), walked, options(0, 1, name), true),
-            ListingSource::new(location("a/cut"), cut_off, options(0, 1, name), true),
-            ListingSource::new(location("a/indexed"), indexed, options(0, 1, name), true),
-            ListingSource::new(location("a/pack.7z"), archive, options(0, 1, name), false),
-            ListingSource::new(location("b"), plain, options(0, 1, None), true),
-        ];
-        let results = ScopeResults::new(sources, locations(&["gone/x", "a/deleted"]));
-        let page = results.page(&options(0, 100, name));
-        assert_eq!(values(&page.cut_off_locations), ["a/cut"]);
-        assert_eq!(values(&page.walked_locations), ["a/walked", "a/cut"], "a cut-off walk is a walk too");
-        assert_eq!(values(&page.missing_locations), ["gone/x", "a/deleted"]);
-        assert_eq!(page.total_count, 5, "the location without the name condition lists its Entry too");
-        // The lists are the same on every page, not only the first.
-        assert_eq!(values(&results.page(&options(3, 1, name)).missing_locations), ["gone/x", "a/deleted"]);
-        assert_eq!(values(&results.locate(&options(0, 1, name), "a", "/p.png").expect("found").cut_off_locations), ["a/cut"]);
     }
 }

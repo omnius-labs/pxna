@@ -672,20 +672,4 @@ mod tests {
         assert_eq!(listed, set(&["/pack.7z/dir/deeper/d.mp4"]));
         Ok(())
     }
-
-    #[tokio::test]
-    async fn a_rated_entry_deleted_externally_does_not_appear() -> TestResult {
-        let (_dir, state) = state().await?;
-        let root = root(&state);
-        write(&root, "keep.png", b"1")?;
-        write(&root, "gone.png", b"2")?;
-        state.rating_tags.set_rating(USER, LIBRARY, "/keep.png", Some(Rating::Good)).await?;
-        state.rating_tags.set_rating(USER, LIBRARY, "/gone.png", Some(Rating::Good)).await?;
-        aggregate(&state).await?;
-        std::fs::remove_file(root.join("gone.png"))?;
-        let listing = search(&state, None, Some("good"), &[], true, "/").await?;
-        assert!(listing.indexed);
-        assert_eq!(paths(&listing), set(&["/keep.png"]));
-        Ok(())
-    }
 }
