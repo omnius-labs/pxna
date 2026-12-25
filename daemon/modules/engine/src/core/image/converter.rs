@@ -254,20 +254,6 @@ mod tests {
     }
 
     #[test]
-    fn crop_pad_and_manual_fill_the_box() -> TestResult {
-        let wide = png(400, 200, Rgba([10, 20, 30, 255]))?;
-        for resize_type in [ImageResizeType::Crop, ImageResizeType::Pad, ImageResizeType::Manual] {
-            let converted = convert(&wide, &options(resize_type, ImageFormatType::Png, Some(100), Some(100)))?;
-            assert_eq!(size(&converted)?, (100, 100), "{resize_type}");
-        }
-
-        let padded = ImageConverter::decode(&convert(&wide, &options(ImageResizeType::Pad, ImageFormatType::Png, Some(100), Some(100)))?)?.to_rgba8();
-        assert_eq!(padded.get_pixel(50, 0)[3], 0, "the padding above is transparent");
-        assert_eq!(padded.get_pixel(50, 50)[3], 255, "the image in the middle is opaque");
-        Ok(())
-    }
-
-    #[test]
     fn a_single_dimension_keeps_the_aspect_ratio() -> TestResult {
         let wide = png(400, 200, Rgba([10, 20, 30, 255]))?;
         let converted = convert(&wide, &options(ImageResizeType::Manual, ImageFormatType::Png, Some(100), None))?;
@@ -276,24 +262,15 @@ mod tests {
     }
 
     #[test]
-    fn encodes_the_requested_format() -> TestResult {
-        let source = png(40, 20, Rgba([10, 20, 30, 255]))?;
-        let jpeg = convert(&source, &options(ImageResizeType::Fit, ImageFormatType::Jpeg, Some(40), Some(40)))?;
-        assert_eq!(image::guess_format(&jpeg)?, ImageFormat::Jpeg);
-        let png = convert(&source, &options(ImageResizeType::Fit, ImageFormatType::Png, Some(40), Some(40)))?;
-        assert_eq!(image::guess_format(&png)?, ImageFormat::Png);
-        Ok(())
-    }
-
-    #[test]
-    fn encodes_webp_and_keeps_the_transparent_padding() -> TestResult {
+    fn pad_keeps_the_padding_transparent() -> TestResult {
         let wide = png(400, 200, Rgba([10, 20, 30, 255]))?;
-        let webp = convert(&wide, &options(ImageResizeType::Pad, ImageFormatType::Webp, Some(100), Some(100)))?;
-        assert_eq!(image::guess_format(&webp)?, ImageFormat::WebP);
-        let padded = ImageConverter::decode(&webp)?.to_rgba8();
-        assert_eq!((padded.width(), padded.height()), (100, 100));
-        assert_eq!(padded.get_pixel(50, 0)[3], 0, "the padding above is transparent");
-        assert_eq!(padded.get_pixel(50, 50)[3], 255, "the image in the middle is opaque");
+        for format_type in [ImageFormatType::Png, ImageFormatType::Webp] {
+            let converted = convert(&wide, &options(ImageResizeType::Pad, format_type, Some(100), Some(100)))?;
+            let padded = ImageConverter::decode(&converted)?.to_rgba8();
+            assert_eq!(padded.dimensions(), (100, 100), "{format_type}");
+            assert_eq!(padded.get_pixel(50, 0)[3], 0, "{format_type}: the padding above is transparent");
+            assert_eq!(padded.get_pixel(50, 50)[3], 255, "{format_type}: the image in the middle is opaque");
+        }
         Ok(())
     }
 

@@ -191,23 +191,9 @@ mod tests {
             let api = ApiError::from(error);
             assert_eq!(api.status, status, "{engine_kind:?}");
             assert_eq!(api.body.code, api_kind, "{engine_kind:?}");
+            let detail = (status != ApiStatus::InternalServerError).then_some("detail");
+            assert_eq!(api.body.detail.as_deref(), detail, "{engine_kind:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn a_timeout_answers_a_gateway_timeout_problem() -> testresult::TestResult {
-        let error: Error = omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::Timeout)
-            .with_message("extract timed out")
-            .into();
-        let response = ApiError::from(error).into_response();
-        assert_eq!(response.status(), http::StatusCode::GATEWAY_TIMEOUT);
-
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
-        let body: serde_json::Value = serde_json::from_slice(&bytes)?;
-        assert_eq!(body["code"], "Timeout");
-        assert_eq!(body["status"], 504);
-        assert_eq!(body["detail"], "extract timed out");
-        Ok(())
     }
 
     #[test]

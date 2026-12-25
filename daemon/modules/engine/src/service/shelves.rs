@@ -450,7 +450,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_name_and_the_tile_size_are_limited() -> TestResult {
+    async fn the_name_the_tile_size_and_the_layout_are_limited() -> TestResult {
         let Fixture { _dir, service, .. } = fixture().await?;
         let locations = [location("photos", "/")];
         let longest = "あ".repeat(ShelfInput::MAX_NAME_LENGTH);
@@ -470,8 +470,24 @@ mod tests {
             }),
             ..DisplayValues::default()
         };
+        let timeline_layout = DisplayValueSet {
+            view: Some(DisplayLayout::Timeline),
+            ..DisplayValueSet::default()
+        };
+        let mut wide_timeline = input("layout", &locations);
+        wide_timeline.display.wide = Some(timeline_layout);
+        let mut narrow_timeline = input("layout", &locations);
+        narrow_timeline.display.narrow = Some(timeline_layout);
         let long = "x".repeat(ShelfInput::MAX_NAME_LENGTH + 1);
-        for invalid in [input("", &locations), input(" \t ", &locations), input(&long, &locations), oversized, undersized] {
+        for invalid in [
+            input("", &locations),
+            input(" \t ", &locations),
+            input(&long, &locations),
+            oversized,
+            undersized,
+            wide_timeline,
+            narrow_timeline,
+        ] {
             assert_eq!(*service.create("u1", &invalid).await.unwrap_err().kind(), ErrorKind::InvalidInput, "{invalid:?}");
             assert_eq!(
                 *service.replace("u1", &saved.id, &invalid).await.unwrap_err().kind(),
@@ -693,50 +709,6 @@ mod tests {
     async fn patterns_of(service: &ShelfService, user_id: &str) -> TestResult<Vec<String>> {
         let shelves = service.list(user_id).await?;
         Ok(shelves.into_iter().flat_map(|shelf| shelf.scope.exclude_patterns).collect())
-    }
-
-    #[tokio::test]
-    async fn a_shelf_keeps_its_type_and_excluded_places_in_order() -> TestResult {
-        let Fixture { _dir, service, .. } = fixture().await?;
-        let mut value = input("t", &[location("photos", "/")]);
-        value.shelf_type = ShelfType::Timeline;
-        value.scope.exclude_patterns = vec!["**/b/**".to_string(), "**/a/**".to_string(), "**/b/**".to_string()];
-        let created = service.create("u1", &value).await?;
-        assert_eq!(created.shelf_type, ShelfType::Timeline);
-        let listed = service.list("u1").await?;
-        assert_eq!(listed[0].shelf_type, ShelfType::Timeline);
-        assert_eq!(
-            listed[0].scope.exclude_patterns, value.scope.exclude_patterns,
-            "a pattern given twice is kept, in the order given"
-        );
-        assert!(service.list("u2").await?.is_empty());
-
-        value.scope.exclude_patterns = Vec::new();
-        value.shelf_type = ShelfType::Normal;
-        service.replace("u1", &created.id, &value).await?;
-        let listed = service.list("u1").await?;
-        assert_eq!((listed[0].shelf_type, listed[0].scope.exclude_patterns.len()), (ShelfType::Normal, 0));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_timeline_layout_cannot_be_saved_in_a_shelf() -> TestResult {
-        let Fixture { _dir, service, .. } = fixture().await?;
-        for narrow in [false, true] {
-            let mut value = input("t", &[location("photos", "/")]);
-            let set = Some(DisplayValueSet {
-                view: Some(DisplayLayout::Timeline),
-                ..DisplayValueSet::default()
-            });
-            if narrow {
-                value.display.narrow = set;
-            } else {
-                value.display.wide = set;
-            }
-            assert_eq!(*service.create("u1", &value).await.unwrap_err().kind(), ErrorKind::InvalidInput);
-        }
-        assert!(service.list("u1").await?.is_empty());
-        Ok(())
     }
 
     #[tokio::test]

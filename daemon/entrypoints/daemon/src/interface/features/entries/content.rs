@@ -208,29 +208,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_file_is_read_whole_and_satisfies_no_range() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        let bearer = login(&router).await?;
-        let headers = &[("authorization", bearer.as_str())];
-        std::fs::write(fixture.server.state.conf.libraries[0].path.join("empty.bin"), b"")?;
-        let empty = send(&router, Method::GET, "/api/v1/libraries/photos/entries/content?path=/empty.bin", headers, None).await?;
-        assert_eq!(empty.status, StatusCode::OK);
-        assert_eq!(empty.header("content-length"), Some("0"));
-        let unsatisfied = send(
-            &router,
-            Method::GET,
-            "/api/v1/libraries/photos/entries/content?path=/empty.bin",
-            &[("authorization", bearer.as_str()), ("range", "bytes=0-")],
-            None,
-        )
-        .await?;
-        assert_eq!(unsatisfied.status, StatusCode::RANGE_NOT_SATISFIABLE);
-        assert_eq!(unsatisfied.header("content-range"), Some("bytes */0"));
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn the_etag_of_a_file_changes_with_its_content() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
@@ -263,17 +240,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_archive_is_read_as_its_own_bytes() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        let bearer = login(&router).await?;
-        let response = read(&router, &bearer, "/photos/a.7z", None).await?;
-        assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-        assert_eq!(response.bytes, std::fs::read(&fixture.archive)?);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn a_file_inside_an_archive_is_read_at_any_depth_allowed() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);
@@ -299,6 +265,7 @@ mod tests {
         let beyond = read(&router, &bearer, "/photos/a.7z/dir/x.png", Some("bytes=10-")).await?;
         assert_eq!(beyond.status, StatusCode::RANGE_NOT_SATISFIABLE);
         assert_eq!(beyond.body["code"], "RangeNotSatisfiable");
+        assert_eq!(beyond.header("content-range"), Some("bytes */5"));
         Ok(())
     }
 

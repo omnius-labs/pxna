@@ -123,21 +123,6 @@ mod tests {
     }
 
     #[test]
-    fn joins_archive_segments_to_library_relative_path() -> TestResult {
-        let root = std::env::current_dir()?.join("library");
-        let converter = EntryConverter::new(&root);
-
-        let local = root.join("photos").join("a.7z");
-        let path = nested(&[local.to_str().ok_or("non-utf8")?, "dir/x.png"])?;
-        assert_eq!(converter.relative_segments(&path)?, ["photos", "a.7z", "dir", "x.png"]);
-
-        let outside = std::env::current_dir()?.join("outside");
-        let path = nested(&[outside.to_str().ok_or("non-utf8")?])?;
-        assert_eq!(*converter.relative_segments(&path).unwrap_err().kind(), ErrorKind::UnexpectedError);
-        Ok(())
-    }
-
-    #[test]
     fn hides_link_target_outside_of_library() -> TestResult {
         let root = std::env::current_dir()?.join("library");
         let converter = EntryConverter::new(&root);

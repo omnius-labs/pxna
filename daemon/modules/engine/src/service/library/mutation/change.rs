@@ -161,15 +161,11 @@ mod tests {
     }
 
     #[test]
-    fn library_views_cover_equal_and_nested_roots() -> Result<()> {
+    fn library_views_cover_equal_nested_and_covered_roots() -> Result<()> {
         let endpoint = roots().endpoint("sub", Path::new("/srv/data/sub/x.jpg"))?;
         let views = endpoint.views.iter().map(|view| (view.library.as_str(), view.path.as_str())).collect::<Vec<_>>();
         assert_eq!(views, [("sub", "/x.jpg"), ("data", "/sub/x.jpg"), ("same", "/sub/x.jpg")]);
-        Ok(())
-    }
 
-    #[test]
-    fn library_views_mark_a_covered_root() -> Result<()> {
         let endpoint = roots().endpoint("data", Path::new("/srv/data/sub"))?;
         let views = endpoint.views.iter().map(|view| (view.library.as_str(), view.path.as_str())).collect::<Vec<_>>();
         assert_eq!(views, [("data", "/sub"), ("same", "/sub"), ("sub", "/")], "a prefix sibling is not matched");

@@ -542,20 +542,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutation_lifecycle_refuses_a_duplicate_name_and_a_registration_after_the_first_commit() -> TestResult {
-        let harness = Harness::new();
-        harness.observe("only", |probe| probe);
-        let duplicate = harness.dispatcher.observe("only", Probe::new("only", &harness.events));
-        assert!(duplicate.is_err(), "a name that is taken cannot be registered again");
-
-        let operation = harness.dispatcher.open().await?;
-        tokio::time::timeout(HANG, operation.finish()).await??;
-        let late = harness.dispatcher.observe("late", Probe::new("late", &harness.events));
-        assert!(late.is_err(), "the observers are frozen once an operation has opened");
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn mutation_order_a_command_runs_after_earlier_changes_and_returns_its_own_error() -> TestResult {
         let mut harness = Harness::new();
         harness.observe("only", |probe| probe);

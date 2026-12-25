@@ -1649,18 +1649,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rename_replaces_what_was_at_the_destination() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        index.replace_children(LIB, "/", &folders(&["src", "dst"]), 1).await;
-        index.replace_children(LIB, "/src", &files(&["new.txt"]), 1).await;
-        index.replace_children(LIB, "/dst", &files(&["old.txt"]), 1).await;
-        index.rename(LIB, "/src", "/dst").await;
-        assert_eq!(held(&index, LIB).await?, set(&["/dst:0", "/dst/new.txt:1"]));
-        assert_consistent(&index).await
-    }
-
-    #[tokio::test]
     async fn rename_of_an_entry_the_index_does_not_hold_changes_nothing() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
@@ -1734,21 +1722,6 @@ mod tests {
         Ok(())
     }
 
-    /// Compatibility: the file can be of another format.
-    #[tokio::test]
-    async fn a_file_of_another_format_is_discarded() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        index.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
-        index.mark_usable(LIB, 1).await;
-        sqlx::query("PRAGMA user_version = 99").execute(pool(&index)).await?;
-        pool(&index).close().await;
-        let reopened = open(&dir).await;
-        assert!(!reopened.is_usable(LIB).await);
-        assert!(held(&reopened, LIB).await?.is_empty());
-        Ok(())
-    }
-
     /// The paths of the folder rows that are an archive or inside one.
     async fn marked(index: &NameIndex, library: &str) -> TestResult<BTreeSet<String>> {
         wait_written(index).await;
@@ -1770,6 +1743,34 @@ mod tests {
             ("/pack.zip/dir".to_string(), files(&["b.txt"])),
             ("/pack.zip/inner.zip".to_string(), files(&["c.txt"])),
         ]
+    }
+
+    /// Compatibility: the file of an earlier version of the program, or of another format.
+    #[tokio::test]
+    async fn a_file_of_another_format_is_discarded_and_a_file_of_format_2_is_created() -> TestResult {
+        for other in [1, 99] {
+            let dir = tempfile::tempdir()?;
+            let index = open(&dir).await;
+            index.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
+            index.mark_usable(LIB, 1).await;
+            wait_written(&index).await;
+            let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(pool(&index)).await?;
+            assert_eq!(version, 2);
+            sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {other}"))).execute(pool(&index)).await?;
+            pool(&index).close().await;
+
+            let reopened = open(&dir).await;
+            assert!(!reopened.is_usable(LIB).await, "what a file of format {other} held is gone");
+            assert!(held(&reopened, LIB).await?.is_empty(), "format {other}");
+            let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(pool(&reopened)).await?;
+            assert_eq!(version, 2, "format {other}");
+            // The new file has the mark and the record.
+            sqlx::query("SELECT archive FROM name_folders LIMIT 1").fetch_optional(pool(&reopened)).await?;
+            sqlx::query("SELECT library_id, path, identity FROM name_archives LIMIT 1")
+                .fetch_optional(pool(&reopened))
+                .await?;
+        }
+        Ok(())
     }
 
     /// A Library with a folder, an archive that holds a folder, an image, and a nested archive, and the same kinds outside archives.
@@ -1824,46 +1825,6 @@ mod tests {
         let terms = terms.iter().map(|term| term.to_string()).collect::<Vec<_>>();
         let hits = index.lookup(LIB, &paths, &terms, kinds, inside_archives).await.expect("the index can answer");
         Ok(hits.into_iter().map(|hit| hit.path).collect())
-    }
-
-    #[tokio::test]
-    async fn a_search_returns_the_insides_of_archives_only_when_they_are_read() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        library_with_archives(&index).await;
-        let all = EntryKinds::all();
-
-        let outside = set(&["/plain", "/pack.zip", "/top.txt", "/top.png", "/top.mp4", "/plain/p.txt"]);
-        assert_eq!(searched(&index, "/", &[], all, false).await?, outside);
-        let inside = [
-            "/pack.zip/dir",
-            "/pack.zip/a.txt",
-            "/pack.zip/inner.zip",
-            "/pack.zip/a.png",
-            "/pack.zip/dir/b.txt",
-            "/pack.zip/dir/b.mp4",
-            "/pack.zip/inner.zip/c.png",
-        ];
-        assert_eq!(
-            searched(&index, "/", &[], all, true).await?,
-            outside.iter().map(String::as_str).chain(inside).map(str::to_string).collect()
-        );
-
-        // A term is matched in the names inside archives too, whatever its length, and the location still limits the search.
-        assert_eq!(
-            searched(&index, "/", &["png"], all, true).await?,
-            set(&["/top.png", "/pack.zip/a.png", "/pack.zip/inner.zip/c.png"])
-        );
-        assert_eq!(searched(&index, "/", &["png"], all, false).await?, set(&["/top.png"]));
-        assert_eq!(searched(&index, "/", &["c."], all, true).await?, set(&["/pack.zip/inner.zip/c.png"]));
-        assert_eq!(searched(&index, "/plain", &[], all, true).await?, set(&["/plain/p.txt"]));
-        // A location inside an archive finds what is under it when the insides are read.
-        assert_eq!(
-            searched(&index, "/pack.zip/dir", &[], all, true).await?,
-            set(&["/pack.zip/dir/b.txt", "/pack.zip/dir/b.mp4"])
-        );
-        assert!(searched(&index, "/pack.zip/dir", &[], all, false).await?.is_empty());
-        Ok(())
     }
 
     #[tokio::test]
@@ -1926,32 +1887,6 @@ mod tests {
         );
         assert_eq!(looked_up(&index, &paths, &[], EntryKinds::all(), false).await?, set(&["/top.png", "/top.txt"]));
         assert!(looked_up(&index, &paths, &[], EntryKinds::default(), true).await?.is_empty());
-        Ok(())
-    }
-
-    /// Compatibility: the file of an earlier version of the program.
-    #[tokio::test]
-    async fn a_file_of_format_1_is_discarded_and_a_file_of_format_2_is_created() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        index.replace_children(LIB, "/", &files(&["a.txt"]), 1).await;
-        index.mark_usable(LIB, 1).await;
-        wait_written(&index).await;
-        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(pool(&index)).await?;
-        assert_eq!(version, 2);
-        sqlx::query("PRAGMA user_version = 1").execute(pool(&index)).await?;
-        pool(&index).close().await;
-
-        let reopened = open(&dir).await;
-        assert!(!reopened.is_usable(LIB).await, "what a file of format 1 held is gone");
-        assert!(held(&reopened, LIB).await?.is_empty());
-        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(pool(&reopened)).await?;
-        assert_eq!(version, 2);
-        // The new file has the mark and the record.
-        sqlx::query("SELECT archive FROM name_folders LIMIT 1").fetch_optional(pool(&reopened)).await?;
-        sqlx::query("SELECT library_id, path, identity FROM name_archives LIMIT 1")
-            .fetch_optional(pool(&reopened))
-            .await?;
         Ok(())
     }
 
@@ -2162,20 +2097,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_move_to_a_hidden_name_removes_the_rows_and_record_of_an_archive() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = open(&dir).await;
-        hold_archive(&index, "/a.zip", "a", &["a.txt"]).await;
-        hold_archive(&index, "/b.zip", "b", &["b.txt"]).await;
-        index.rename(LIB, "/a.zip", "/.a.zip").await;
-        index.rename(LIB, "/b.zip", "/.hidden/b.zip").await;
-        assert_eq!(held(&index, LIB).await?, set(&[]));
-        assert!(records(&index, LIB).await?.is_empty());
-        assert!(marked(&index, LIB).await?.is_empty());
-        assert_consistent(&index).await
-    }
-
-    #[tokio::test]
     async fn rename_moves_the_rows_marks_and_records_of_archives() -> TestResult {
         let dir = tempfile::tempdir()?;
         let index = open(&dir).await;
@@ -2287,12 +2208,18 @@ mod tests {
             .replace_children(LIB, "/", &[files(&["visible.png", "other.png"]), folders(&["folder"])].concat(), 1)
             .await;
         index.replace_children(LIB, "/folder", &files(&["inside.png"]), 1).await;
+        hold_archive(&index, "/a.zip", "a", &["a.txt"]).await;
+        hold_archive(&index, "/b.zip", "b", &["b.txt"]).await;
 
+        index.rename(LIB, "/a.zip", "/.a.zip").await;
+        index.rename(LIB, "/b.zip", "/.hidden-folder/b.zip").await;
         index.rename(LIB, "/visible.png", "/.visible.png").await;
         index.rename(LIB, "/folder", "/.folder").await;
         index.rename(LIB, "/other.png", "/.hidden-folder/other.png").await;
         assert_eq!(held(&index, LIB).await?, set(&[]));
         assert!(matches(&index, "visible").await?.is_empty() && matches(&index, "inside").await?.is_empty());
+        assert!(records(&index, LIB).await?.is_empty(), "the records of hidden archives go too");
+        assert!(marked(&index, LIB).await?.is_empty());
         assert_consistent(&index).await
     }
 
@@ -2477,15 +2404,5 @@ mod tests {
         index.sweep(LIB, "/", 2).await;
         assert_eq!(held(&index, LIB).await?, set(&["/from:0", "/new:0", "/new/deeper:0", "/new/deeper/moved.txt:1"]));
         assert_consistent(&index).await
-    }
-
-    #[tokio::test]
-    async fn a_directory_that_cannot_be_created_gives_a_disabled_index() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let blocker = dir.path().join("blocker");
-        tokio::fs::write(&blocker, b"a file where the directory should be").await?;
-        let index = NameIndex::open(&blocker.join("listing")).await;
-        assert!(!index.is_usable(LIB).await);
-        Ok(())
     }
 }

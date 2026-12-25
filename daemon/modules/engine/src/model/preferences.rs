@@ -166,32 +166,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_a_tile_size_out_of_range() {
-        for tile_size in [0, 6, 255] {
-            for narrow in [false, true] {
-                let mut preferences = Preferences::default();
-                let set = if narrow { &mut preferences.narrow } else { &mut preferences.wide };
-                set.tile_size = tile_size;
-                assert_eq!(*preferences.validate().unwrap_err().kind(), ErrorKind::InvalidInput, "{tile_size} {narrow}");
-            }
-        }
-    }
-
-    #[test]
-    fn filmstrip_size_accepts_the_range_and_rejects_outside_it() {
+    fn sizes_accept_the_range_and_reject_outside_it() {
         for filmstrip_size in [1, 5] {
             let mut preferences = Preferences::default();
             preferences.wide.filmstrip_size = filmstrip_size;
             preferences.narrow.filmstrip_size = filmstrip_size;
             assert!(preferences.validate().is_ok(), "{filmstrip_size}");
         }
-        for filmstrip_size in [0, 6, 255] {
+        for size in [0, 6, 255] {
             for narrow in [false, true] {
-                let mut preferences = Preferences::default();
-                let set = if narrow { &mut preferences.narrow } else { &mut preferences.wide };
-                set.filmstrip_size = filmstrip_size;
-                let error = preferences.validate().unwrap_err();
-                assert_eq!(*error.kind(), ErrorKind::InvalidInput, "{filmstrip_size} {narrow}");
+                for filmstrip in [false, true] {
+                    let mut preferences = Preferences::default();
+                    let set = if narrow { &mut preferences.narrow } else { &mut preferences.wide };
+                    if filmstrip {
+                        set.filmstrip_size = size;
+                    } else {
+                        set.tile_size = size;
+                    }
+                    let error = preferences.validate().unwrap_err();
+                    assert_eq!(*error.kind(), ErrorKind::InvalidInput, "{size} {narrow} {filmstrip}");
+                }
             }
         }
     }
@@ -213,11 +207,12 @@ mod tests {
     }
 
     #[test]
-    fn reads_values_saved_before_timeline_libraries() -> testresult::TestResult {
-        let mut json = serde_json::to_value(Preferences::default())?;
+    fn reads_values_saved_before_the_optional_fields() -> testresult::TestResult {
+        let json = serde_json::to_value(Preferences::default())?;
         assert!(json.get("timelineLibraries").is_none(), "None is not written");
-        json.as_object_mut().unwrap().remove("timelineLibraries");
-        assert_eq!(serde_json::from_value::<Preferences>(json)?.timeline_libraries, None);
+        assert!(json.get("archiveOpen").is_none(), "an unset value is not written");
+        let saved = serde_json::from_value::<Preferences>(json)?;
+        assert_eq!((saved.timeline_libraries, saved.archive_open), (None, None));
         Ok(())
     }
 
@@ -232,14 +227,6 @@ mod tests {
             assert_eq!(json["archiveOpen"], name);
             assert_eq!(serde_json::from_value::<Preferences>(json)?, preferences);
         }
-        Ok(())
-    }
-
-    #[test]
-    fn reads_values_saved_before_how_an_archive_opens() -> testresult::TestResult {
-        let json = serde_json::to_value(Preferences::default())?;
-        assert!(json.get("archiveOpen").is_none(), "an unset value is not written");
-        assert_eq!(serde_json::from_value::<Preferences>(json)?.archive_open, None);
         Ok(())
     }
 

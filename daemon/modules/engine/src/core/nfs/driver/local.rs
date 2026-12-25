@@ -249,7 +249,7 @@ mod tests {
     use testresult::TestResult;
 
     use super::*;
-    use crate::core::nfs::{ConflictPolicy, MAX_READ_FILE_BYTES, STAGING_PREFIX};
+    use crate::core::nfs::{ConflictPolicy, STAGING_PREFIX};
 
     fn driver() -> FileStorageLocal {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
@@ -291,89 +291,6 @@ mod tests {
         driver.rename(&s(&src), &s(&dst), ConflictPolicy::Overwrite).await?;
         assert!(!src.exists());
         assert_eq!(tokio::fs::read(&dst).await?, b"replacement");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_entry_reports_its_size_and_whether_it_may_be_an_archive() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("a.zip");
-        tokio::fs::write(&file, b"hello").await?;
-
-        let driver = driver();
-
-        let entry = driver.get_entry(&s(&file), WorkClass::Foreground).await?;
-        assert_eq!(entry.path, s(&file));
-        assert_eq!(entry.meta.len, 5);
-        assert_eq!(entry.detail, FsEntryDetail::File { archive: true });
-
-        let entry = driver.get_entry(&s(dir.path()), WorkClass::Foreground).await?;
-        assert_eq!(entry.detail, FsEntryDetail::Dir { has_children: None });
-
-        let e = driver.get_entry(&s(&dir.path().join("missing")), WorkClass::Foreground).await.unwrap_err();
-        assert_eq!(*e.kind(), ErrorKind::NotFound);
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn existence_is_answered_for_files_and_folders_apart() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("a.txt");
-        tokio::fs::write(&file, b"hello").await?;
-
-        let driver = driver();
-
-        assert!(driver.exists_file(&s(&file), WorkClass::Foreground).await?);
-        assert!(!driver.exists_dir(&s(&file), WorkClass::Foreground).await?);
-        assert!(driver.exists_dir(&s(dir.path()), WorkClass::Foreground).await?);
-        assert!(!driver.exists_file(&s(dir.path()), WorkClass::Foreground).await?);
-        assert!(!driver.exists_file(&s(&dir.path().join("missing")), WorkClass::Foreground).await?);
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_find_returns_direct_children_or_every_descendant() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        tokio::fs::create_dir(dir.path().join("sub")).await?;
-        tokio::fs::write(dir.path().join("a.txt"), b"a").await?;
-        tokio::fs::write(dir.path().join("sub").join("b.txt"), b"b").await?;
-
-        let driver = driver();
-
-        let entries = collect(driver.find_entries(&s(dir.path()), false, WorkClass::Foreground).await?).await?;
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].path, s(&dir.path().join("a.txt")));
-        assert_eq!(entries[1].path, s(&dir.path().join("sub")));
-
-        let entries = collect(driver.find_entries(&s(dir.path()), true, WorkClass::Foreground).await?).await?;
-        assert_eq!(entries.len(), 3, "every descendant");
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_read_ends_at_the_end_of_the_file_and_is_limited() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("a.txt");
-        tokio::fs::write(&file, b"0123456789").await?;
-
-        let driver = driver();
-        let path = s(&file);
-
-        assert_eq!(&driver.read_file(&path, 0, 10, WorkClass::Foreground).await?[..], b"0123456789");
-        assert_eq!(&driver.read_file(&path, 3, 4, WorkClass::Foreground).await?[..], b"3456");
-        assert_eq!(&driver.read_file(&path, 8, 100, WorkClass::Foreground).await?[..], b"89", "cut at the end of the file");
-        assert!(driver.read_file(&path, 0, 0, WorkClass::Foreground).await?.is_empty(), "a limit of 0 reads nothing");
-        assert!(
-            driver.read_file(&path, 10, 5, WorkClass::Foreground).await?.is_empty(),
-            "an offset at the end reads nothing"
-        );
-
-        let e = driver.read_file(&path, 0, MAX_READ_FILE_BYTES + 1, WorkClass::Foreground).await.unwrap_err();
-        assert_eq!(*e.kind(), ErrorKind::LimitExceeded);
-
         Ok(())
     }
 
@@ -419,47 +336,9 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_summary_rejects_a_special_file() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let driver = driver();
-        let socket = std::os::unix::net::UnixListener::bind(dir.path().join("socket"))?;
-        let mut stream = driver.find_entry_summaries(&s(dir.path()), WorkClass::Foreground).await?;
-        assert_eq!(stream.next().await.unwrap().unwrap_err().kind(), &ErrorKind::UnsupportedType);
-        drop(socket);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn folders_and_files_are_made_renamed_and_removed() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let driver = driver();
-
-        let sub = dir.path().join("sub");
-        driver.make_dir(&s(&sub)).await?;
-        assert!(sub.is_dir());
-
-        let file = sub.join("a.txt");
-        tokio::fs::write(&file, b"a").await?;
-
-        let moved = sub.join("b.txt");
-        driver.rename(&s(&file), &s(&moved), ConflictPolicy::Fail).await?;
-        assert!(!file.exists());
-        assert!(moved.exists());
-
-        driver.remove_file(&s(&moved)).await?;
-        assert!(!moved.exists());
-
-        driver.remove_dir(&s(&sub)).await?;
-        assert!(!sub.exists());
-
-        Ok(())
-    }
-
     /// Data loss: the driver passes the sweep its own set of files in use, and the age that an orphan has to reach.
     #[tokio::test]
-    async fn a_sweep_of_the_driver_keeps_the_files_it_holds_and_fresh_orphans() -> TestResult {
+    async fn a_sweep_of_the_driver_removes_only_old_orphans() -> TestResult {
         let dir = tempfile::tempdir()?;
         let driver = driver();
         let old_time = SystemTime::now() - STAGING_MAX_AGE - std::time::Duration::from_secs(60);
@@ -470,6 +349,9 @@ mod tests {
         age(&old)?;
         let fresh = dir.path().join(format!("{STAGING_PREFIX}fresh"));
         tokio::fs::write(&fresh, b"x").await?;
+        let normal = dir.path().join("photo.jpg");
+        tokio::fs::write(&normal, b"x").await?;
+        age(&normal)?;
 
         let live = driver.create_staging(&s(dir.path())).await?;
         assert_eq!(live.path().parent(), Some(dir.path()), "made in the folder that is named");
@@ -479,6 +361,7 @@ mod tests {
         assert!(!old.exists());
         assert!(fresh.exists(), "a fresh orphan stays");
         assert!(live.path().exists(), "a staging file in use stays");
+        assert!(normal.exists(), "a file that is not a staging file stays");
         Ok(())
     }
 

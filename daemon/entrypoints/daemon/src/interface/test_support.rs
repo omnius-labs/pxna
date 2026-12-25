@@ -190,7 +190,6 @@ mod support {
     pub(crate) struct Fixture {
         pub(crate) _dir: tempfile::TempDir,
         pub(crate) server: ApiServer,
-        pub(crate) archive: std::path::PathBuf,
     }
 
     pub(crate) async fn fixture(options: ArchiveOptions) -> TestResult<Fixture> {
@@ -280,7 +279,6 @@ mod support {
         Ok(Fixture {
             _dir: dir,
             server: ApiServer { state },
-            archive,
         })
     }
 

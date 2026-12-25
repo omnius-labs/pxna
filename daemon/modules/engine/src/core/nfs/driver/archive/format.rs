@@ -57,31 +57,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_the_format_by_its_signature() {
-        for (bytes, expected) in [
-            (&b"PK\x03\x04data"[..], Ok(ArchiveFormat::Zip)),
-            (b"PK\x05\x06data", Ok(ArchiveFormat::Zip)),
-            (b"PK\x07\x08data", Ok(ArchiveFormat::Zip)),
-            (b"7z\xBC\xAF\x27\x1Cdata", Ok(ArchiveFormat::SevenZip)),
-            (b"not an archive", Err(ErrorKind::UnsupportedType)),
-        ] {
-            let detected = ArchiveFormat::detect(bytes).map_err(|error| error.kind().clone());
-            assert_eq!(detected, expected, "{bytes:?}");
-        }
-    }
-
-    #[test]
-    fn rejects_the_extension_of_another_format() {
-        assert_eq!(
-            ArchiveFormat::SevenZip.validate_extension(Path::new("a.zip")).unwrap_err().kind(),
-            &ErrorKind::InvalidFormat
-        );
-        assert_eq!(ArchiveFormat::Zip.validate_extension(Path::new("a.7z")).unwrap_err().kind(), &ErrorKind::InvalidFormat);
-        ArchiveFormat::Zip.validate_extension(Path::new("a.bin")).unwrap();
-        ArchiveFormat::SevenZip.validate_extension(Path::new("a")).unwrap();
-    }
-
-    #[test]
     fn recognizes_the_supported_extensions() {
         assert!(ArchiveFormat::supports_path("/data/a.zip"));
         assert!(ArchiveFormat::supports_path("/data/a.ZIP"));

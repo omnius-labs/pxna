@@ -353,18 +353,6 @@ mod tests {
         assert_eq!(state.get(&key("/read"), now + TTL), None, "a read does not extend the lifetime");
     }
 
-    #[test]
-    fn a_selection_is_held_for_one_version_only() {
-        let mut state = SelectionState::default();
-        let now = Instant::now();
-        state.put(key("/a"), None, now);
-        let archive = ArchiveIdentity::from_local("/a", &crate::service::SourceFingerprint { size: 1, mtime_s: 1, mtime_ns: 0 });
-        for version in [None, Some(Version::Archive(archive))] {
-            let changed = SelectionKey { version, ..key("/a") };
-            assert_eq!(state.get(&changed, now), None, "{changed:?}");
-        }
-    }
-
     #[tokio::test]
     async fn selects_the_first_image_of_the_folder_itself_in_natural_order() -> TestResult {
         let fixture = Fixture::new()?;

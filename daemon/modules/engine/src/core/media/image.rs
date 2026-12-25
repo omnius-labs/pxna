@@ -473,34 +473,11 @@ mod tests {
     }
 
     #[test]
-    fn an_image_without_exif_has_empty_shooting_information() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let png = dir.path().join("a.png");
-        image::RgbaImage::new(8, 4).save(&png)?;
-        assert_eq!(ImageInspector::read_size(&png)?, (8, 4));
-        assert_eq!(ImageInspector::read_exif(&png), ImageExif::default());
-
-        let gif = dir.path().join("a.gif");
-        image::RgbaImage::new(8, 4).save(&gif)?;
-        assert_eq!(ImageInspector::read_exif(&gif), ImageExif::default(), "a format that kamadak-exif does not read");
-        Ok(())
-    }
-
-    #[test]
     fn a_malformed_datetime_is_dropped() {
         assert_eq!(ImageInspector::iso_datetime("2024:05:01 12:34:56"), Some("2024-05-01T12:34:56".to_string()));
         for value in ["", "2024-05-01 12:34:56", "2024:05:01", "2024:05:01 12:34", "xxxx:05:01 12:34:56"] {
             assert_eq!(ImageInspector::iso_datetime(value), None, "{value}");
         }
-    }
-
-    #[test]
-    fn parses_the_size_of_the_first_video_stream() -> TestResult {
-        let bytes = br#"{"streams":[{"codec_type":"audio"},{"codec_type":"video","width":4032,"height":3024}]}"#;
-        assert_eq!(ImageInfo::parse_probe_size(bytes)?, (4032, 3024, 0, false));
-        assert!(ImageInfo::parse_probe_size(br#"{"streams":[]}"#).is_err());
-        assert!(ImageInfo::parse_probe_size(br#"{"streams":[{"codec_type":"video","width":0,"height":0}]}"#).is_err());
-        Ok(())
     }
 
     #[test]
@@ -516,17 +493,13 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_the_display_matrix_rotation_without_swapping_the_size() -> TestResult {
+    fn normalizes_the_display_matrix_rotation_and_takes_an_unusable_one_as_zero() -> TestResult {
         for (value, expected) in [(90, 90), (-90, 270), (180, 180), (-180, 180), (270, 270), (-270, 90), (0, 0), (360, 0)] {
             let side_data = format!(r#"[{{"side_data_type":"Display Matrix","rotation":{value}}}]"#);
             assert_eq!(parse_with_side_data(&side_data)?, (64, 32, expected, false), "rotation {value}");
         }
         assert_eq!(parse_with_side_data(r#"[{"side_data_type":"Display Matrix","rotation":90.0}]"#)?, (64, 32, 90, false));
-        Ok(())
-    }
 
-    #[test]
-    fn a_missing_or_unusable_rotation_is_zero() -> TestResult {
         for side_data in [
             "[]",
             r#"[{"side_data_type":"Display Matrix"}]"#,

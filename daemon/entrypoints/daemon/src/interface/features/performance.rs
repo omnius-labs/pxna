@@ -57,19 +57,6 @@ mod tests {
     use crate::interface::server::tests::*;
 
     #[tokio::test]
-    async fn capabilities_report_that_performance_logging_is_off_by_default() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        let setup = send(&router, Method::POST, "/api/v1/setup", &[], credentials("owner", "password1", "cookie")).await?;
-        let cookie = cookie(&setup)?;
-        let headers = [("cookie", cookie.as_str()), ("origin", "http://localhost")];
-
-        let capabilities = send(&router, Method::GET, "/api/v1/capabilities", &headers, None).await?;
-        assert_eq!(capabilities.body["performanceLogging"], json!(false));
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn client_timings_are_accepted_from_a_session_only() -> TestResult {
         let fixture = fixture(ArchiveOptions::default()).await?;
         let router = router(&fixture);

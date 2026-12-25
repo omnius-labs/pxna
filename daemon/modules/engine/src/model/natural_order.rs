@@ -51,35 +51,23 @@ impl NaturalOrder {
 mod tests {
     use super::*;
 
-    fn sorted(names: &[&'static str]) -> Vec<&'static str> {
-        let mut names = names.to_vec();
-        names.sort_by(|a, b| NaturalOrder::compare(a, b));
-        names
-    }
-
     #[test]
-    fn compares_digits_as_numbers() {
-        assert_eq!(NaturalOrder::compare("2", "10"), Ordering::Less);
-        assert_eq!(sorted(&["10.jpg", "2.jpg", "1.jpg"]), ["1.jpg", "2.jpg", "10.jpg"]);
-        assert_eq!(sorted(&["page10", "page9", "page100"]), ["page9", "page10", "page100"]);
-    }
-
-    #[test]
-    fn ignores_case_before_byte_order() {
-        assert_eq!(NaturalOrder::compare("a", "B"), Ordering::Less);
-        assert_eq!(NaturalOrder::compare("A", "a"), Ordering::Less, "equal when the case is ignored, so the byte order decides");
-        assert_eq!(NaturalOrder::compare("a", "a"), Ordering::Equal);
-    }
-
-    #[test]
-    fn breaks_ties_of_leading_zeros_by_bytes() {
-        assert_eq!(NaturalOrder::compare("x01", "x1"), Ordering::Less, "equal as numbers, so the byte order decides");
-        assert_eq!(NaturalOrder::compare("x1", "x01"), Ordering::Greater);
-    }
-
-    #[test]
-    fn compares_digits_longer_than_u64() {
-        assert_eq!(NaturalOrder::compare("x10000000000000000000000", "x99"), Ordering::Greater);
-        assert_eq!(NaturalOrder::compare("x10000000000000000000000", "x10000000000000000000001"), Ordering::Less);
+    fn compares_digits_as_numbers_and_letters_without_case() {
+        use Ordering::{Equal, Greater, Less};
+        for (a, b, expected) in [
+            ("2", "10", Less),
+            ("page9", "page10", Less),
+            ("a", "B", Less),
+            // Equal when the case is ignored or as numbers, so the byte order decides.
+            ("A", "a", Less),
+            ("a", "a", Equal),
+            ("x01", "x1", Less),
+            ("x1", "x01", Greater),
+            // Longer than u64.
+            ("x10000000000000000000000", "x99", Greater),
+            ("x10000000000000000000000", "x10000000000000000000001", Less),
+        ] {
+            assert_eq!(NaturalOrder::compare(a, b), expected, "{a} {b}");
+        }
     }
 }

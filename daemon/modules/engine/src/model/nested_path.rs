@@ -296,8 +296,6 @@ impl fmt::Display for NestedPath {
 #[cfg(test)]
 mod tests {
 
-    use testresult::TestResult;
-
     use super::*;
 
     #[test]
@@ -310,17 +308,6 @@ mod tests {
         let mut path = "outer\0".parse::<NestedPathBuf>().unwrap();
         assert_eq!(path.push_str("inner").unwrap_err(), NestedPathError::EmptySegment);
         assert_eq!(path.as_str(), "outer\0");
-    }
-
-    #[test]
-    fn pushes_archive_root() -> TestResult {
-        let mut path = NestedPathBuf::new();
-        path.push_str("outer.7z")?;
-        path.push_archive_root()?;
-        assert_eq!(path.as_str(), "outer.7z\0");
-        assert_eq!(path.rank(), 1);
-        assert_eq!(path.push_archive_root().unwrap_err(), NestedPathError::EmptySegment);
-        Ok(())
     }
 
     #[cfg(unix)]

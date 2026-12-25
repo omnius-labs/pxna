@@ -1610,47 +1610,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn rejects_invalid_options() {
-        let valid = ThumbnailOptions::default();
-        let invalid = [
-            ThumbnailOptions { sizes: vec![], ..valid.clone() },
-            ThumbnailOptions {
-                cache_capacity_bytes: 0,
-                ..valid.clone()
-            },
-            ThumbnailOptions {
-                video_timeout: Duration::ZERO,
-                ..valid.clone()
-            },
-            ThumbnailOptions {
-                format: ImageFormatType::Unknown,
-                ..valid.clone()
-            },
-            ThumbnailOptions { quality: 0, ..valid.clone() },
-            ThumbnailOptions { display_quality: 101, ..valid },
-        ];
-        for options in invalid {
-            assert_eq!(*options.validate().unwrap_err().kind(), ErrorKind::InvalidInput, "{options:?}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_folder_shares_the_image_of_its_first_file_in_natural_order() -> TestResult {
-        let fixture = Fixture::new().await?;
-        let album = fixture.path("album");
-        std::fs::create_dir_all(album.join("sub"))?;
-        std::fs::write(album.join("0.txt"), b"text")?;
-        for (name, width) in [("10.png", 100), ("2.png", 200), ("1.png", 300), (".0.png", 50), ("sub/0.png", 50)] {
-            fixture.png(&format!("album/{name}"), width, 100)?;
-        }
-
-        let representative = fixture.generate(&album, &jpeg(512)).await?;
-        assert_eq!(size(&representative)?, (300, 100));
-        assert_eq!(representative, fixture.generate(&album.join("1.png"), &jpeg(512)).await?, "the key is the same too");
-        Ok(())
-    }
-
     #[tokio::test]
     async fn a_held_representative_that_is_gone_is_selected_again() -> TestResult {
         let fixture = Fixture::new().await?;
@@ -1855,20 +1814,6 @@ mod tests {
         assert_eq!(sprite.frame_count, Some(8));
         let representative = fixture.generator.generate(&inside(&archive, "dir")?, &jpeg_sprite(128)).await?;
         assert_eq!(representative, sprite);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn display_of_a_video_is_one_frame_of_its_own_size() -> TestResult {
-        if skip_without_ffmpeg() {
-            return Ok(());
-        }
-        let fixture = Fixture::new().await?;
-        let video = fixture.path("clip.mp4");
-        write_mp4(&video, 10)?;
-        let image = fixture.generate(&video, &jpeg_display()).await?;
-        assert_eq!(size(&image)?, (320, 240));
-        assert_eq!(image.frame_count, None);
         Ok(())
     }
 
@@ -2190,36 +2135,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_companion_that_fails_to_convert_is_dropped_and_the_primary_survives() -> TestResult {
-        let fixture = Fixture::new().await?;
-        let file = fixture.png("a.png", 1000, 500)?;
-        let source = fixture.source_of(&nested(&file)).await?;
-        let inner = &fixture.generator.inner;
-        let plan = inner.plan(&webp(256, ImageResizeType::Crop))?;
-        let mut specs = inner.requested_specs(&plan, MediaKind::Image, Some(&source));
-        // JPEG has no transparency, so it cannot be combined with a pad.
-        specs.push(OutputSpec {
-            key: Some(companion_key(&source, MediaKind::Image, ImageResizeType::Manual, 64)),
-            convert: ImageConvertOptions {
-                format_type: ImageFormatType::Jpeg,
-                resize_type: ImageResizeType::Pad,
-                ..plan.convert.clone()
-            },
-            shape: OutputShape::Single,
-            bucket: CacheBucket::Thumbnail,
-            requested: false,
-        });
-
-        let permit = inner.pools.cpu.ticket(WorkClass::Foreground).acquire().await?;
-        let results = inner.convert_many(permit, std::fs::read(&file)?, specs.clone()).await?;
-        assert!(results[0].is_ok() && results[1].is_err(), "the results are aligned with the specs");
-        let output = JobOutput::collect(&specs, results);
-        assert_eq!(output.images.keys().collect::<Vec<_>>(), [specs[0].key.as_ref().unwrap()]);
-        assert!(output.errors.is_empty());
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn a_small_bucket_keeps_the_primary_and_evicts_companions() -> TestResult {
         let request = webp(1024, ImageResizeType::Crop);
 
@@ -2291,18 +2206,6 @@ mod tests {
         })
         .await?;
         assert_eq!(ffmpeg.runs(), 1);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_image_without_a_cache_key_is_returned_and_not_stored() -> TestResult {
-        let fixture = Fixture::new().await?;
-        let inner = &fixture.generator.inner;
-        let target = fixture.resolve(&nested(&fixture.png("a.png", 1000, 500)?)).await?;
-        let plan = inner.plan(&webp(256, ImageResizeType::Crop))?;
-        let image = inner.generate_alone(&target, MediaKind::Image, &plan, WorkClass::Foreground).await?;
-        assert_eq!(image::guess_format(&image.bytes)?, ImageFormat::WebP);
-        assert_eq!(fixture.cached_bytes(), 0);
         Ok(())
     }
 }

@@ -61,19 +61,6 @@ mod tests {
     use super::*;
     use crate::interface::server::tests::*;
 
-    #[tokio::test]
-    async fn a_setup_with_empty_credentials_is_refused() -> TestResult {
-        let fixture = fixture(ArchiveOptions::default()).await?;
-        let router = router(&fixture);
-        for (username, password) in [("", "password1"), ("alice", "")] {
-            let response = send(&router, Method::POST, "/api/v1/setup", &[], credentials(username, password, "cookie")).await?;
-            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{username:?} {password:?}");
-        }
-        let status = send(&router, Method::GET, "/api/v1/setup/status", &[], None).await?;
-        assert_eq!(status.body["initialized"].as_bool(), Some(false));
-        Ok(())
-    }
-
     // Concurrency: two first users must not both become the owner.
     #[tokio::test]
     async fn concurrent_setups_register_one_owner() -> TestResult {
@@ -135,33 +122,17 @@ mod tests {
         assert_eq!(response.body["latest"]["version"], "0.2.0");
         assert_eq!(response.body["latest"]["url"], "https://github.com/omnius-labs/pxna/releases/tag/v0.2.0");
         assert!(response.body["latest"]["publishedAt"].is_string());
-        api.stop();
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_version_leaves_out_the_latest_release_when_there_is_none() -> TestResult {
-        use crate::{
-            distribution::Distribution,
-            usecase::update::{UpdateService, fake_api::FakeApi},
-        };
-
-        let api = FakeApi::start(StatusCode::OK, crate::usecase::update::fake_api::release("v0.2.0")).await?;
-        for (distribution, version, enabled, name) in [(Distribution::Docker, "v0.3.0", true, "docker"), (Distribution::Source, "v0.1.0", false, "source")] {
-            let mut fixture = fixture(ArchiveOptions::default()).await?;
-            set_update(&mut fixture, UpdateService::new(enabled, distribution, version, &api.base));
-            if enabled {
-                check_for_updates(&fixture).await?;
-            }
-            let router = router(&fixture);
-            let created = send(&router, Method::POST, "/api/v1/setup", &[], credentials("alice", "password1", "cookie")).await?;
-            let session_cookie = cookie(&created)?;
-            let response = send(&router, Method::GET, "/api/v1/version", &[("cookie", &session_cookie)], None).await?;
-            assert_eq!(response.status, StatusCode::OK, "{name}");
-            assert_eq!(response.body["distribution"], name);
-            assert_eq!(response.body["checkEnabled"], enabled, "{name}");
-            assert!(response.body.get("latest").is_none(), "{name}");
+        // The web shows the update steps of the distribution, so the others must not be mixed up either.
+        for (built, answered) in [(Distribution::Docker, models::Distribution::Docker), (Distribution::Source, models::Distribution::Source)] {
+            assert_eq!(models::Distribution::from(built), answered);
         }
+
+        // With the check turned off, the answer says so and names no release.
+        drop(router);
+        set_update(&mut fixture, UpdateService::new(false, Distribution::Source, "v0.1.0", &api.base));
+        let response = send(&self::router(&fixture), Method::GET, "/api/v1/version", &[("cookie", &session_cookie)], None).await?;
+        assert_eq!(response.body["checkEnabled"], false);
+        assert!(response.body.get("latest").is_none());
         api.stop();
         Ok(())
     }

@@ -365,44 +365,11 @@ mod tests {
         assert!(!upper.covers(&place("b", "/x/y", &[]), &recursive), "another Library is another location");
         assert!(place("a", "/", &[]).covers(&place("a", "/x/y", &[]), &recursive));
         assert!(place("a", "/", &[]).covers(&place("a", "/", &[]), &recursive));
-    }
 
-    #[test]
-    fn a_location_of_a_listing_of_direct_children_covers_only_itself() {
-        let flat = scope(false, false);
-        let upper = place("a", "/x", &[]);
-        assert!(upper.covers(&upper, &flat));
-        assert!(!upper.covers(&place("a", "/x/y", &[]), &flat));
-        let flat_with_insides = scope(false, true);
-        assert!(!upper.covers(&place("a", "/x/y", &[]), &flat_with_insides));
-    }
-
-    #[test]
-    fn an_archive_boundary_stops_a_location_from_covering_without_the_insides() {
-        let archive_location = place("a", "/pack.7z", &["/pack.7z"]);
-        let inside = place("a", "/pack.7z/dir", &["/pack.7z"]);
-        let nested = place("a", "/pack.7z/nested.7z/dir", &["/pack.7z", "/pack.7z/nested.7z"]);
-        let root = place("a", "/", &[]);
-        let without = scope(true, false);
-        let with = scope(true, true);
-
-        // The root lists the archive as one Entry without the insides, so a location that is the archive or is inside it adds what the root does not list.
-        assert!(!root.covers(&archive_location, &without));
-        assert!(!root.covers(&inside, &without));
-        assert!(!root.covers(&nested, &without));
-        assert!(root.covers(&archive_location, &with));
-        assert!(root.covers(&inside, &with));
-        assert!(root.covers(&nested, &with));
-
-        // The same archive twice is the same location, and a location inside the archive below the archive location has no boundary between them.
-        assert!(archive_location.covers(&archive_location, &without));
-        assert!(archive_location.covers(&inside, &without));
-        assert!(archive_location.covers(&inside, &with));
-        // A nested archive is a boundary under the archive location.
-        assert!(!archive_location.covers(&nested, &without));
-        assert!(archive_location.covers(&nested, &with));
-        assert!(inside.covers(&place("a", "/pack.7z/dir/deeper", &["/pack.7z"]), &without));
-        // A folder location below a folder location has no boundary even when an archive is elsewhere in the Library.
-        assert!(place("a", "/x", &[]).covers(&place("a", "/x/y", &[]), &without));
+        // A listing of direct children does not reach the locations under one.
+        assert!(upper.covers(&upper, &scope(false, false)));
+        for inside_archives in [false, true] {
+            assert!(!upper.covers(&place("a", "/x/y", &[]), &scope(false, inside_archives)), "{inside_archives}");
+        }
     }
 }

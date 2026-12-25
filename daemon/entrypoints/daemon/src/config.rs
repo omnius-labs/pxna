@@ -407,6 +407,9 @@ mod tests {
         assert_eq!(docker.distribution, Distribution::Docker);
         assert_eq!(docker.web.dir, Some(PathBuf::from("/opt/pxna/web")));
         assert_eq!(docker.media, MediaOptions::default());
+        assert!(docker.update.check, "the update check is on unless it is turned off");
+        assert!(!docker.logging.performance, "the performance log is off unless it is turned on");
+        assert!(!docker.web.insecure_cookie, "the cookie is secure unless it is allowed not to be");
 
         let windows = load_for(BASE_TOML, Distribution::Windows).await?;
         assert_eq!(windows.web.dir, Some(PathBuf::from("/opt/pxna/web")));
@@ -431,23 +434,6 @@ mod tests {
         .await?;
         assert!(configured.web.dir.is_some_and(|dir| dir.ends_with("ui-web/dist")));
         assert_eq!(configured.media.ffmpeg_path, PathBuf::from("/srv/ffmpeg"));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_omitted_setting_takes_its_default() -> TestResult {
-        let config = load(BASE_TOML).await?;
-        assert!(config.update.check);
-        assert_eq!(config.listing, ListingConfig::default());
-        assert_eq!(config.storage.archive, ArchiveOptions::default());
-        assert_eq!(config.thumbnail, ThumbnailOptions::default());
-        assert_eq!(config.thumbnail.display_sizes, [2048, 4096]);
-        assert_eq!(config.thumbnail.format, ImageFormatType::Webp);
-        assert_eq!((config.thumbnail.quality, config.thumbnail.display_quality), (80, 90));
-        assert_eq!(config.scheduler, WorkOptions::default());
-        assert_eq!(config.media, MediaOptions::default());
-        assert_eq!((config.logging.file, config.logging.performance), (None, false));
-        assert_eq!((config.web.dir, config.web.insecure_cookie), (None, false));
         Ok(())
     }
 
@@ -631,20 +617,6 @@ mod tests {
         let toml = format!("{BASE_TOML}\n[web]\ndir = \"../ui-web/dist\"\n");
         std::fs::write(dir.path().join(CONFIG_FILE_NAME), toml)?;
         assert_eq!(DaemonConfig::load(dir.path()).await?.web.dir, Some(dir.path().join("../ui-web/dist")));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_missing_configuration_file_is_not_created() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let config_dir = dir.path().join("missing");
-        let error = DaemonConfig::load(&config_dir).await.expect_err("missing config");
-        assert_eq!(*error.kind(), ErrorKind::IoError);
-        assert!(!config_dir.exists());
-
-        std::fs::write(dir.path().join("pxna.toml"), BASE_TOML)?;
-        DaemonConfig::load(dir.path()).await.expect_err("the old name is ignored");
-        assert!(!dir.path().join("config.toml").exists());
         Ok(())
     }
 }

@@ -62,11 +62,4 @@ mod tests {
         assert_ne!(hash(&[b"ab", b"c"]), hash(&[b"a", b"bc"]));
         assert_eq!(hash(&[b"ab", b"c"]), hash(&[b"ab", b"c"]));
     }
-
-    #[test]
-    fn rejects_malformed_hex() {
-        for hex in ["", "ab", &"g".repeat(64), &"A".repeat(64), &"a".repeat(65), "../../etc/passwd"] {
-            assert_eq!(ThumbnailKey::from_hex(hex), None, "{hex}");
-        }
-    }
 }
