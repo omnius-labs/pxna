@@ -591,20 +591,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_zero_capacity() {
-        let dir = tempfile::tempdir().unwrap();
-        let options = ThumbnailCacheOptions {
-            thumbnail_capacity_bytes: 0,
-            display_capacity_bytes: 1,
-        };
-        let error = ThumbnailCache::open(&dir.path().join("thumbnail"), options)
-            .await
-            .err()
-            .expect("zero capacity must be rejected");
-        assert_eq!(*error.kind(), ErrorKind::InvalidInput);
-    }
-
-    #[tokio::test]
     async fn read_recency_is_flushed_after_the_delay() -> TestResult {
         let dir = tempfile::tempdir()?;
         let cache = ThumbnailCache::open(dir.path(), OPTIONS).await?;

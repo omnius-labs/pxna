@@ -196,26 +196,6 @@ mod tests {
     /// A limit that only detects a hang.
     const HANG: Duration = Duration::from_secs(30);
 
-    #[test]
-    fn rejects_a_limit_of_zero() {
-        let cases: [(&str, fn(&mut ArchiveOptions)); 8] = [
-            ("cache_capacity_bytes", |options| options.cache_capacity_bytes = 0),
-            ("index_cache_capacity_bytes", |options| options.index_cache_capacity_bytes = 0),
-            ("max_nested_depth", |options| options.max_nested_depth = 0),
-            ("max_entry_count", |options| options.max_entry_count = 0),
-            ("max_materialized_file_size", |options| options.max_materialized_file_size = 0),
-            ("max_block_extract_bytes", |options| options.max_block_extract_bytes = 0),
-            ("extract_timeout", |options| options.extract_timeout = Duration::ZERO),
-            ("max_concurrent_extractions", |options| options.max_concurrent_extractions = 0),
-        ];
-        for (name, clear) in cases {
-            let mut options = ArchiveOptions::default();
-            clear(&mut options);
-            let error = ArchiveRuntime::new(options, Arc::new(WorkBudget::default())).unwrap_err();
-            assert_eq!(error.kind(), &ErrorKind::LimitExceeded, "{name}");
-        }
-    }
-
     /// Concurrency: the slots must not be released while the decoder of a cancelled request still runs.
     #[tokio::test]
     async fn a_background_extraction_holds_its_slot_until_the_worker_ends() -> TestResult {

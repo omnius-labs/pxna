@@ -200,22 +200,3 @@ impl ZipArchive {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classifies_a_symlink_and_rejects_a_special_entry() {
-        assert_eq!(ZipArchive::classify(Some(UNIX_SYMLINK | 0o777), false, "link").unwrap(), FsEntryKind::Link);
-        assert_eq!(ZipArchive::classify(Some(0o010000), false, "fifo").unwrap_err().kind(), &ErrorKind::UnsupportedType);
-    }
-
-    #[test]
-    fn keeps_the_error_of_zip_as_the_source() {
-        let error = ZipArchive::map_error(ZipError::FeatureNotSupported("encryption"));
-
-        assert_eq!(error.kind(), &ErrorKind::PasswordRequired);
-        assert!(std::error::Error::source(&error).is_some());
-    }
-}

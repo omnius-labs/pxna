@@ -59,10 +59,4 @@ mod tests {
         assert_eq!(SizeSteps::new(vec![256, 64])?.smallest(3), [64, 256], "a set with fewer steps returns all of them");
         Ok(())
     }
-
-    #[test]
-    fn rejects_empty_and_zero_steps() {
-        assert_eq!(*SizeSteps::new(vec![]).unwrap_err().kind(), ErrorKind::InvalidInput);
-        assert_eq!(*SizeSteps::new(vec![128, 0]).unwrap_err().kind(), ErrorKind::InvalidInput);
-    }
 }

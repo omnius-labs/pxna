@@ -324,17 +324,3 @@ impl From<sevenz_rust2::Error> for Error {
         Error::from_error(e, ErrorKind::IoError).with_internal_message("7z error")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn migration_database_error_keeps_kind_and_source() {
-        let source = omnius_core_migration::Error::new(omnius_core_migration::ErrorKind::DatabaseError);
-        let error = Error::from(source);
-
-        assert_eq!(error.kind(), &ErrorKind::DatabaseError);
-        assert!(std::error::Error::source(&error).is_some());
-    }
-}

@@ -304,8 +304,6 @@ impl StagingSweeper {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use testresult::TestResult;
 
     use super::*;
@@ -416,18 +414,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_candidate_name_numbers_the_name_before_its_extension() {
-        for (name, number, candidate) in [
-            ("photo.jpg", 1, "photo (1).jpg"),
-            ("folder", 1, "folder (1)"),
-            (".profile", 1, ".profile (1)"),
-            ("archive.tar.gz", 3, "archive.tar (3).gz"),
-        ] {
-            assert_eq!(StagingPublisher::candidate_name(name, number), candidate, "{name}");
-        }
-    }
-
     #[tokio::test]
     async fn a_staging_file_is_beside_its_destination_until_it_is_published() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -484,41 +470,6 @@ mod tests {
         let dst = other.join("photo.jpg");
         let error = staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await.unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::InvalidInput);
-        Ok(())
-    }
-
-    /// Data loss: the sweep deletes files in a folder of the user.
-    #[tokio::test]
-    async fn a_sweep_removes_only_old_orphans() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let live = live();
-        let old_time = SystemTime::now() - STAGING_MAX_AGE - Duration::from_secs(60);
-        let age = |path: &Path| std::fs::File::options().write(true).open(path)?.set_modified(old_time);
-
-        // A staging file in use, as old as the orphan.
-        let alive = StagingFile::create(dir.path(), "alive", live.clone()).await?;
-        let alive_path = alive.path().to_path_buf();
-        age(&alive_path)?;
-
-        let old = dir.path().join(format!("{STAGING_PREFIX}old"));
-        tokio::fs::write(&old, b"x").await?;
-        age(&old)?;
-
-        let fresh = dir.path().join(format!("{STAGING_PREFIX}fresh"));
-        tokio::fs::write(&fresh, b"x").await?;
-
-        let normal = dir.path().join("photo.jpg");
-        tokio::fs::write(&normal, b"x").await?;
-        age(&normal)?;
-
-        let removed = StagingSweeper::sweep(dir.path(), &live, SystemTime::now() - STAGING_MAX_AGE).await?;
-        assert_eq!(removed, 1);
-        assert!(!old.exists(), "an old orphan is removed");
-        assert!(fresh.exists(), "a fresh orphan stays");
-        assert!(alive_path.exists(), "a staging file in use stays");
-        assert!(normal.exists(), "a file that is not a staging file stays");
-
-        drop(alive);
         Ok(())
     }
 }

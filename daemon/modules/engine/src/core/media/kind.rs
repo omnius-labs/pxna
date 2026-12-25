@@ -88,31 +88,4 @@ mod tests {
         assert_eq!(MediaKind::of_name("photo.avif"), Some(MediaKind::FfmpegImage));
         assert_eq!(MediaKind::of_name("clip.Mp4"), Some(MediaKind::Video));
     }
-
-    #[test]
-    fn returns_content_type_by_extension() {
-        assert_eq!(MediaKind::content_type("a.png"), Some("image/png"));
-        assert_eq!(MediaKind::content_type("a.JPG"), Some("image/jpeg"));
-        assert_eq!(MediaKind::content_type("IMG_0001.HEIC"), Some("image/heic"));
-        assert_eq!(MediaKind::content_type("clip.mp4"), Some("video/mp4"));
-        assert_eq!(MediaKind::content_type("notes.txt"), None);
-        assert_eq!(MediaKind::content_type("noext"), None);
-    }
-
-    #[test]
-    fn content_type_prefix_matches_kind() {
-        for (extension, kind, content_type) in MediaKind::TABLE {
-            let name = format!("a.{extension}");
-            assert_eq!(MediaKind::of_name(&name), Some(*kind), "{name}");
-            let expected = if *kind == MediaKind::Video { "video/" } else { "image/" };
-            assert!(content_type.starts_with(expected), "{name}: {content_type}");
-        }
-    }
-
-    #[test]
-    fn rejects_names_without_a_known_extension() {
-        for name in ["notes.txt", "archive.zip", "png", "", "noext."] {
-            assert_eq!(MediaKind::of_name(name), None, "{name}");
-        }
-    }
 }

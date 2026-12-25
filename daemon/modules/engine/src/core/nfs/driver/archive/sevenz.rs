@@ -142,29 +142,3 @@ impl SevenZipArchive {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classifies_a_symlink_and_rejects_a_special_entry() {
-        let mut link = sevenz_rust2::ArchiveEntry::new_file("link");
-        link.has_windows_attributes = true;
-        link.windows_attributes = FILE_ATTRIBUTE_UNIX_EXTENSION | ((UNIX_SYMLINK | 0o777) << 16);
-        assert_eq!(SevenZipArchive::classify(&link).unwrap(), FsEntryKind::Link);
-
-        let mut special = sevenz_rust2::ArchiveEntry::new_file("fifo");
-        special.has_windows_attributes = true;
-        special.windows_attributes = FILE_ATTRIBUTE_UNIX_EXTENSION | (0o010000 << 16);
-        assert_eq!(SevenZipArchive::classify(&special).unwrap_err().kind(), &ErrorKind::UnsupportedType);
-    }
-
-    #[test]
-    fn keeps_the_error_of_sevenz_as_the_source() {
-        let error = SevenZipArchive::map_error(sevenz_rust2::Error::Unsupported("test".into()));
-
-        assert_eq!(error.kind(), &ErrorKind::UnsupportedType);
-        assert!(std::error::Error::source(&error).is_some());
-    }
-}

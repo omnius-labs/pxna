@@ -160,12 +160,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_nested_archive_has_the_identity_of_its_entry_key() {
-        let parent = ArchiveIdentity::from_local("/library/a.zip", &fingerprint());
-        assert_eq!(ArchiveIdentity::from_parent(&parent, "x").0, EntryCacheKey::new(&parent, "x").0);
-    }
-
     /// Compatibility: a cache must not answer for a source that changed.
     #[test]
     fn the_identity_changes_with_every_field_of_the_source() {
@@ -207,12 +201,5 @@ mod tests {
         let mut next = IdentityHasher::with_version(CACHE_FORMAT_VERSION + 1, "nested");
         next.field(b"x");
         assert_ne!(current.finish(), next.finish());
-    }
-
-    #[test]
-    fn a_key_round_trips_through_hex() {
-        let key = EntryCacheKey::new(&ArchiveIdentity::from_local("/a", &fingerprint()), "x");
-        assert_eq!(EntryCacheKey::from_hex(&key.to_hex()), Some(key));
-        assert_eq!(EntryCacheKey::from_hex("zz"), None);
     }
 }

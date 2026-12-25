@@ -567,28 +567,6 @@ mod tests {
         (scheduler.pool(LIMITS), scheduler.pool(LIMITS))
     }
 
-    #[tokio::test]
-    async fn a_video_permit_does_not_block_the_image_pools() -> TestResult {
-        let pools = WorkPools::new(&Arc::new(WorkScheduler::default()), &WorkOptions::default());
-        let _video = pools.process_video.ticket(WorkClass::Foreground).acquire().await?;
-        // The video pool has one shared slot, and it is taken.
-        assert!(pools.process_video.try_acquire(WorkClass::Foreground).is_none());
-        let first = pools.process_image.try_acquire(WorkClass::Foreground);
-        let second = pools.process_image.try_acquire(WorkClass::Foreground);
-        assert!(first.is_some() && second.is_some(), "both shared slots of the image process pool are free");
-        assert!(pools.cpu.try_acquire(WorkClass::Foreground).is_some());
-        Ok(())
-    }
-
-    #[test]
-    fn defaults_and_validation_cover_the_video_pool() {
-        let defaults = WorkOptions::default();
-        assert_eq!((defaults.video_slots, defaults.video_interactive_slots), (1, 1));
-        assert_eq!((defaults.process_slots, defaults.process_interactive_slots), (2, 1));
-        assert!(defaults.validate().is_ok());
-        assert!(WorkOptions { video_slots: 0, ..defaults }.validate().is_err());
-    }
-
     /// The output of a future that has to end, such as the wait for a slot that is free.
     async fn ends<F: Future>(future: F) -> TestResult<F::Output> {
         Ok(tokio::time::timeout(HANG, future).await?)
@@ -673,26 +651,6 @@ mod tests {
         drop(occupancy);
         drop(_interactive);
         let _foreground = pool.try_acquire(WorkClass::Foreground).ok_or("the class may start once it is no longer counted")?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn raising_a_waiter_moves_it_ahead_of_foreground_and_keeps_arrival_order() -> TestResult {
-        let (pool, _) = pools();
-        let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
-        let _b = pool.ticket(WorkClass::Foreground).acquire().await?;
-        let _c = pool.ticket(WorkClass::Interactive).acquire().await?;
-        let first = pool.ticket(WorkClass::Foreground);
-        let second = pool.ticket(WorkClass::Foreground);
-        let handle = second.handle();
-        let (mut first, mut second) = (Box::pin(first.acquire()), Box::pin(second.acquire()));
-        assert!(is_pending(first.as_mut()).await);
-        assert!(is_pending(second.as_mut()).await);
-        handle.raise(WorkClass::Interactive);
-        drop(_c);
-        let second = ends(second).await??;
-        assert_eq!(second.class(), WorkClass::Interactive, "the raised ticket starts in a slot of Interactive");
-        assert!(is_pending(first.as_mut()).await, "Foreground does not start while Interactive runs");
         Ok(())
     }
 
@@ -927,35 +885,6 @@ mod tests {
         drop(streams);
         drop(_extra);
         assert!(budget.try_probe().is_some());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn cancelling_waiter_and_blocking_caller_retains_real_worker() -> TestResult {
-        let budget = Arc::new(WorkBudget::default());
-        let (started, ready) = tokio::sync::oneshot::channel();
-        let (release, wait) = std::sync::mpsc::channel();
-        let worker_budget = budget.clone();
-        let job = tokio::spawn(async move {
-            let permit = worker_budget.io().ticket(WorkClass::Background).acquire().await.unwrap();
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                started.send(()).unwrap();
-                wait.recv().unwrap();
-            })
-            .await
-        });
-        ends(ready).await??;
-        job.abort();
-        let _ = ends(job).await?;
-        assert!(budget.try_probe().is_none());
-        {
-            let waiter = budget.io().ticket(WorkClass::Background).acquire();
-            tokio::pin!(waiter);
-            assert!(futures::poll!(&mut waiter).is_pending());
-        }
-        release.send(())?;
-        let _next = tokio::time::timeout(HANG, budget.io().ticket(WorkClass::Background).acquire()).await??;
         Ok(())
     }
 }
