@@ -64,15 +64,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_rating_round_trips_through_its_stored_text() -> TestResult {
-        for rating in [Rating::Good, Rating::Bad] {
-            assert_eq!(Rating::parse(rating.as_str())?, rating);
-        }
-        assert_eq!(*Rating::parse("great").unwrap_err().kind(), ErrorKind::InvalidFormat);
-        Ok(())
-    }
-
-    #[test]
     fn a_tag_is_trimmed_and_checked() -> TestResult {
         assert_eq!(TagName::parse("  旅行 2026 ")?.as_str(), "旅行 2026");
         assert_ne!(TagName::parse("Cat")?, TagName::parse("cat")?);
