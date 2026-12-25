@@ -156,6 +156,7 @@ mod tests {
                 ("same".to_string(), PathBuf::from("/srv/data")),
                 ("sub".to_string(), PathBuf::from("/srv/data/sub")),
                 ("sibling".to_string(), PathBuf::from("/srv/data/sub2")),
+                ("deep".to_string(), PathBuf::from("/srv/data/album/deep")),
             ],
         }
     }
@@ -169,6 +170,10 @@ mod tests {
         let endpoint = roots().endpoint("data", Path::new("/srv/data/sub"))?;
         let views = endpoint.views.iter().map(|view| (view.library.as_str(), view.path.as_str())).collect::<Vec<_>>();
         assert_eq!(views, [("data", "/sub"), ("same", "/sub"), ("sub", "/")], "a prefix sibling is not matched");
+
+        let endpoint = roots().endpoint("data", Path::new("/srv/data/album"))?;
+        let views = endpoint.views.iter().map(|view| (view.library.as_str(), view.path.as_str())).collect::<Vec<_>>();
+        assert_eq!(views, [("data", "/album"), ("same", "/album"), ("deep", "/")], "a root below the changed path is covered");
         Ok(())
     }
 
