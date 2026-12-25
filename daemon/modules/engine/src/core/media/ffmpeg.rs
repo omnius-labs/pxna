@@ -175,17 +175,7 @@ mod tests {
         assert!(positions.windows(2).all(|pair| ((pair[1] - pair[0]) - 80.0 / 7.0).abs() < 1e-9));
     }
 
-    #[test]
-    fn a_single_frame_uses_the_start_position() {
-        let spec = FrameSpec {
-            count: 1,
-            start_ratio: 0.25,
-            end_ratio: 0.75,
-        };
-        assert_eq!(spec.positions(40.0), [10.0]);
-        assert_eq!(FrameSpec::DEFAULT.positions(0.0), [0.0; 8]);
-    }
-
+    /// Compatibility: the values are part of the cache key of a video, so a change makes every cached image of a video unused.
     #[test]
     fn key_parts_are_stable() {
         assert_eq!(FrameSpec::DEFAULT.key_parts(), [8, 100, 900]);

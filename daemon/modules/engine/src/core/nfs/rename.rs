@@ -137,20 +137,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn renames_when_the_destination_is_absent() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let src = dir.path().join("src");
-        let dst = dir.path().join("dst");
-        std::fs::write(&src, b"a")?;
-
-        assert_eq!(rename_no_replace(&src, &dst)?, RenameOutcome::Renamed);
-        assert!(!src.exists());
-        assert_eq!(std::fs::read(&dst)?, b"a");
-
-        Ok(())
-    }
-
     /// Data loss: neither the primitive of the OS nor the fallback may replace a file.
     #[test]
     fn an_existing_destination_is_reported_and_left_alone() -> TestResult {

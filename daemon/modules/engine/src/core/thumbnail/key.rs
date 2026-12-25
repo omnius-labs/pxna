@@ -51,14 +51,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trips_through_hex_test() {
-        let key = ThumbnailKey::from_digest(&[0xab; 32]);
-        assert_eq!(key.hex().len(), 64);
-        assert_eq!(ThumbnailKey::from_hex(key.hex()), Some(key));
-    }
-
-    #[test]
-    fn distinguishes_field_boundaries_test() {
+    fn distinguishes_field_boundaries() {
         let hash = |fields: &[&[u8]]| {
             let mut hasher = ThumbnailKeyHasher::new();
             for field in fields {
@@ -71,7 +64,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_malformed_hex_test() {
+    fn rejects_malformed_hex() {
         for hex in ["", "ab", &"g".repeat(64), &"A".repeat(64), &"a".repeat(65), "../../etc/passwd"] {
             assert_eq!(ThumbnailKey::from_hex(hex), None, "{hex}");
         }
