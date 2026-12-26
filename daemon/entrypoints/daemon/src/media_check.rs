@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "windows"))]
+use std::process::Output;
 use std::{path::Path, time::Duration};
 
 use omnius_pxna_engine::service::MediaOptions;
@@ -46,15 +48,21 @@ impl MediaEnvironment {
             .await
             .map_err(|_| Error::new(ErrorKind::Timeout).with_message(format!("heif-dec did not answer within 5 seconds: {}", path.display())))?
             .map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_message(format!("failed to start heif-dec at {}", path.display())))?;
-        // libheif prints the help to stderr.
-        let help = [output.stdout, output.stderr].concat();
-        if !String::from_utf8_lossy(&help).contains("--png-compression-level") {
+        if !Self::takes_png_compression_level(&output) {
             return Err(Error::new(ErrorKind::UnexpectedError).with_message(format!(
                 "heif-dec of libheif 1.17 or newer is required, but {} does not take --png-compression-level",
                 path.display()
             )));
         }
         Ok(())
+    }
+
+    /// Reads both streams, because libheif prints the help to stderr.
+    #[cfg(not(target_os = "windows"))]
+    fn takes_png_compression_level(help: &Output) -> bool {
+        [&help.stdout, &help.stderr]
+            .into_iter()
+            .any(|text| String::from_utf8_lossy(text).contains("--png-compression-level"))
     }
 
     async fn run(name: &str, path: &Path, args: &[&str]) -> Result<Vec<u8>> {
@@ -81,11 +89,8 @@ impl MediaEnvironment {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use std::{os::unix::fs::PermissionsExt as _, path::PathBuf};
-
-    #[cfg(unix)]
-    use testresult::TestResult;
+    #[cfg(not(target_os = "windows"))]
+    use std::process::ExitStatus;
 
     use super::*;
 
@@ -98,28 +103,18 @@ mod tests {
         assert_eq!(MediaEnvironment::major_version("ffmpeg", ""), None);
     }
 
-    /// Writes a program that prints `help` to stderr, where libheif prints it.
-    #[cfg(unix)]
-    fn heif_dec(dir: &tempfile::TempDir, name: &str, help: &str) -> TestResult<PathBuf> {
-        let path = dir.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\ncat >&2 <<'END'\n{help}\nEND\n"))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-        Ok(path)
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn requires_the_png_compression_level_of_libheif_1_17() -> TestResult {
-        let dir = tempfile::tempdir()?;
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn requires_the_png_compression_level_of_libheif_1_17() {
+        let help = |text: &str| Output {
+            status: ExitStatus::default(),
+            stdout: Vec::new(),
+            stderr: text.into(),
+        };
         // Lines of `--help` from libheif 1.17.6 and 1.15.1.
-        let supported = heif_dec(
-            &dir,
-            "heif-dec",
-            "  -q, --quality                  quality (for JPEG output)\n      --png-compression-level #  Set to integer between 0 (fastest) and 9 (best). Use -1 for default.",
-        )?;
-        let old = heif_dec(&dir, "heif-convert", "  -q, --quality           quality (for JPEG output)")?;
-        MediaEnvironment::require_heif_dec(&supported).await?;
-        assert!(MediaEnvironment::require_heif_dec(&old).await.is_err());
-        Ok(())
+        assert!(MediaEnvironment::takes_png_compression_level(&help(
+            "  -q, --quality                  quality (for JPEG output)\n      --png-compression-level #  Set to integer between 0 (fastest) and 9 (best). Use -1 for default."
+        )));
+        assert!(!MediaEnvironment::takes_png_compression_level(&help("  -q, --quality           quality (for JPEG output)")));
     }
 }
