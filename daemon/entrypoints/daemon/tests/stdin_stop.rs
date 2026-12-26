@@ -17,9 +17,14 @@ struct Probe;
 
 impl Probe {
     /// Writes an executable that answers the startup check of one media tool.
+    ///
+    /// The first launch of a new script on macOS takes seconds when many start at the same time. It happens here, because the startup
+    /// check gives each tool five seconds.
     fn fake_tool(path: &Path, banner: &str) -> TestResult {
         std::fs::write(path, format!("#!/bin/sh\necho \"{banner}\"\n"))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        let output = Command::new(path).output()?;
+        assert!(output.status.success(), "{} exited with {}", path.display(), output.status);
         Ok(())
     }
 
