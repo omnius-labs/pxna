@@ -3,8 +3,7 @@ use std::path::Path;
 use tokio::process::Command;
 
 use super::process;
-use crate::core::work::WorkClass;
-use crate::prelude::*;
+use crate::{core::work::WorkClass, prelude::*};
 
 impl super::MediaTools {
     /// 再生能力の判定とフレーム生成に必要な、動画の情報を一度に得る。

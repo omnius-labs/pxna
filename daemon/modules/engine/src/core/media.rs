@@ -12,8 +12,7 @@ pub use kind::*;
 
 use std::{path::PathBuf, time::Duration};
 
-use crate::core::work::WorkClass;
-use crate::prelude::*;
+use crate::{core::work::WorkClass, prelude::*};
 
 /// ffmpeg、ffprobe、libheif の heif-dec の実行ファイルの場所。`PATH` から探す名前か、絶対 path を指定する。
 #[derive(Debug, Clone, PartialEq, Eq)]
