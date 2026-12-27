@@ -221,7 +221,8 @@ jobs:
           cache-key-salt: ${{ github.sha }}
           save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-executables: "true"
-          cache-c-cpp: "true"
+          # libwebp-sys fails its SSE/AVX sources with the clang-cl selected for C/C++ caching.
+          cache-c-cpp: ${{ runner.os != 'Windows' }}
           cache-dir: ${{ runner.temp }}/kache
           pr-comment: "false"
           job-summary: "true"
