@@ -41,5 +41,5 @@ The `ffprobe` lines printed `vp9,-99`, `vp8,-99`, `h264,13`, `hevc,60`, `av1,0`,
 ## Implication
 
 This is the premise of the decision in [Video Playback Design §7.1](../design/video.md#treat-a-negative-ffprobe-level-as-absent).
-The daemon reads the field as a signed integer at [info.rs](../../daemon/modules/engine/src/core/media/info.rs#L55) and uses it only for the H.264 codec string at [info.rs](../../daemon/modules/engine/src/core/media/info.rs#L93).
+The daemon reads the field as a signed integer at [ffprobe/video.rs](../../daemon/modules/engine/src/core/media/ffprobe/video.rs#L23) and uses it only for the H.264 codec string at [ffprobe/video.rs](../../daemon/modules/engine/src/core/media/ffprobe/video.rs#L68).
 Treating a negative value as absent keeps the fallback of 31 and lets a VP8 or VP9 probe output parse.
