@@ -1,3 +1,4 @@
+mod external_image;
 mod ffmpeg;
 mod ffprobe;
 mod heif_dec;
@@ -6,6 +7,7 @@ mod info;
 mod kind;
 mod process;
 
+pub use external_image::*;
 pub use ffmpeg::*;
 pub use ffprobe::*;
 pub use heif_dec::*;

@@ -15,7 +15,7 @@ use crate::{
     prelude::*,
 };
 
-pub use crate::core::media::{Ffmpeg, Ffprobe, HeifDec, ImageExif, ImageInfo, ImageInspector, MediaInfo, ProbedImage, VideoInfo};
+pub use crate::core::media::{ExternalImageDecoder, Ffmpeg, Ffprobe, HeifDec, ImageExif, ImageInfo, ImageInspector, MediaInfo, ProbedImage, VideoInfo};
 
 /// メディア情報とフレーム列の長さ取得が共有する process 内 LRU。
 pub struct MediaInfoService {

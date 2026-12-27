@@ -774,6 +774,7 @@ Representative selection, candidate attributes, the lookup, read, and LRU update
 
 `ThumbnailGenerator` generates according to the rules of §3 through §8.
 It handles images, HEIF images read with ffmpeg (or heif-dec for alpha), images read with ffmpeg, videos, folders, and archives, and returns thumbnails, sprite sheets, and display images.
+`ExternalImageDecoder` chooses between ffmpeg and heif-dec from the format and the alpha of an image (§3), and `ThumbnailGenerator` looks up the alpha in the media info service.
 The cache is a SQLite index and real files in `state_dir/thumbnail/`, with a budget for thumbnails and sprite sheets and a budget for display images.
 Thumbnails, sprite sheets, and display images are returned over the image socket ([Image Socket Design §10](./image-socket.md#10-current-state-and-remaining-work)), and there is no HTTP route for them. Each item that misses the cache is placed in the source job of its source (§7), in `ThumbnailGenerator`, so one source is decoded by one job at a time, whichever requests are for it. The order in which items reach the slots is their class and order on the socket.
 The client revalidates a held image by sending its `ETag` (§5), and the web client does not yet request folder and archive tiles again after the daemon's own changes.
