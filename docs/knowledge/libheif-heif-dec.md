@@ -103,6 +103,6 @@ The Rust decode times used a release build of the `image` crate 0.25.10 with onl
 ## Implication
 
 This is the premise of using heif-dec for HEIC/HEIF/AVIF images with alpha and as a fallback, while ffmpeg reads the primary image ([Thumbnail Design §10.1](../design/thumbnail.md#read-heif-and-avif-as-ppm-and-use-heif-dec-for-alpha)).
-`decode_heif` in [heif.rs](../../daemon/modules/engine/src/core/media/heif.rs#L16) asks for `image.tiff` first and retries with a level-0 PNG when heif-dec reports `TIFF support has not been compiled in.` or `Unknown file type` (the latter is libheif before 1.19).
+`decode_heif` in [heif_dec.rs](../../daemon/modules/engine/src/core/media/heif_dec.rs#L34) asks for `image.tiff` first and retries with a level-0 PNG when heif-dec reports `TIFF support has not been compiled in.` or `Unknown file type` (the latter is libheif before 1.19).
 `require_heif_dec` in [media_check.rs](../../daemon/entrypoints/daemon/src/media_check.rs#L42) reads the help from stdout and stderr at startup and requires libheif 1.17 or newer by checking `--png-compression-level`, which the PNG fallback passes.
 The Docker image installs libheif 1.23.6 from Debian trixie, which has libtiff and uses TIFF. Homebrew's libheif depends on `libtiff` and has the same output. Ubuntu 26.04's 1.21.2 is built without libtiff and uses the PNG fallback.

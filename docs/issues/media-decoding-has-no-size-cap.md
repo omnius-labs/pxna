@@ -22,7 +22,7 @@ All three requests returned `200`. The daemon did not reject the input or bound 
 
 - [image.rs#L57](../../daemon/modules/engine/src/core/media/image.rs#L57) — `read_exif` opens the file and passes the whole reader to kamadak-exif, with no length check
 - [generator.rs#L405](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L405) — the image path reads the whole file with `tokio::fs::read`
-- [ffmpeg.rs#L62](../../daemon/modules/engine/src/core/media/ffmpeg.rs#L62) — `extract_image_pixels` writes a PPM to stdout; the compressed input can be tiny while the output is 3 bytes per pixel
+- [ffmpeg.rs#L31](../../daemon/modules/engine/src/core/media/ffmpeg.rs#L31) — `extract_image_pixels` writes a PPM to stdout; the compressed input can be tiny while the output is 3 bytes per pixel
 - [process.rs#L9](../../daemon/modules/engine/src/core/media/process.rs#L9) — `run` collects all of stdout into one `Vec<u8>`
 - [converter.rs#L40](../../daemon/modules/engine/src/core/image/converter.rs#L40) — `decode` builds a `DynamicImage` without `image::Limits`
 - [generator.rs#L186](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L186) — image and video permits plus their display counterparts, each sized by the same option

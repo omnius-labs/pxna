@@ -378,7 +378,7 @@ mod tests {
         time::{Duration as StdDuration, SystemTime},
     };
 
-    use crate::service::{ArchiveRuntime, LocalStorageDriver, MediaOptions, MediaTools, StorageService, WorkBudget};
+    use crate::service::{ArchiveRuntime, Ffprobe, LocalStorageDriver, StorageService, WorkBudget};
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use sevenz_rust2::{ArchiveEntry as SevenZipEntry, ArchiveWriter, SourceReader};
@@ -400,7 +400,7 @@ mod tests {
         state: PathBuf,
         /// Where the name index file lives, as under the listing state directory in the daemon.
         names: PathBuf,
-        media: MediaOptions,
+        ffprobe: PathBuf,
     }
 
     impl Fixture {
@@ -415,7 +415,7 @@ mod tests {
                 root,
                 state,
                 names,
-                media: MediaOptions::default(),
+                ffprobe: PathBuf::from("ffprobe"),
             })
         }
 
@@ -484,7 +484,7 @@ mod tests {
                 libraries,
                 ScanResources {
                     storage,
-                    tools: MediaTools::new(self.media.clone(), SCAN_HANG),
+                    ffprobe: Ffprobe::new(self.ffprobe.clone(), SCAN_HANG),
                     budget,
                 },
                 names,
@@ -898,7 +898,7 @@ mod tests {
             "#!/bin/sh\ncd \"${0%/*}\" || exit 1\n: > started\nwhile [ -e started ] && [ ! -e release ]; do sleep 0.01; done\nexit 1\n",
         )?;
         std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o755))?;
-        fixture.media.ffprobe_path = ffprobe;
+        fixture.ffprobe = ffprobe;
 
         let service = fixture.service("UTC", 0).await?;
         service.scan(LIBRARY)?;

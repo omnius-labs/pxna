@@ -9,10 +9,10 @@ use rand::{SeedableRng as _, rngs::ChaCha20Rng};
 use crate::{
     prelude::*,
     service::{
-        ArchiveOptions, ArchiveRuntime, AuthService, DatabaseBootstrap, LibraryBrowser, LibraryChangeDispatcher, LibraryConfig, LibraryMutationService, ListingConfig,
-        ListingObserver, ListingSnapshots, LocalStorageDriver, MediaInfoService, MediaOptions, MediaTools, NameIndex, PreferencesService, RATING_TAG_OBSERVER, RatingTagObserver,
-        RatingTagService, SHELF_OBSERVER, ScanResources, ShelfObserver, ShelfService, StorageService, ThumbnailGenerator, ThumbnailObserver, ThumbnailOptions, TimelineConfig,
-        TimelineObserver, TimelineService, TreeWalker, UploadService, VideoOptions, VideoService, WorkBudget, WorkOptions, WorkPools, WorkScheduler,
+        ArchiveOptions, ArchiveRuntime, AuthService, DatabaseBootstrap, Ffmpeg, Ffprobe, HeifDec, LibraryBrowser, LibraryChangeDispatcher, LibraryConfig, LibraryMutationService,
+        ListingConfig, ListingObserver, ListingSnapshots, LocalStorageDriver, MediaInfoService, MediaOptions, NameIndex, PreferencesService, RATING_TAG_OBSERVER,
+        RatingTagObserver, RatingTagService, SHELF_OBSERVER, ScanResources, ShelfObserver, ShelfService, StorageService, ThumbnailGenerator, ThumbnailObserver, ThumbnailOptions,
+        TimelineConfig, TimelineObserver, TimelineService, TreeWalker, UploadService, VideoOptions, VideoService, WorkBudget, WorkOptions, WorkPools, WorkScheduler,
     },
 };
 
@@ -93,12 +93,14 @@ impl Engine {
         ));
         let db = DatabaseBootstrap::connect(&state_dir).await?;
         let rating_tags = Arc::new(RatingTagService::new(db.clone()).await?);
+        let media_timeout = conf.thumbnail.video_timeout;
+        let ffprobe = Ffprobe::new(conf.media.ffprobe_path.clone(), media_timeout);
         let timeline = TimelineService::open(
             &conf.timeline,
             &conf.libraries,
             ScanResources {
                 storage: storage.clone(),
-                tools: MediaTools::new(conf.media.clone(), conf.thumbnail.video_timeout),
+                ffprobe: ffprobe.clone(),
                 budget: budget.clone(),
             },
             names.clone(),
@@ -111,12 +113,13 @@ impl Engine {
         let shelves = Arc::new(ShelfService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?);
         // The order of the observers is the fixed order in which every commit reserves its queue slots.
         let changes = Arc::new(LibraryChangeDispatcher::new());
-        let media_info = Arc::new(MediaInfoService::new(conf.media.clone(), conf.thumbnail.video_timeout, budget));
+        let media_info = Arc::new(MediaInfoService::new(ffprobe, budget));
         let thumbnails = ThumbnailGenerator::open(
             storage.clone(),
             &Self::thumbnail_cache_dir(&state_dir),
             conf.thumbnail.clone(),
-            conf.media.clone(),
+            Ffmpeg::new(conf.media.ffmpeg_path.clone(), media_timeout),
+            HeifDec::new(conf.media.heif_dec_path.clone(), media_timeout),
             media_info.clone(),
             pools.clone(),
         )

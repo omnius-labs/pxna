@@ -12,7 +12,7 @@ use tracing::{Instrument as _, Span, field::Empty};
 use crate::{
     core::{
         image::{ImageConvertOptions, ImageConverter, SizeSteps},
-        media::{FrameSpec, MediaKind, MediaOptions, MediaTools},
+        media::{Ffmpeg, FrameSpec, HeifDec, MediaKind},
         thumbnail::{
             cache::{CacheBucket, CachedImage, ThumbnailCache, ThumbnailCacheOptions},
             key::{ThumbnailKey, ThumbnailKeyHasher},
@@ -111,7 +111,8 @@ struct Inner {
     fs: Arc<StorageService>,
     cache: ThumbnailCache,
     selection: super::selection::RepresentativeSelection,
-    tools: MediaTools,
+    ffmpeg: Ffmpeg,
+    heif_dec: HeifDec,
     media_info: Arc<MediaInfoService>,
     sizes: SizeSteps,
     display_sizes: SizeSteps,
@@ -268,7 +269,8 @@ impl ThumbnailGenerator {
         fs: Arc<StorageService>,
         cache_dir: &Path,
         options: ThumbnailOptions,
-        media: MediaOptions,
+        ffmpeg: Ffmpeg,
+        heif_dec: HeifDec,
         media_info: Arc<MediaInfoService>,
         pools: WorkPools,
     ) -> Result<Self> {
@@ -287,7 +289,8 @@ impl ThumbnailGenerator {
                 selection: super::selection::RepresentativeSelection::new(),
                 fs,
                 cache,
-                tools: MediaTools::new(media, options.video_timeout),
+                ffmpeg,
+                heif_dec,
                 media_info,
                 sizes,
                 display_sizes,
@@ -795,7 +798,7 @@ impl Inner {
         if !specs.iter().any(|spec| spec.shape == OutputShape::Sprite) {
             positions.truncate(1);
         }
-        let frames = self.tools.extract_frames(file, &positions, READ_CLASS).await?;
+        let frames = self.ffmpeg.extract_frames(file, &positions, READ_CLASS).await?;
 
         permit
             .run_blocking(move || -> Result<Vec<Result<CachedImage>>> {
@@ -867,16 +870,16 @@ impl Inner {
     async fn decode_ffmpeg_image(&self, source: &ResolvedStoragePath, file: &Path, kind: MediaKind, class: WorkClass) -> Result<Vec<u8>> {
         let heif_decodable = kind == MediaKind::HeifImage || Self::is_avif(source);
         if !heif_decodable {
-            return self.tools.extract_image(file, class).await;
+            return self.ffmpeg.extract_image(file, class).await;
         }
         if self.has_alpha(source, class).await? {
-            return self.tools.decode_heif(file, class).await;
+            return self.heif_dec.decode_heif(file, class).await;
         }
-        match self.tools.extract_image_pixels(file, class).await {
+        match self.ffmpeg.extract_image_pixels(file, class).await {
             Ok(image) => Ok(image),
             Err(error) => {
                 warn!(error = ?error, "ffmpeg failed to decode a HEIF or AVIF image, so heif-dec reads it instead");
-                self.tools.decode_heif(file, class).await
+                self.heif_dec.decode_heif(file, class).await
             }
         }
     }
@@ -975,6 +978,7 @@ mod tests {
     use testresult::TestResult;
 
     use crate::{
+        core::media::{Ffprobe, MediaOptions},
         core::nfs::FileStorageLocal,
         core::work::{WorkBudget, WorkClass, WorkOptions, WorkScheduler},
         service::{ArchiveOptions, ArchiveRuntime, ImageExif, MediaInfo},
@@ -1009,8 +1013,18 @@ mod tests {
             let pools = WorkPools::new(&scheduler, &WorkOptions::default());
             let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &dir.path().join("archive-cache"), budget.clone()).await?);
             let fs = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget.clone())), runtime));
-            let media_info = Arc::new(MediaInfoService::new(media.clone(), options.video_timeout, budget));
-            let generator = ThumbnailGenerator::open(fs, &dir.path().join("thumbnail"), options, media, media_info, pools).await?;
+            let timeout = options.video_timeout;
+            let media_info = Arc::new(MediaInfoService::new(Ffprobe::new(media.ffprobe_path, timeout), budget));
+            let generator = ThumbnailGenerator::open(
+                fs,
+                &dir.path().join("thumbnail"),
+                options,
+                Ffmpeg::new(media.ffmpeg_path, timeout),
+                HeifDec::new(media.heif_dec_path, timeout),
+                media_info,
+                pools,
+            )
+            .await?;
             Ok(Self { dir, generator })
         }
 
