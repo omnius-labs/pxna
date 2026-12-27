@@ -132,9 +132,22 @@ jobs:
           shared-key: "ubuntu-latest-lint"
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: "true"
-          cache-workspace-crates: "true"
+          cache-targets: "false"
           workspaces: |
             daemon -> target
+
+      - name: Setup kache
+        uses: kunobi-ninja/kache-action@a4e048218bb20d769640f2620a28987cc2361edd
+        with:
+          version: "2.6.0"
+          cache-key-prefix: kache-ubuntu-latest-lint
+          cache-key-salt: ${{ github.sha }}
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          cache-executables: "true"
+          cache-c-cpp: "true"
+          cache-dir: ${{ runner.temp }}/kache
+          pr-comment: "false"
+          job-summary: "true"
 
       - name: Lint
         run: cargo make lint
@@ -196,9 +209,22 @@ jobs:
           shared-key: "${{ matrix.os }}-test"
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: "true"
-          cache-workspace-crates: "true"
+          cache-targets: "false"
           workspaces: |
             daemon -> target
+
+      - name: Setup kache
+        uses: kunobi-ninja/kache-action@a4e048218bb20d769640f2620a28987cc2361edd
+        with:
+          version: "2.6.0"
+          cache-key-prefix: kache-${{ matrix.os }}-test
+          cache-key-salt: ${{ github.sha }}
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          cache-executables: "true"
+          cache-c-cpp: "true"
+          cache-dir: ${{ runner.temp }}/kache
+          pr-comment: "false"
+          job-summary: "true"
 
       - name: Install libheif and ffmpeg 9 (Linux)
         if: runner.os == 'Linux'
