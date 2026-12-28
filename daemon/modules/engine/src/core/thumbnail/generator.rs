@@ -12,7 +12,7 @@ use tracing::{Instrument as _, Span, field::Empty};
 use crate::{
     core::{
         image::{ImageConvertOptions, ImageConverter, SizeSteps},
-        media::{FrameSpec, MediaKind, MediaOptions, MediaTools},
+        media::{ExternalImageDecoder, ExternalImageFormat, Ffmpeg, FrameSpec, MediaKind},
         thumbnail::{
             cache::{CacheBucket, CachedImage, ThumbnailCache, ThumbnailCacheOptions},
             key::{ThumbnailKey, ThumbnailKeyHasher},
@@ -111,7 +111,8 @@ struct Inner {
     fs: Arc<StorageService>,
     cache: ThumbnailCache,
     selection: super::selection::RepresentativeSelection,
-    tools: MediaTools,
+    ffmpeg: Ffmpeg,
+    external_images: ExternalImageDecoder,
     media_info: Arc<MediaInfoService>,
     sizes: SizeSteps,
     display_sizes: SizeSteps,
@@ -268,7 +269,8 @@ impl ThumbnailGenerator {
         fs: Arc<StorageService>,
         cache_dir: &Path,
         options: ThumbnailOptions,
-        media: MediaOptions,
+        ffmpeg: Ffmpeg,
+        external_images: ExternalImageDecoder,
         media_info: Arc<MediaInfoService>,
         pools: WorkPools,
     ) -> Result<Self> {
@@ -287,7 +289,8 @@ impl ThumbnailGenerator {
                 selection: super::selection::RepresentativeSelection::new(),
                 fs,
                 cache,
-                tools: MediaTools::new(media, options.video_timeout),
+                ffmpeg,
+                external_images,
                 media_info,
                 sizes,
                 display_sizes,
@@ -718,7 +721,7 @@ impl Inner {
                 }
                 MediaKind::FfmpegImage | MediaKind::HeifImage => {
                     let decode = perf_span!("thumbnail_external_decode", bytes = Empty);
-                    let input = self.decode_ffmpeg_image(target, file.path(), kind, READ_CLASS).instrument(decode.clone()).await?;
+                    let input = self.decode_external_image(target, file.path(), kind, READ_CLASS).instrument(decode.clone()).await?;
                     decode.record("bytes", input.len());
                     self.convert_many(permit, input, specs.to_vec()).await?
                 }
@@ -795,7 +798,7 @@ impl Inner {
         if !specs.iter().any(|spec| spec.shape == OutputShape::Sprite) {
             positions.truncate(1);
         }
-        let frames = self.tools.extract_frames(file, &positions, READ_CLASS).await?;
+        let frames = self.ffmpeg.extract_frames(file, &positions, READ_CLASS).await?;
 
         permit
             .run_blocking(move || -> Result<Vec<Result<CachedImage>>> {
@@ -862,30 +865,11 @@ impl Inner {
             .await?
     }
 
-    /// ffmpeg で読む画像をデコードする。HEIC/HEIF/AVIF は PPM、それ以外（JXL、JP2）は PNG を使う。
-    /// アルファ付きの HEIC/HEIF/AVIF は heif-dec に回し、ffmpeg が失敗したときも heif-dec で読み直す。
-    async fn decode_ffmpeg_image(&self, source: &ResolvedStoragePath, file: &Path, kind: MediaKind, class: WorkClass) -> Result<Vec<u8>> {
-        let heif_decodable = kind == MediaKind::HeifImage || Self::is_avif(source);
-        if !heif_decodable {
-            return self.tools.extract_image(file, class).await;
-        }
-        if self.has_alpha(source, class).await? {
-            return self.tools.decode_heif(file, class).await;
-        }
-        match self.tools.extract_image_pixels(file, class).await {
-            Ok(image) => Ok(image),
-            Err(error) => {
-                warn!(error = ?error, "ffmpeg failed to decode a HEIF or AVIF image, so heif-dec reads it instead");
-                self.tools.decode_heif(file, class).await
-            }
-        }
-    }
-
-    /// 拡張子が avif の file か。アルファを保持できる heif-dec に回せるかの判定に使う。
-    fn is_avif(source: &ResolvedStoragePath) -> bool {
-        Self::file_name(&source.path().to_nested_path_buf())
-            .rsplit_once('.')
-            .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("avif"))
+    /// Decodes an image that the `image` crate does not read. The alpha is looked up only when the decoder needs it.
+    async fn decode_external_image(&self, source: &ResolvedStoragePath, file: &Path, kind: MediaKind, class: WorkClass) -> Result<Vec<u8>> {
+        let format = ExternalImageFormat::new(kind, Self::file_name(&source.path().to_nested_path_buf()));
+        let has_alpha = format.needs_alpha() && self.has_alpha(source, class).await?;
+        self.external_images.decode(file, format, has_alpha, class).await
     }
 
     /// 画像がアルファの補助画像を持つか。probe に失敗したときは、アルファを見落とさないよう heif-dec に回す。
@@ -975,6 +959,7 @@ mod tests {
     use testresult::TestResult;
 
     use crate::{
+        core::media::{Ffprobe, HeifDec, MediaOptions},
         core::nfs::FileStorageLocal,
         core::work::{WorkBudget, WorkClass, WorkOptions, WorkScheduler},
         service::{ArchiveOptions, ArchiveRuntime, ImageExif, MediaInfo},
@@ -1009,8 +994,11 @@ mod tests {
             let pools = WorkPools::new(&scheduler, &WorkOptions::default());
             let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &dir.path().join("archive-cache"), budget.clone()).await?);
             let fs = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget.clone())), runtime));
-            let media_info = Arc::new(MediaInfoService::new(media.clone(), options.video_timeout, budget));
-            let generator = ThumbnailGenerator::open(fs, &dir.path().join("thumbnail"), options, media, media_info, pools).await?;
+            let timeout = options.video_timeout;
+            let media_info = Arc::new(MediaInfoService::new(Ffprobe::new(media.ffprobe_path, timeout), budget));
+            let ffmpeg = Ffmpeg::new(media.ffmpeg_path, timeout);
+            let external_images = ExternalImageDecoder::new(ffmpeg.clone(), HeifDec::new(media.heif_dec_path, timeout));
+            let generator = ThumbnailGenerator::open(fs, &dir.path().join("thumbnail"), options, ffmpeg, external_images, media_info, pools).await?;
             Ok(Self { dir, generator })
         }
 

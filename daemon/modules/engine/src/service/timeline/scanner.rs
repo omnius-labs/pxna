@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     model::{FsEntry, FsEntryDetail, NestedPathBuf},
-    service::{ArchiveIdentity, FileStorageArchive, ImageInspector, MediaKind, MediaTools, SourceFingerprint, StorageService, WorkBudget, WorkClass},
+    service::{ArchiveIdentity, Ffprobe, FileStorageArchive, ImageInspector, MediaKind, SourceFingerprint, StorageService, WorkBudget, WorkClass},
 };
 
 use super::{DateRules, TimelineBatch, TimelineDate, TimelineFileVersion, TimelineIndex, TimelineKind, TimelineRow, TimelineZone};
@@ -32,7 +32,7 @@ const LOCAL_READS: usize = 4;
 /// Shared resources used to enumerate files and read media metadata.
 pub struct ScanResources {
     pub storage: Arc<StorageService>,
-    pub tools: MediaTools,
+    pub ffprobe: Ffprobe,
     pub budget: Arc<WorkBudget>,
 }
 
@@ -126,7 +126,7 @@ pub struct TimelineScanner {
     budget: Arc<WorkBudget>,
     index: Arc<TimelineIndex>,
     names: Arc<NameIndex>,
-    tools: MediaTools,
+    ffprobe: Ffprobe,
     zone: TimelineZone,
     rules: DateRules,
     extractions: Arc<Semaphore>,
@@ -142,7 +142,7 @@ impl TimelineScanner {
             budget: resources.budget,
             index,
             names,
-            tools: resources.tools,
+            ffprobe: resources.ffprobe,
             zone,
             rules,
             extractions: Arc::new(Semaphore::new(limits.extractions)),
@@ -565,10 +565,10 @@ impl TimelineScanner {
             MediaKind::Video => {
                 let background = self.budget.io().ticket(WorkClass::Background).acquire().await.ok()?;
                 let permit = self.probes.clone().acquire_owned().await.ok()?;
-                let tools = self.tools.clone();
+                let ffprobe = self.ffprobe.clone();
                 let path = file.to_path_buf();
                 let result = background
-                    .run_with(permit, async move { tools.probe_creation_time(&path, WorkClass::Background).await })
+                    .run_with(permit, async move { ffprobe.probe_creation_time(&path, WorkClass::Background).await })
                     .await
                     .ok()?;
                 match result {
@@ -672,7 +672,7 @@ impl TimelineScanner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::{ArchiveRuntime, LocalStorageDriver, MediaOptions};
+    use crate::service::{ArchiveRuntime, LocalStorageDriver};
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
@@ -709,14 +709,8 @@ mod tests {
         let scanner = TimelineScanner::new(
             ScanResources {
                 storage: storage.clone(),
-                tools: MediaTools::new(
-                    MediaOptions {
-                        // A missing executable is a deterministic failed probe after admission.
-                        ffprobe_path: dir.path().join("absent-ffprobe"),
-                        ..Default::default()
-                    },
-                    std::time::Duration::from_secs(1),
-                ),
+                // A missing executable is a deterministic failed probe after admission.
+                ffprobe: Ffprobe::new(dir.path().join("absent-ffprobe"), std::time::Duration::from_secs(1)),
                 budget: budget.clone(),
             },
             index,
@@ -760,7 +754,7 @@ mod tests {
         let scanner = TimelineScanner::new(
             ScanResources {
                 storage: storage.clone(),
-                tools: MediaTools::new(MediaOptions::default(), std::time::Duration::from_secs(1)),
+                ffprobe: Ffprobe::new("ffprobe".into(), std::time::Duration::from_secs(1)),
                 budget: budget.clone(),
             },
             index,

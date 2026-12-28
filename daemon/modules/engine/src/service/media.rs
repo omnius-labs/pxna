@@ -2,7 +2,6 @@ use std::{
     collections::{HashMap, VecDeque},
     path::Path,
     sync::{Arc, Weak},
-    time::Duration,
 };
 
 use tokio::sync::Semaphore;
@@ -10,17 +9,17 @@ use tokio::sync::Semaphore;
 use super::{ArchiveIdentity, ResolvedStoragePath, SourceFingerprint};
 use crate::{
     core::{
-        media::{MediaKind, MediaOptions},
+        media::MediaKind,
         work::{WorkBudget, WorkClass},
     },
     prelude::*,
 };
 
-pub use crate::core::media::{CreationTime, ImageExif, ImageInfo, ImageInspector, MediaInfo, MediaTools, VideoInfo};
+pub use crate::core::media::{ExternalImageDecoder, Ffmpeg, Ffprobe, HeifDec, ImageExif, ImageInfo, ImageInspector, MediaInfo, ProbedImage, VideoInfo};
 
 /// メディア情報とフレーム列の長さ取得が共有する process 内 LRU。
 pub struct MediaInfoService {
-    tools: MediaTools,
+    ffprobe: Ffprobe,
     cache: Mutex<VecDeque<(String, MediaInfo)>>,
     permits: Arc<Semaphore>,
     guards: Mutex<HashMap<String, Weak<TokioMutex<()>>>>,
@@ -28,9 +27,9 @@ pub struct MediaInfoService {
 }
 
 impl MediaInfoService {
-    pub fn new(options: MediaOptions, timeout: Duration, budget: Arc<WorkBudget>) -> Self {
+    pub fn new(ffprobe: Ffprobe, budget: Arc<WorkBudget>) -> Self {
         Self {
-            tools: MediaTools::new(options, timeout),
+            ffprobe,
             cache: Mutex::new(VecDeque::new()),
             permits: Arc::new(Semaphore::new(2)),
             guards: Mutex::new(HashMap::new()),
@@ -119,7 +118,7 @@ impl MediaInfoService {
                 Ok(to_info(image(width, height), 0, false, exif))
             }
             Some(MediaKind::FfmpegImage | MediaKind::HeifImage) => {
-                let (width, height, rotation, has_alpha) = self.tools.probe_image_size(file, class).await?;
+                let probed = self.ffprobe.probe_image_size(file, class).await?;
                 let path = file.to_path_buf();
                 let exif = self
                     .budget
@@ -129,9 +128,9 @@ impl MediaInfoService {
                     .await?
                     .run_blocking(move || ImageInspector::read_exif(&path))
                     .await?;
-                Ok(to_info(image(width, height), rotation, has_alpha, exif))
+                Ok(to_info(image(probed.width, probed.height), probed.rotation, probed.has_alpha, exif))
             }
-            Some(MediaKind::Video) | None => Ok(MediaInfo::Video(self.tools.probe_video_info(file, class).await?)),
+            Some(MediaKind::Video) | None => Ok(MediaInfo::Video(self.ffprobe.probe_video_info(file, class).await?)),
         }
     }
 

@@ -1,12 +1,29 @@
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use tokio::process::Command;
 
 use super::process;
-use crate::core::work::WorkClass;
-use crate::prelude::*;
+use crate::{core::work::WorkClass, prelude::*};
 
-impl super::MediaTools {
+/// Runs libheif's heif-dec as an external process to decode HEIF images.
+///
+/// It is not linked into the daemon, so a broken image that crashes heif-dec does not take the daemon with it, and a run
+/// past its deadline is stopped by killing the process. The process is also killed when the call is dropped.
+#[derive(Debug, Clone)]
+pub struct HeifDec {
+    path: PathBuf,
+    timeout: Duration,
+}
+
+impl HeifDec {
+    /// `path` is a name to look up in `PATH` or an absolute path, and `timeout` is the deadline of one run.
+    pub fn new(path: PathBuf, timeout: Duration) -> Self {
+        Self { path, timeout }
+    }
+
     /// Decode the primary image of a HEIF file with libheif's heif-dec.
     /// heif-dec assembles tiles and applies `irot` and `imir`.
     ///
@@ -18,18 +35,18 @@ impl super::MediaTools {
         let output_dir = tempfile::tempdir()?;
         let tiff_path = output_dir.path().join("image.tiff");
 
-        let mut command = Command::new(&self.options.heif_dec_path);
+        let mut command = Command::new(&self.path);
         command.arg(file).arg(&tiff_path);
-        match self.run(command, class).await {
+        match process::run(command, self.timeout, class).await {
             Ok(_) => return process::read_output(&tiff_path, file).await,
             Err(error) if Self::tiff_output_is_unsupported(&error) => {}
             Err(error) => return Err(error),
         }
 
         let png_path = output_dir.path().join("image.png");
-        let mut command = Command::new(&self.options.heif_dec_path);
+        let mut command = Command::new(&self.path);
         command.args(["--png-compression-level", "0"]).arg(file).arg(&png_path);
-        self.run(command, class).await?;
+        process::run(command, self.timeout, class).await?;
         // A file with several top-level images gets numbered names from heif-dec, so this exact name is not created.
         process::read_output(&png_path, file).await
     }
@@ -45,14 +62,20 @@ impl super::MediaTools {
 
 #[cfg(test)]
 mod tests {
-    use super::super::MediaTools;
-    use crate::prelude::*;
+    use super::*;
 
     #[test]
     fn recognizes_a_rejected_tiff_output() {
-        let unsupported = |message: &str| MediaTools::tiff_output_is_unsupported(&Error::new(ErrorKind::UnsupportedType).with_internal_message(message.to_string()));
+        let unsupported = |message: &str| HeifDec::tiff_output_is_unsupported(&Error::new(ErrorKind::UnsupportedType).with_internal_message(message.to_string()));
         assert!(unsupported("heif-dec failed: TIFF support has not been compiled in."));
         assert!(unsupported("heif-dec failed: Unknown file type in /tmp/image.tiff"));
         assert!(!unsupported("heif-dec failed: Could not decode image: invalid"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_heif_dec_is_reported_as_an_environment_problem() {
+        let heif_dec = HeifDec::new(PathBuf::from("/nonexistent/heif-dec"), Duration::from_secs(5));
+        let error = heif_dec.decode_heif(Path::new("a.heic"), WorkClass::Foreground).await.unwrap_err();
+        assert_eq!(*error.kind(), ErrorKind::UnexpectedError);
     }
 }
