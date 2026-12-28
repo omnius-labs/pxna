@@ -98,17 +98,18 @@ pub(crate) mod tests {
     use axum::body::Body;
     use http::{Method, StatusCode};
     use jiff::{SignedDuration, Timestamp};
-    use omnius_pxna_engine::service::ArchiveOptions;
     use serde_json::{Value, json};
     use testresult::TestResult;
     use tower::ServiceExt as _;
 
-    use super::*;
-    use crate::usecase::operation::OperationStatus;
-    use crate::{interface::binary_body::BinaryBody, interface::error::ApiError};
+    use omnius_pxna_engine::service::ArchiveOptions;
     use omnius_pxna_engine::service::{DatabaseBootstrap, FilterRequest, ListOptions, ListRequest, Place, Scope, ScopeListing, ScopeRequest};
 
     pub(crate) use crate::interface::test_support::*;
+    use crate::usecase::operation::OperationStatus;
+    use crate::{interface::binary_body::BinaryBody, interface::error::ApiError};
+
+    use super::*;
 
     #[tokio::test]
     async fn synchronous_mutations_and_binary_limit() -> TestResult {
@@ -265,7 +266,7 @@ pub(crate) mod tests {
         for (path, recursive, old, modified) in before {
             let folder = state.conf.libraries[0].path.join(path.trim_start_matches('/'));
             // With the folder mtime put back, only an explicit invalidation can change the id.
-            filetime::set_file_mtime(&folder, filetime::FileTime::from_system_time(modified))?;
+            std::fs::set_times(&folder, std::fs::FileTimes::new().set_modified(modified))?;
             let new = cached_listing(state, &path, recursive).await?;
             assert_ne!(old.snapshot, new.snapshot, "an ancestor of the changed Entry: {path}, recursive={recursive}");
             listings.push(new);
@@ -396,7 +397,7 @@ pub(crate) mod tests {
         let operation = state.operations.copy(&merge).await?;
         assert_eq!(wait_operation(state, &operation.id).await?.status, OperationStatus::Succeeded);
         changed_listings(state, before).await?;
-        filetime::set_file_mtime(&child_dir, filetime::FileTime::from_system_time(child_modified))?;
+        std::fs::set_times(&child_dir, std::fs::FileTimes::new().set_modified(child_modified))?;
         let child_after = cached_listing(state, child_path, true).await?;
         assert_ne!(
             child_before.snapshot, child_after.snapshot,

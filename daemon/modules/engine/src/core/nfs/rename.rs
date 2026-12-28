@@ -59,8 +59,9 @@ mod sys {
         io::Errno,
     };
 
-    use super::RenameOutcome;
     use crate::prelude::*;
+
+    use super::RenameOutcome;
 
     pub const CROSS_DEVICE_ERROR: i32 = Errno::XDEV.raw_os_error();
 
@@ -86,8 +87,9 @@ mod sys {
         Storage::FileSystem::MoveFileExW,
     };
 
-    use super::RenameOutcome;
     use crate::prelude::*;
+
+    use super::RenameOutcome;
 
     pub const CROSS_DEVICE_ERROR: i32 = ERROR_NOT_SAME_DEVICE as i32;
 
@@ -120,8 +122,9 @@ mod sys {
 mod sys {
     use std::path::Path;
 
-    use super::RenameOutcome;
     use crate::prelude::*;
+
+    use super::RenameOutcome;
 
     pub const CROSS_DEVICE_ERROR: i32 = -1;
 

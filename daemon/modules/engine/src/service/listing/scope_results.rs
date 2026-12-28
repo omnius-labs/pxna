@@ -1,5 +1,4 @@
 use crate::model::Entry;
-
 use crate::service::listing::{ListOptions, ListingSource, MergedPage, MergedSources, ScopeLocation};
 
 /// An Entry of a Scope's listing, with the Library it is in.
@@ -78,11 +77,12 @@ mod tests {
 
     use omnius_core_base::clock::Clock as _;
 
-    use super::*;
     use crate::service::listing::{
         ListingEntries, ListingSnapshot,
         test_support::{Conditions, clock, entry, file, folder, location, snapshot, snapshots, walked},
     };
+
+    use super::*;
 
     fn options(offset: u64, limit: u32, query: Option<&str>) -> ListOptions {
         let conditions = Conditions {

@@ -17,7 +17,6 @@ use omnius_pxna_engine::{
     service::{Thumbnail, ThumbnailRequest, ThumbnailVariant, WorkClass},
 };
 
-use super::message::{ClientMessage, FrameCodec, FrameHeader, ItemKind, RequestClass, ServerMessage, Shape, WantedItem};
 use crate::{
     interface::error::ApiError,
     interface::features::sockets::image::{ImageSocketLimits, SocketSlot},
@@ -25,6 +24,8 @@ use crate::{
     prelude::*,
     state::DaemonState,
 };
+
+use super::message::{ClientMessage, FrameCodec, FrameHeader, ItemKind, RequestClass, ServerMessage, Shape, WantedItem};
 
 /// Close codes the client acts on (Image Socket Design §3).
 struct CloseCode;
@@ -619,11 +620,13 @@ impl Run {
 
 #[cfg(test)]
 mod tests {
-    use omnius_pxna_engine::service::ArchiveOptions;
     use testresult::TestResult;
 
-    use super::*;
+    use omnius_pxna_engine::service::ArchiveOptions;
+
     use crate::interface::{features::sockets::image::test_support::read_frame, server::tests::fixture};
+
+    use super::*;
 
     fn item(id: u64, class: RequestClass, order: f64) -> WantedItem {
         WantedItem {

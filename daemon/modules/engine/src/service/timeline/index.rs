@@ -1,15 +1,17 @@
 use std::{collections::HashMap, path::Path};
 
 use jiff::{Timestamp, civil::Date};
-use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 use sqlx::{
     Row as _, Sqlite, SqlitePool, Transaction,
     query::Query,
     sqlite::{SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqliteRow},
 };
 
-use super::{TimelineDate, TimelineZone};
+use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
+
 use crate::{prelude::*, service::listing::ExcludePatterns};
+
+use super::{TimelineDate, TimelineZone};
 
 const DATABASE_FILE_NAME: &str = "index.db";
 
@@ -1268,8 +1270,9 @@ ON CONFLICT (library_id, path) DO UPDATE SET
 mod tests {
     use testresult::TestResult;
 
-    use super::*;
     use crate::service::timeline::TimelineDateSource;
+
+    use super::*;
 
     fn row(path: &str, file_path: &str, date: &str) -> TimelineRow {
         TimelineRow {

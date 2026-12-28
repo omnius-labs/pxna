@@ -1,6 +1,6 @@
-use crate::model::Entry;
 use std::sync::Arc;
 
+use crate::model::Entry;
 use crate::service::listing::{EntryPosition, ListOptions, ListSort, ListingSnapshot, ScopeLocation};
 
 /// One listing that is merged with others: a location's snapshot with that location's options, which carry the rating and tag selection of its Library.

@@ -4,10 +4,10 @@ use std::{
     sync::Arc,
 };
 
+use crate::base::util::SingleFlight;
 use crate::prelude::*;
 
 use super::identity::ArchiveIdentity;
-use crate::base::util::SingleFlight;
 
 /// cache が保持する値の概算 heap size。
 pub(super) trait EstimatedSize {
@@ -180,8 +180,9 @@ impl<V> IndexCacheState<V> {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::*;
     use crate::core::nfs::SourceFingerprint;
+
+    use super::*;
 
     #[derive(Debug)]
     struct Sized(u64);

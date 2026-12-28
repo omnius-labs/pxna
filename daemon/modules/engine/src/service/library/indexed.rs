@@ -1,10 +1,10 @@
-use crate::model::Entry;
 use std::sync::Arc;
 
-use crate::service::WorkClass;
 use futures::StreamExt as _;
 use tokio::sync::Semaphore;
 
+use crate::model::Entry;
+use crate::service::WorkClass;
 use crate::{
     prelude::*,
     service::library::LibraryConfig,
@@ -177,10 +177,9 @@ mod tests {
         time::Duration,
     };
 
-    use crate::model::Rating;
     use testresult::TestResult;
 
-    use super::*;
+    use crate::model::Rating;
     use crate::service::{
         Engine,
         library::mutation::tests::{state, state_with_clock},
@@ -189,6 +188,8 @@ mod tests {
             test_support::{Conditions, scope, write_7z},
         },
     };
+
+    use super::*;
 
     const LIBRARY: &str = "test";
     const USER: &str = "owner";

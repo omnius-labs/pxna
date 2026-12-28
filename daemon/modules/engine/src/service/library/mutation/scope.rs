@@ -1,15 +1,15 @@
 //! The scope through which the daemon changes the tree under a Library, and the service that opens it
 //! (Library Mutation Design §2).
 
-use crate::model::Entry;
 use std::{path::Path, sync::Arc};
 
+use tokio_util::sync::CancellationToken;
+
+use crate::model::Entry;
 use crate::{
     model::{FsEntryDetail, NestedPath, NestedPathBuf},
     service::{ConflictPolicy, ResolvedStoragePath, StagingFile, StorageService, WorkClass},
 };
-use tokio_util::sync::CancellationToken;
-
 use crate::{
     prelude::*,
     service::library::LibraryConfig,
@@ -289,20 +289,22 @@ impl LibraryMutation {
 mod tests {
     use std::{path::PathBuf, pin::pin, sync::Arc, time::Duration};
 
-    use crate::service::{ArchiveRuntime, ConflictPolicy, LocalStorageDriver, Publish, StorageService, WorkBudget};
-    use omnius_core_base::{
-        clock::ClockUtc,
-        tsid::{TsidProvider, TsidProviderImpl},
-    };
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
     use tokio_util::sync::CancellationToken;
 
-    use super::*;
+    use omnius_core_base::{
+        clock::ClockUtc,
+        tsid::{TsidProvider, TsidProviderImpl},
+    };
+
+    use crate::service::{ArchiveRuntime, ConflictPolicy, LocalStorageDriver, Publish, StorageService, WorkBudget};
     use crate::{
         service::library::LibraryConfig,
         service::library::mutation::{LibraryChange, LibraryChangeObserver, NewFolder},
     };
+
+    use super::*;
 
     const LIBRARY: &str = "test";
     /// Turns a wait that would never end into a failure of the test.

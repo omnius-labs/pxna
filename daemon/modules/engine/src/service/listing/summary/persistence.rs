@@ -16,14 +16,15 @@ use sqlx::{
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tracing::Instrument as _;
 
+use omnius_core_base::clock::Clock;
+
 use crate::{
     perf_span,
     service::{WorkBudget, WorkClass},
 };
-use omnius_core_base::clock::Clock;
+use crate::{prelude::*, service::listing::ListingConfig, service::listing::ListingInvalidation};
 
 use super::{SummaryEpochs, SummaryKey, SummarySnapshot};
-use crate::{prelude::*, service::listing::ListingConfig, service::listing::ListingInvalidation};
 
 const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
 const FORMAT_VERSION: i64 = 1;
@@ -400,10 +401,10 @@ mod tests {
     use std::time::Duration;
 
     use jiff::SignedDuration;
-    use omnius_core_base::clock::FakeClockUtc;
     use testresult::TestResult;
 
-    use super::*;
+    use omnius_core_base::clock::FakeClockUtc;
+
     use crate::{
         model::{EntrySummary, EntryType},
         service::{
@@ -411,6 +412,8 @@ mod tests {
             listing::summary::{SummaryData, SummaryEntry, SummaryIndex, SummaryOptions},
         },
     };
+
+    use super::*;
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: Duration = Duration::from_secs(30);

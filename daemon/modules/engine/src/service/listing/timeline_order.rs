@@ -1,6 +1,6 @@
-use crate::model::Entry;
 use std::{cmp::Ordering, cmp::Reverse, sync::Arc};
 
+use crate::model::Entry;
 use crate::{
     prelude::*,
     service::{
@@ -177,7 +177,6 @@ impl SnapshotTimeline {
 mod tests {
     use testresult::TestResult;
 
-    use super::*;
     use crate::service::{
         listing::{
             ListOptions, MarkSelection,
@@ -185,6 +184,8 @@ mod tests {
         },
         timeline::{TimelineBatch, TimelineFileVersion, TimelineKind, TimelineRow},
     };
+
+    use super::*;
 
     fn row(path: &str, date: &str) -> TimelineRow {
         TimelineRow {

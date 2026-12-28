@@ -8,6 +8,8 @@ mod media_info;
 mod media_kind;
 mod output_image;
 
+use std::path::PathBuf;
+
 pub use external_image::*;
 pub use ffmpeg::*;
 pub use ffprobe::*;
@@ -15,8 +17,6 @@ pub use heif_dec::*;
 pub use image_inspector::*;
 pub use media_info::*;
 pub use media_kind::*;
-
-use std::path::PathBuf;
 
 /// ffmpeg、ffprobe、libheif の heif-dec の実行ファイルの場所。`PATH` から探す名前か、絶対 path を指定する。
 #[derive(Debug, Clone, PartialEq, Eq)]

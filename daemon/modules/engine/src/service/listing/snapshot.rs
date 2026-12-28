@@ -5,14 +5,15 @@ use std::{
     time::Duration,
 };
 
-use crate::service::{ArchiveIdentity, NestedFsEntry, ResolvedStoragePath};
 use futures::{
     FutureExt as _,
     future::{BoxFuture, WeakShared},
 };
 use jiff::{SignedDuration, Timestamp};
+
 use omnius_core_base::clock::Clock;
 
+use crate::service::{ArchiveIdentity, NestedFsEntry, ResolvedStoragePath};
 use crate::{
     prelude::*,
     service::listing::ListingConfig,
@@ -343,12 +344,16 @@ impl ListingSnapshots {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::service::listing::test_support::{Conditions, clock, entry, invalidation, scope, snapshots, walked};
-    use futures::poll;
-    use omnius_core_base::clock::FakeClockUtc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use futures::poll;
     use testresult::TestResult;
+
+    use omnius_core_base::clock::FakeClockUtc;
+
+    use crate::service::listing::test_support::{Conditions, clock, entry, invalidation, scope, snapshots, walked};
+
+    use super::*;
 
     fn key(path: &str) -> SnapshotKey {
         SnapshotKey::new("test", path, &Conditions::default().options()).unwrap()
@@ -414,7 +419,7 @@ mod tests {
         let modified = std::fs::metadata(root)?.modified()?;
         std::fs::write(root.join("new.txt"), b"new")?;
         // The version changes whatever the precision of the modification time is.
-        filetime::set_file_mtime(root, filetime::FileTime::from_system_time(modified + Duration::from_secs(3)))?;
+        std::fs::set_times(root, std::fs::FileTimes::new().set_modified(modified + Duration::from_secs(3)))?;
         let second = list().await?;
         assert_ne!(first.snapshot, second.snapshot);
         assert_eq!(second.entries[0].entry.name, "new.txt");

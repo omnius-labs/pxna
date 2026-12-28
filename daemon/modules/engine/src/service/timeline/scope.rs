@@ -1,8 +1,7 @@
-use crate::model::{Entry, EntryForm, EntryMetadata};
 use std::{collections::BTreeMap, collections::HashMap, sync::Arc};
 
+use crate::model::{Entry, EntryForm, EntryMetadata};
 use crate::service::MediaKind;
-
 use crate::{
     prelude::*,
     service::{
@@ -336,13 +335,14 @@ impl<'a> ScopeTimeline<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::model::Rating;
     use jiff::civil::date as civil_date;
     use testresult::TestResult;
 
-    use super::*;
+    use crate::model::Rating;
     use crate::service::listing::test_support::{self, Conditions, values, write_nested_archives};
     use crate::service::{Engine, EngineConfig, LibraryConfig, ListingConfig};
+
+    use super::*;
 
     /// More Entries than any fixture of this module has.
     const MAX_ENTRIES: usize = 1000;

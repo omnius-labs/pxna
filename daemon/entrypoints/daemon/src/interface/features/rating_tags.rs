@@ -204,12 +204,14 @@ impl From<ApiError> for apis::ratings_tags::ListTagWordsResponse {
 #[cfg(test)]
 mod tests {
     use http::StatusCode;
-    use omnius_pxna_engine::service::ArchiveOptions;
     use serde_json::json;
     use testresult::TestResult;
 
-    use super::*;
+    use omnius_pxna_engine::service::ArchiveOptions;
+
     use crate::interface::server::tests::*;
+
+    use super::*;
 
     const RATING: &str = "/api/v1/libraries/photos/entries/rating";
     const TAGS: &str = "/api/v1/libraries/photos/entries/tags";

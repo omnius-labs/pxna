@@ -172,9 +172,8 @@ impl Executor {
 
 #[cfg(test)]
 mod tests {
-    use tokio::sync::Notify;
-
     use testresult::TestResult;
+    use tokio::sync::Notify;
 
     use super::*;
 

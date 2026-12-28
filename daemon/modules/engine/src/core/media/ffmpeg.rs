@@ -3,8 +3,9 @@ use std::{
     time::Duration,
 };
 
-use super::{media_command::MediaCommand, output_image::OutputImage};
 use crate::{core::work::WorkClass, prelude::*};
+
+use super::{media_command::MediaCommand, output_image::OutputImage};
 
 /// Runs ffmpeg as an external process to extract images and the frames of videos.
 ///

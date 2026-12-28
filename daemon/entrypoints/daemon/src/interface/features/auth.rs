@@ -165,11 +165,13 @@ impl AuthConverter {
 #[cfg(test)]
 mod tests {
     use http::StatusCode;
-    use omnius_pxna_engine::service::ArchiveOptions;
     use testresult::TestResult;
 
-    use super::*;
+    use omnius_pxna_engine::service::ArchiveOptions;
+
     use crate::interface::server::tests::*;
+
+    use super::*;
 
     #[tokio::test]
     async fn a_login_answers_a_token_or_a_cookie_by_its_transport() -> TestResult {

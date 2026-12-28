@@ -33,13 +33,14 @@ mod tests {
         service::{ArchiveOptions, ThumbnailOptions, WorkClass, WorkPermit},
     };
 
-    use super::{
-        message::{FrameHeader, ServerMessage},
-        test_support::read_frame,
-    };
     use crate::{
         interface::features::sockets::image::{ImageSocketLimits, ImageSockets},
         interface::server::tests::*,
+    };
+
+    use super::{
+        message::{FrameHeader, ServerMessage},
+        test_support::read_frame,
     };
 
     type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;

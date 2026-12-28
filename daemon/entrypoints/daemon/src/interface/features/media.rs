@@ -216,12 +216,14 @@ fn uses_video_pool(kind: Option<MediaKind>) -> bool {
 #[cfg(test)]
 mod tests {
     use http::StatusCode;
-    use omnius_pxna_engine::service::ArchiveOptions;
     use serde_json::json;
     use testresult::TestResult;
 
-    use super::*;
+    use omnius_pxna_engine::service::ArchiveOptions;
+
     use crate::interface::server::tests::*;
+
+    use super::*;
 
     #[test]
     fn videos_and_unknown_files_are_probed_on_the_video_budget() {

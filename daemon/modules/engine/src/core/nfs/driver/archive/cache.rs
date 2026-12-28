@@ -378,8 +378,9 @@ impl Drop for CacheLease {
 mod tests {
     use testresult::TestResult;
 
-    use super::*;
     use crate::core::nfs::SourceFingerprint;
+
+    use super::*;
 
     fn archive() -> ArchiveIdentity {
         ArchiveIdentity::from_local("/library/a.zip", &SourceFingerprint { size: 1, mtime_s: 0, mtime_ns: 0 })

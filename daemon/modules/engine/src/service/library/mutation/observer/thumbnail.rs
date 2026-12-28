@@ -1,5 +1,4 @@
 use crate::service::ThumbnailGenerator;
-
 use crate::service::library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver};
 
 /// Keeps representative selections from outliving a change, by the paths the change touched.

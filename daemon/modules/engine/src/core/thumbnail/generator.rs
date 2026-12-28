@@ -954,9 +954,10 @@ mod tests {
     use std::{io::Cursor, path::PathBuf, time::SystemTime};
 
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-    use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
+
+    use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
 
     use crate::{
         core::media::{Ffprobe, HeifDec, MediaOptions},
@@ -1606,7 +1607,7 @@ mod tests {
         fixture.png("album/1.png", 100, 200)?;
         fixture.png("album/2.png", 200, 100)?;
         // The folder keeps its modification time, so the held selection still looks current.
-        let keep_version = || filetime::set_file_mtime(&album, filetime::FileTime::from_unix_time(100, 0));
+        let keep_version = || std::fs::set_times(&album, std::fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100)));
         keep_version()?;
         assert_eq!(size(&fixture.generate(&album, &jpeg(128)).await?)?, (64, 128));
 

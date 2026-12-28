@@ -386,8 +386,9 @@ mod tests {
         mpsc::{UnboundedReceiver, UnboundedSender},
     };
 
-    use super::*;
     use crate::service::library::mutation::{ChangeEndpoint, LibraryView};
+
+    use super::*;
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: Duration = Duration::from_secs(30);

@@ -1,10 +1,11 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
+use rand::{SeedableRng as _, rngs::ChaCha20Rng};
+
 use omnius_core_base::{
     clock::{Clock, ClockUtc},
     tsid::{TsidProvider, TsidProviderImpl},
 };
-use rand::{SeedableRng as _, rngs::ChaCha20Rng};
 
 use crate::{
     prelude::*,
@@ -204,11 +205,12 @@ mod tests {
     use tokio::{sync::oneshot, task::JoinHandle};
     use tokio_util::sync::CancellationToken;
 
-    use super::*;
     use crate::{
         model::{DisplayValueSet, DisplayValues, FolderSetting, Rating, SessionTransport, ShelfLocation},
         service::library::mutation::tests::state,
     };
+
+    use super::*;
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: Duration = Duration::from_secs(30);
