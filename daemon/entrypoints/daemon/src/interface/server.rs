@@ -3,8 +3,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum_extra::extract::CookieJar;
 use http::HeaderMap;
-use omnius_pxna_interface::{apis, apis::BasicAuthKind};
 use tokio_util::sync::CancellationToken;
+
+use omnius_pxna_interface::{apis, apis::BasicAuthKind};
 
 use crate::{
     interface::{

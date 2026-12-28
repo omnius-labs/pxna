@@ -3,8 +3,9 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
-use omnius_core_base::{clock::Clock, tsid::TsidProvider};
 use sqlx::SqlitePool;
+
+use omnius_core_base::{clock::Clock, tsid::TsidProvider};
 
 mod repo;
 
@@ -172,10 +173,11 @@ impl ShelfService {
 
 #[cfg(test)]
 mod tests {
-    use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
-    use omnius_core_migration::sqlite::SqliteMigrator;
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
+
+    use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
+    use omnius_core_migration::sqlite::SqliteMigrator;
 
     use crate::service::AuthService;
 

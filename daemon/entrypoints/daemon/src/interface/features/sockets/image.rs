@@ -23,11 +23,11 @@ mod tests {
 
     use futures::{SinkExt as _, StreamExt as _};
     use http::{Method, StatusCode};
-    use omnius_core_base::clock::ClockUtc;
     use serde_json::{Value, json};
     use testresult::TestResult;
     use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest as _};
 
+    use omnius_core_base::clock::ClockUtc;
     use omnius_pxna_engine::{
         model::ImageFormatType,
         service::{ArchiveOptions, ThumbnailOptions, WorkClass, WorkPermit},

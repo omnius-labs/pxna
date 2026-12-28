@@ -1,6 +1,7 @@
 //! The messages of the image socket. `daemon/sockets/image.schema.json` is the contract, and the tests check these types against it.
-use omnius_pxna_interface::models;
 use serde::{Deserialize, Serialize};
+
+use omnius_pxna_interface::models;
 
 use crate::prelude::*;
 

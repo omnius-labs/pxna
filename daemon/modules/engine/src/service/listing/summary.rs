@@ -11,9 +11,10 @@ use futures::{
     future::{BoxFuture, WeakShared},
 };
 use jiff::{SignedDuration, Timestamp};
-use omnius_core_base::clock::Clock;
 use serde::{Deserialize, Serialize};
 use tracing::{Instrument as _, Span, field::Empty};
+
+use omnius_core_base::clock::Clock;
 
 use crate::model::{EntrySummary, EntryType};
 use crate::service::listing::{ListRequest, PageKind};
@@ -572,8 +573,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use futures::poll;
-    use omnius_core_base::clock::FakeClockUtc;
     use testresult::TestResult;
+
+    use omnius_core_base::clock::FakeClockUtc;
 
     use crate::service::listing::test_support::{Conditions, invalidation, scope};
 

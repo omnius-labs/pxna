@@ -8,7 +8,6 @@ use std::{
 };
 
 use jiff::Timestamp;
-use omnius_core_base::clock::Clock;
 use ring::digest::{SHA256, digest};
 use sqlx::{
     Row as _, SqlitePool,
@@ -16,6 +15,8 @@ use sqlx::{
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tracing::Instrument as _;
+
+use omnius_core_base::clock::Clock;
 
 use crate::{
     perf_span,
@@ -400,8 +401,9 @@ mod tests {
     use std::time::Duration;
 
     use jiff::SignedDuration;
-    use omnius_core_base::clock::FakeClockUtc;
     use testresult::TestResult;
+
+    use omnius_core_base::clock::FakeClockUtc;
 
     use crate::{
         model::{EntrySummary, EntryType},

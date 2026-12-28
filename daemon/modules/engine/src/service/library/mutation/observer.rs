@@ -57,12 +57,13 @@ impl MetadataRetry {
 mod tests {
     use std::{path::Path, sync::Arc};
 
+    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
+    use testresult::TestResult;
+
     use omnius_core_base::{
         clock::{Clock, ClockUtc},
         tsid::{TsidProvider, TsidProviderImpl},
     };
-    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
-    use testresult::TestResult;
 
     use crate::service::{
         DatabaseBootstrap, LibraryConfig,

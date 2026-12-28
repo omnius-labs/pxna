@@ -10,6 +10,7 @@ use futures::{
     future::{BoxFuture, WeakShared},
 };
 use jiff::{SignedDuration, Timestamp};
+
 use omnius_core_base::clock::Clock;
 
 use crate::service::{ArchiveIdentity, NestedFsEntry, ResolvedStoragePath};
@@ -346,8 +347,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use futures::poll;
-    use omnius_core_base::clock::FakeClockUtc;
     use testresult::TestResult;
+
+    use omnius_core_base::clock::FakeClockUtc;
 
     use crate::service::listing::test_support::{Conditions, clock, entry, invalidation, scope, snapshots, walked};
 

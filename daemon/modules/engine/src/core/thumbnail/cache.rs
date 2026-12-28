@@ -9,10 +9,11 @@ use std::{
     time::Duration,
 };
 
-use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 use sqlx::sqlite::SqlitePool;
 use tokio_util::bytes::Bytes;
 use tracing::Instrument as _;
+
+use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 
 use crate::{perf_span, prelude::*};
 

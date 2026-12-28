@@ -1,5 +1,6 @@
-use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 use sqlx::SqlitePool;
+
+use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 
 use crate::prelude::*;
 
