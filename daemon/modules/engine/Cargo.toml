@@ -71,5 +71,4 @@ windows-sys = { workspace = true }
 [dev-dependencies]
 testcontainers = { workspace = true }
 testresult = { workspace = true }
-filetime = { workspace = true }
 mockall = { workspace = true }

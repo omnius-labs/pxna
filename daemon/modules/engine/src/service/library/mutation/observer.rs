@@ -502,7 +502,10 @@ mod tests {
             std::fs::create_dir_all(folder)?;
             std::fs::write(folder.join(name), output)?;
             // The folder keeps the modification time it had, so that only the change itself can tell the selection apart.
-            filetime::set_file_mtime(folder, filetime::FileTime::from_unix_time(100, 0))?;
+            std::fs::set_times(
+                folder,
+                std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100)),
+            )?;
             Ok(())
         };
         let request = ThumbnailRequest {

@@ -995,7 +995,7 @@ mod tests {
     /// A folder written just now is rescanned after the first listing; age it so that two requests share a snapshot.
     fn age(path: &Path) -> std::io::Result<()> {
         let modified = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
-        filetime::set_file_mtime(path, filetime::FileTime::from_system_time(modified))
+        std::fs::set_times(path, std::fs::FileTimes::new().set_modified(modified))
     }
 
     #[tokio::test]

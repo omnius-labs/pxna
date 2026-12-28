@@ -323,7 +323,7 @@ mod tests {
     const OLD: SystemTime = SystemTime::UNIX_EPOCH;
 
     fn set_modified(path: &Path, modified: SystemTime) -> TestResult {
-        Ok(filetime::set_file_mtime(path, filetime::FileTime::from_system_time(modified))?)
+        Ok(std::fs::set_times(path, std::fs::FileTimes::new().set_modified(modified))?)
     }
 
     /// Adds `0.png`, which comes first in the natural order, and keeps the modification time of the folder.

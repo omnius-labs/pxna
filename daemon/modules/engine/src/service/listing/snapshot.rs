@@ -417,7 +417,7 @@ mod tests {
         let modified = std::fs::metadata(root)?.modified()?;
         std::fs::write(root.join("new.txt"), b"new")?;
         // The version changes whatever the precision of the modification time is.
-        filetime::set_file_mtime(root, filetime::FileTime::from_system_time(modified + Duration::from_secs(3)))?;
+        std::fs::set_times(root, std::fs::FileTimes::new().set_modified(modified + Duration::from_secs(3)))?;
         let second = list().await?;
         assert_ne!(first.snapshot, second.snapshot);
         assert_eq!(second.entries[0].entry.name, "new.txt");
