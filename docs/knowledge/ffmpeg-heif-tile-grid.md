@@ -52,6 +52,6 @@ ffprobe -v error -show_streams -show_stream_groups -of json grid-rot90.heic
 ## Implication
 
 This is the premise of why images read with ffmpeg are extracted under the default stream selection ([Thumbnail Design §3](../design/thumbnail.md#3-determining-the-target)), and of why the Docker image bundles ffmpeg 9.0 instead of Debian's package ([design.md](../design.md#bundle-a-pinned-static-build-of-ffmpeg)).
-`extract_image_pixels` in [ffmpeg.rs](../../daemon/modules/engine/src/core/media/ffmpeg.rs#L31) passes no `-map` and writes PPM from the default selection.
-`probe_image_size` in [ffprobe.rs](../../daemon/modules/engine/src/core/media/ffprobe.rs#L47) adds `-show_stream_groups` and runs ffprobe again without it when ffprobe fails on that option, and `tile_grid_size` in [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L141) prefers the size and rotation of the primary `Tile Grid` ([Video Playback Design §3](../design/video.md#3-media-info)).
+`extract_image_pixels` in [ffmpeg.rs](../../daemon/modules/engine/src/core/media/ffmpeg.rs#L29) passes no `-map` and writes PPM from the default selection.
+`probe_image_info` in [ffprobe.rs](../../daemon/modules/engine/src/core/media/ffprobe.rs#L46) adds `-show_stream_groups` and runs ffprobe again without it when ffprobe fails on that option, and `tile_grid_size` in [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L144) prefers the size and rotation of the primary `Tile Grid` ([Video Playback Design §3](../design/video.md#3-media-info)).
 With ffprobe 8.1.3, the media info of a rotated tile grid would have no `rotation` while its thumbnails and display images are rotated.

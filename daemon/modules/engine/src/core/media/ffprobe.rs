@@ -2,17 +2,15 @@ mod creation_time;
 mod image;
 mod video;
 
-pub use image::ProbedImage;
+pub use image::ProbedImageInfo;
 
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use tokio::process::Command;
-
-use self::{creation_time::CreationTime, image::ImageProbe, video::VideoProbe};
-use super::{VideoInfo, process};
+use self::{creation_time::CreationTime, image::ParsedImageProbe, video::ParsedVideoProbe};
+use super::{VideoInfo, media_command::MediaCommand};
 use crate::{core::work::WorkClass, prelude::*};
 
 /// Runs ffprobe as an external process to read the information of images and videos.
@@ -33,26 +31,26 @@ impl Ffprobe {
 
     /// 再生能力の判定とフレーム生成に必要な、動画の情報を一度に得る。
     pub async fn probe_video_info(&self, file: &Path, class: WorkClass) -> Result<VideoInfo> {
-        let mut command = Command::new(&self.path);
-        command.args(["-v", "error", "-show_format", "-show_streams", "-of", "json", "-i"]).arg(file);
-
-        let output = process::run(command, self.timeout, class).await?;
-        VideoProbe::parse(&output)
+        let output = MediaCommand::new(&self.path, self.timeout)
+            .args(["-v", "error", "-show_format", "-show_streams", "-of", "json", "-i"])
+            .arg(file)
+            .run(class)
+            .await?;
+        ParsedVideoProbe::parse(&output)?.to_info()
     }
 
     /// ffmpeg で読む画像（HEIC、AVIF など）の幅と高さ、回転（反時計回りの 0、90、180、270 度）、アルファの有無を得る。幅と高さは符号化されたままで、回転を反映しない。
     ///
     /// タイルに分けて符号化された画像は、タイルの stream ではなく、それらを束ねる stream group の寸法を使う。
     /// stream group を出力できない ffprobe（確かめた範囲では 5.1 と 6.1）は、そのオプションを知らずに失敗するので、オプションを外してやり直す。
-    pub async fn probe_image_size(&self, file: &Path, class: WorkClass) -> Result<ProbedImage> {
-        let probe = |with_stream_groups: bool| {
-            let mut command = Command::new(&self.path);
+    pub async fn probe_image_info(&self, file: &Path, class: WorkClass) -> Result<ProbedImageInfo> {
+        let probe = async |with_stream_groups: bool| {
+            let mut command = MediaCommand::new(&self.path, self.timeout);
             command.args(["-v", "error", "-show_streams"]);
             if with_stream_groups {
                 command.arg("-show_stream_groups");
             }
-            command.args(["-of", "json", "-i"]).arg(file);
-            process::run(command, self.timeout, class)
+            command.args(["-of", "json", "-i"]).arg(file).run(class).await
         };
 
         let output = match probe(true).await {
@@ -60,17 +58,16 @@ impl Ffprobe {
             Err(error) if error.message().is_some_and(|message| message.contains("show_stream_groups")) => probe(false).await?,
             Err(error) => return Err(error),
         };
-        ImageProbe::parse(&output)
+        ParsedImageProbe::parse(&output)?.to_info()
     }
 
     /// ffprobe で、コンテナか stream の `creation_time` を得る。書かれていなければ `None` にする。
     pub async fn probe_creation_time(&self, file: &Path, class: WorkClass) -> Result<Option<jiff::Timestamp>> {
-        let mut command = Command::new(&self.path);
-        command
+        let output = MediaCommand::new(&self.path, self.timeout)
             .args(["-v", "error", "-show_entries", "format_tags=creation_time:stream_tags=creation_time", "-of", "json", "-i"])
-            .arg(file);
-
-        let output = process::run(command, self.timeout, class).await?;
+            .arg(file)
+            .run(class)
+            .await?;
         Ok(CreationTime::parse(&output))
     }
 }

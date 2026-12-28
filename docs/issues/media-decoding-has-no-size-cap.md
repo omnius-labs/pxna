@@ -20,10 +20,10 @@ All three requests returned `200`. The daemon did not reject the input or bound 
 
 ## Locations
 
-- [image.rs#L57](../../daemon/modules/engine/src/core/media/image.rs#L57) — `read_exif` opens the file and passes the whole reader to kamadak-exif, with no length check
+- [image_inspector.rs#L27](../../daemon/modules/engine/src/core/media/image_inspector.rs#L27) — `read_exif` opens the file and passes the whole reader to kamadak-exif, with no length check
 - [generator.rs#L405](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L405) — the image path reads the whole file with `tokio::fs::read`
-- [ffmpeg.rs#L31](../../daemon/modules/engine/src/core/media/ffmpeg.rs#L31) — `extract_image_pixels` writes a PPM to stdout; the compressed input can be tiny while the output is 3 bytes per pixel
-- [process.rs#L9](../../daemon/modules/engine/src/core/media/process.rs#L9) — `run` collects all of stdout into one `Vec<u8>`
+- [ffmpeg.rs#L29](../../daemon/modules/engine/src/core/media/ffmpeg.rs#L29) — `extract_image_pixels` writes a PPM to stdout; the compressed input can be tiny while the output is 3 bytes per pixel
+- [media_command.rs#L37](../../daemon/modules/engine/src/core/media/media_command.rs#L37) — `run` collects all of stdout into one `Vec<u8>`
 - [converter.rs#L40](../../daemon/modules/engine/src/core/image/converter.rs#L40) — `decode` builds a `DynamicImage` without `image::Limits`
 - [generator.rs#L186](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L186) — image and video permits plus their display counterparts, each sized by the same option
 - [generator.rs#L377](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L377) — `semaphore_for` keeps display work in a second set of permits
@@ -40,7 +40,7 @@ A Library that accepts content from a lower-trust principal, or the automatic ti
 
 - Check the file length against a media size limit before reading for EXIF or for thumbnails, and before starting ffmpeg
 - Give `image::Limits` an explicit pixel and allocation cap, and set the same cap on the ffmpeg path from the probed dimensions before decoding
-- Cap the bytes `process::run` will accept from stdout for the PPM path, and kill the child when it is exceeded
+- Cap the bytes `MediaCommand::run` will accept from stdout for the PPM path, and kill the child when it is exceeded
 - Make the concurrency limit cover grid and display together, so that the option bounds the total rather than each variant
 - On exceeding a cap, return `413` or `UnsupportedType` and record a negative result so that the timeline does not retry the file on every aggregation
 

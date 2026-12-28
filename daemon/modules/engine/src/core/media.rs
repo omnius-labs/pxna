@@ -2,18 +2,19 @@ mod external_image;
 mod ffmpeg;
 mod ffprobe;
 mod heif_dec;
-mod image;
-mod info;
-mod kind;
-mod process;
+mod image_inspector;
+mod media_command;
+mod media_info;
+mod media_kind;
+mod output_image;
 
 pub use external_image::*;
 pub use ffmpeg::*;
 pub use ffprobe::*;
 pub use heif_dec::*;
-pub use image::*;
-pub use info::*;
-pub use kind::*;
+pub use image_inspector::*;
+pub use media_info::*;
+pub use media_kind::*;
 
 use std::path::PathBuf;
 

@@ -3,9 +3,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::process::Command;
-
-use super::process;
+use super::{media_command::MediaCommand, output_image::OutputImage};
 use crate::{core::work::WorkClass, prelude::*};
 
 /// Runs libheif's heif-dec as an external process to decode HEIF images.
@@ -32,23 +30,22 @@ impl HeifDec {
     /// an unsupported output falls back to a level-0 PNG. The PNG fallback needs libheif 1.17 or newer, which the daemon
     /// checks at startup.
     pub async fn decode_heif(&self, file: &Path, class: WorkClass) -> Result<Vec<u8>> {
-        let output_dir = tempfile::tempdir()?;
-        let tiff_path = output_dir.path().join("image.tiff");
-
-        let mut command = Command::new(&self.path);
-        command.arg(file).arg(&tiff_path);
-        match process::run(command, self.timeout, class).await {
-            Ok(_) => return process::read_output(&tiff_path, file).await,
+        let tiff = OutputImage::new("image.tiff")?;
+        match MediaCommand::new(&self.path, self.timeout).arg(file).arg(tiff.path()).run(class).await {
+            Ok(_) => return tiff.read(file).await,
             Err(error) if Self::tiff_output_is_unsupported(&error) => {}
             Err(error) => return Err(error),
         }
 
-        let png_path = output_dir.path().join("image.png");
-        let mut command = Command::new(&self.path);
-        command.args(["--png-compression-level", "0"]).arg(file).arg(&png_path);
-        process::run(command, self.timeout, class).await?;
+        let png = OutputImage::new("image.png")?;
+        MediaCommand::new(&self.path, self.timeout)
+            .args(["--png-compression-level", "0"])
+            .arg(file)
+            .arg(png.path())
+            .run(class)
+            .await?;
         // A file with several top-level images gets numbered names from heif-dec, so this exact name is not created.
-        process::read_output(&png_path, file).await
+        png.read(file).await
     }
 
     /// Whether heif-dec rejected the `.tiff` output itself rather than the image. libheif before 1.19 knows no TIFF

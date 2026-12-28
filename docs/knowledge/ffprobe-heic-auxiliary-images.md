@@ -45,5 +45,5 @@ heif-info "$file"
 ## Implication
 
 This is the premise of how the daemon tells an image with alpha from an image with other auxiliary images, and so of which images go to heif-dec ([Thumbnail Design §10.1](../design/thumbnail.md#read-heif-and-avif-as-ppm-and-use-heif-dec-for-alpha)).
-The rule is `has_alpha` in [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L172), and its tests reproduce the shapes above in [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L277) and [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L396).
+The rule is `has_alpha` in [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L175), and its tests reproduce the shapes above in [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L280) and [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L399).
 ffprobe 9.1 groups the alpha with the primary image, or with each of its tiles, instead ([ffprobe 9.1 and HEIF stream groups](./ffprobe-heif-stream-groups-9-1.md)), and the same rule reads both.
