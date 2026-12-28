@@ -3,8 +3,9 @@ use std::{
     time::Duration,
 };
 
-use super::{media_command::MediaCommand, output_image::OutputImage};
 use crate::{core::work::WorkClass, prelude::*};
+
+use super::{media_command::MediaCommand, output_image::OutputImage};
 
 /// Runs libheif's heif-dec as an external process to decode HEIF images.
 ///

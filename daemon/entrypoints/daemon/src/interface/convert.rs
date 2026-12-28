@@ -1,6 +1,8 @@
 //! The requests of the contract as the plain values that use cases take.
 //!
 //! Omitted and explicit values stay apart wherever the use cases tell them apart.
+use omnius_pxna_interface::models;
+
 use omnius_pxna_engine::{
     model::EntryView,
     service::{
@@ -8,7 +10,6 @@ use omnius_pxna_engine::{
         TransferDestination, TransferRequest, UploadRequest,
     },
 };
-use omnius_pxna_interface::models;
 
 pub struct FromWire;
 

@@ -3,8 +3,9 @@ use std::{fs::File, io::BufReader, path::Path};
 use exif::{In, Reader, Tag, Value};
 use image::{ImageDecoder as _, ImageReader, metadata::Orientation};
 
-use super::ImageExif;
 use crate::prelude::*;
+
+use super::ImageExif;
 
 /// 画像の file から寸法と撮影情報を読む。
 ///

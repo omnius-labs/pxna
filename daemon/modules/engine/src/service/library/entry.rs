@@ -1,11 +1,10 @@
 use std::path::{Component, Path, PathBuf};
 
+use crate::prelude::*;
 use crate::{
     model::{Entry, EntryForm, EntryMetadata, EntrySummary, EntryType, FsEntryDetail, FsEntryKind, LinkTarget, NestedPathBuf},
     service::{MediaKind, NestedFsEntry, NestedFsEntrySummary},
 };
-
-use crate::prelude::*;
 
 /// engine の entry を、Library 相対の連結 path を持つ API の entry へ写す。
 pub struct EntryConverter<'a> {

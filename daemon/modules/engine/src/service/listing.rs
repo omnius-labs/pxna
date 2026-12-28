@@ -1,20 +1,18 @@
-use crate::model::{Entry, EntryType};
-use crate::service::WorkClass;
 use std::{cmp::Ordering, path::Path, time::Instant};
+use std::{collections::HashSet, sync::Arc};
 
 use futures::StreamExt as _;
 use jiff::Timestamp;
 use tracing::{Instrument as _, Span, field::Empty};
 use unicode_normalization::UnicodeNormalization as _;
 
-use std::{collections::HashSet, sync::Arc};
-
+use crate::model::{Entry, EntryType};
+use crate::service::WorkClass;
 use crate::{
     model::{FsEntryDetail, NaturalOrder, Rating},
     perf_span,
     service::{MediaKind, RatingTagService, ResolvedStoragePath, StorageService},
 };
-
 use crate::{prelude::*, service::library::EntryConverter};
 
 mod config;
@@ -791,8 +789,9 @@ mod tests {
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
 
-    use super::{test_support::*, *};
     use crate::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, StorageService, WorkBudget};
+
+    use super::{test_support::*, *};
 
     const RECURSIVE: Conditions<'static> = Conditions {
         recursive: true,

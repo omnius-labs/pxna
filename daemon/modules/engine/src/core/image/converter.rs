@@ -4,12 +4,13 @@ use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageDecoder as _, ImageReader, Rgba, RgbaImage, codecs::jpeg::JpegEncoder, imageops};
 use tracing::field::Empty;
 
-use super::WebpEncoder;
 use crate::{
     model::{ImageAnchorPositionType, ImageFormatType, ImageResamplerType, ImageResizeType},
     perf_span,
     prelude::*,
 };
+
+use super::WebpEncoder;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageConvertOptions {

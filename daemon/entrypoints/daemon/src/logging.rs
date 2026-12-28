@@ -16,7 +16,6 @@ use tracing_subscriber::{
 use omnius_pxna_engine::telemetry::PERFORMANCE_TARGET;
 
 use crate::{config::LoggingConfig, prelude::*};
-
 pub use performance::PerformanceLayer;
 
 /// file のログを書く thread の guard。落とすと書き切って thread が止まる。

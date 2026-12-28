@@ -204,11 +204,12 @@ mod tests {
     use tokio::{sync::oneshot, task::JoinHandle};
     use tokio_util::sync::CancellationToken;
 
-    use super::*;
     use crate::{
         model::{DisplayValueSet, DisplayValues, FolderSetting, Rating, SessionTransport, ShelfLocation},
         service::library::mutation::tests::state,
     };
+
+    use super::*;
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: Duration = Duration::from_secs(30);

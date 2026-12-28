@@ -5,7 +5,6 @@ use std::{
     time::Duration,
 };
 
-use crate::service::{ArchiveIdentity, NestedFsEntry, ResolvedStoragePath};
 use futures::{
     FutureExt as _,
     future::{BoxFuture, WeakShared},
@@ -13,6 +12,7 @@ use futures::{
 use jiff::{SignedDuration, Timestamp};
 use omnius_core_base::clock::Clock;
 
+use crate::service::{ArchiveIdentity, NestedFsEntry, ResolvedStoragePath};
 use crate::{
     prelude::*,
     service::listing::ListingConfig,
@@ -343,12 +343,15 @@ impl ListingSnapshots {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::service::listing::test_support::{Conditions, clock, entry, invalidation, scope, snapshots, walked};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     use futures::poll;
     use omnius_core_base::clock::FakeClockUtc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use testresult::TestResult;
+
+    use crate::service::listing::test_support::{Conditions, clock, entry, invalidation, scope, snapshots, walked};
+
+    use super::*;
 
     fn key(path: &str) -> SnapshotKey {
         SnapshotKey::new("test", path, &Conditions::default().options()).unwrap()

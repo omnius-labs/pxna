@@ -3,18 +3,16 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
+use omnius_core_base::{clock::Clock, tsid::TsidProvider};
 use sqlx::SqlitePool;
 
-use omnius_core_base::{clock::Clock, tsid::TsidProvider};
-
 mod repo;
-
-use repo::ShelfRepo;
 
 use crate::{
     prelude::*,
     service::{LibraryChangeDispatcher, SHELF_OBSERVER},
 };
+use repo::ShelfRepo;
 
 /// Reads and writes each user's Shelves and folder settings, and keeps their paths in step with moves and deletes. It migrates its tables itself.
 ///
@@ -175,12 +173,13 @@ impl ShelfService {
 #[cfg(test)]
 mod tests {
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
+    use omnius_core_migration::sqlite::SqliteMigrator;
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
 
-    use super::*;
     use crate::service::AuthService;
-    use omnius_core_migration::sqlite::SqliteMigrator;
+
+    use super::*;
 
     struct Fixture {
         _dir: tempfile::TempDir,

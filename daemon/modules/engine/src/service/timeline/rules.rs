@@ -3,8 +3,9 @@ use jiff::civil::{DateTime as CivilDateTime, Time};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use super::{TimelineDate, TimelineZone};
 use crate::{prelude::*, service::library::LibraryConfig};
+
+use super::{TimelineDate, TimelineZone};
 
 const NAME_CAPTURE: &str = "date";
 

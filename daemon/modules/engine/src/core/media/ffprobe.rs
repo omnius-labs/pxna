@@ -2,16 +2,17 @@ mod creation_time;
 mod image;
 mod video;
 
-pub use image::ProbedImageInfo;
-
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use self::{creation_time::CreationTime, image::ParsedImageProbe, video::ParsedVideoProbe};
-use super::{VideoInfo, media_command::MediaCommand};
 use crate::{core::work::WorkClass, prelude::*};
+pub use image::ProbedImageInfo;
+
+use self::{creation_time::CreationTime, image::ParsedImageProbe, video::ParsedVideoProbe};
+
+use super::{VideoInfo, media_command::MediaCommand};
 
 /// Runs ffprobe as an external process to read the information of images and videos.
 ///

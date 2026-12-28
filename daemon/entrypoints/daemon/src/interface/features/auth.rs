@@ -2,9 +2,9 @@ use async_trait::async_trait;
 use axum_extra::extract::CookieJar;
 use headers::Host;
 use http::Method;
+use omnius_pxna_interface::{apis, models, types::Nullable};
 
 use omnius_pxna_engine::model::{IssuedSession, Session, SessionTransport, User, UserRole};
-use omnius_pxna_interface::{apis, models, types::Nullable};
 
 use crate::{
     interface::error::{ApiError, ApiStatus},
@@ -165,11 +165,13 @@ impl AuthConverter {
 #[cfg(test)]
 mod tests {
     use http::StatusCode;
-    use omnius_pxna_engine::service::ArchiveOptions;
     use testresult::TestResult;
 
-    use super::*;
+    use omnius_pxna_engine::service::ArchiveOptions;
+
     use crate::interface::server::tests::*;
+
+    use super::*;
 
     #[tokio::test]
     async fn a_login_answers_a_token_or_a_cookie_by_its_transport() -> TestResult {

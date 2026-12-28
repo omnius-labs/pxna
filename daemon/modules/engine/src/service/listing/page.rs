@@ -1,7 +1,7 @@
-use crate::model::{Entry, EntrySummary};
-
-use crate::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use crate::model::{Entry, EntrySummary};
+use crate::prelude::*;
 
 /// One page of the summary of a folder's direct children, cut from its summary snapshot by `offset`.
 #[derive(Debug, Clone, PartialEq, Serialize)]

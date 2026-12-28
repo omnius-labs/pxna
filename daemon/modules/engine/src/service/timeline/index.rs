@@ -8,8 +8,9 @@ use sqlx::{
     sqlite::{SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqliteRow},
 };
 
-use super::{TimelineDate, TimelineZone};
 use crate::{prelude::*, service::listing::ExcludePatterns};
+
+use super::{TimelineDate, TimelineZone};
 
 const DATABASE_FILE_NAME: &str = "index.db";
 
@@ -1268,8 +1269,9 @@ ON CONFLICT (library_id, path) DO UPDATE SET
 mod tests {
     use testresult::TestResult;
 
-    use super::*;
     use crate::service::timeline::TimelineDateSource;
+
+    use super::*;
 
     fn row(path: &str, file_path: &str, date: &str) -> TimelineRow {
         TimelineRow {

@@ -1,26 +1,24 @@
 mod probe;
 mod transfer;
-pub use probe::*;
 use std::{path::Path, pin::Pin, sync::Arc};
-pub use transfer::*;
 
 use futures::{Stream, StreamExt as _};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::bytes::Bytes;
 
+pub(crate) use crate::core::nfs::FileStorageLocal as LocalStorageDriver;
 use crate::{
     core::nfs::{FileStorageDriver, FileStorageLocal, is_cross_device},
     core::work::WorkClass,
     prelude::*,
 };
-
+pub use probe::*;
+pub use transfer::*;
 // storage の primitive は engine の公開 API に現れるため、service 層から名前を出す。
 pub use crate::core::nfs::{
     ArchiveBlockGroup, ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CACHE_FORMAT_VERSION, ConflictPolicy, EntryCacheKey, ExtractionCache, FileStorageArchive, MaterializedFile,
     OpenedFile, Publish, SourceFingerprint, StagingFile, ZipLegacyEncoding,
 };
-
-pub(crate) use crate::core::nfs::FileStorageLocal as LocalStorageDriver;
 
 const COPY_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -384,8 +382,9 @@ mod tests {
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
 
-    use super::*;
     use crate::core::work::WorkBudget;
+
+    use super::*;
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: std::time::Duration = std::time::Duration::from_secs(30);

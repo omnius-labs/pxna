@@ -6,10 +6,9 @@ use std::{
 };
 
 use clap::Parser as _;
+use omnius_core_base::file_lock::FileLock;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-
-use omnius_core_base::file_lock::FileLock;
 
 use crate::{config::DaemonConfig, interface::ApiServer, logging::Logging, prelude::*, state::DaemonState};
 
@@ -172,9 +171,8 @@ impl Executor {
 
 #[cfg(test)]
 mod tests {
-    use tokio::sync::Notify;
-
     use testresult::TestResult;
+    use tokio::sync::Notify;
 
     use super::*;
 

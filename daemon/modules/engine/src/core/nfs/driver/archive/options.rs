@@ -190,8 +190,9 @@ impl std::fmt::Debug for ArchiveRuntime {
 mod tests {
     use testresult::TestResult;
 
-    use super::*;
     use crate::core::nfs::MaterializedFile;
+
+    use super::*;
 
     /// A limit that only detects a hang.
     const HANG: Duration = Duration::from_secs(30);

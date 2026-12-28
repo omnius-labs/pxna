@@ -4,11 +4,12 @@ use std::{
     time::Instant,
 };
 
-use crate::core::work::{WorkBudget, WorkClass, WorkPermit};
 use tokio_util::sync::CancellationToken;
 
-use super::{ArchiveFormat, FileStorageLocal};
+use crate::core::work::{WorkBudget, WorkClass, WorkPermit};
 use crate::prelude::*;
+
+use super::{ArchiveFormat, FileStorageLocal};
 
 pub(super) type LocalDirectory = Arc<Mutex<std::fs::ReadDir>>;
 
@@ -216,8 +217,9 @@ mod tests {
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
 
-    use super::*;
     use crate::core::{nfs::FileStorageDriver, work::WorkPriorityPool};
+
+    use super::*;
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: Duration = Duration::from_secs(30);

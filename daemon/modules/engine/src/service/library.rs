@@ -4,16 +4,14 @@ use std::{
 };
 
 use futures::StreamExt as _;
-use tokio::sync::Semaphore;
-
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+use tokio::sync::Semaphore;
 
 use crate::model::{Entry, EntryView};
 use crate::{
     model::FsEntryDetail,
     service::{NestedFsEntry, ResolvedStoragePath, StorageService, WorkBudget, WorkClass},
 };
-
 use crate::{
     prelude::*,
     service::listing::{
@@ -413,12 +411,13 @@ impl LibraryBrowser {
 mod tests {
     use testresult::TestResult;
 
-    use super::*;
     use crate::service::{
         Engine,
         library::mutation::tests::state,
         listing::test_support::{Conditions, scope, values, write_nested_archives},
     };
+
+    use super::*;
 
     /// A Library with the folders `a`, `a/b`, and `c`, a plain file, and `pack.7z`, which holds `dir` and the archive `nested.7z`.
     async fn library() -> TestResult<(tempfile::TempDir, Arc<Engine>)> {

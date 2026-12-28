@@ -1,7 +1,8 @@
 use std::path::Path;
 
-use super::{Ffmpeg, HeifDec, MediaKind};
 use crate::{core::work::WorkClass, prelude::*};
+
+use super::{Ffmpeg, HeifDec, MediaKind};
 
 /// The formats of the images that external processes decode, by how they are decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

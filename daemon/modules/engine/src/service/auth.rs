@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use jiff::SignedDuration;
-use sqlx::SqlitePool;
-
 use omnius_core_base::{clock::Clock, tsid::TsidProvider};
+use sqlx::SqlitePool;
 
 use crate::prelude::*;
 

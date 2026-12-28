@@ -8,10 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
-    perf_span,
-    service::{MaterializedFile, MediaInfoService, MediaOptions, WorkClass, WorkPriorityPool},
-};
 use omnius_core_base::tsid::TsidProvider;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -21,6 +17,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, field::Empty};
 
+use crate::{
+    perf_span,
+    service::{MaterializedFile, MediaInfoService, MediaOptions, WorkClass, WorkPriorityPool},
+};
 use crate::{
     prelude::*,
     service::{library::LibraryRelativePath, mutation::LibraryMutationService},
@@ -491,9 +491,10 @@ impl VideoService {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use testresult::TestResult;
     use tokio::io::AsyncReadExt as _;
+
+    use super::*;
 
     fn available() -> bool {
         let available = ["ffmpeg", "ffprobe"]

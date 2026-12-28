@@ -7,12 +7,12 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 use crate::service::{ChildProbeVersion, WorkProbe};
-
-use super::{LibraryBrowser, LibraryRelativePath};
 use crate::{
     prelude::*,
     service::listing::{ListingInvalidation, SnapshotVersion, SummaryKey},
 };
+
+use super::{LibraryBrowser, LibraryRelativePath};
 
 /// What a probe of a folder's children came to: whether it has any, which is unknown when the probe ran out of time, and how long the answer holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,14 +147,17 @@ impl LibraryBrowser {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::{path::Path, sync::Arc, time::SystemTime};
+
+    use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
+    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
+    use testresult::TestResult;
+
     use crate::service::listing::test_support::{invalidation, snapshots};
     use crate::service::{ArchiveRuntime, LocalStorageDriver, StorageService, WorkBudget, WorkClass};
     use crate::{service::library::LibraryConfig, service::listing::NameIndex};
-    use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
-    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
-    use std::{path::Path, sync::Arc, time::SystemTime};
-    use testresult::TestResult;
+
+    use super::*;
 
     /// A browser of the Library at `root`, and the directory of its state.
     pub(super) async fn browser(root: &Path) -> (tempfile::TempDir, LibraryBrowser) {
@@ -283,8 +286,9 @@ mod tests {
 
 #[cfg(test)]
 mod archive_tests {
-    use super::tests::{aged, browser};
     use testresult::TestResult;
+
+    use super::tests::{aged, browser};
     #[tokio::test]
     #[ignore = "the 50 ms limit of the child probe runs out on a loaded machine"]
     async fn probe_uses_cached_archive_and_fresh_summary_without_new_inspection() -> TestResult {

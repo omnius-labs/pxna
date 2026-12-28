@@ -1,12 +1,11 @@
 use std::{io, path::Path, sync::Arc};
 
+use crate::prelude::*;
+use crate::service::WorkClass;
 use crate::{
     model::NestedPathBuf,
     service::{ResolvedStoragePath, StorageService},
 };
-
-use crate::prelude::*;
-use crate::service::WorkClass;
 
 /// クライアントが送った Library 相対 path を検査し、segment に分けた値。
 ///
@@ -190,13 +189,14 @@ impl LibraryPathResolver {
 
 #[cfg(test)]
 mod tests {
-    use crate::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, WorkBudget};
     use omnius_core_base::{
         clock::ClockUtc,
         tsid::{TsidProvider, TsidProviderImpl},
     };
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
+
+    use crate::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, WorkBudget};
 
     use super::*;
 

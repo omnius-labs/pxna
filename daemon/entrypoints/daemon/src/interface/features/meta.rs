@@ -3,7 +3,6 @@ use async_trait::async_trait;
 use axum_extra::extract::CookieJar;
 use headers::Host;
 use http::Method;
-
 use omnius_pxna_interface::{apis, models};
 
 use crate::{
@@ -55,11 +54,13 @@ impl From<ApiError> for apis::meta::GetSetupStatusResponse {
 #[cfg(test)]
 mod tests {
     use http::StatusCode;
-    use omnius_pxna_engine::service::ArchiveOptions;
     use testresult::TestResult;
 
-    use super::*;
+    use omnius_pxna_engine::service::ArchiveOptions;
+
     use crate::interface::server::tests::*;
+
+    use super::*;
 
     // Concurrency: two first users must not both become the owner.
     #[tokio::test]

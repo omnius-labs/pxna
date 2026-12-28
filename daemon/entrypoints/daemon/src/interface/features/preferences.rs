@@ -2,9 +2,9 @@ use async_trait::async_trait;
 use axum_extra::extract::CookieJar;
 use headers::Host;
 use http::Method;
+use omnius_pxna_interface::{apis, models};
 
 use omnius_pxna_engine::model::{ArchiveOpen, DisplaySet, ListView, OriginalImageMode, Preferences, SortKey, SortOrder, SortPreference, ThumbnailShape};
-use omnius_pxna_interface::{apis, models};
 
 use crate::{
     interface::error::{ApiError, ApiStatus},
@@ -187,12 +187,14 @@ impl PreferencesModel {
 #[cfg(test)]
 mod tests {
     use http::StatusCode;
-    use omnius_pxna_engine::service::ArchiveOptions;
     use serde_json::json;
     use testresult::TestResult;
 
-    use super::*;
+    use omnius_pxna_engine::service::ArchiveOptions;
+
     use crate::interface::server::tests::*;
+
+    use super::*;
 
     fn preferences(tile_size: u32) -> serde_json::Value {
         json!({

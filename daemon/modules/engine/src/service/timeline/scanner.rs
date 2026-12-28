@@ -15,13 +15,13 @@ use crate::{
     model::{FsEntry, FsEntryDetail, NestedPathBuf},
     service::{ArchiveIdentity, Ffprobe, FileStorageArchive, ImageInspector, MediaKind, SourceFingerprint, StorageService, WorkBudget, WorkClass},
 };
-
-use super::{DateRules, TimelineBatch, TimelineDate, TimelineFileVersion, TimelineIndex, TimelineKind, TimelineRow, TimelineZone};
 use crate::{
     prelude::*,
     service::library::LibraryConfig,
     service::listing::{NameIndex, NameKind, NameRow},
 };
+
+use super::{DateRules, TimelineBatch, TimelineDate, TimelineFileVersion, TimelineIndex, TimelineKind, TimelineRow, TimelineZone};
 
 /// 1 回の書き込みにまとめるファイルと行の数。
 const BATCH_SIZE: usize = 200;
@@ -671,11 +671,13 @@ impl TimelineScanner {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::service::{ArchiveRuntime, LocalStorageDriver};
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
+
+    use crate::service::{ArchiveRuntime, LocalStorageDriver};
+
+    use super::*;
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: std::time::Duration = std::time::Duration::from_secs(30);

@@ -313,8 +313,9 @@ where
 mod tests {
     use std::time::Duration;
 
-    use super::*;
     use crate::core::work::{WorkPermit, WorkPoolLimits, WorkPriorityPool, WorkScheduler};
+
+    use super::*;
 
     type Jobs = SourceJobs<u32, u32, u32, String>;
 

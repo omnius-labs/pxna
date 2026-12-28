@@ -550,8 +550,9 @@ impl WorkPools {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use testresult::TestResult;
+
+    use super::*;
 
     const LIMITS: WorkPoolLimits = WorkPoolLimits {
         shared: 2,

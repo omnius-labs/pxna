@@ -1,9 +1,8 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
-use sqlx::SqlitePool;
-
 use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
+use sqlx::SqlitePool;
 
 use crate::{model::Rating, prelude::*};
 

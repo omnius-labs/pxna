@@ -8,6 +8,7 @@ use std::{
 };
 
 use jiff::Timestamp;
+use omnius_core_base::clock::Clock;
 use ring::digest::{SHA256, digest};
 use sqlx::{
     Row as _, SqlitePool,
@@ -20,10 +21,9 @@ use crate::{
     perf_span,
     service::{WorkBudget, WorkClass},
 };
-use omnius_core_base::clock::Clock;
+use crate::{prelude::*, service::listing::ListingConfig, service::listing::ListingInvalidation};
 
 use super::{SummaryEpochs, SummaryKey, SummarySnapshot};
-use crate::{prelude::*, service::listing::ListingConfig, service::listing::ListingInvalidation};
 
 const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
 const FORMAT_VERSION: i64 = 1;
@@ -403,7 +403,6 @@ mod tests {
     use omnius_core_base::clock::FakeClockUtc;
     use testresult::TestResult;
 
-    use super::*;
     use crate::{
         model::{EntrySummary, EntryType},
         service::{
@@ -411,6 +410,8 @@ mod tests {
             listing::summary::{SummaryData, SummaryEntry, SummaryIndex, SummaryOptions},
         },
     };
+
+    use super::*;
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: Duration = Duration::from_secs(30);

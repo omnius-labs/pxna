@@ -48,8 +48,9 @@ impl WebAssets {
 #[cfg(test)]
 mod tests {
     use http::{Method, StatusCode};
-    use omnius_pxna_engine::service::ArchiveOptions;
     use testresult::TestResult;
+
+    use omnius_pxna_engine::service::ArchiveOptions;
 
     use crate::interface::server::tests::*;
 

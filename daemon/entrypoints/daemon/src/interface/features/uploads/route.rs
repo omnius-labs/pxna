@@ -6,9 +6,8 @@ use axum::{
 };
 use axum_extra::extract::CookieJar;
 use http::{HeaderMap, StatusCode};
-use validator::Validate as _;
-
 use omnius_pxna_interface::models;
+use validator::Validate as _;
 
 use crate::{
     interface::error::ApiError,

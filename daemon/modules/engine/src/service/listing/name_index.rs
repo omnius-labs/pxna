@@ -15,8 +15,9 @@ use sqlx::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::{EntryKind, EntryKinds, NameFilter};
 use crate::prelude::*;
+
+use super::{EntryKind, EntryKinds, NameFilter};
 
 const DATABASE_FILE_NAME: &str = "names.db";
 /// Left next to the database when it failed while running, so that the next startup discards it.

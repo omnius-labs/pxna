@@ -12,13 +12,12 @@ use tokio::sync::{RwLock, RwLockReadGuard};
 
 mod repo;
 
-use repo::RatingTagRepo;
-
 use crate::{
     model::{Rating, TagName},
     prelude::*,
     service::{LibraryBrowser, LibraryChangeDispatcher, MediaKind, RATING_TAG_OBSERVER},
 };
+use repo::RatingTagRepo;
 
 /// 利用者ごとの評価とタグを読み書きする。テーブルは生成時に自分で migrate する。
 ///

@@ -57,10 +57,6 @@ impl MetadataRetry {
 mod tests {
     use std::{path::Path, sync::Arc};
 
-    use crate::{
-        model::{DisplayValueSet, DisplayValues, FolderSetting, Rating, ShelfFilter, ShelfInput, ShelfLocation, ShelfScope, ShelfType},
-        service::{AuthService, RatingTagService, ShelfService},
-    };
     use omnius_core_base::{
         clock::{Clock, ClockUtc},
         tsid::{TsidProvider, TsidProviderImpl},
@@ -68,12 +64,17 @@ mod tests {
     use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
 
-    use super::*;
     use crate::service::{
         DatabaseBootstrap, LibraryConfig,
         library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver as _, LibraryRoots},
         listing::ListingInvalidation,
     };
+    use crate::{
+        model::{DisplayValueSet, DisplayValues, FolderSetting, Rating, ShelfFilter, ShelfInput, ShelfLocation, ShelfScope, ShelfType},
+        service::{AuthService, RatingTagService, ShelfService},
+    };
+
+    use super::*;
 
     const USER: &str = "u1";
 

@@ -1,8 +1,7 @@
-use crate::service::listing::{Place, ScopeRequest};
 use std::path::Path;
 
+use crate::service::listing::{Place, ScopeRequest};
 use crate::service::{NestedFsEntry, ResolvedStoragePath};
-
 use crate::{
     prelude::*,
     service::library::LibraryConfig,
@@ -280,8 +279,9 @@ impl ResolvedScope {
 mod tests {
     use testresult::TestResult;
 
-    use super::*;
     use crate::service::listing::test_support::location;
+
+    use super::*;
 
     fn scope(recursive: bool, inside_archives: bool) -> Scope {
         Scope {

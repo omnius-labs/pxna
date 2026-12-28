@@ -2,9 +2,8 @@ use sqlx::SqlitePool;
 
 mod repo;
 
-use repo::PreferencesRepo;
-
 use crate::{model::Preferences, prelude::*};
+use repo::PreferencesRepo;
 
 /// 表示設定を読み書きする。テーブルは生成時に自分で migrate する。
 ///
@@ -40,8 +39,9 @@ impl PreferencesService {
 mod tests {
     use testresult::TestResult;
 
-    use super::*;
     use crate::model::{ListView, SortKey, SortOrder};
+
+    use super::*;
 
     async fn pool(dir: &tempfile::TempDir) -> TestResult<SqlitePool> {
         let options = sqlx::sqlite::SqliteConnectOptions::new()

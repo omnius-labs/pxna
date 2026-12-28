@@ -238,22 +238,25 @@ impl SelectionState {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{
-        core::{nfs::FileStorageLocal, work::WorkPermit},
-        service::{ArchiveRuntime, StorageService, WorkBudget},
-    };
-    use omnius_core_base::{
-        clock::ClockUtc,
-        tsid::{TsidProvider, TsidProviderImpl},
-    };
-    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use std::{
         path::{Path, PathBuf},
         str::FromStr,
         time::SystemTime,
     };
+
+    use omnius_core_base::{
+        clock::ClockUtc,
+        tsid::{TsidProvider, TsidProviderImpl},
+    };
+    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
+
+    use crate::{
+        core::{nfs::FileStorageLocal, work::WorkPermit},
+        service::{ArchiveRuntime, StorageService, WorkBudget},
+    };
+
+    use super::*;
 
     struct Fixture {
         root: tempfile::TempDir,

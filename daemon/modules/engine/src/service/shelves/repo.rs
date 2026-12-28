@@ -1,8 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use sqlx::{Sqlite, SqlitePool, Transaction};
-
 use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use crate::prelude::*;
 

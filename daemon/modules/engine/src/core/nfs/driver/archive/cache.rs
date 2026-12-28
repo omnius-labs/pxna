@@ -9,9 +9,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use sqlx::{Row as _, sqlite::SqlitePool};
-
 use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
+use sqlx::{Row as _, sqlite::SqlitePool};
 
 use crate::{core::nfs::MaterializedFile, prelude::*};
 
@@ -378,8 +377,9 @@ impl Drop for CacheLease {
 mod tests {
     use testresult::TestResult;
 
-    use super::*;
     use crate::core::nfs::SourceFingerprint;
+
+    use super::*;
 
     fn archive() -> ArchiveIdentity {
         ArchiveIdentity::from_local("/library/a.zip", &SourceFingerprint { size: 1, mtime_s: 0, mtime_ns: 0 })
