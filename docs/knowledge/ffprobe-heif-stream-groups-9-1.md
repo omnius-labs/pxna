@@ -55,7 +55,7 @@ The source read was the tag `n9.1` of https://github.com/FFmpeg/FFmpeg, last on 
 
 ## Implication
 
-This is why `has_alpha` in [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L172) takes an Alpha group that has the primary image, or a tile of the primary `Tile Grid`, as a member for alpha, while a member of any other Alpha group is grouped and is not alpha ([Thumbnail Design §10.1](../design/thumbnail.md#read-heif-and-avif-as-ppm-and-use-heif-dec-for-alpha)).
-It is also why `tile_grid_size` in [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L141) reads the rotation from the group as well as from the component ([Video Playback Design §3](../design/video.md#3-media-info)).
-The tests at [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L303) and [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L315) write the shapes above.
+This is why `has_alpha` in [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L175) takes an Alpha group that has the primary image, or a tile of the primary `Tile Grid`, as a member for alpha, while a member of any other Alpha group is grouped and is not alpha ([Thumbnail Design §10.1](../design/thumbnail.md#read-heif-and-avif-as-ppm-and-use-heif-dec-for-alpha)).
+It is also why `tile_grid_size` in [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L144) reads the rotation from the group as well as from the component ([Video Playback Design §3](../design/video.md#3-media-info)).
+The tests at [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L306) and [ffprobe/image.rs](../../daemon/modules/engine/src/core/media/ffprobe/image.rs#L318) write the shapes above.
 The Docker image and the Linux and Windows CI runners use ffmpeg 9.0.2, and the macOS CI runner uses Homebrew's ffmpeg, so both shapes are in use.

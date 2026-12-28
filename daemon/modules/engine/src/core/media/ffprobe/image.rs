@@ -4,7 +4,7 @@ use crate::prelude::*;
 
 /// What ffprobe reads of an image that the daemon decodes with an external process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProbedImage {
+pub struct ProbedImageInfo {
     /// The width and the height as encoded, without the rotation applied.
     pub width: u32,
     pub height: u32,
@@ -15,29 +15,29 @@ pub struct ProbedImage {
 
 /// ffprobe が返す、画像 1 枚分の stream の寸法と回転。ffmpeg で読む形式（HEIC、AVIF など）の寸法に使う。
 #[derive(Deserialize)]
-pub(super) struct ImageProbe {
-    streams: Vec<ProbeImageStream>,
+pub(super) struct ParsedImageProbe {
+    streams: Vec<ParsedImageStream>,
     /// タイルに分けて符号化された画像の、タイルを束ねる group。`-show_stream_groups` を付けたときだけ出力される。
     #[serde(default)]
-    stream_groups: Vec<ProbeStreamGroup>,
+    stream_groups: Vec<ParsedStreamGroup>,
 }
 
 #[derive(Deserialize)]
-struct ProbeImageStream {
+struct ParsedImageStream {
     index: Option<u32>,
     codec_type: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
     pix_fmt: Option<String>,
     #[serde(default)]
-    disposition: ProbeDisposition,
+    disposition: ParsedDisposition,
     #[serde(default)]
-    side_data_list: Vec<ProbeSideData>,
+    side_data_list: Vec<ParsedSideData>,
 }
 
 /// The dispositions of a stream or a stream group that tell the primary image from the images that only make up or accompany it.
 #[derive(Deserialize, Default)]
-struct ProbeDisposition {
+struct ParsedDisposition {
     #[serde(default)]
     default: u32,
     /// Set on the tiles of a Tile Grid, which are not images on their own.
@@ -46,26 +46,26 @@ struct ProbeDisposition {
 }
 
 #[derive(Deserialize)]
-struct ProbeStreamGroup {
+struct ParsedStreamGroup {
     index: Option<u32>,
     #[serde(rename = "type")]
     group_type: Option<String>,
     #[serde(default)]
-    components: Vec<ProbeTileGrid>,
+    components: Vec<ParsedTileGrid>,
     #[serde(default)]
-    disposition: ProbeDisposition,
+    disposition: ParsedDisposition,
     /// The tiles of the group, with their stream index and the size of one tile.
     #[serde(default)]
-    streams: Vec<ProbeGroupStream>,
+    streams: Vec<ParsedGroupStream>,
     /// The groups that are members of this group. ffprobe 9.1 puts a Tile Grid here when an Alpha group pairs a tiled image with its alpha.
     #[serde(default)]
-    stream_groups: Vec<ProbeMemberGroup>,
+    stream_groups: Vec<ParsedMemberGroup>,
     /// ffprobe 9.1 puts the rotation of a Tile Grid here, where 9.0 put it on the component.
     #[serde(default)]
-    side_data_list: Vec<ProbeSideData>,
+    side_data_list: Vec<ParsedSideData>,
 }
 
-impl ProbeStreamGroup {
+impl ParsedStreamGroup {
     /// The group that ffprobe 9.1 makes of an image and its alpha, typed "Alpha (Split color and alpha channels)".
     fn is_alpha(&self) -> bool {
         self.group_type.as_deref().is_some_and(|group_type| group_type.starts_with("Alpha"))
@@ -73,12 +73,12 @@ impl ProbeStreamGroup {
 }
 
 #[derive(Deserialize)]
-struct ProbeMemberGroup {
+struct ParsedMemberGroup {
     index: Option<u32>,
 }
 
 #[derive(Deserialize)]
-struct ProbeGroupStream {
+struct ParsedGroupStream {
     index: Option<u32>,
     width: Option<u32>,
     height: Option<u32>,
@@ -86,20 +86,20 @@ struct ProbeGroupStream {
 
 /// Tile Grid の group の component。組み立てた後の画像の幅と高さと、回転を持つ。
 #[derive(Deserialize)]
-struct ProbeTileGrid {
+struct ParsedTileGrid {
     width: Option<u32>,
     height: Option<u32>,
     #[serde(default)]
-    side_data_list: Vec<ProbeSideData>,
+    side_data_list: Vec<ParsedSideData>,
 }
 
 #[derive(Deserialize)]
-struct ProbeSideData {
+struct ParsedSideData {
     side_data_type: Option<String>,
     rotation: Option<f64>,
 }
 
-impl ProbeSideData {
+impl ParsedSideData {
     /// Display Matrix の回転を、反時計回りの 0、90、180、270 度に直す。ないときと、90 の倍数でないときは 0 にする。
     fn display_rotation<'a>(side_data_list: impl IntoIterator<Item = &'a Self>) -> u16 {
         side_data_list
@@ -111,27 +111,30 @@ impl ProbeSideData {
     }
 }
 
-impl ImageProbe {
-    /// ffprobe の出力から、画像の幅と高さと、回転（反時計回りの 0、90、180、270 度）と、アルファの有無を得る。幅と高さは入れ替えない。
+impl ParsedImageProbe {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
+        serde_json::from_slice(bytes).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_internal_message("invalid image information"))
+    }
+
+    /// 画像の幅と高さと、回転（反時計回りの 0、90、180、270 度）と、アルファの有無を得る。幅と高さは入れ替えない。
     /// Tile Grid があればその寸法を、なければ最初の映像 stream の寸法を使う。
-    pub(super) fn parse(bytes: &[u8]) -> Result<ProbedImage> {
-        let probe: Self = serde_json::from_slice(bytes).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_internal_message("invalid image information"))?;
-        let (width, height, rotation) = probe
+    pub(super) fn to_info(&self) -> Result<ProbedImageInfo> {
+        let (width, height, rotation) = self
             .tile_grid_size()
-            .or_else(|| probe.first_video_stream_size())
+            .or_else(|| self.first_video_stream_size())
             .filter(|(width, height, _)| *width > 0 && *height > 0)
             .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_internal_message("image size is unavailable"))?;
-        Ok(ProbedImage {
+        Ok(ProbedImageInfo {
             width,
             height,
             rotation,
-            has_alpha: probe.has_alpha(),
+            has_alpha: self.has_alpha(),
         })
     }
 
     /// The Tile Grid of the primary image: the default one, or the first one when none is marked.
     /// An iPhone HEIC also has a Tile Grid for its HDR gain map, which is not the default.
-    fn primary_tile_grid(&self) -> Option<&ProbeStreamGroup> {
+    fn primary_tile_grid(&self) -> Option<&ParsedStreamGroup> {
         let mut grids = self.stream_groups.iter().filter(|group| group.group_type.as_deref() == Some("Tile Grid"));
         grids.clone().find(|group| group.disposition.default != 0).or_else(|| grids.next())
     }
@@ -143,11 +146,11 @@ impl ImageProbe {
         group.components.iter().find_map(|grid| {
             grid.width
                 .zip(grid.height)
-                .map(|(width, height)| (width, height, ProbeSideData::display_rotation(grid.side_data_list.iter().chain(&group.side_data_list))))
+                .map(|(width, height)| (width, height, ParsedSideData::display_rotation(grid.side_data_list.iter().chain(&group.side_data_list))))
         })
     }
 
-    fn video_streams(&self) -> impl Iterator<Item = &ProbeImageStream> {
+    fn video_streams(&self) -> impl Iterator<Item = &ParsedImageStream> {
         self.streams.iter().filter(|stream| stream.codec_type.as_deref() == Some("video"))
     }
 
@@ -156,7 +159,7 @@ impl ImageProbe {
             stream
                 .width
                 .zip(stream.height)
-                .map(|(width, height)| (width, height, ProbeSideData::display_rotation(&stream.side_data_list)))
+                .map(|(width, height)| (width, height, ParsedSideData::display_rotation(&stream.side_data_list)))
         })
     }
 
@@ -172,7 +175,7 @@ impl ImageProbe {
     fn has_alpha(&self) -> bool {
         let grouped: Vec<u32> = self.stream_groups.iter().flat_map(|group| &group.streams).filter_map(|stream| stream.index).collect();
         let primary_grid = self.primary_tile_grid();
-        let (primary, sizes): (Option<&ProbeImageStream>, Vec<(u32, u32)>) = match primary_grid {
+        let (primary, sizes): (Option<&ParsedImageStream>, Vec<(u32, u32)>) = match primary_grid {
             Some(grid) => (
                 None,
                 grid.components
@@ -188,7 +191,7 @@ impl ImageProbe {
                 (Some(primary), primary.width.zip(primary.height).into_iter().collect())
             }
         };
-        let pairs_the_primary = |group: &ProbeStreamGroup| match (primary, primary_grid) {
+        let pairs_the_primary = |group: &ParsedStreamGroup| match (primary, primary_grid) {
             (Some(primary), _) => primary.index.is_some_and(|index| group.streams.iter().any(|member| member.index == Some(index))),
             (None, Some(grid)) => {
                 grid.index.is_some_and(|index| group.stream_groups.iter().any(|member| member.index == Some(index)))
@@ -220,7 +223,7 @@ mod tests {
     use super::*;
 
     fn parse(bytes: &[u8]) -> Result<(u32, u32, u16, bool)> {
-        let image = ImageProbe::parse(bytes)?;
+        let image = ParsedImageProbe::parse(bytes)?.to_info()?;
         Ok((image.width, image.height, image.rotation, image.has_alpha))
     }
 

@@ -3,9 +3,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::process::Command;
-
-use super::process;
+use super::{media_command::MediaCommand, output_image::OutputImage};
 use crate::{core::work::WorkClass, prelude::*};
 
 /// Runs ffmpeg as an external process to extract images and the frames of videos.
@@ -29,38 +27,27 @@ impl Ffmpeg {
     /// PPM は raw 画素に寸法のヘッダを付けるだけなので、PNG の圧縮より速い。stream を指定せず、ffmpeg の既定の選択に任せる。
     /// タイルの組み立てと `irot` の回転は ffmpeg が反映する（確かめた範囲では ffmpeg 9.0）。
     pub async fn extract_image_pixels(&self, file: &Path, class: WorkClass) -> Result<Vec<u8>> {
-        let mut command = Command::new(&self.path);
-        command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"]).arg(file).args([
-            "-frames:v",
-            "1",
-            "-an",
-            "-sn",
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "ppm",
-            "-",
-        ]);
-        process::run(command, self.timeout, class).await
+        MediaCommand::new(&self.path, self.timeout)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+            .arg(file)
+            .args(["-frames:v", "1", "-an", "-sn", "-pix_fmt", "rgb24", "-f", "image2pipe", "-vcodec", "ppm", "-"])
+            .run(class)
+            .await
     }
 
     /// ffmpeg で読む画像（HEIC、AVIF など）を、1 枚の PNG として取り出す。
     ///
     /// JXL のように、ffmpeg が主画像のアルファをそのまま返す形式で使う。stream を指定せず、ffmpeg の既定の選択に任せる。
     pub async fn extract_image(&self, file: &Path, class: WorkClass) -> Result<Vec<u8>> {
-        let output_dir = tempfile::tempdir()?;
-        let output_path = output_dir.path().join("image.png");
-
-        let mut command = Command::new(&self.path);
-        command
+        let output = OutputImage::new("image.png")?;
+        MediaCommand::new(&self.path, self.timeout)
             .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
             .arg(file)
             .args(["-frames:v", "1", "-an", "-sn"])
-            .arg(&output_path);
-        process::run(command, self.timeout, class).await?;
-        process::read_output(&output_path, file).await
+            .arg(output.path())
+            .run(class)
+            .await?;
+        output.read(file).await
     }
 
     /// 指定した位置（秒）のフレームを、1 回の ffmpeg の実行で PNG として取り出す。
@@ -71,7 +58,7 @@ impl Ffmpeg {
         let output_dir = tempfile::tempdir()?;
         let frame_path = |index: usize| output_dir.path().join(format!("{index}.png"));
 
-        let mut command = Command::new(&self.path);
+        let mut command = MediaCommand::new(&self.path, self.timeout);
         command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
         for position in positions_secs {
             command.arg("-ss").arg(format!("{position:.3}")).arg("-i").arg(file);
@@ -83,7 +70,7 @@ impl Ffmpeg {
                 .args(["-frames:v", "1", "-an", "-sn"])
                 .arg(frame_path(index));
         }
-        process::run(command, self.timeout, class).await?;
+        command.run(class).await?;
 
         let mut frames = Vec::new();
         for index in 0..positions_secs.len() {

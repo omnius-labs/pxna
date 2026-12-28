@@ -15,7 +15,7 @@ use crate::{
     prelude::*,
 };
 
-pub use crate::core::media::{ExternalImageDecoder, Ffmpeg, Ffprobe, HeifDec, ImageExif, ImageInfo, ImageInspector, MediaInfo, ProbedImage, VideoInfo};
+pub use crate::core::media::{ExternalImageDecoder, Ffmpeg, Ffprobe, HeifDec, ImageExif, ImageInfo, ImageInspector, MediaInfo, ProbedImageInfo, VideoInfo};
 
 /// メディア情報とフレーム列の長さ取得が共有する process 内 LRU。
 pub struct MediaInfoService {
@@ -118,7 +118,7 @@ impl MediaInfoService {
                 Ok(to_info(image(width, height), 0, false, exif))
             }
             Some(MediaKind::FfmpegImage | MediaKind::HeifImage) => {
-                let probed = self.ffprobe.probe_image_size(file, class).await?;
+                let probed = self.ffprobe.probe_image_info(file, class).await?;
                 let path = file.to_path_buf();
                 let exif = self
                     .budget

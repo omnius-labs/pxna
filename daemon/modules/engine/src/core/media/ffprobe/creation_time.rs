@@ -12,21 +12,21 @@ impl CreationTime {
     /// 時刻を書かなかった file に現れる、時刻の起点ちょうどの値は、書かれていないものとみなす。
     pub(super) fn parse(output: &[u8]) -> Option<Timestamp> {
         #[derive(Deserialize)]
-        struct Probe {
-            format: Option<Tagged>,
+        struct ParsedCreationTimeProbe {
+            format: Option<ParsedTagged>,
             #[serde(default)]
-            streams: Vec<Tagged>,
+            streams: Vec<ParsedTagged>,
         }
         #[derive(Deserialize)]
-        struct Tagged {
-            tags: Option<Tags>,
+        struct ParsedTagged {
+            tags: Option<ParsedTags>,
         }
         #[derive(Deserialize)]
-        struct Tags {
+        struct ParsedTags {
             creation_time: Option<String>,
         }
 
-        let probe: Probe = serde_json::from_slice(output).ok()?;
+        let probe: ParsedCreationTimeProbe = serde_json::from_slice(output).ok()?;
         probe
             .format
             .into_iter()
