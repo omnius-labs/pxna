@@ -92,11 +92,11 @@ pub trait FileStorageDriver: Send + Sync {
         Ok(buf.freeze())
     }
 
-    /// destination と同じ directory に未公開の書き込み先を作る。
+    /// `dst` へ公開する未公開の書き込み先を、同じ directory に作る。
     ///
     /// upload session が「staging を作る」「追記する」「publish する」の 3 段をリクエストをまたいで
     /// 行うため、これを primitive にしている。
-    async fn create_staging(&self, dst_dir: &str) -> Result<StagingFile>;
+    async fn create_staging(&self, dst: &str) -> Result<StagingFile>;
 
     /// 1 段のみ。`create_parents` は持たない。
     async fn make_dir(&self, path: &str) -> Result<()>;

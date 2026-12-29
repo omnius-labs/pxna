@@ -320,7 +320,7 @@ impl FileStorageDriver for FileStorageArchive {
         .await
     }
 
-    async fn create_staging(&self, _dst_dir: &str) -> Result<StagingFile> {
+    async fn create_staging(&self, _dst: &str) -> Result<StagingFile> {
         Err(Self::read_only())
     }
 

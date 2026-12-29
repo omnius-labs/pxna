@@ -18,17 +18,13 @@ enum Renamed {
 }
 
 impl LibraryMutation {
-    /// Publishes a staged file at `dst`, following `conflict` where something is already there.
-    pub async fn publish(&self, library: &str, dst: &Path, staging: StagingFile, conflict: ConflictPolicy) -> Result<Publish> {
-        let requested = self.endpoint(library, dst)?;
-        let dst = dst
-            .to_str()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("path is not UTF-8"))?
-            .to_string();
+    /// Publishes a staged file at its destination, following `conflict` where something is already there.
+    pub async fn publish(&self, library: &str, staging: StagingFile, conflict: ConflictPolicy) -> Result<Publish> {
+        let requested = self.endpoint(library, staging.dst())?;
         let library = library.to_string();
         let roots = self.shared.roots.clone();
         self.commit(move |_| async move {
-            let published = staging.publish(&dst, conflict).await?;
+            let published = staging.publish(conflict).await?;
             let change = match &published {
                 Publish::Published { dst, replaced } => {
                     let at = roots.endpoint(&library, Path::new(dst)).unwrap_or(requested);
@@ -84,7 +80,7 @@ impl LibraryMutation {
     pub async fn copy_file(&self, src: &NestedPath, dst_library: &str, dst: &Path, conflict: ConflictPolicy) -> Result<Publish> {
         let nested = LibraryMutationService::nested(dst)?;
         let staging = self.prepare(async { self.shared.storage.stage_copy(src, &nested).await }).await?;
-        self.publish(dst_library, dst, staging, conflict).await
+        self.publish(dst_library, staging, conflict).await
     }
 
     /// Moves one file from Library `from_library` to `dst`, as a rename, or as a staged copy when the two are on different filesystems.

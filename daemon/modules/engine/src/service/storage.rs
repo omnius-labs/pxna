@@ -215,8 +215,8 @@ impl StorageService {
 
     // ---- 書き込み ----
 
-    pub(crate) async fn create_staging(&self, dst_dir: &NestedPath) -> Result<StagingFile> {
-        let (driver, inner) = self.resolve_writable(dst_dir)?;
+    pub(crate) async fn create_staging(&self, dst: &NestedPath) -> Result<StagingFile> {
+        let (driver, inner) = self.resolve_writable(dst)?;
         driver.create_staging(inner).await
     }
 
@@ -254,22 +254,18 @@ impl StorageService {
     /// Copies one file into a staging file next to `dst`, with its contents and `modified`, without publishing it.
     ///
     /// The source can be local or inside an archive. The copy can be cancelled, and dropping the staging file removes it.
-    /// The caller publishes it with `StagingFile::publish` at the driver-local path of `dst`.
     pub(crate) async fn stage_copy(&self, src: &NestedPath, dst: &NestedPath) -> Result<StagingFile> {
         let ResolvedStoragePath {
             driver: src_driver,
             inner: src_inner,
             ..
         } = self.resolve_entry(src, WorkClass::Foreground).await?;
-        let (dst_driver, _) = self.resolve_writable(dst)?;
-        let dst_dir = dst
-            .parent()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no parent directory: {dst}")))?;
+        let (dst_driver, dst_inner) = self.resolve_writable(dst)?;
 
         let modified = src_driver.get_entry(&src_inner, WorkClass::Foreground).await?.meta.modified;
         let mut opened = src_driver.open_file(&src_inner, WorkClass::Foreground).await?;
 
-        let mut staging = dst_driver.create_staging(&dst_dir).await?;
+        let mut staging = dst_driver.create_staging(dst_inner).await?;
         let mut buf = vec![0u8; COPY_CHUNK_BYTES];
         loop {
             let read = opened.read(&mut buf).await?;
@@ -288,12 +284,10 @@ impl StorageService {
     /// Stages the copy for a move across filesystems. Committing it publishes the destination and removes the source.
     pub(crate) async fn stage_move(&self, src: &NestedPath, dst: &NestedPath) -> Result<PreparedMove> {
         let (_, src_inner) = self.resolve_writable(src)?;
-        let (_, dst_inner) = self.resolve_writable(dst)?;
         let staging = self.stage_copy(src, dst).await?;
         Ok(PreparedMove {
             staging,
             src: src_inner.to_string(),
-            dst: dst_inner.to_string(),
             driver: self.local.clone(),
         })
     }
@@ -430,7 +424,7 @@ mod tests {
 
         let staging = service().stage_copy(&nested(&src), &nested(&dst)).await?;
         assert!(!dst.exists(), "the destination appears only when the copy is published");
-        staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await?;
+        staging.publish(ConflictPolicy::Fail).await?;
         assert_eq!(tokio::fs::read(&dst).await?, b"hello");
         assert_eq!(tokio::fs::read(&src).await?, b"hello");
         assert_eq!(std::fs::metadata(&dst)?.modified()?, std::fs::metadata(&src)?.modified()?);

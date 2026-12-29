@@ -72,11 +72,11 @@ impl UploadService {
 
     pub async fn create(&self, library_id: &str, body: &UploadRequest) -> Result<UploadState> {
         let conflict = body.conflict;
-        let (dst, staging) = self.mutation.staging(library_id, &body.path, conflict).await?;
+        let staging = self.mutation.staging(library_id, &body.path, conflict).await?;
         let id = format!("upl_{}", self.ids.lock().create());
         let model = UploadState {
             id: id.clone(),
-            path: self.mutation.relative(library_id, &dst)?,
+            path: self.mutation.relative(library_id, &LibraryMutationService::nested(staging.dst())?)?,
             size: body.size,
             committed_size: 0,
             status: UploadStatus::Active,
@@ -132,7 +132,7 @@ impl UploadService {
             return Err(Error::new(ErrorKind::InvalidInput).with_message("committedSize does not match size"));
         }
         let staging = session.staging.take().ok_or_else(|| Error::new(ErrorKind::AlreadyExists))?;
-        let result = self.mutation.publish(library_id, &session.model.path, staging, session.conflict).await;
+        let result = self.mutation.publish(library_id, staging, session.conflict).await;
         session.model.status = if result.is_ok() { UploadStatus::Committed } else { UploadStatus::Aborted };
         result
     }
@@ -196,7 +196,7 @@ mod tests {
 
     #[tokio::test]
     async fn offset_race_and_expiry_discard_staging() -> TestResult {
-        let (_dir, state) = crate::service::library::mutation::tests::state().await?;
+        let (dir, state) = crate::service::library::mutation::tests::state().await?;
         let request = UploadRequest {
             path: "/file.bin".to_string(),
             size: 4,
@@ -207,14 +207,11 @@ mod tests {
         assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
         assert_eq!(state.uploads.get("test", &model.id).await?.committed_size, 2);
         let session = state.uploads.session(&model.id)?;
-        let staging_path = {
-            let mut session = session.lock().await;
-            session.model.expires_at = Timestamp::now() - SignedDuration::from_secs(1);
-            session.staging.as_ref().ok_or("no staging")?.path().to_path_buf()
-        };
-        assert!(staging_path.exists());
+        let library = dir.path().join("library");
+        assert_eq!(std::fs::read_dir(&library)?.count(), 1, "the staging file");
+        session.lock().await.model.expires_at = Timestamp::now() - SignedDuration::from_secs(1);
         assert_eq!(state.uploads.get("test", &model.id).await.unwrap_err().kind(), &ErrorKind::NotFound);
-        assert!(!staging_path.exists());
+        assert_eq!(std::fs::read_dir(&library)?.count(), 0);
         state.uploads.reap().await;
         assert!(state.uploads.session(&model.id).is_err());
         Ok(())

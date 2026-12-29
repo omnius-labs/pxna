@@ -261,7 +261,7 @@ No capability API for readonly determination is provided.
 The write primitives a driver has are as follows.
 
 ```rust
-async fn create_staging(&self, dst_dir: &str) -> Result<StagingFile>;
+async fn create_staging(&self, dst: &str) -> Result<StagingFile>;
 async fn make_dir(&self, path: &str) -> Result<()>;          // one level only
 async fn remove_file(&self, path: &str) -> Result<()>;
 async fn remove_dir(&self, path: &str) -> Result<()>;        // empty only
@@ -269,9 +269,9 @@ async fn rename(&self, src: &str, dst: &str, conflict: ConflictPolicy) -> Result
 
 impl StagingFile {
     async fn write_all(&mut self, buf: &[u8]) -> Result<()>; // append only
-    fn len(&self) -> u64;
-    async fn set_modified(&mut self, t: DateTime<Utc>) -> Result<()>;
-    async fn publish(self, dst: &str, conflict: ConflictPolicy) -> Result<Publish>;
+    fn dst(&self) -> &Path;
+    async fn set_modified(&mut self, t: Timestamp) -> Result<()>;
+    async fn publish(self, conflict: ConflictPolicy) -> Result<Publish>;
 }
 
 enum Publish {
@@ -287,6 +287,9 @@ The result is exact only while no other writer touches the destination between i
 We chose `create_staging` as a primitive because an upload session performs the three stages of "create staging", "append", and "publish" across requests.
 An `import_file` that composes them cannot represent a session's intermediate state.
 
+A staging file is made for one destination and is published only there, so a caller cannot publish it into another directory.
+A `Rename` conflict changes only the name within that directory.
+
 Directory creation with `create_parents`, recursive deletion, and tree copy are not given to the driver.
 The engine's Library service reports progress and checks cancellation between entries (§8.2).
 
@@ -298,7 +301,8 @@ This is so that a rename completes within the same filesystem even if a mount of
 The name starts with a dot, and with the default `includeHidden=false` it does not appear in listings.
 
 Reclaiming orphaned staging is opportunistic.
-It deletes `.pxna-tmp-*` files that are not in the process's set of live staging and whose modification time is older than 24 hours.
+`StagingArea` makes the staging files and knows which ones the process has in use.
+It deletes `.pxna-tmp-*` files that are not in use and whose modification time is older than 24 hours.
 
 The trigger for reclaiming is per Operation, and a tree copy or upload scans once per destination directory.
 If it scanned every time a staging was created, then when copying many files into a folder with many entries, the number of scans would grow in proportion to the number of files.
@@ -309,7 +313,7 @@ Orphans left after a crash are reclaimed when the next Operation writes into tha
 
 A `StagingFile` owns its file from the moment the file is created.
 `create_staging` creates the file and its owner in one blocking task, so when the caller is dropped during the creation, the owner the task returns is dropped and removes the file.
-If the file were created first and given an owner after the wait, a caller dropped in between would leave a file that no live set holds, and it would stay until the 24-hour reclaim.
+If the file were created first and given an owner after the wait, a caller dropped in between would leave a file that nothing in the process uses, and it would stay until the 24-hour reclaim.
 
 ### 5.4 Error Model
 

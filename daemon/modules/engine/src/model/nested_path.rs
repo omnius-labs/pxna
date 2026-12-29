@@ -132,14 +132,6 @@ impl NestedPath {
         segments
     }
 
-    pub(crate) fn parent(&self) -> Option<String> {
-        self.iter()
-            .last()
-            .and_then(|segment| Path::new(segment).parent())
-            .and_then(|parent| parent.to_str())
-            .map(str::to_string)
-    }
-
     pub fn file_name(&self) -> Option<&str> {
         self.iter().last().and_then(|segment| Path::new(segment).file_name().and_then(|name| name.to_str()))
     }
