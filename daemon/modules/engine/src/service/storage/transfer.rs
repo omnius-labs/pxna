@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use crate::{
-    core::nfs::{ConflictPolicy, FileStorageDriver as _, FileStorageLocal, Publish, StagingFile},
+    core::nfs::{
+        ConflictPolicy, Publish, StagingFile,
+        driver::{FileStorageDriver as _, local::FileStorageLocal},
+    },
     prelude::*,
 };
 

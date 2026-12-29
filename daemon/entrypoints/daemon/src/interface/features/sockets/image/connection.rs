@@ -14,7 +14,10 @@ use tracing::{Instrument as _, field::Empty};
 use omnius_pxna_engine::{
     model::{ImageAnchorPositionType, ImageFormatType, ImageResizeType},
     perf_span,
-    service::{Thumbnail, ThumbnailRequest, ThumbnailVariant, WorkClass},
+    service::{
+        thumbnail::{Thumbnail, ThumbnailRequest, ThumbnailVariant},
+        work::WorkClass,
+    },
 };
 
 use crate::{
@@ -622,9 +625,9 @@ impl Run {
 mod tests {
     use testresult::TestResult;
 
-    use omnius_pxna_engine::service::ArchiveOptions;
+    use omnius_pxna_engine::service::storage::ArchiveOptions;
 
-    use crate::interface::{features::sockets::image::test_support::read_frame, server::tests::fixture};
+    use crate::interface::{features::sockets::image::test_support::read_frame, test_support::fixture};
 
     use super::*;
 

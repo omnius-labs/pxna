@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::{
     prelude::*,
     service::{
+        library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver},
         listing::{ListingInvalidation, ListingSnapshots},
-        mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver},
     },
 };
 

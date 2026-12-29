@@ -66,13 +66,16 @@ mod tests {
     };
 
     use crate::service::{
-        DatabaseBootstrap, LibraryConfig,
-        library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver as _, LibraryRoots},
+        database::DatabaseBootstrap,
+        library::{
+            LibraryConfig,
+            mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver as _, LibraryRoots},
+        },
         listing::ListingInvalidation,
     };
     use crate::{
         model::{DisplayValueSet, DisplayValues, FolderSetting, Rating, ShelfFilter, ShelfInput, ShelfLocation, ShelfScope, ShelfType},
-        service::{AuthService, RatingTagService, ShelfService},
+        service::{auth::AuthService, rating_tags::RatingTagService, shelves::ShelfService},
     };
 
     use super::*;
@@ -491,8 +494,11 @@ mod tests {
     #[tokio::test]
     async fn mutation_observers_thumbnail_forgets_the_representative_a_change_touched_and_keeps_the_others() -> TestResult {
         use crate::{
+            core::{
+                thumbnail::{ThumbnailRequest, ThumbnailVariant},
+                work::WorkClass,
+            },
             model::{ImageAnchorPositionType, ImageFormatType, ImageResizeType, NestedPathBuf},
-            service::{ThumbnailRequest, ThumbnailVariant, WorkClass},
         };
 
         let (_dir, state) = crate::service::library::mutation::tests::state().await?;

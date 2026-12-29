@@ -1,4 +1,4 @@
-use omnius_pxna_engine::service::{ImageExif, ImageInfo, MediaInfo, VideoInfo};
+use omnius_pxna_engine::service::media::{ImageExif, ImageInfo, MediaInfo, VideoInfo};
 use omnius_pxna_interface::{models, types::Nullable};
 
 /// engine のメディア情報を、API の応答の型へ写したもの。

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use tokio::sync::Semaphore;
 
+use crate::core::work::WorkClass;
 use crate::model::Entry;
-use crate::service::WorkClass;
 use crate::{
     prelude::*,
     service::library::LibraryConfig,
@@ -181,7 +181,7 @@ mod tests {
 
     use crate::model::Rating;
     use crate::service::{
-        Engine,
+        engine::Engine,
         library::mutation::tests::{state, state_with_clock},
         listing::{
             ListingConfig, ListingSource, ScopeListing, ScopeResults,

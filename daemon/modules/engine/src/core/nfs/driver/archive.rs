@@ -9,7 +9,10 @@ use tokio::{io::AsyncReadExt as _, sync::Semaphore};
 
 use crate::{
     core::{
-        nfs::{FileStorageDriver, FsEntryStream, MaterializedFile, StagingFile},
+        nfs::{
+            MaterializedFile, StagingFile,
+            driver::{FileStorageDriver, FsEntryStream},
+        },
         work::{WorkBudget, WorkClass, WorkScheduler},
     },
     prelude::*,
@@ -26,10 +29,9 @@ mod path;
 mod sevenz;
 mod zip;
 
-pub use cache::ExtractionCache;
 use extractor::ArchiveExtractor;
 use format::ArchiveFormat;
-pub use identity::{ArchiveIdentity, CACHE_FORMAT_VERSION, EntryCacheKey, SourceFingerprint};
+pub use identity::{ArchiveIdentity, EntryCacheKey, SourceFingerprint};
 use index::{ArchiveBlockId, ArchiveIndex};
 use index_cache::EstimatedSize;
 pub use options::{ArchiveOptions, ArchiveRuntime, ZipLegacyEncoding};

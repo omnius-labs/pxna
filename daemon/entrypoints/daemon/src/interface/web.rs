@@ -50,9 +50,9 @@ mod tests {
     use http::{Method, StatusCode};
     use testresult::TestResult;
 
-    use omnius_pxna_engine::service::ArchiveOptions;
+    use omnius_pxna_engine::service::storage::ArchiveOptions;
 
-    use crate::interface::server::tests::*;
+    use crate::interface::test_support::*;
 
     /// A web build output with `index.html` and one asset.
     fn web_dist() -> TestResult<tempfile::TempDir> {

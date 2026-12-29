@@ -3,13 +3,12 @@
 
 mod change;
 mod dispatcher;
-mod observer;
+pub(crate) mod observer;
 mod scope;
 mod walk;
 
 pub use change::*;
 pub use dispatcher::*;
-pub use observer::*;
 pub use scope::*;
 pub use walk::*;
 
@@ -19,7 +18,11 @@ pub(crate) mod tests {
 
     use testresult::TestResult;
 
-    use crate::service::{Engine, EngineConfig, LibraryConfig, ListingConfig};
+    use crate::service::{
+        engine::{Engine, EngineConfig},
+        library::LibraryConfig,
+        listing::ListingConfig,
+    };
 
     pub async fn state() -> TestResult<(tempfile::TempDir, Arc<Engine>)> {
         state_with_clock(Default::default(), Arc::new(omnius_core_base::clock::ClockUtc)).await

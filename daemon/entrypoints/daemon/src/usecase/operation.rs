@@ -6,7 +6,10 @@ use tokio_util::sync::CancellationToken;
 use omnius_core_base::tsid::TsidProvider;
 use omnius_pxna_engine::{
     model::Entry,
-    service::{DeleteRequest, PreparedDelete, PreparedTransfer, ScanHandle, TransferRequest, TreeWalker, WalkControl, WalkListener},
+    service::{
+        library::mutation::{DeleteRequest, PreparedDelete, PreparedTransfer, TransferRequest, TreeWalker, WalkControl, WalkListener},
+        timeline::ScanHandle,
+    },
 };
 
 use crate::prelude::*;
@@ -303,7 +306,7 @@ mod tests {
     use omnius_core_base::clock::ClockUtc;
     use omnius_pxna_engine::{
         model::{DisplayValues, EntryView, FolderSetting, Rating},
-        service::{EntryRef, LibraryConfig},
+        service::library::{LibraryConfig, mutation::EntryRef},
     };
 
     use crate::state::{

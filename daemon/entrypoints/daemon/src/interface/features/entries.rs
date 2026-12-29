@@ -7,10 +7,11 @@ use headers::Host;
 use http::Method;
 
 use omnius_core_base::error::OmniError as _;
-use omnius_pxna_engine::service::ConflictPolicy;
+use omnius_pxna_engine::service::storage::ConflictPolicy;
 use omnius_pxna_engine::service::{
-    ListOptions, ListRequest, MarkSelection, PageKind, PageRequest, Place, ReadRange, Scope, ScopeEntry, ScopeListing, ScopeLocation, ScopeTimeline, ScopeTimelinePage,
-    SummaryOptions, TimelineAnchor, TimelineCursor, TimelineIndex,
+    library::ReadRange,
+    listing::{ListOptions, ListRequest, MarkSelection, PageKind, PageRequest, Place, Scope, ScopeEntry, ScopeListing, ScopeLocation, SummaryOptions},
+    timeline::{ScopeTimeline, ScopeTimelinePage, TimelineAnchor, TimelineCursor, TimelineIndex},
 };
 use omnius_pxna_interface::{apis, models, types::ByteArray};
 
@@ -659,9 +660,9 @@ mod tests {
     use serde_json::{Value, json};
     use testresult::TestResult;
 
-    use omnius_pxna_engine::service::{ArchiveOptions, ListingConfig};
+    use omnius_pxna_engine::service::{listing::ListingConfig, storage::ArchiveOptions};
 
-    use crate::interface::server::tests::*;
+    use crate::interface::test_support::*;
 
     const ENTRIES: &str = "/api/v1/entries";
 

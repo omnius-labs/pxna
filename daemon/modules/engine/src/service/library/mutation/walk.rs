@@ -14,14 +14,18 @@ use futures::StreamExt as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    core::{
+        nfs::{ConflictPolicy, Publish},
+        work::WorkClass,
+    },
     model::{Entry, EntryView, FsEntryDetail},
     prelude::*,
     service::{
-        ConflictPolicy, Publish, ResolvedStoragePath, WorkClass,
         library::{
             LibraryRelativePath,
-            mutation::{LibraryMutation, LibraryMutationService, NewFolder},
+            mutation::{LibraryMutation, LibraryMutationService, scope::folders::NewFolder},
         },
+        storage::ResolvedStoragePath,
     },
 };
 

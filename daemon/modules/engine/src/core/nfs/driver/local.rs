@@ -15,8 +15,8 @@ use omnius_core_base::tsid::TsidProvider;
 use crate::{
     core::{
         nfs::{
-            ConflictPolicy, FileStorageDriver, FsEntryStream, FsEntrySummaryStream, LiveStagingSet, MaterializedFile, Publish, STAGING_MAX_AGE, StagingFile, StagingPublisher,
-            StagingSweeper,
+            ConflictPolicy, LiveStagingSet, MaterializedFile, Publish, STAGING_MAX_AGE, StagingFile, StagingPublisher, StagingSweeper,
+            driver::{FileStorageDriver, FsEntryStream, FsEntrySummaryStream},
         },
         work::{WorkBudget, WorkClass},
     },

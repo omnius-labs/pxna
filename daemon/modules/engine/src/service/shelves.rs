@@ -11,7 +11,7 @@ mod repo;
 
 use crate::{
     prelude::*,
-    service::{LibraryChangeDispatcher, SHELF_OBSERVER},
+    service::library::mutation::{LibraryChangeDispatcher, observer::SHELF_OBSERVER},
 };
 use repo::ShelfRepo;
 
@@ -179,7 +179,7 @@ mod tests {
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
     use omnius_core_migration::sqlite::SqliteMigrator;
 
-    use crate::service::AuthService;
+    use crate::service::auth::AuthService;
 
     use super::*;
 

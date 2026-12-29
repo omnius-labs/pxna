@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::service::listing::{Place, ScopeRequest};
-use crate::service::{NestedFsEntry, ResolvedStoragePath};
+use crate::service::storage::{NestedFsEntry, ResolvedStoragePath};
 use crate::{
     prelude::*,
     service::library::LibraryConfig,

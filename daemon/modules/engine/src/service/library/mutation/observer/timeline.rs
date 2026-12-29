@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use crate::{
     prelude::*,
     service::{
-        mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver, LibraryView},
+        library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver, LibraryView},
         timeline::TimelineService,
     },
 };

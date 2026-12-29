@@ -9,8 +9,9 @@ use tokio::sync::Semaphore;
 
 use crate::model::{Entry, EntryView};
 use crate::{
+    core::work::{WorkBudget, WorkClass},
     model::FsEntryDetail,
-    service::{NestedFsEntry, ResolvedStoragePath, StorageService, WorkBudget, WorkClass},
+    service::storage::{NestedFsEntry, ResolvedStoragePath, StorageService},
 };
 use crate::{
     prelude::*,
@@ -25,7 +26,6 @@ pub use children::{ChildProbe, ChildProbeCache};
 mod config;
 pub mod mutation;
 pub use config::*;
-pub use mutation::*;
 mod content;
 mod entry;
 mod indexed;
@@ -412,7 +412,7 @@ mod tests {
     use testresult::TestResult;
 
     use crate::service::{
-        Engine,
+        engine::Engine,
         library::mutation::tests::state,
         listing::test_support::{Conditions, scope, values, write_nested_archives},
     };

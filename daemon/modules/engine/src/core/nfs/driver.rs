@@ -7,11 +7,7 @@ use tokio_util::bytes::{Bytes, BytesMut};
 
 use crate::{
     core::{
-        nfs::{
-            materialized::MaterializedFile,
-            materialized::OpenedFile,
-            staging::{ConflictPolicy, Publish, StagingFile},
-        },
+        nfs::{ConflictPolicy, MaterializedFile, OpenedFile, Publish, StagingFile},
         work::WorkClass,
     },
     prelude::*,

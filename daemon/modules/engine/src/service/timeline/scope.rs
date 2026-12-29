@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, collections::HashMap, sync::Arc};
 
+use crate::core::media::MediaKind;
 use crate::model::{Entry, EntryForm, EntryMetadata};
-use crate::service::MediaKind;
 use crate::{
     prelude::*,
     service::{
@@ -340,7 +340,11 @@ mod tests {
 
     use crate::model::Rating;
     use crate::service::listing::test_support::{self, Conditions, values, write_nested_archives};
-    use crate::service::{Engine, EngineConfig, LibraryConfig, ListingConfig};
+    use crate::service::{
+        engine::{Engine, EngineConfig},
+        library::LibraryConfig,
+        listing::ListingConfig,
+    };
 
     use super::*;
 

@@ -8,13 +8,35 @@ use omnius_core_base::{
 };
 
 use crate::{
+    core::{
+        media::{ExternalImageDecoder, Ffmpeg, HeifDec, MediaOptions, ffprobe::Ffprobe},
+        nfs::driver::{
+            archive::{ArchiveOptions, ArchiveRuntime},
+            local::FileStorageLocal,
+        },
+        thumbnail::{ThumbnailGenerator, ThumbnailOptions},
+        work::{WorkBudget, WorkOptions, WorkPools, WorkScheduler},
+    },
     prelude::*,
     service::{
-        ArchiveOptions, ArchiveRuntime, AuthService, DatabaseBootstrap, ExternalImageDecoder, Ffmpeg, Ffprobe, HeifDec, LibraryBrowser, LibraryChangeDispatcher, LibraryConfig,
-        LibraryMutationService, ListingConfig, ListingObserver, ListingSnapshots, LocalStorageDriver, MediaInfoService, MediaOptions, NameIndex, PreferencesService,
-        RATING_TAG_OBSERVER, RatingTagObserver, RatingTagService, SHELF_OBSERVER, ScanResources, ShelfObserver, ShelfService, StorageService, ThumbnailGenerator,
-        ThumbnailObserver, ThumbnailOptions, TimelineConfig, TimelineObserver, TimelineService, TreeWalker, UploadService, VideoOptions, VideoService, WorkBudget, WorkOptions,
-        WorkPools, WorkScheduler,
+        auth::AuthService,
+        database::DatabaseBootstrap,
+        library::{
+            LibraryBrowser, LibraryConfig,
+            mutation::{
+                LibraryChangeDispatcher, LibraryMutationService, TreeWalker,
+                observer::{ListingObserver, RATING_TAG_OBSERVER, RatingTagObserver, SHELF_OBSERVER, ShelfObserver, ThumbnailObserver, TimelineObserver},
+            },
+        },
+        listing::{ListingConfig, ListingSnapshots, NameIndex},
+        media::MediaInfoService,
+        preferences::PreferencesService,
+        rating_tags::RatingTagService,
+        shelves::ShelfService,
+        storage::StorageService,
+        timeline::{ScanResources, TimelineConfig, TimelineService},
+        upload::UploadService,
+        video::{VideoOptions, VideoService},
     },
 };
 
@@ -82,7 +104,7 @@ impl Engine {
 
         let rng = ChaCha20Rng::try_from_rng(&mut rand::rngs::SysRng).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError))?;
         let tsid_provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, rng, TSID_RANDOM_BYTE_COUNT)));
-        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(tsid_provider.clone(), budget.clone())), archive));
+        let storage = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider.clone(), budget.clone())), archive));
         let snapshots = ListingSnapshots::open(conf.listing.clone(), clock.clone(), &state_dir.join("listing"), budget.clone()).await;
         let names = Arc::new(NameIndex::open(&state_dir.join("listing")).await);
         let library = Arc::new(LibraryBrowser::new(

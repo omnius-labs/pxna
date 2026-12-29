@@ -12,18 +12,22 @@ use tracing::{Instrument as _, Span, field::Empty};
 use crate::{
     core::{
         image::{ImageConvertOptions, ImageConverter, SizeSteps},
-        media::{ExternalImageDecoder, ExternalImageFormat, Ffmpeg, FrameSpec, MediaKind},
+        media::{ExternalImageDecoder, ExternalImageFormat, Ffmpeg, FrameSpec, MediaInfo, MediaKind},
+        nfs::driver::archive::EntryCacheKey,
         thumbnail::{
+            Thumbnail, ThumbnailRequest, ThumbnailVariant,
             cache::{CacheBucket, CachedImage, ThumbnailCache, ThumbnailCacheOptions},
             key::{ThumbnailKey, ThumbnailKeyHasher},
-            request::{Thumbnail, ThumbnailRequest, ThumbnailVariant},
             source_job::{Created, Outcome, SourceJobs},
         },
         work::{WorkClass, WorkPermit, WorkPools},
     },
     perf_span,
     prelude::*,
-    service::{EntryCacheKey, MediaInfo, MediaInfoService, NestedFsEntry, ResolvedStoragePath, StorageService},
+    service::{
+        media::MediaInfoService,
+        storage::{NestedFsEntry, ResolvedStoragePath, StorageService},
+    },
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -959,11 +963,13 @@ mod tests {
 
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
 
-    use crate::{
-        core::media::{Ffprobe, HeifDec, MediaOptions},
-        core::nfs::FileStorageLocal,
-        core::work::{WorkBudget, WorkClass, WorkOptions, WorkScheduler},
-        service::{ArchiveOptions, ArchiveRuntime, ImageExif, MediaInfo},
+    use crate::core::{
+        media::{HeifDec, ImageExif, MediaInfo, MediaOptions, ffprobe::Ffprobe},
+        nfs::driver::{
+            archive::{ArchiveOptions, ArchiveRuntime},
+            local::FileStorageLocal,
+        },
+        work::{WorkBudget, WorkClass, WorkOptions, WorkScheduler},
     };
 
     use super::*;
@@ -1028,7 +1034,7 @@ mod tests {
             Ok(self.generator.inner.source_id(&resolved, &entry).ok_or("the file has no cache key")?)
         }
 
-        async fn image_info(&self, path: &NestedPath) -> TestResult<crate::service::ImageInfo> {
+        async fn image_info(&self, path: &NestedPath) -> TestResult<crate::core::media::ImageInfo> {
             let source = self.resolve(path).await?;
             match self.generator.inner.media_info.probe(&source, WorkClass::Foreground).await? {
                 MediaInfo::Image(info) => Ok(info),

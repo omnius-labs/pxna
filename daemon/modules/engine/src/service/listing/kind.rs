@@ -1,8 +1,8 @@
+use crate::core::media::MediaKind;
 #[cfg(test)]
 use crate::model::EntryForm;
 use crate::model::{Entry, EntryType};
 use crate::prelude::*;
-use crate::service::MediaKind;
 
 /// The kind of an Entry that a Filter chooses by, as the name index holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

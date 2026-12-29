@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use crate::service::ShelfService;
 use crate::service::library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver, ViewMove, observer::MetadataRetry};
+use crate::service::shelves::ShelfService;
 
 /// Keeps folder settings and Shelf locations with their folders (design.md §6.5): settings are cleared where an Entry was removed, replaced or created,
 /// locations stay on deletion, and both follow moves.

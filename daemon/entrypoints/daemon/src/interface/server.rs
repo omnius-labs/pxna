@@ -94,7 +94,7 @@ impl ApiServer {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use axum::body::Body;
     use http::{Method, StatusCode};
     use jiff::{SignedDuration, Timestamp};
@@ -102,10 +102,13 @@ pub(crate) mod tests {
     use testresult::TestResult;
     use tower::ServiceExt as _;
 
-    use omnius_pxna_engine::service::ArchiveOptions;
-    use omnius_pxna_engine::service::{DatabaseBootstrap, FilterRequest, ListOptions, ListRequest, Place, Scope, ScopeListing, ScopeRequest};
+    use omnius_pxna_engine::service::storage::ArchiveOptions;
+    use omnius_pxna_engine::service::{
+        database::DatabaseBootstrap,
+        listing::{FilterRequest, ListOptions, ListRequest, Place, Scope, ScopeListing, ScopeRequest},
+    };
 
-    pub(crate) use crate::interface::test_support::*;
+    use crate::interface::test_support::*;
     use crate::usecase::operation::OperationStatus;
     use crate::{interface::binary_body::BinaryBody, interface::error::ApiError};
 
@@ -290,7 +293,12 @@ pub(crate) mod tests {
         let before = prime_listings(state, &clock).await?;
         state
             .mutation
-            .write("photos", "/changes/nested/written.txt", b"write", omnius_pxna_engine::service::ConflictPolicy::Fail)
+            .write(
+                "photos",
+                "/changes/nested/written.txt",
+                b"write",
+                omnius_pxna_engine::service::storage::ConflictPolicy::Fail,
+            )
             .await?;
         let after = changed_listings(state, before).await?;
         assert!(after.last().unwrap().entries.iter().any(|scoped| scoped.entry.name == "written.txt"));
@@ -302,7 +310,7 @@ pub(crate) mod tests {
                 "photos",
                 "/changes/nested/written.txt",
                 b"longer write",
-                omnius_pxna_engine::service::ConflictPolicy::Overwrite,
+                omnius_pxna_engine::service::storage::ConflictPolicy::Overwrite,
             )
             .await?;
         let after = changed_listings(state, before).await?;
@@ -324,10 +332,10 @@ pub(crate) mod tests {
             .uploads
             .create(
                 "photos",
-                &omnius_pxna_engine::service::UploadRequest {
+                &omnius_pxna_engine::service::upload::UploadRequest {
                     path: "/changes/nested/upload.txt".to_string(),
                     size: 6,
-                    conflict: omnius_pxna_engine::service::ConflictPolicy::Fail,
+                    conflict: omnius_pxna_engine::service::storage::ConflictPolicy::Fail,
                 },
             )
             .await?;
@@ -620,7 +628,7 @@ pub(crate) mod tests {
 
         state
             .mutation
-            .write("photos", "/dup.png", b"second", omnius_pxna_engine::service::ConflictPolicy::Rename)
+            .write("photos", "/dup.png", b"second", omnius_pxna_engine::service::storage::ConflictPolicy::Rename)
             .await?;
         wait_timeline(&router, &token, |paths| paths.iter().any(|path| path.starts_with("/dup ("))).await?;
         Ok(())
