@@ -3379,7 +3379,6 @@ dependencies = [
  "jsonschema",
  "omnius-core-base",
  "omnius-core-migration",
- "omnius-core-rocketpack",
  "omnius-pxna-engine",
  "omnius-pxna-interface",
  "once_cell",

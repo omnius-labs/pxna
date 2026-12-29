@@ -12,6 +12,7 @@ use tracing::{Instrument as _, Span, field::Empty};
 use crate::{
     base::util::SingleFlight,
     core::{media::MediaKind, nfs::driver::archive::ArchiveIdentity, work::WorkClass},
+    model::{FsEntryKind, NaturalOrder, NestedPathBuf},
     perf_span,
     prelude::*,
     service::storage::ResolvedStoragePath,

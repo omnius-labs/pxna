@@ -3,7 +3,7 @@ use std::{io::Write as _, path::Path, sync::Arc};
 use jiff::Timestamp;
 use sevenz_rust2::{Archive, BlockDecoder, EncoderMethod, Password};
 
-use crate::prelude::*;
+use crate::{model::FsEntryKind, prelude::*};
 
 use super::{
     ArchiveError,

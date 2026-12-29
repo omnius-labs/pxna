@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 
-use crate::prelude::*;
+use crate::{
+    model::{FsEntry, FsEntryDetail, FsEntryKind, FsMetadata},
+    prelude::*,
+};
 
 use super::{ArchiveError, format::ArchiveFormat};
 

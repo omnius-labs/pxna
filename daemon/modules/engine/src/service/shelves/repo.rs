@@ -4,7 +4,10 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 
-use crate::prelude::*;
+use crate::{
+    model::{FolderSetting, Shelf, ShelfInput, ShelfLocation, ShelfScope, ShelfType},
+    prelude::*,
+};
 
 #[derive(sqlx::FromRow)]
 struct ShelfRecord {

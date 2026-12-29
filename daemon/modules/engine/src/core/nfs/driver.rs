@@ -10,6 +10,7 @@ use crate::{
         nfs::{ConflictPolicy, MaterializedFile, OpenedFile, Publish, StagingFile},
         work::WorkClass,
     },
+    model::{FsEntry, FsEntrySummary},
     prelude::*,
 };
 

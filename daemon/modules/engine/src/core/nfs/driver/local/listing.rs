@@ -7,7 +7,10 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 use crate::core::work::{WorkBudget, WorkClass, WorkPermit};
-use crate::prelude::*;
+use crate::{
+    model::{FsEntry, FsEntryDetail, FsEntryKind, FsEntrySummary},
+    prelude::*,
+};
 
 use super::{ArchiveFormat, FileStorageLocal};
 

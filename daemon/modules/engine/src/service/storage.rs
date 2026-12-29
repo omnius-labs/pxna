@@ -19,6 +19,7 @@ use crate::{
         },
         work::WorkClass,
     },
+    model::{FsEntryDetail, FsEntryKind, FsMetadata, NestedPath, NestedPathBuf},
     prelude::*,
 };
 pub use probe::*;

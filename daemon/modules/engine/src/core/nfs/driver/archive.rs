@@ -15,6 +15,7 @@ use crate::{
         },
         work::{WorkBudget, WorkClass, WorkScheduler},
     },
+    model::{FsEntry, FsEntryDetail},
     prelude::*,
 };
 

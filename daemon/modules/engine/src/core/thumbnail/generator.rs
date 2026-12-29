@@ -22,6 +22,7 @@ use crate::{
         },
         work::{WorkClass, WorkPermit, WorkPools},
     },
+    model::{FsEntryDetail, ImageAnchorPositionType, ImageFormatType, ImageResamplerType, ImageResizeType, NestedPath, NestedPathBuf},
     perf_span,
     prelude::*,
     service::{

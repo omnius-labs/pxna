@@ -8,7 +8,10 @@ use sqlx::{
 
 use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 
-use crate::prelude::*;
+use crate::{
+    model::{Session, SessionTransport, User, UserRole},
+    prelude::*,
+};
 
 /// A `Timestamp` written to SQLite as RFC 3339 text.
 ///
