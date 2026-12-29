@@ -3,7 +3,7 @@ use http::{HeaderMap, header::AUTHORIZATION};
 
 use omnius_pxna_engine::{
     model::{AuthenticatedSession, Session, User},
-    service::AuthService,
+    service::auth::AuthService,
 };
 
 use crate::{config::WebConfig, prelude::*, state::DaemonState};

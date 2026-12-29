@@ -1,14 +1,13 @@
 use std::{ops::Deref, sync::Arc};
 
 use omnius_core_base::clock::{Clock, ClockUtc};
-use omnius_pxna_engine::service::Engine;
+use omnius_pxna_engine::service::engine::Engine;
 
 use crate::{
     config::DaemonConfig,
-    interface::{ImageSocketLimits, ImageSockets},
+    interface::features::sockets::image::{ImageSocketLimits, ImageSockets},
     prelude::*,
-    usecase::operation::OperationService,
-    usecase::update::UpdateService,
+    usecase::{operation::OperationService, update::UpdateService},
 };
 
 /// The engine and what only the daemon keeps around it: its configuration, the Operation records, the update check and the open image sockets.
@@ -56,10 +55,13 @@ pub(crate) mod tests {
 
     use testresult::TestResult;
 
-    use omnius_pxna_engine::service::{LibraryConfig, ListingConfig};
+    use omnius_pxna_engine::service::{library::LibraryConfig, listing::ListingConfig};
     use omnius_pxna_engine::{
         model::EntryView,
-        service::{ConflictPolicy, DeleteRequest, EntryRef, TransferDestination, TransferRequest},
+        service::{
+            library::mutation::{DeleteRequest, EntryRef, TransferDestination, TransferRequest},
+            storage::ConflictPolicy,
+        },
     };
 
     use crate::{

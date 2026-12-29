@@ -1,8 +1,8 @@
-use crate::service::ThumbnailGenerator;
 use crate::service::library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver};
+use crate::service::thumbnail::ThumbnailGenerator;
 
 /// Keeps representative selections from outliving a change, by the paths the change touched.
-pub struct ThumbnailObserver {
+pub(crate) struct ThumbnailObserver {
     thumbnails: ThumbnailGenerator,
 }
 

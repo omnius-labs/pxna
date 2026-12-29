@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use omnius_core_base::clock::Clock;
 
-use crate::service::{ArchiveIdentity, SourceFingerprint};
+use crate::core::nfs::driver::archive::{ArchiveIdentity, SourceFingerprint};
 use crate::{
     prelude::*,
     service::library::LibraryConfig,
@@ -385,7 +385,14 @@ mod tests {
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
 
     use crate::service::listing::{EntryKinds, NameQuery};
-    use crate::service::{ArchiveRuntime, Ffprobe, LocalStorageDriver, StorageService, WorkBudget};
+    use crate::{
+        core::{
+            media::ffprobe::Ffprobe,
+            nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
+            work::WorkBudget,
+        },
+        service::storage::StorageService,
+    };
 
     use super::*;
 
@@ -472,7 +479,7 @@ mod tests {
             let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(omnius_core_base::clock::ClockUtc, rng, 16)));
             let budget = Arc::new(WorkBudget::default());
             let storage = Arc::new(StorageService::new(
-                Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
+                Arc::new(FileStorageLocal::new(tsid, budget.clone())),
                 Arc::new(ArchiveRuntime::new(Default::default(), budget.clone())?),
             ));
             let config = TimelineConfig {
@@ -1393,7 +1400,7 @@ mod tests {
 
     #[tokio::test]
     async fn mutation_observers_timeline_removes_rows_of_every_view_when_a_deletion_arrives() -> TestResult {
-        use crate::service::library::mutation::{LibraryChange, LibraryChangeObserver as _, TimelineObserver};
+        use crate::service::library::mutation::{LibraryChange, LibraryChangeObserver as _, observer::TimelineObserver};
 
         let (fixture, service, names) = nested_fixture().await?;
         let mut observer = TimelineObserver::new(service.clone());
@@ -1423,7 +1430,7 @@ mod tests {
 
     #[tokio::test]
     async fn mutation_observers_timeline_rekeys_a_move_across_a_root_boundary() -> TestResult {
-        use crate::service::library::mutation::{LibraryChange, LibraryChangeObserver as _, TimelineObserver};
+        use crate::service::library::mutation::{LibraryChange, LibraryChangeObserver as _, observer::TimelineObserver};
 
         let (fixture, service, names) = nested_fixture().await?;
         std::fs::rename(fixture.path("sub/a.png"), fixture.path("c.png"))?;

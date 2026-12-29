@@ -7,8 +7,8 @@ use jiff::Timestamp;
 use omnius_core_base::clock::{Clock, FakeClockUtc};
 
 use crate::{
+    core::work::WorkBudget,
     model::{EntryForm, EntryMetadata},
-    service::WorkBudget,
 };
 
 use super::*;

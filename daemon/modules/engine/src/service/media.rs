@@ -6,16 +6,16 @@ use std::{
 
 use tokio::sync::Semaphore;
 
-pub use crate::core::media::{ExternalImageDecoder, Ffmpeg, Ffprobe, HeifDec, ImageExif, ImageInfo, ImageInspector, MediaInfo, ProbedImageInfo, VideoInfo};
+pub use crate::core::media::{ImageExif, ImageInfo, MediaInfo, MediaKind, MediaOptions, VideoInfo};
 use crate::{
     core::{
-        media::MediaKind,
+        media::{ImageInspector, ffprobe::Ffprobe},
+        nfs::driver::archive::{ArchiveIdentity, SourceFingerprint},
         work::{WorkBudget, WorkClass},
     },
     prelude::*,
+    service::storage::ResolvedStoragePath,
 };
-
-use super::{ArchiveIdentity, ResolvedStoragePath, SourceFingerprint};
 
 /// メディア情報とフレーム列の長さ取得が共有する process 内 LRU。
 pub struct MediaInfoService {

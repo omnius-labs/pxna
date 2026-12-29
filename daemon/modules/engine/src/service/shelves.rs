@@ -10,8 +10,9 @@ use omnius_core_base::{clock::Clock, tsid::TsidProvider};
 mod repo;
 
 use crate::{
+    model::{FolderSetting, Shelf, ShelfInput, ShelfLocation},
     prelude::*,
-    service::{LibraryChangeDispatcher, SHELF_OBSERVER},
+    service::library::mutation::{LibraryChangeDispatcher, observer::SHELF_OBSERVER},
 };
 use repo::ShelfRepo;
 
@@ -179,7 +180,12 @@ mod tests {
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
     use omnius_core_migration::sqlite::SqliteMigrator;
 
-    use crate::service::AuthService;
+    use crate::{
+        model::{
+            ArchiveOpen, DisplayLayout, DisplayValueSet, DisplayValues, SessionTransport, ShelfFilter, ShelfScope, ShelfType, SortKey, SortOrder, SortPreference, ThumbnailShape,
+        },
+        service::auth::AuthService,
+    };
 
     use super::*;
 

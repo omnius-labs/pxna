@@ -12,7 +12,7 @@ use jiff::{Timestamp, tz::TimeZone as JiffTimeZone};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, BufReader};
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt as _};
 
-use crate::prelude::*;
+use crate::{model::FsEntryKind, prelude::*};
 
 use super::{
     ArchiveError,

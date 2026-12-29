@@ -14,7 +14,6 @@ omnius-pxna-interface = { path = "../interface" }
 omnius-pxna-engine = { workspace = true }
 
 omnius-core-base = { workspace = true }
-omnius-core-rocketpack = { workspace = true }
 omnius-core-migration = { workspace = true }
 
 rand = { workspace = true }

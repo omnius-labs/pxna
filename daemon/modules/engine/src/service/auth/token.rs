@@ -7,7 +7,7 @@ use crate::prelude::*;
 const TOKEN_BYTE_COUNT: usize = 32;
 
 /// セッションの token。平文はクライアントへ渡すときにだけ使い、保存と照合には SHA3-256 を使う。
-pub struct SessionToken;
+pub(crate) struct SessionToken;
 
 impl SessionToken {
     pub fn generate() -> Result<String> {

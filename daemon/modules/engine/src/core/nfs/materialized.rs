@@ -11,7 +11,7 @@ use tokio::{
     io::{AsyncRead, AsyncSeek, ReadBuf},
 };
 
-use crate::prelude::*;
+use crate::{core::nfs::driver::archive::SourceFingerprint, prelude::*};
 
 /// 物理 file を指す handle と、その file を生かしておく lease を一体で所有する。
 ///
@@ -115,8 +115,8 @@ impl OpenedFile {
         &self.materialized
     }
 
-    pub async fn fingerprint(&self) -> Result<super::SourceFingerprint> {
-        super::SourceFingerprint::from_metadata(&self.file.metadata().await?)
+    pub async fn fingerprint(&self) -> Result<SourceFingerprint> {
+        SourceFingerprint::from_metadata(&self.file.metadata().await?)
     }
 
     pub async fn len(&self) -> Result<u64> {

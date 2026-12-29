@@ -30,7 +30,7 @@ impl FsEntry {
 
 /// 属性を待たずに列挙できる名前と種別。未知の属性を仮値で表さない。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FsEntrySummary {
+pub(crate) struct FsEntrySummary {
     pub path: String,
     pub kind: FsEntryKind,
     pub archive: bool,

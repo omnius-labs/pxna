@@ -378,7 +378,7 @@ impl Drop for CacheLease {
 mod tests {
     use testresult::TestResult;
 
-    use crate::core::nfs::SourceFingerprint;
+    use crate::core::nfs::driver::archive::SourceFingerprint;
 
     use super::*;
 

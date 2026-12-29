@@ -6,7 +6,7 @@ use std::{
 use jiff::Timestamp;
 use tokio_util::sync::CancellationToken;
 
-use crate::core::nfs::{ArchiveFormat, ArchiveIdentity, CachedArchiveFolder, SourceFingerprint};
+use crate::core::nfs::driver::archive::{ArchiveIdentity, CachedArchiveFolder, SourceFingerprint, format::ArchiveFormat};
 
 use super::StorageService;
 

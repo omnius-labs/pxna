@@ -12,8 +12,13 @@ use jiff::Timestamp;
 use tokio::sync::Semaphore;
 
 use crate::{
+    core::{
+        media::{ImageInspector, MediaKind, ffprobe::Ffprobe},
+        nfs::driver::archive::{ArchiveIdentity, FileStorageArchive, SourceFingerprint},
+        work::{WorkBudget, WorkClass},
+    },
     model::{FsEntry, FsEntryDetail, NestedPathBuf},
-    service::{ArchiveIdentity, Ffprobe, FileStorageArchive, ImageInspector, MediaKind, SourceFingerprint, StorageService, WorkBudget, WorkClass},
+    service::storage::StorageService,
 };
 use crate::{
     prelude::*,
@@ -38,7 +43,7 @@ pub struct ScanResources {
 
 /// 集計の extraction と ffprobe の同時実行数。ブラウズの枠とは別に持つ。
 #[derive(Debug, Clone, Copy)]
-pub struct ScanLimits {
+pub(crate) struct ScanLimits {
     pub extractions: usize,
     pub probes: usize,
 }
@@ -121,7 +126,7 @@ struct OpenArchive {
 ///
 /// 書き込む直前に、行が属するファイルが読んだときから変わっていないかを Library ごとの排他の中で確かめる。
 /// daemon 自身の変更の反映も同じ排他の中で行うので、変更の前に読んだ結果は書き込まれない。
-pub struct TimelineScanner {
+pub(crate) struct TimelineScanner {
     storage: Arc<StorageService>,
     budget: Arc<WorkBudget>,
     index: Arc<TimelineIndex>,
@@ -676,7 +681,7 @@ mod tests {
 
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
 
-    use crate::service::{ArchiveRuntime, LocalStorageDriver};
+    use crate::core::nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal};
 
     use super::*;
 
@@ -705,7 +710,7 @@ mod tests {
         let budget = Arc::new(WorkBudget::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let storage = Arc::new(StorageService::new(
-            Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
+            Arc::new(FileStorageLocal::new(tsid, budget.clone())),
             Arc::new(ArchiveRuntime::new(Default::default(), budget.clone())?),
         ));
         let index = Arc::new(TimelineIndex::open(&dir.path().join("timeline")).await?);
@@ -750,7 +755,7 @@ mod tests {
         let budget = Arc::new(WorkBudget::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let storage = Arc::new(StorageService::new(
-            Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
+            Arc::new(FileStorageLocal::new(tsid, budget.clone())),
             Arc::new(ArchiveRuntime::new(Default::default(), budget.clone())?),
         ));
         let index = Arc::new(TimelineIndex::open(&dir.path().join("timeline")).await?);

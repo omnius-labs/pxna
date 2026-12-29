@@ -30,12 +30,16 @@ mod tests {
     use omnius_core_base::clock::ClockUtc;
     use omnius_pxna_engine::{
         model::ImageFormatType,
-        service::{ArchiveOptions, ThumbnailOptions, WorkClass, WorkPermit},
+        service::{
+            storage::ArchiveOptions,
+            thumbnail::ThumbnailOptions,
+            work::{WorkClass, WorkPermit},
+        },
     };
 
     use crate::{
         interface::features::sockets::image::{ImageSocketLimits, ImageSockets},
-        interface::server::tests::*,
+        interface::test_support::*,
     };
 
     use super::{
@@ -150,7 +154,7 @@ mod tests {
             .await?)
         }
 
-        fn pool(&self) -> &omnius_pxna_engine::service::WorkPriorityPool {
+        fn pool(&self) -> &omnius_pxna_engine::service::work::WorkPriorityPool {
             &self.state().pools.cpu
         }
 

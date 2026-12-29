@@ -11,10 +11,11 @@ use tracing::{Instrument as _, Span, field::Empty};
 
 use crate::{
     base::util::SingleFlight,
-    core::{media::MediaKind, work::WorkClass},
+    core::{media::MediaKind, nfs::driver::archive::ArchiveIdentity, work::WorkClass},
+    model::{FsEntryKind, NaturalOrder, NestedPathBuf},
     perf_span,
     prelude::*,
-    service::{ArchiveIdentity, ResolvedStoragePath},
+    service::storage::ResolvedStoragePath,
 };
 
 const CAPACITY: usize = 4096;
@@ -253,8 +254,11 @@ mod tests {
     };
 
     use crate::{
-        core::{nfs::FileStorageLocal, work::WorkPermit},
-        service::{ArchiveRuntime, StorageService, WorkBudget},
+        core::{
+            nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
+            work::{WorkBudget, WorkPermit},
+        },
+        service::storage::StorageService,
     };
 
     use super::*;

@@ -3,7 +3,10 @@ use axum_extra::extract::CookieJar;
 use headers::Host;
 use http::Method;
 
-use omnius_pxna_engine::service::{MediaKind, WorkClass, WorkPools, WorkPriorityPool};
+use omnius_pxna_engine::service::{
+    media::MediaKind,
+    work::{WorkClass, WorkPools, WorkPriorityPool},
+};
 use omnius_pxna_interface::{apis, models, types::ByteArray};
 
 use crate::{
@@ -219,9 +222,9 @@ mod tests {
     use serde_json::json;
     use testresult::TestResult;
 
-    use omnius_pxna_engine::service::ArchiveOptions;
+    use omnius_pxna_engine::service::storage::ArchiveOptions;
 
-    use crate::interface::server::tests::*;
+    use crate::interface::test_support::*;
 
     use super::*;
 

@@ -19,12 +19,17 @@ use tracing::{Instrument as _, field::Empty};
 use omnius_core_base::tsid::TsidProvider;
 
 use crate::{
+    core::{
+        media::MediaOptions,
+        nfs::MaterializedFile,
+        work::{WorkClass, WorkPriorityPool},
+    },
     perf_span,
-    service::{MaterializedFile, MediaInfoService, MediaOptions, WorkClass, WorkPriorityPool},
+    service::media::MediaInfoService,
 };
 use crate::{
     prelude::*,
-    service::{library::LibraryRelativePath, mutation::LibraryMutationService},
+    service::library::{LibraryRelativePath, mutation::LibraryMutationService},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -507,7 +512,7 @@ mod tests {
         available
     }
 
-    async fn fixture() -> TestResult<(tempfile::TempDir, crate::service::EngineConfig)> {
+    async fn fixture() -> TestResult<(tempfile::TempDir, crate::service::engine::EngineConfig)> {
         let (dir, state) = crate::service::library::mutation::tests::state().await?;
         let mut conf = state.conf.clone();
         drop(state);
@@ -628,7 +633,7 @@ mod tests {
         let leftover = conf.state_dir.join("video/leftover");
         std::fs::create_dir_all(&leftover)?;
         std::fs::write(leftover.join("partial"), b"old")?;
-        let state = crate::service::Engine::open(conf).await?;
+        let state = crate::service::engine::Engine::open(conf).await?;
         assert!(!leftover.exists());
         let info = state.videos.create("test", "/clip.mp4").await?;
         let playlist = state.videos.playlist("test", &info.id).await?;
@@ -694,7 +699,7 @@ mod tests {
         }
         let (_dir, mut conf) = fixture().await?;
         conf.video.encoder = "no_such_encoder".to_string();
-        let state = crate::service::Engine::open(conf).await?;
+        let state = crate::service::engine::Engine::open(conf).await?;
         let info = state.videos.create("test", "/clip.mp4").await?;
         assert_eq!(
             *state.videos.segment("test", &info.id, 0).await.err().ok_or("expected failure")?.kind(),

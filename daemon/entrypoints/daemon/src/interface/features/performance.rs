@@ -52,9 +52,9 @@ mod tests {
     use serde_json::json;
     use testresult::TestResult;
 
-    use omnius_pxna_engine::service::ArchiveOptions;
+    use omnius_pxna_engine::service::storage::ArchiveOptions;
 
-    use crate::interface::server::tests::*;
+    use crate::interface::test_support::*;
 
     use super::*;
 

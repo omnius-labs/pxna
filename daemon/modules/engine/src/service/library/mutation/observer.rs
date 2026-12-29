@@ -6,16 +6,16 @@ mod shelf;
 mod thumbnail;
 mod timeline;
 
-pub use listing::ListingObserver;
-pub use rating_tag::RatingTagObserver;
-pub use shelf::ShelfObserver;
-pub use thumbnail::ThumbnailObserver;
-pub use timeline::TimelineObserver;
+pub(crate) use listing::ListingObserver;
+pub(crate) use rating_tag::RatingTagObserver;
+pub(crate) use shelf::ShelfObserver;
+pub(crate) use thumbnail::ThumbnailObserver;
+pub(crate) use timeline::TimelineObserver;
 
 /// The queue name of the RatingTag observer, to which rating and tag commands are sent.
-pub const RATING_TAG_OBSERVER: &str = "rating_tag";
+pub(crate) const RATING_TAG_OBSERVER: &str = "rating_tag";
 /// The queue name of the Shelf observer, to which Shelf and folder setting commands are sent.
-pub const SHELF_OBSERVER: &str = "shelf";
+pub(crate) const SHELF_OBSERVER: &str = "shelf";
 
 use crate::prelude::*;
 
@@ -66,13 +66,16 @@ mod tests {
     };
 
     use crate::service::{
-        DatabaseBootstrap, LibraryConfig,
-        library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver as _, LibraryRoots},
+        database::DatabaseBootstrap,
+        library::{
+            LibraryConfig,
+            mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver as _, LibraryRoots},
+        },
         listing::ListingInvalidation,
     };
     use crate::{
         model::{DisplayValueSet, DisplayValues, FolderSetting, Rating, ShelfFilter, ShelfInput, ShelfLocation, ShelfScope, ShelfType},
-        service::{AuthService, RatingTagService, ShelfService},
+        service::{auth::AuthService, rating_tags::RatingTagService, shelves::ShelfService},
     };
 
     use super::*;
@@ -491,8 +494,9 @@ mod tests {
     #[tokio::test]
     async fn mutation_observers_thumbnail_forgets_the_representative_a_change_touched_and_keeps_the_others() -> TestResult {
         use crate::{
+            core::work::WorkClass,
             model::{ImageAnchorPositionType, ImageFormatType, ImageResizeType, NestedPathBuf},
-            service::{ThumbnailRequest, ThumbnailVariant, WorkClass},
+            service::thumbnail::{ThumbnailRequest, ThumbnailVariant},
         };
 
         let (_dir, state) = crate::service::library::mutation::tests::state().await?;

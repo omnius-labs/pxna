@@ -13,7 +13,10 @@ use jiff::{SignedDuration, Timestamp};
 
 use omnius_core_base::clock::Clock;
 
-use crate::service::{ArchiveIdentity, NestedFsEntry, ResolvedStoragePath};
+use crate::{
+    core::nfs::driver::archive::ArchiveIdentity,
+    service::storage::{NestedFsEntry, ResolvedStoragePath},
+};
 use crate::{
     prelude::*,
     service::listing::ListingConfig,
@@ -237,7 +240,7 @@ impl ListingSnapshots {
         self.summaries.invalidate(invalidation).await;
     }
 
-    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &std::path::Path, budget: Arc<crate::service::WorkBudget>) -> Arc<Self> {
+    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &std::path::Path, budget: Arc<crate::core::work::WorkBudget>) -> Arc<Self> {
         let summaries = SummaryIndex::open(config.clone(), clock.clone(), dir, budget).await;
         Self::from_parts(config, clock, summaries)
     }
@@ -586,7 +589,7 @@ mod tests {
 
     #[tokio::test]
     async fn mutation_observers_listing_discards_the_snapshots_of_every_view_when_an_operation_completes() -> TestResult {
-        use crate::service::library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver as _, LibraryView, ListingObserver};
+        use crate::service::library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver as _, LibraryView, observer::ListingObserver};
 
         let (_dir, snapshots) = snapshots(Default::default(), clock()).await;
         let mut discarded = Vec::new();

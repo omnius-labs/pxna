@@ -13,10 +13,13 @@ mod support {
     use testresult::TestResult;
     use tower::ServiceExt as _;
 
-    use omnius_pxna_engine::service::{DeleteRequest, LibraryConfig, TransferRequest};
+    use omnius_pxna_engine::service::library::{
+        LibraryConfig,
+        mutation::{DeleteRequest, TransferRequest},
+    };
     use omnius_pxna_engine::{
         model::{Session, SessionTransport, User, UserRole},
-        service::ArchiveOptions,
+        service::storage::ArchiveOptions,
     };
 
     use crate::usecase::operation::{OperationState, OperationStatus};
@@ -213,7 +216,7 @@ mod support {
         options: ArchiveOptions,
         web_dir: Option<std::path::PathBuf>,
         clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>,
-        thumbnail: omnius_pxna_engine::service::ThumbnailOptions,
+        thumbnail: omnius_pxna_engine::service::thumbnail::ThumbnailOptions,
     ) -> TestResult<Fixture> {
         fixture_with_listing(options, web_dir, clock, thumbnail, Default::default()).await
     }
@@ -222,8 +225,8 @@ mod support {
         options: ArchiveOptions,
         web_dir: Option<std::path::PathBuf>,
         clock: Arc<dyn omnius_core_base::clock::Clock + Send + Sync>,
-        thumbnail: omnius_pxna_engine::service::ThumbnailOptions,
-        listing: omnius_pxna_engine::service::ListingConfig,
+        thumbnail: omnius_pxna_engine::service::thumbnail::ThumbnailOptions,
+        listing: omnius_pxna_engine::service::listing::ListingConfig,
     ) -> TestResult<Fixture> {
         let dir = tempfile::tempdir()?;
         let library = dir.path().join("library");

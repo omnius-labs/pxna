@@ -28,12 +28,12 @@ const MAX_OPEN_OPERATIONS: usize = 32;
 
 /// Identifies one operation across its changes and its completion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct OperationId(u64);
+pub(crate) struct OperationId(u64);
 
 /// A consumer that keeps one service's state in step with Library changes.
 ///
 /// Its worker processes one queue strictly in order, so it never sees a change before an earlier one.
-pub trait LibraryChangeObserver: Send + 'static {
+pub(crate) trait LibraryChangeObserver: Send + 'static {
     /// What the observer keeps for one operation until its completion.
     type State: Default + Send;
 
@@ -53,7 +53,7 @@ enum Message {
 }
 
 /// Owns one ordered queue and one worker per observer, and reports when an operation has been applied by all of them.
-pub struct LibraryChangeDispatcher {
+pub(crate) struct LibraryChangeDispatcher {
     /// In the fixed order in which every commit reserves its slots. Each queue keeps the name that addresses it.
     queues: RwLock<Vec<(&'static str, mpsc::Sender<Message>)>>,
     operations: Arc<Semaphore>,
@@ -288,7 +288,7 @@ impl Default for LibraryChangeDispatcher {
 }
 
 /// One reserved slot in every queue, used by exactly one commit.
-pub struct ChangeSlots(Vec<mpsc::OwnedPermit<Message>>);
+pub(crate) struct ChangeSlots(Vec<mpsc::OwnedPermit<Message>>);
 
 impl ChangeSlots {
     /// Queues `change` to every observer. This never waits, so it can run under the commit lock.
@@ -305,11 +305,11 @@ impl ChangeSlots {
 
 /// An open operation, held by whoever opened it. It stays open while any [`SharedOperation`] taken from it lives, and its completion
 /// is sent once they and this handle are gone.
-pub struct OperationHandle(Arc<OperationInner>);
+pub(crate) struct OperationHandle(Arc<OperationInner>);
 
 /// What a commit holds so that the operation it belongs to cannot complete before the commit ends.
 #[derive(Clone)]
-pub struct SharedOperation {
+pub(crate) struct SharedOperation {
     operation: Arc<OperationInner>,
 }
 

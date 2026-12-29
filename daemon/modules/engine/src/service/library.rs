@@ -9,8 +9,9 @@ use tokio::sync::Semaphore;
 
 use crate::model::{Entry, EntryView};
 use crate::{
+    core::work::{WorkBudget, WorkClass},
     model::FsEntryDetail,
-    service::{NestedFsEntry, ResolvedStoragePath, StorageService, WorkBudget, WorkClass},
+    service::storage::{NestedFsEntry, ResolvedStoragePath, StorageService},
 };
 use crate::{
     prelude::*,
@@ -25,15 +26,14 @@ pub use children::{ChildProbe, ChildProbeCache};
 mod config;
 pub mod mutation;
 pub use config::*;
-pub use mutation::*;
 mod content;
 mod entry;
 mod indexed;
 mod path;
 
 pub use content::*;
-pub use entry::*;
-pub use indexed::*;
+pub(crate) use entry::*;
+pub(crate) use indexed::*;
 pub use path::*;
 
 /// Library 相対 path で表された読み取り要求を、`StorageService` の操作へ落とす。
@@ -412,7 +412,7 @@ mod tests {
     use testresult::TestResult;
 
     use crate::service::{
-        Engine,
+        engine::Engine,
         library::mutation::tests::state,
         listing::test_support::{Conditions, scope, values, write_nested_archives},
     };

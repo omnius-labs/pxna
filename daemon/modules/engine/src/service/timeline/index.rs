@@ -126,7 +126,7 @@ pub enum TimelineFileVersion {
 
 /// 集計が 1 回の書き込みで索引へ反映する内容。上から順に反映する。
 #[derive(Debug, Default)]
-pub struct TimelineBatch {
+pub(crate) struct TimelineBatch {
     /// 読み直さなかったファイル。世代だけを記録する。
     pub touched: Vec<String>,
     /// 読み直したファイル。属する Entry の行をすべて消す。

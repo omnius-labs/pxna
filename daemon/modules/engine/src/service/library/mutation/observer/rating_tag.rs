@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use crate::service::RatingTagService;
 use crate::service::library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver, ViewMove, observer::MetadataRetry};
+use crate::service::rating_tags::RatingTagService;
 
 /// Keeps path-keyed ratings and tags with their Entries: forgets them where an Entry was removed or replaced, and carries them on moves.
-pub struct RatingTagObserver {
+pub(crate) struct RatingTagObserver {
     rating_tags: Arc<RatingTagService>,
 }
 

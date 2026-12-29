@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::prelude::*;
+use crate::{
+    model::{ArchiveOpen, DisplaySet, SortPreference, ThumbnailShape},
+    prelude::*,
+};
 
 /// How a listing is laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

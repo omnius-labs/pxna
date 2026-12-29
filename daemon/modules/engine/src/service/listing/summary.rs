@@ -19,8 +19,9 @@ use omnius_core_base::clock::Clock;
 use crate::model::{EntrySummary, EntryType};
 use crate::service::listing::{ListRequest, PageKind};
 use crate::{
+    core::work::{WorkBudget, WorkClass},
     perf_span,
-    service::{ResolvedStoragePath, WorkBudget, WorkClass},
+    service::storage::ResolvedStoragePath,
 };
 use crate::{
     prelude::*,

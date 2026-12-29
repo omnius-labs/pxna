@@ -3,8 +3,8 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use tokio::sync::Semaphore;
 
+use crate::core::work::WorkClass;
 use crate::model::Entry;
-use crate::service::WorkClass;
 use crate::{
     prelude::*,
     service::library::LibraryConfig,
@@ -31,7 +31,7 @@ struct Found {
 ///
 /// The index holds names and kinds only, so the attributes of the matches are read from the file system with the workers and limit of the
 /// detail batch. A match whose Entry no longer exists is dropped, and the cost beyond the index query is proportional to the matches.
-pub struct IndexedListing {
+pub(crate) struct IndexedListing {
     names: Arc<NameIndex>,
     resolver: Arc<LibraryPathResolver>,
     details: Arc<Semaphore>,
@@ -181,7 +181,7 @@ mod tests {
 
     use crate::model::Rating;
     use crate::service::{
-        Engine,
+        engine::Engine,
         library::mutation::tests::{state, state_with_clock},
         listing::{
             ListingConfig, ListingSource, ScopeListing, ScopeResults,

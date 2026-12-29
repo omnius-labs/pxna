@@ -4,8 +4,8 @@ use jiff::{SignedDuration, Timestamp};
 
 use omnius_core_base::tsid::TsidProvider;
 
+use crate::core::nfs::{ConflictPolicy, StagingFile};
 use crate::model::Entry;
-use crate::service::{ConflictPolicy, StagingFile};
 use crate::{prelude::*, service::library::mutation::LibraryMutationService};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
