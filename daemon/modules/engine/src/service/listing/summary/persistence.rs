@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use ring::digest::{SHA256, digest};
 use sqlx::{
     Row as _, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tracing::Instrument as _;
@@ -192,9 +192,12 @@ impl PersistenceState {
     }
 
     async fn connect_once(file: &Path) -> Result<SqlitePool> {
-        let options = SqliteConnectOptions::new().filename(file).create_if_missing(true).journal_mode(SqliteJournalMode::Wal);
+        let options = SqliteConnectOptions::new().filename(file).create_if_missing(true);
         let pool = SqlitePoolOptions::new().max_connections(2).connect_with(options).await.map_err(Self::sql_error)?;
         let initialized = async {
+            // Not a connect option: a connection that fails while connecting is dropped without waiting for its file to close,
+            // and Windows cannot delete the file until then. A failure here goes through `pool.close()`, which waits.
+            sqlx::query("PRAGMA journal_mode = WAL").execute(&pool).await.map_err(Self::sql_error)?;
             let result: String = sqlx::query_scalar("PRAGMA quick_check").fetch_one(&pool).await.map_err(Self::sql_error)?;
             if result != "ok" { return Err(Error::new(ErrorKind::InvalidFormat).with_message("summary index integrity check failed")); }
             let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.map_err(Self::sql_error)?;
