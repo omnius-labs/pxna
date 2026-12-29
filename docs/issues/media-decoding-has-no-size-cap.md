@@ -21,12 +21,12 @@ All three requests returned `200`. The daemon did not reject the input or bound 
 ## Locations
 
 - [image_inspector.rs#L27](../../daemon/modules/engine/src/core/media/image_inspector.rs#L27) — `read_exif` opens the file and passes the whole reader to kamadak-exif, with no length check
-- [generator.rs#L405](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L405) — the image path reads the whole file with `tokio::fs::read`
+- [generator.rs#L405](../../daemon/modules/engine/src/service/thumbnail/generator.rs#L405) — the image path reads the whole file with `tokio::fs::read`
 - [ffmpeg.rs#L29](../../daemon/modules/engine/src/core/media/ffmpeg.rs#L29) — `extract_image_pixels` writes a PPM to stdout; the compressed input can be tiny while the output is 3 bytes per pixel
 - [media_command.rs#L37](../../daemon/modules/engine/src/core/media/media_command.rs#L37) — `run` collects all of stdout into one `Vec<u8>`
 - [converter.rs#L40](../../daemon/modules/engine/src/core/image/converter.rs#L40) — `decode` builds a `DynamicImage` without `image::Limits`
-- [generator.rs#L186](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L186) — image and video permits plus their display counterparts, each sized by the same option
-- [generator.rs#L377](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L377) — `semaphore_for` keeps display work in a second set of permits
+- [generator.rs#L186](../../daemon/modules/engine/src/service/thumbnail/generator.rs#L186) — image and video permits plus their display counterparts, each sized by the same option
+- [generator.rs#L377](../../daemon/modules/engine/src/service/thumbnail/generator.rs#L377) — `semaphore_for` keeps display work in a second set of permits
 
 ## Cause
 

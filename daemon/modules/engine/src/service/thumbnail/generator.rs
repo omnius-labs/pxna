@@ -14,12 +14,6 @@ use crate::{
         image::{ImageConvertOptions, ImageConverter, SizeSteps},
         media::{ExternalImageDecoder, ExternalImageFormat, Ffmpeg, FrameSpec, MediaInfo, MediaKind},
         nfs::driver::archive::EntryCacheKey,
-        thumbnail::{
-            Thumbnail, ThumbnailRequest, ThumbnailVariant,
-            cache::{CacheBucket, CachedImage, ThumbnailCache, ThumbnailCacheOptions},
-            key::{ThumbnailKey, ThumbnailKeyHasher},
-            source_job::{Created, Outcome, SourceJobs},
-        },
         work::{WorkClass, WorkPermit, WorkPools},
     },
     model::{FsEntryDetail, ImageAnchorPositionType, ImageFormatType, ImageResamplerType, ImageResizeType, NestedPath, NestedPathBuf},
@@ -28,6 +22,12 @@ use crate::{
     service::{
         media::MediaInfoService,
         storage::{NestedFsEntry, ResolvedStoragePath, StorageService},
+        thumbnail::{
+            Thumbnail, ThumbnailRequest, ThumbnailVariant,
+            cache::{CacheBucket, CachedImage, ThumbnailCache, ThumbnailCacheOptions},
+            key::{ThumbnailKey, ThumbnailKeyHasher},
+            source_job::{Created, Outcome, SourceJobs},
+        },
     },
 };
 

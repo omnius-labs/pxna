@@ -494,11 +494,9 @@ mod tests {
     #[tokio::test]
     async fn mutation_observers_thumbnail_forgets_the_representative_a_change_touched_and_keeps_the_others() -> TestResult {
         use crate::{
-            core::{
-                thumbnail::{ThumbnailRequest, ThumbnailVariant},
-                work::WorkClass,
-            },
+            core::work::WorkClass,
             model::{ImageAnchorPositionType, ImageFormatType, ImageResizeType, NestedPathBuf},
+            service::thumbnail::{ThumbnailRequest, ThumbnailVariant},
         };
 
         let (_dir, state) = crate::service::library::mutation::tests::state().await?;
