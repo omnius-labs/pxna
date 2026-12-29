@@ -1,7 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Instant, SystemTime},
+    time::Instant,
 };
 
 use async_trait::async_trait;
@@ -15,7 +15,7 @@ use omnius_core_base::tsid::TsidProvider;
 use crate::{
     core::{
         nfs::{
-            ConflictPolicy, LiveStagingSet, MaterializedFile, Publish, STAGING_MAX_AGE, StagingFile, StagingPublisher, StagingSweeper,
+            ConflictPolicy, ConflictRename, DiskSync, MaterializedFile, Publish, StagingArea, StagingFile,
             driver::{FileStorageDriver, FsEntryStream, FsEntrySummaryStream},
         },
         work::{WorkBudget, WorkClass},
@@ -35,28 +35,25 @@ use listing::LocalListingRuntime;
 /// 受け取る path は UTF-8 の absolute path であり、`canonicalize` は要求しない。
 /// source がまだ存在しない copy destination も同じ表現で扱う。
 pub struct FileStorageLocal {
-    tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
-    live_staging: LiveStagingSet,
+    staging: StagingArea,
     listing: Arc<LocalListingRuntime>,
 }
 
 impl FileStorageLocal {
     pub fn new(tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>, budget: Arc<WorkBudget>) -> Self {
         Self {
-            tsid_provider,
-            live_staging: Arc::new(Mutex::new(Default::default())),
+            staging: StagingArea::new(tsid_provider),
             listing: Arc::new(LocalListingRuntime::new(budget)),
         }
     }
 
-    /// `dir` に残った孤児 staging を回収する。
-    ///
-    /// staging を作るたびではなく、ツリー copy や upload といった Operation が destination
-    /// directory ごとに 1 回だけ呼ぶ。1 file ごとに走査すると、entry 数の多いフォルダで
-    /// 走査回数が file 数に比例して増えるためである。
-    pub async fn sweep_staging(&self, dir: &str) -> Result<u64> {
-        let older_than = SystemTime::now().checked_sub(STAGING_MAX_AGE).unwrap_or(SystemTime::UNIX_EPOCH);
-        StagingSweeper::sweep(Path::new(dir), &self.live_staging, older_than).await
+    /// Forces the name of the entry at `path` to the disk, where the OS can.
+    pub async fn sync_name(&self, path: &str) -> Result<()> {
+        let dir = Path::new(path)
+            .parent()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("path has no parent: {path}")))?
+            .to_path_buf();
+        tokio::task::spawn_blocking(move || DiskSync::dir(&dir)).await?.map_err(|e| Self::io_error(e, path))
     }
 
     fn to_utf8(path: &Path) -> Result<String> {
@@ -221,9 +218,8 @@ impl FileStorageDriver for FileStorageLocal {
         Ok(MaterializedFile::borrowed(path))
     }
 
-    async fn create_staging(&self, dst_dir: &str) -> Result<StagingFile> {
-        let tsid = self.tsid_provider.lock().create().to_string();
-        StagingFile::create(Path::new(dst_dir), &tsid, self.live_staging.clone()).await
+    async fn create_staging(&self, dst: &str) -> Result<StagingFile> {
+        self.staging.create(Path::new(dst)).await
     }
 
     async fn make_dir(&self, path: &str) -> Result<()> {
@@ -240,7 +236,7 @@ impl FileStorageDriver for FileStorageLocal {
     }
 
     async fn rename(&self, src: &str, dst: &str, conflict: ConflictPolicy) -> Result<Publish> {
-        StagingPublisher::apply(Path::new(src).to_path_buf(), Path::new(dst).to_path_buf(), conflict).await
+        ConflictRename::apply(Path::new(src).to_path_buf(), Path::new(dst).to_path_buf(), conflict).await
     }
 }
 
@@ -251,10 +247,7 @@ mod tests {
 
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
 
-    use crate::{
-        core::nfs::{ConflictPolicy, STAGING_PREFIX},
-        model::FsEntryKind,
-    };
+    use crate::{core::nfs::ConflictPolicy, model::FsEntryKind};
 
     use super::*;
 
@@ -340,35 +333,6 @@ mod tests {
         assert!(stream.next().await.unwrap().is_err());
         drop(stream);
         std::fs::remove_file(dir.path().join(name))?;
-        Ok(())
-    }
-
-    /// Data loss: the driver passes the sweep its own set of files in use, and the age that an orphan has to reach.
-    #[tokio::test]
-    async fn a_sweep_of_the_driver_removes_only_old_orphans() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let driver = driver();
-        let old_time = SystemTime::now() - STAGING_MAX_AGE - std::time::Duration::from_secs(60);
-        let age = |path: &Path| std::fs::File::options().write(true).open(path)?.set_modified(old_time);
-
-        let old = dir.path().join(format!("{STAGING_PREFIX}old"));
-        tokio::fs::write(&old, b"x").await?;
-        age(&old)?;
-        let fresh = dir.path().join(format!("{STAGING_PREFIX}fresh"));
-        tokio::fs::write(&fresh, b"x").await?;
-        let normal = dir.path().join("photo.jpg");
-        tokio::fs::write(&normal, b"x").await?;
-        age(&normal)?;
-
-        let live = driver.create_staging(&s(dir.path())).await?;
-        assert_eq!(live.path().parent(), Some(dir.path()), "made in the folder that is named");
-        age(live.path())?;
-
-        assert_eq!(driver.sweep_staging(&s(dir.path())).await?, 1);
-        assert!(!old.exists());
-        assert!(fresh.exists(), "a fresh orphan stays");
-        assert!(live.path().exists(), "a staging file in use stays");
-        assert!(normal.exists(), "a file that is not a staging file stays");
         Ok(())
     }
 

@@ -3,7 +3,6 @@
 //! A caller needs no Operation record. It passes a [`WalkControl`] to stop the walk and to hear of its progress, and the walk returns what it did
 //! ([Library Mutation Design §2](../../../../../../docs/design/library-mutation.md#2-responsibilities-and-boundaries)).
 use std::{
-    collections::HashSet,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -175,7 +174,6 @@ struct Transfer {
     pairs: Vec<TransferPair>,
     moving: bool,
     conflict: ConflictPolicy,
-    swept: Mutex<HashSet<PathBuf>>,
 }
 
 /// One source and where it goes. `folder` is the face the source was named with.
@@ -480,7 +478,6 @@ impl TreeWalker {
             pairs,
             moving,
             conflict,
-            swept: Mutex::new(HashSet::new()),
         })
     }
 
@@ -551,11 +548,6 @@ impl TreeWalker {
                 if conflict == ConflictPolicy::Overwrite && tokio::fs::symlink_metadata(&destination).await.is_ok_and(|meta| meta.is_dir()) {
                     scope.remove_tree(&transfer.dst_library, &destination).await?;
                     conflict = ConflictPolicy::Fail;
-                }
-                let parent = destination.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
-                let sweep = transfer.swept.lock().insert(parent.to_path_buf());
-                if sweep {
-                    self.mutation.sweep_staging(&LibraryMutationService::nested(parent)?).await?;
                 }
                 progress.check_cancelled()?;
                 let published = if transfer.moving && transfer.src_library == transfer.dst_library {

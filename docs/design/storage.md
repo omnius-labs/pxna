@@ -261,7 +261,7 @@ No capability API for readonly determination is provided.
 The write primitives a driver has are as follows.
 
 ```rust
-async fn create_staging(&self, dst_dir: &str) -> Result<StagingFile>;
+async fn create_staging(&self, dst: &str) -> Result<StagingFile>;
 async fn make_dir(&self, path: &str) -> Result<()>;          // one level only
 async fn remove_file(&self, path: &str) -> Result<()>;
 async fn remove_dir(&self, path: &str) -> Result<()>;        // empty only
@@ -269,9 +269,9 @@ async fn rename(&self, src: &str, dst: &str, conflict: ConflictPolicy) -> Result
 
 impl StagingFile {
     async fn write_all(&mut self, buf: &[u8]) -> Result<()>; // append only
-    fn len(&self) -> u64;
-    async fn set_modified(&mut self, t: DateTime<Utc>) -> Result<()>;
-    async fn publish(self, dst: &str, conflict: ConflictPolicy) -> Result<Publish>;
+    fn dst(&self) -> &Path;
+    async fn set_modified(&mut self, t: Timestamp) -> Result<()>;
+    async fn publish(self, conflict: ConflictPolicy) -> Result<Publish>;
 }
 
 enum Publish {
@@ -287,6 +287,9 @@ The result is exact only while no other writer touches the destination between i
 We chose `create_staging` as a primitive because an upload session performs the three stages of "create staging", "append", and "publish" across requests.
 An `import_file` that composes them cannot represent a session's intermediate state.
 
+A staging file is made for one destination and is published only there, so a caller cannot publish it into another directory.
+A `Rename` conflict changes only the name within that directory.
+
 Directory creation with `create_parents`, recursive deletion, and tree copy are not given to the driver.
 The engine's Library service reports progress and checks cancellation between entries (§8.2).
 
@@ -298,18 +301,22 @@ This is so that a rename completes within the same filesystem even if a mount of
 The name starts with a dot, and with the default `includeHidden=false` it does not appear in listings.
 
 Reclaiming orphaned staging is opportunistic.
-It deletes `.pxna-tmp-*` files that are not in the process's set of live staging and whose modification time is older than 24 hours.
+`StagingArea` makes the staging files and knows which ones the process has in use.
+It deletes `.pxna-tmp-*` files that are not in use and whose modification time is older than 24 hours.
 
-The trigger for reclaiming is per Operation, and a tree copy or upload scans once per destination directory.
+`StagingArea` reclaims as part of making a staging file, so no caller has to ask for it.
+It scans a directory at most once in 24 hours, before the first staging file it makes there.
 If it scanned every time a staging was created, then when copying many files into a folder with many entries, the number of scans would grow in proportion to the number of files.
 It does not scan the whole Library at startup.
 This is because startup would become slow on large trees.
 
-Orphans left after a crash are reclaimed when the next Operation writes into that directory.
+Orphans left after a crash are reclaimed when something is next written into that directory.
+One that is not yet 24 hours old at that scan waits for the next one, so in a daemon that keeps running it can stay for up to about 48 hours.
+Reclaiming is housekeeping, so a failure of the scan is logged and the write goes on.
 
 A `StagingFile` owns its file from the moment the file is created.
 `create_staging` creates the file and its owner in one blocking task, so when the caller is dropped during the creation, the owner the task returns is dropped and removes the file.
-If the file were created first and given an owner after the wait, a caller dropped in between would leave a file that no live set holds, and it would stay until the 24-hour reclaim.
+If the file were created first and given an owner after the wait, a caller dropped in between would leave a file that nothing in the process uses, and it would stay until the 24-hour reclaim.
 
 ### 5.4 Error Model
 
@@ -601,6 +608,11 @@ On failure, timeout, and cancellation, the staging is deleted.
 Even with `Overwrite`, the existing destination is not deleted first, so no gap is created in which half-finished contents are visible.
 If the OS cannot complete the atomic replacement of an existing destination, the existing destination is kept and it becomes an error.
 
+A publication does not wait for the disk.
+The rename protects against a crash of the daemon, but after a power failure or a crash of the OS, a file published shortly before can be missing or incomplete, and with `Overwrite` the replaced content is gone too.
+Waiting for every file would make a copy or an upload of many small files much slower, and a copy keeps its source.
+A move across filesystems does wait, because it removes the source (§8.4).
+
 Permissions, created/accessed timestamps, owner, ACL, xattr, and resource forks are not carried over.
 An archive's readonly metadata is also not carried over to the destination.
 
@@ -613,6 +625,15 @@ A move between locals first tries the OS rename.
 Only when the rename fails with something equivalent to `EXDEV` does it fall back to the method of deleting the source after the copy completes.
 `StorageService` makes this decision and reports a rename across filesystems as a distinct error, so that the caller can prepare the copy without holding its lock.
 The prepared move stages the copy, and committing it publishes the destination and then removes the source as one call.
+
+The source is the only other copy, so it is removed only after the new one is on the disk.
+Preparing the move syncs the content of the staging file, outside the caller's lock, and the commit syncs the directory of the destination before it removes the source.
+If either sync fails, the source is kept.
+The guarantee has three limits.
+
+- Windows has no standard way to sync a directory, so only the content is synced there
+- A filesystem that does not support a sync, such as some network mounts, is treated as synced, because otherwise no move to it could finish
+- Only the directory that holds the file is synced. Whether a parent folder made just before also survives depends on the filesystem
 
 If the file copy fails, the source is kept.
 If deleting the source after a successful publication fails, both the source and the destination are left and no rollback of the destination is done.
@@ -932,7 +953,7 @@ When memory pressure on the daemon from the number of active archives is observe
 The local driver, archive runtime, library browser, listing snapshots, timeline scanner, and media information service all receive the same `Arc<WorkBudget>` at construction.
 `StorageService` resolves paths and delegates operations to drivers. Callers that schedule their own work receive the budget independently of the storage driver.
 `ThumbnailGenerator` receives the shared media information service and `WorkPools`.
-`Publish` in [staging.rs](../../daemon/modules/engine/src/core/nfs/staging.rs) reports the actual destination and whether `Overwrite` replaced an entry.
+`Publish` in [rename.rs](../../daemon/modules/engine/src/core/nfs/rename.rs) reports the actual destination and whether `Overwrite` replaced an entry.
 `StorageService` stages a copy with `stage_copy` and a cross-filesystem move with `stage_move`, whose commit returns the publication with the result of removing the source. `copy_file` and `move_file` compose them for callers that need no separate commit, and `is_cross_device` identifies a rename that must fall back to a staged move.
 
 [core/work.rs](../../daemon/modules/engine/src/core/work.rs) defines the priority rules and [service/work.rs](../../daemon/modules/engine/src/service/work.rs) exports the scheduling types.
@@ -955,8 +976,7 @@ The `FileStorage` dispatcher has been deleted, and `StorageService` is exposed f
 The outermost archive checks the source's fingerprint before extract and before registering into the cache, and returns `SourceChanged` if it changed.
 `ThumbnailGenerator` reads images and videos from `StorageService` and points to entries in archives by `EntryCacheKey` ([Thumbnail Design](./thumbnail.md#83-keys)).
 
-Orphaned staging is reclaimed by `sweep_staging`.
-Single-file writes and Uploads call it before creating staging, and Operations call it once per destination directory.
+`StagingArea` in [staging.rs](../../daemon/modules/engine/src/core/nfs/staging.rs) reclaims orphaned staging when it makes a staging file.
 
 `ArchiveOptions`, `ArchiveRuntime`, and the readonly `FileStorageArchive` are implemented.
 ZIP and 7z eagerly build a validated index and answer metadata, listing, and existence determination from the index alone.

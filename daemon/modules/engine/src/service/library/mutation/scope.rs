@@ -189,39 +189,31 @@ impl LibraryMutationService {
     // ---- writes that need no more than one scope ----
 
     /// Creates the staging file of a write to `path`, which is not a visible change until it is published.
-    pub async fn staging(&self, id: &str, path: &str, conflict: ConflictPolicy) -> Result<(NestedPathBuf, StagingFile)> {
+    pub async fn staging(&self, id: &str, path: &str, conflict: ConflictPolicy) -> Result<StagingFile> {
         let dst = self.destination(id, path).await?;
         if conflict == ConflictPolicy::Fail && tokio::fs::symlink_metadata(Self::local(&dst)?).await.is_ok() {
             return Err(Error::new(ErrorKind::AlreadyExists).with_message("destination already exists"));
         }
-        let parent = Self::local(&dst)?.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
-        let parent = Self::nested(parent)?;
-        self.sweep_staging(&parent).await?;
-        Ok((dst, self.shared.storage.create_staging(&parent).await?))
+        self.shared.storage.create_staging(&dst).await
     }
 
-    /// Removes the staging files that a stopped daemon left in `dir`.
-    pub async fn sweep_staging(&self, dir: &NestedPathBuf) -> Result<u64> {
-        self.shared.storage.sweep_staging(dir).await
-    }
-
-    /// Publishes a staged file at `relative` and returns the entry that now stands there.
-    pub async fn publish(&self, id: &str, relative: &str, staging: StagingFile, conflict: ConflictPolicy) -> Result<Entry> {
-        let dst = self.destination(id, relative).await?;
-        let published = self
-            .execute(&CancellationToken::new(), async |scope| scope.publish(id, Self::local(&dst)?, staging, conflict).await)
-            .await?;
+    /// Publishes a staged file at its destination and returns the entry that now stands there.
+    ///
+    /// The tree can have changed since the file was staged, so the destination is checked again.
+    pub async fn publish(&self, id: &str, staging: StagingFile, conflict: ConflictPolicy) -> Result<Entry> {
+        let dst = self.destination(id, &self.relative(id, &Self::nested(staging.dst())?)?).await?;
+        let published = self.execute(&CancellationToken::new(), async |scope| scope.publish(id, staging, conflict).await).await?;
         match published {
             crate::core::nfs::Publish::Published { dst, .. } => self.entry(id, &Self::nested(Path::new(&dst))?).await,
-            crate::core::nfs::Publish::Skipped => self.entry(id, &self.destination(id, relative).await?).await,
+            crate::core::nfs::Publish::Skipped => self.entry(id, &dst).await,
         }
     }
 
     /// Writes `bytes` to `path` in one request.
     pub async fn write(&self, id: &str, path: &str, bytes: &[u8], conflict: ConflictPolicy) -> Result<Entry> {
-        let (_, mut staging) = self.staging(id, path, conflict).await?;
+        let mut staging = self.staging(id, path, conflict).await?;
         staging.write_all(bytes).await?;
-        self.publish(id, path, staging, conflict).await
+        self.publish(id, staging, conflict).await
     }
 
     pub async fn create_folder(&self, id: &str, path: &str, create_parents: bool) -> Result<Entry> {
@@ -408,7 +400,7 @@ mod tests {
 
         /// Stages `content` next to `relative`, as a write does before it publishes.
         async fn staged(&self, relative: &str, content: &[u8]) -> Result<StagingFile> {
-            let (_, mut staging) = self.service.staging(LIBRARY, relative, ConflictPolicy::Overwrite).await?;
+            let mut staging = self.service.staging(LIBRARY, relative, ConflictPolicy::Overwrite).await?;
             staging.write_all(content).await?;
             Ok(staging)
         }
@@ -460,7 +452,7 @@ mod tests {
                     .staged("a/f.txt", b"first")
                     .await
                     .map_err(|error| Error::new(ErrorKind::UnexpectedError).with_message(error.to_string()))?;
-                scope.publish(LIBRARY, &fixture.path("a/f.txt"), staging, ConflictPolicy::Fail).await?;
+                scope.publish(LIBRARY, staging, ConflictPolicy::Fail).await?;
                 scope
                     .rename(LIBRARY, &fixture.path("a/f.txt"), LIBRARY, &fixture.path("a/g.txt"), ConflictPolicy::Fail, false)
                     .await?;
@@ -499,9 +491,9 @@ mod tests {
         );
         let published = fixture
             .run(async move |scope| {
-                let a = scope.publish(LIBRARY, &fixture.path("new.txt"), vacant, ConflictPolicy::Overwrite).await?;
-                let b = scope.publish(LIBRARY, &fixture.path("old.txt"), replaced, ConflictPolicy::Overwrite).await?;
-                let c = scope.publish(LIBRARY, &fixture.path("old.txt"), aliased, ConflictPolicy::Rename).await?;
+                let a = scope.publish(LIBRARY, vacant, ConflictPolicy::Overwrite).await?;
+                let b = scope.publish(LIBRARY, replaced, ConflictPolicy::Overwrite).await?;
+                let c = scope.publish(LIBRARY, aliased, ConflictPolicy::Rename).await?;
                 scope
                     .rename(LIBRARY, &fixture.path("new.txt"), LIBRARY, &fixture.path("old.txt"), ConflictPolicy::Overwrite, false)
                     .await?;
@@ -546,7 +538,7 @@ mod tests {
         let skipped = fixture.staged("kept.txt", b"other").await?;
         let outcome = fixture
             .run(async move |scope| {
-                let skip = scope.publish(LIBRARY, &fixture.path("kept.txt"), skipped, ConflictPolicy::Skip).await?;
+                let skip = scope.publish(LIBRARY, skipped, ConflictPolicy::Skip).await?;
                 let not_empty = scope.remove_dir(LIBRARY, &fixture.path("full")).await;
                 let missing = scope.remove_file(LIBRARY, &fixture.path("missing.txt")).await;
                 Ok((skip, not_empty.is_err(), missing.is_err()))

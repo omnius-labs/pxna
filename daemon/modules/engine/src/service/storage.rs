@@ -215,8 +215,8 @@ impl StorageService {
 
     // ---- 書き込み ----
 
-    pub(crate) async fn create_staging(&self, dst_dir: &NestedPath) -> Result<StagingFile> {
-        let (driver, inner) = self.resolve_writable(dst_dir)?;
+    pub(crate) async fn create_staging(&self, dst: &NestedPath) -> Result<StagingFile> {
+        let (driver, inner) = self.resolve_writable(dst)?;
         driver.create_staging(inner).await
     }
 
@@ -241,35 +241,23 @@ impl StorageService {
         driver.rename(src_inner, dst_inner, conflict).await
     }
 
-    /// destination directory に残った孤児 staging を回収する。
-    ///
-    /// 1 file ごとではなく、Operation が directory ごとに 1 回だけ呼ぶ。
-    pub(crate) async fn sweep_staging(&self, dir: &NestedPath) -> Result<u64> {
-        let (_, inner) = self.resolve_writable(dir)?;
-        self.local.sweep_staging(inner).await
-    }
-
     // ---- 合成 ----
 
     /// Copies one file into a staging file next to `dst`, with its contents and `modified`, without publishing it.
     ///
     /// The source can be local or inside an archive. The copy can be cancelled, and dropping the staging file removes it.
-    /// The caller publishes it with `StagingFile::publish` at the driver-local path of `dst`.
     pub(crate) async fn stage_copy(&self, src: &NestedPath, dst: &NestedPath) -> Result<StagingFile> {
         let ResolvedStoragePath {
             driver: src_driver,
             inner: src_inner,
             ..
         } = self.resolve_entry(src, WorkClass::Foreground).await?;
-        let (dst_driver, _) = self.resolve_writable(dst)?;
-        let dst_dir = dst
-            .parent()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no parent directory: {dst}")))?;
+        let (dst_driver, dst_inner) = self.resolve_writable(dst)?;
 
         let modified = src_driver.get_entry(&src_inner, WorkClass::Foreground).await?.meta.modified;
         let mut opened = src_driver.open_file(&src_inner, WorkClass::Foreground).await?;
 
-        let mut staging = dst_driver.create_staging(&dst_dir).await?;
+        let mut staging = dst_driver.create_staging(dst_inner).await?;
         let mut buf = vec![0u8; COPY_CHUNK_BYTES];
         loop {
             let read = opened.read(&mut buf).await?;
@@ -285,15 +273,14 @@ impl StorageService {
         Ok(staging)
     }
 
-    /// Stages the copy for a move across filesystems. Committing it publishes the destination and removes the source.
+    /// Stages the copy for a move across filesystems, and forces it to the disk. Committing it publishes the destination and removes the source.
     pub(crate) async fn stage_move(&self, src: &NestedPath, dst: &NestedPath) -> Result<PreparedMove> {
         let (_, src_inner) = self.resolve_writable(src)?;
-        let (_, dst_inner) = self.resolve_writable(dst)?;
-        let staging = self.stage_copy(src, dst).await?;
+        let mut staging = self.stage_copy(src, dst).await?;
+        staging.sync().await?;
         Ok(PreparedMove {
             staging,
             src: src_inner.to_string(),
-            dst: dst_inner.to_string(),
             driver: self.local.clone(),
         })
     }
@@ -430,7 +417,7 @@ mod tests {
 
         let staging = service().stage_copy(&nested(&src), &nested(&dst)).await?;
         assert!(!dst.exists(), "the destination appears only when the copy is published");
-        staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await?;
+        staging.publish(ConflictPolicy::Fail).await?;
         assert_eq!(tokio::fs::read(&dst).await?, b"hello");
         assert_eq!(tokio::fs::read(&src).await?, b"hello");
         assert_eq!(std::fs::metadata(&dst)?.modified()?, std::fs::metadata(&src)?.modified()?);
@@ -477,6 +464,36 @@ mod tests {
         assert_eq!(tokio::fs::read(&renamed).await?, b"source");
         assert_eq!(tokio::fs::read(&dst).await?, b"existing");
 
+        Ok(())
+    }
+
+    /// Data loss: a source that is removed before its copy is safe on the disk can be lost to a power failure.
+    /// The folder of the destination can be written to but not opened, so the published name cannot be synced.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_move_that_cannot_sync_its_destination_keeps_the_source() -> TestResult {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir()?;
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out)?;
+        let src = dir.path().join("a.txt");
+        let dst = out.join("a.txt");
+        std::fs::write(&src, b"source")?;
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o300))?;
+
+        let service = service();
+        let outcome = match service.stage_move(&nested(&src), &nested(&dst)).await {
+            Ok(prepared) => prepared.commit(ConflictPolicy::Fail).await,
+            Err(error) => Err(error),
+        };
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o700))?;
+        let outcome = outcome?;
+
+        assert!(matches!(outcome.publish, Publish::Published { .. }));
+        assert!(outcome.source_removal.is_err());
+        assert_eq!(std::fs::read(&src)?, b"source", "the source remains");
+        assert_eq!(std::fs::read(&dst)?, b"source");
         Ok(())
     }
 
