@@ -1,8 +1,8 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use jiff::Timestamp;
@@ -24,6 +24,11 @@ const STAGING_PREFIX: &str = ".pxna-tmp-";
 /// 孤児と見なすまでの経過時間。
 const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How long a directory is not swept again.
+///
+/// A sweep reads the whole directory, so one for every file would make a copy of many files into a large folder slow.
+const SWEEP_INTERVAL: Duration = STAGING_MAX_AGE;
+
 /// The paths of the staging files that this process has in use.
 type LivePaths = Arc<Mutex<HashSet<PathBuf>>>;
 
@@ -31,6 +36,7 @@ type LivePaths = Arc<Mutex<HashSet<PathBuf>>>;
 pub struct StagingArea {
     tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
     live: LivePaths,
+    sweeps: Mutex<SweepSchedule>,
 }
 
 impl StagingArea {
@@ -38,12 +44,16 @@ impl StagingArea {
         Self {
             tsid_provider,
             live: Default::default(),
+            sweeps: Default::default(),
         }
     }
 
     /// Makes an empty staging file that can be published at `dst`.
     ///
     /// The file is in the directory of `dst`, so the rename that publishes it stays within one filesystem even if a mount is inside the Library.
+    ///
+    /// The first creation in a directory, and one after each [`SWEEP_INTERVAL`], also removes the orphans there.
+    /// That is housekeeping, so its failure is only logged.
     ///
     /// The blocking task that creates the file also makes its owner and returns it.
     /// If the caller is dropped while the file is being created, the task still finishes, and the runtime drops the owner it returns,
@@ -52,6 +62,12 @@ impl StagingArea {
         let (Some(dir), Some(_)) = (dst.parent(), dst.file_name()) else {
             return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination names no file: {}", dst.display())));
         };
+        if self.sweeps.lock().take_due(dir, Instant::now())
+            && let Err(e) = self.sweep(dir).await
+        {
+            warn!(dir = ?dir, error = ?e, "failed to sweep orphaned staging files");
+        }
+
         let path = dir.join(format!("{STAGING_PREFIX}{}", self.tsid_provider.lock().create()));
         let dst = dst.to_path_buf();
         let live = self.live.clone();
@@ -68,15 +84,14 @@ impl StagingArea {
     }
 
     /// Removes the staging files in `dir` that this process does not use and that are older than [`STAGING_MAX_AGE`].
-    pub async fn sweep(&self, dir: &Path) -> Result<u64> {
+    async fn sweep(&self, dir: &Path) -> Result<()> {
         let older_than = SystemTime::now().checked_sub(STAGING_MAX_AGE).unwrap_or(SystemTime::UNIX_EPOCH);
         let mut read_dir = match tokio::fs::read_dir(dir).await {
             Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         };
 
-        let mut removed = 0;
         while let Some(entry) = read_dir.next_entry().await? {
             let path = entry.path();
 
@@ -103,13 +118,31 @@ impl StagingArea {
             }
 
             match tokio::fs::remove_file(&path).await {
-                Ok(()) => removed += 1,
+                Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
         }
 
-        Ok(removed)
+        Ok(())
+    }
+}
+
+/// When each directory was swept last.
+#[derive(Default)]
+struct SweepSchedule(HashMap<PathBuf, Instant>);
+
+impl SweepSchedule {
+    /// Whether `dir` is due for a sweep at `now`. If it is, this counts as the sweep, so a concurrent caller does not start another.
+    fn take_due(&mut self, dir: &Path, now: Instant) -> bool {
+        let recent = |at: &Instant| now.saturating_duration_since(*at) < SWEEP_INTERVAL;
+        if self.0.get(dir).is_some_and(recent) {
+            return false;
+        }
+        // Forget the directories that are due anyway, so that the map holds only those written to lately.
+        self.0.retain(|_, at| recent(at));
+        self.0.insert(dir.to_path_buf(), now);
+        true
     }
 }
 
@@ -247,15 +280,18 @@ mod tests {
     fn dropping_the_creation_of_a_staging_file_removes_it() -> TestResult {
         let dir = tempfile::tempdir()?;
         let area = area();
+        let dst = dir.path().join("photo.jpg");
 
         // Polls the creation once, which starts the blocking open, and drops it, nearly always before the open returns.
         // Dropping the runtime waits for the blocking task, so the file must be gone by then.
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         runtime.block_on(async {
-            let dst = dir.path().join("photo.jpg");
+            // The first creation sweeps the directory, so that the next one starts with the open.
+            drop(area.create(&dst).await?);
             let mut creation = std::pin::pin!(area.create(&dst));
             let _ = futures::poll!(creation.as_mut());
-        });
+            Ok::<_, Error>(())
+        })?;
         drop(runtime);
 
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
@@ -265,11 +301,12 @@ mod tests {
 
     /// Data loss: a sweep must leave files in use, recent orphans and the files of the user alone.
     #[tokio::test]
-    async fn a_sweep_removes_only_old_orphans() -> TestResult {
+    async fn a_creation_removes_only_old_orphans() -> TestResult {
         let dir = tempfile::tempdir()?;
         let area = area();
+        let dst = dir.path().join("a.jpg");
 
-        let used = area.create(&dir.path().join("a.jpg")).await?;
+        let used = area.create(&dst).await?;
         let used_name = names(dir.path())?.remove(0);
         age(&dir.path().join(&used_name))?;
 
@@ -281,11 +318,50 @@ mod tests {
         age(&dir.path().join(&old))?;
         age(&dir.path().join("photo.jpg"))?;
 
-        assert_eq!(area.sweep(dir.path()).await?, 1);
+        // The creation above has swept the directory, so make it due again.
+        *area.sweeps.lock() = SweepSchedule::default();
+        drop(area.create(&dst).await?);
         let mut left = [used_name, fresh, "photo.jpg".to_string()];
         left.sort();
         assert_eq!(names(dir.path())?, left);
         drop(used);
+        Ok(())
+    }
+
+    /// Slower work that nobody notices: a sweep for every file makes a copy of many files read the folder as often.
+    /// Without a later sweep, orphans that were too recent for the first one would stay until a restart.
+    #[test]
+    fn a_directory_is_swept_once_per_interval() {
+        let mut schedule = SweepSchedule::default();
+        let start = Instant::now();
+        let (a, b) = (Path::new("/a"), Path::new("/b"));
+
+        for (dir, after, due) in [
+            (a, Duration::ZERO, true),
+            (a, SWEEP_INTERVAL / 2, false),
+            (b, SWEEP_INTERVAL / 2, true),
+            (a, SWEEP_INTERVAL, true),
+            (b, SWEEP_INTERVAL, false),
+        ] {
+            assert_eq!(schedule.take_due(dir, start + after), due, "{dir:?} after {after:?}");
+        }
+    }
+
+    /// A folder that can be written to but not listed cannot be swept.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_sweep_does_not_fail_the_creation() -> TestResult {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir()?;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o300))?;
+        let area = area();
+        let swept = area.sweep(dir.path()).await;
+        let created = area.create(&dir.path().join("photo.jpg")).await;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+
+        assert!(swept.is_err(), "the folder cannot be listed");
+        assert!(created.is_ok());
         Ok(())
     }
 }

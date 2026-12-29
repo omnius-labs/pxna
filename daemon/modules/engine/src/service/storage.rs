@@ -241,14 +241,6 @@ impl StorageService {
         driver.rename(src_inner, dst_inner, conflict).await
     }
 
-    /// destination directory に残った孤児 staging を回収する。
-    ///
-    /// 1 file ごとではなく、Operation が directory ごとに 1 回だけ呼ぶ。
-    pub(crate) async fn sweep_staging(&self, dir: &NestedPath) -> Result<u64> {
-        let (_, inner) = self.resolve_writable(dir)?;
-        self.local.sweep_staging(inner).await
-    }
-
     // ---- 合成 ----
 
     /// Copies one file into a staging file next to `dst`, with its contents and `modified`, without publishing it.

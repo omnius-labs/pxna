@@ -47,15 +47,6 @@ impl FileStorageLocal {
         }
     }
 
-    /// `dir` に残った孤児 staging を回収する。
-    ///
-    /// staging を作るたびではなく、ツリー copy や upload といった Operation が destination
-    /// directory ごとに 1 回だけ呼ぶ。1 file ごとに走査すると、entry 数の多いフォルダで
-    /// 走査回数が file 数に比例して増えるためである。
-    pub async fn sweep_staging(&self, dir: &str) -> Result<u64> {
-        self.staging.sweep(Path::new(dir)).await
-    }
-
     fn to_utf8(path: &Path) -> Result<String> {
         // lossy にすると表示名が実体と一致せず、正規化後の path が衝突し得る。
         path.to_str()

@@ -304,12 +304,15 @@ Reclaiming orphaned staging is opportunistic.
 `StagingArea` makes the staging files and knows which ones the process has in use.
 It deletes `.pxna-tmp-*` files that are not in use and whose modification time is older than 24 hours.
 
-The trigger for reclaiming is per Operation, and a tree copy or upload scans once per destination directory.
+`StagingArea` reclaims as part of making a staging file, so no caller has to ask for it.
+It scans a directory at most once in 24 hours, before the first staging file it makes there.
 If it scanned every time a staging was created, then when copying many files into a folder with many entries, the number of scans would grow in proportion to the number of files.
 It does not scan the whole Library at startup.
 This is because startup would become slow on large trees.
 
-Orphans left after a crash are reclaimed when the next Operation writes into that directory.
+Orphans left after a crash are reclaimed when something is next written into that directory.
+One that is not yet 24 hours old at that scan waits for the next one, so in a daemon that keeps running it can stay for up to about 48 hours.
+Reclaiming is housekeeping, so a failure of the scan is logged and the write goes on.
 
 A `StagingFile` owns its file from the moment the file is created.
 `create_staging` creates the file and its owner in one blocking task, so when the caller is dropped during the creation, the owner the task returns is dropped and removes the file.
@@ -959,8 +962,7 @@ The `FileStorage` dispatcher has been deleted, and `StorageService` is exposed f
 The outermost archive checks the source's fingerprint before extract and before registering into the cache, and returns `SourceChanged` if it changed.
 `ThumbnailGenerator` reads images and videos from `StorageService` and points to entries in archives by `EntryCacheKey` ([Thumbnail Design](./thumbnail.md#83-keys)).
 
-Orphaned staging is reclaimed by `sweep_staging`.
-Single-file writes and Uploads call it before creating staging, and Operations call it once per destination directory.
+`StagingArea` in [staging.rs](../../daemon/modules/engine/src/core/nfs/staging.rs) reclaims orphaned staging when it makes a staging file.
 
 `ArchiveOptions`, `ArchiveRuntime`, and the readonly `FileStorageArchive` are implemented.
 ZIP and 7z eagerly build a validated index and answer metadata, listing, and existence determination from the index alone.

@@ -194,14 +194,7 @@ impl LibraryMutationService {
         if conflict == ConflictPolicy::Fail && tokio::fs::symlink_metadata(Self::local(&dst)?).await.is_ok() {
             return Err(Error::new(ErrorKind::AlreadyExists).with_message("destination already exists"));
         }
-        let parent = Self::local(&dst)?.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
-        self.sweep_staging(&Self::nested(parent)?).await?;
         self.shared.storage.create_staging(&dst).await
-    }
-
-    /// Removes the staging files that a stopped daemon left in `dir`.
-    pub async fn sweep_staging(&self, dir: &NestedPathBuf) -> Result<u64> {
-        self.shared.storage.sweep_staging(dir).await
     }
 
     /// Publishes a staged file at its destination and returns the entry that now stands there.
