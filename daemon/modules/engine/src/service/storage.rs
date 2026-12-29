@@ -273,10 +273,11 @@ impl StorageService {
         Ok(staging)
     }
 
-    /// Stages the copy for a move across filesystems. Committing it publishes the destination and removes the source.
+    /// Stages the copy for a move across filesystems, and forces it to the disk. Committing it publishes the destination and removes the source.
     pub(crate) async fn stage_move(&self, src: &NestedPath, dst: &NestedPath) -> Result<PreparedMove> {
         let (_, src_inner) = self.resolve_writable(src)?;
-        let staging = self.stage_copy(src, dst).await?;
+        let mut staging = self.stage_copy(src, dst).await?;
+        staging.sync().await?;
         Ok(PreparedMove {
             staging,
             src: src_inner.to_string(),
@@ -463,6 +464,36 @@ mod tests {
         assert_eq!(tokio::fs::read(&renamed).await?, b"source");
         assert_eq!(tokio::fs::read(&dst).await?, b"existing");
 
+        Ok(())
+    }
+
+    /// Data loss: a source that is removed before its copy is safe on the disk can be lost to a power failure.
+    /// The folder of the destination can be written to but not opened, so the published name cannot be synced.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_move_that_cannot_sync_its_destination_keeps_the_source() -> TestResult {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir()?;
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out)?;
+        let src = dir.path().join("a.txt");
+        let dst = out.join("a.txt");
+        std::fs::write(&src, b"source")?;
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o300))?;
+
+        let service = service();
+        let outcome = match service.stage_move(&nested(&src), &nested(&dst)).await {
+            Ok(prepared) => prepared.commit(ConflictPolicy::Fail).await,
+            Err(error) => Err(error),
+        };
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o700))?;
+        let outcome = outcome?;
+
+        assert!(matches!(outcome.publish, Publish::Published { .. }));
+        assert!(outcome.source_removal.is_err());
+        assert_eq!(std::fs::read(&src)?, b"source", "the source remains");
+        assert_eq!(std::fs::read(&dst)?, b"source");
         Ok(())
     }
 

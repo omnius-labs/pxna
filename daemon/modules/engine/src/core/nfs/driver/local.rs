@@ -15,7 +15,7 @@ use omnius_core_base::tsid::TsidProvider;
 use crate::{
     core::{
         nfs::{
-            ConflictPolicy, ConflictRename, MaterializedFile, Publish, StagingArea, StagingFile,
+            ConflictPolicy, ConflictRename, DiskSync, MaterializedFile, Publish, StagingArea, StagingFile,
             driver::{FileStorageDriver, FsEntryStream, FsEntrySummaryStream},
         },
         work::{WorkBudget, WorkClass},
@@ -45,6 +45,15 @@ impl FileStorageLocal {
             staging: StagingArea::new(tsid_provider),
             listing: Arc::new(LocalListingRuntime::new(budget)),
         }
+    }
+
+    /// Forces the name of the entry at `path` to the disk, where the OS can.
+    pub async fn sync_name(&self, path: &str) -> Result<()> {
+        let dir = Path::new(path)
+            .parent()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("path has no parent: {path}")))?
+            .to_path_buf();
+        tokio::task::spawn_blocking(move || DiskSync::dir(&dir)).await?.map_err(|e| Self::io_error(e, path))
     }
 
     fn to_utf8(path: &Path) -> Result<String> {

@@ -608,6 +608,11 @@ On failure, timeout, and cancellation, the staging is deleted.
 Even with `Overwrite`, the existing destination is not deleted first, so no gap is created in which half-finished contents are visible.
 If the OS cannot complete the atomic replacement of an existing destination, the existing destination is kept and it becomes an error.
 
+A publication does not wait for the disk.
+The rename protects against a crash of the daemon, but after a power failure or a crash of the OS, a file published shortly before can be missing or incomplete, and with `Overwrite` the replaced content is gone too.
+Waiting for every file would make a copy or an upload of many small files much slower, and a copy keeps its source.
+A move across filesystems does wait, because it removes the source (§8.4).
+
 Permissions, created/accessed timestamps, owner, ACL, xattr, and resource forks are not carried over.
 An archive's readonly metadata is also not carried over to the destination.
 
@@ -620,6 +625,15 @@ A move between locals first tries the OS rename.
 Only when the rename fails with something equivalent to `EXDEV` does it fall back to the method of deleting the source after the copy completes.
 `StorageService` makes this decision and reports a rename across filesystems as a distinct error, so that the caller can prepare the copy without holding its lock.
 The prepared move stages the copy, and committing it publishes the destination and then removes the source as one call.
+
+The source is the only other copy, so it is removed only after the new one is on the disk.
+Preparing the move syncs the content of the staging file, outside the caller's lock, and the commit syncs the directory of the destination before it removes the source.
+If either sync fails, the source is kept.
+The guarantee has three limits.
+
+- Windows has no standard way to sync a directory, so only the content is synced there
+- A filesystem that does not support a sync, such as some network mounts, is treated as synced, because otherwise no move to it could finish
+- Only the directory that holds the file is synced. Whether a parent folder made just before also survives depends on the filesystem
 
 If the file copy fails, the source is kept.
 If deleting the source after a successful publication fails, both the source and the destination are left and no rollback of the destination is done.

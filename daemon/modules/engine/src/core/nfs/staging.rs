@@ -14,7 +14,7 @@ use tokio::{
 use omnius_core_base::tsid::TsidProvider;
 
 use crate::{
-    core::nfs::{ConflictPolicy, ConflictRename, Publish},
+    core::nfs::{ConflictPolicy, ConflictRename, DiskSync, Publish},
     prelude::*,
 };
 
@@ -176,6 +176,16 @@ impl StagingFile {
         let time = SystemTime::try_from(t).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError))?;
         tokio::task::spawn_blocking(move || -> std::io::Result<()> { std::fs::File::options().write(true).open(&path)?.set_modified(time) }).await??;
 
+        Ok(())
+    }
+
+    /// Forces the content and the modification time to the disk.
+    ///
+    /// A publication does not do this by itself. A power failure soon after one can lose the new content.
+    pub async fn sync(&mut self) -> Result<()> {
+        self.file.flush().await?;
+        let file = self.file.get_ref().try_clone().await?.into_std().await;
+        tokio::task::spawn_blocking(move || DiskSync::file(&file)).await??;
         Ok(())
     }
 
