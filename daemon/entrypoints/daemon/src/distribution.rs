@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use omnius_pxna_engine::service::MediaOptions;
+use omnius_pxna_engine::service::media::MediaOptions;
 
 /// The distribution is fixed when the daemon is built, and decides where its bundled files are when the configuration omits them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

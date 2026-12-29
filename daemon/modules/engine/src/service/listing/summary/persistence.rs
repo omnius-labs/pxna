@@ -19,8 +19,8 @@ use tracing::Instrument as _;
 use omnius_core_base::clock::Clock;
 
 use crate::{
+    core::work::{WorkBudget, WorkClass},
     perf_span,
-    service::{WorkBudget, WorkClass},
 };
 use crate::{prelude::*, service::listing::ListingConfig, service::listing::ListingInvalidation};
 
@@ -407,10 +407,7 @@ mod tests {
 
     use crate::{
         model::{EntrySummary, EntryType},
-        service::{
-            SnapshotVersion,
-            listing::summary::{SummaryData, SummaryEntry, SummaryIndex, SummaryOptions},
-        },
+        service::listing::{SnapshotVersion, SummaryData, SummaryIndex, SummaryOptions, summary::SummaryEntry},
     };
 
     use super::*;

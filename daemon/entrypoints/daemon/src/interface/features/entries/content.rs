@@ -15,11 +15,14 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use tokio_util::io::ReaderStream;
 use validator::Validate as _;
 
-use omnius_pxna_engine::service::ReadRange;
-use omnius_pxna_engine::service::WorkClass;
+use omnius_pxna_engine::service::library::ReadRange;
+use omnius_pxna_engine::service::work::WorkClass;
 use omnius_pxna_engine::{
     model::{Entry, FsEntryDetail},
-    service::{ArchiveIdentity, ConflictPolicy, MediaKind},
+    service::{
+        media::MediaKind,
+        storage::{ArchiveIdentity, ConflictPolicy},
+    },
 };
 use omnius_pxna_interface::models;
 
@@ -161,11 +164,11 @@ mod tests {
     use testresult::TestResult;
     use tower::ServiceExt as _;
 
-    use omnius_pxna_engine::service::ArchiveOptions;
+    use omnius_pxna_engine::service::storage::ArchiveOptions;
     use omnius_pxna_interface::apis;
     use omnius_pxna_interface::types::Nullable;
 
-    use crate::interface::server::tests::*;
+    use crate::interface::test_support::*;
 
     use super::*;
 

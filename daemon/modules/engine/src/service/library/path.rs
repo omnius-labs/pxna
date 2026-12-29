@@ -1,10 +1,10 @@
 use std::{io, path::Path, sync::Arc};
 
+use crate::core::work::WorkClass;
 use crate::prelude::*;
-use crate::service::WorkClass;
 use crate::{
     model::NestedPathBuf,
-    service::{ResolvedStoragePath, StorageService},
+    service::storage::{ResolvedStoragePath, StorageService},
 };
 
 /// クライアントが送った Library 相対 path を検査し、segment に分けた値。
@@ -73,7 +73,7 @@ impl LibraryRelativePath {
 /// archive を含まない path は完全 path の `stat` 1 回で確定する。
 /// `stat` が `ENOENT` か `ENOTDIR` を返したときだけ、先頭の segment から順に archive 境界を探す。
 /// 探索結果は cache しない。境界の位置は size と更新時刻に現れないためである。
-pub struct LibraryPathResolver {
+pub(crate) struct LibraryPathResolver {
     storage: Arc<StorageService>,
     max_nested_depth: usize,
 }
@@ -197,7 +197,13 @@ mod tests {
         tsid::{TsidProvider, TsidProviderImpl},
     };
 
-    use crate::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, WorkBudget};
+    use crate::core::{
+        nfs::driver::{
+            archive::{ArchiveOptions, ArchiveRuntime},
+            local::FileStorageLocal,
+        },
+        work::WorkBudget,
+    };
 
     use super::*;
 
@@ -223,7 +229,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let storage = Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(tsid_provider, budget)), runtime));
+        let storage = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget)), runtime));
         LibraryPathResolver::new(storage, max_nested_depth)
     }
 

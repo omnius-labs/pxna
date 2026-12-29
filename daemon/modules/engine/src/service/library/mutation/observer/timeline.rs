@@ -3,19 +3,19 @@ use std::{collections::HashMap, sync::Arc};
 use crate::{
     prelude::*,
     service::{
-        mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver, LibraryView},
+        library::mutation::{ChangeEndpoint, LibraryChange, LibraryChangeObserver, LibraryView},
         timeline::TimelineService,
     },
 };
 
 /// Keeps the timeline and the name index in step with changes. Deletions and moves apply as they arrive;
 /// new contents are left to range aggregation, which starts when the operation completes.
-pub struct TimelineObserver {
+pub(crate) struct TimelineObserver {
     timeline: Arc<TimelineService>,
 }
 
 /// The paths of each Library that exist after the operation and need range aggregation.
-pub type Reconcile = HashMap<String, Vec<String>>;
+pub(crate) type Reconcile = HashMap<String, Vec<String>>;
 
 impl TimelineObserver {
     pub fn new(timeline: Arc<TimelineService>) -> Self {

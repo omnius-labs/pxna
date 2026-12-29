@@ -8,7 +8,10 @@ use sqlx::{
 
 use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 
-use crate::prelude::*;
+use crate::{
+    model::{Session, SessionTransport, User, UserRole},
+    prelude::*,
+};
 
 /// A `Timestamp` written to SQLite as RFC 3339 text.
 ///
@@ -47,12 +50,12 @@ impl From<StoredTimestamp> for Timestamp {
 }
 
 /// `users` と `sessions` を読み書きする。テーブルは生成時に自分で migrate する。
-pub struct AuthRepo {
+pub(crate) struct AuthRepo {
     db: SqlitePool,
 }
 
 /// 失効させた時刻を含む、保存されたままのセッション。
-pub struct StoredSession {
+pub(crate) struct StoredSession {
     pub user: User,
     pub session: Session,
     pub revoked_at: Option<Timestamp>,

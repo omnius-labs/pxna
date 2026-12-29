@@ -5,7 +5,7 @@ use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 use crate::prelude::*;
 
 /// The row of display preferences. Only `PreferencesService` calls it, after it has checked the value.
-pub struct PreferencesRepo {
+pub(crate) struct PreferencesRepo {
     db: SqlitePool,
 }
 

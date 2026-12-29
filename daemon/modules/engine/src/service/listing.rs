@@ -6,12 +6,16 @@ use jiff::Timestamp;
 use tracing::{Instrument as _, Span, field::Empty};
 use unicode_normalization::UnicodeNormalization as _;
 
+use crate::core::work::WorkClass;
 use crate::model::{Entry, EntryType};
-use crate::service::WorkClass;
 use crate::{
+    core::media::MediaKind,
     model::{FsEntryDetail, NaturalOrder, Rating},
     perf_span,
-    service::{MediaKind, RatingTagService, ResolvedStoragePath, StorageService},
+    service::{
+        rating_tags::RatingTagService,
+        storage::{ResolvedStoragePath, StorageService},
+    },
 };
 use crate::{prelude::*, service::library::EntryConverter};
 
@@ -511,7 +515,7 @@ pub enum ArchiveWalk {
 
 impl ArchiveWalk {
     /// The root of the archive `entry`, if the walk reads it. An archive that cannot be opened has no root here, and the walk goes on without it.
-    async fn root_of(&self, entry: &crate::service::NestedFsEntry) -> Option<ResolvedStoragePath> {
+    async fn root_of(&self, entry: &crate::service::storage::NestedFsEntry) -> Option<ResolvedStoragePath> {
         let Self::Descend { storage, max_nested_depth } = self else {
             return None;
         };
@@ -790,7 +794,16 @@ mod tests {
 
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
 
-    use crate::service::{ArchiveOptions, ArchiveRuntime, LocalStorageDriver, StorageService, WorkBudget};
+    use crate::{
+        core::{
+            nfs::driver::{
+                archive::{ArchiveOptions, ArchiveRuntime},
+                local::FileStorageLocal,
+            },
+            work::WorkBudget,
+        },
+        service::storage::StorageService,
+    };
 
     use super::{test_support::*, *};
 
@@ -938,7 +951,7 @@ mod tests {
         let provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(1), 16)));
         let budget = Arc::new(WorkBudget::default());
         let runtime = Arc::new(ArchiveRuntime::open(options, &root.join("cache"), budget.clone()).await?);
-        Ok(Arc::new(StorageService::new(Arc::new(LocalStorageDriver::new(provider, budget)), runtime)))
+        Ok(Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(provider, budget)), runtime)))
     }
 
     /// Walks the archive `pack.7z` of `root/library` as an archive location is walked, and returns every path it lists and whether it read archives like folders.
@@ -978,7 +991,7 @@ mod tests {
         assert!(!paths.contains(&"/pack.7z/nested.7z/c.png".to_string()), "{paths:?}");
         Ok(())
     }
-    async fn listed_paths(state: &crate::service::Engine, path: &str, inside_archives: bool) -> Result<Vec<String>> {
+    async fn listed_paths(state: &crate::service::engine::Engine, path: &str, inside_archives: bool) -> Result<Vec<String>> {
         let scope = scope(&[&format!("test{path}")], true, inside_archives);
         let options = Conditions { inside_archives, ..RECURSIVE }.options();
         let listing = state.library.list_entries(&scope, &Default::default(), &options).await?;

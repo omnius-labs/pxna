@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::service::ConflictPolicy;
+use crate::core::nfs::ConflictPolicy;
 use crate::{
     prelude::*,
     service::library::mutation::{LibraryChange, LibraryMutation, LibraryMutationService, scope::commit::Effect},
@@ -8,7 +8,7 @@ use crate::{
 
 /// What `new_folder` did.
 #[derive(Debug, PartialEq, Eq)]
-pub enum NewFolder {
+pub(crate) enum NewFolder {
     /// The destination exists and the policy keeps it, so nothing was created.
     Skipped,
     /// A folder was already there and the entries go into it.

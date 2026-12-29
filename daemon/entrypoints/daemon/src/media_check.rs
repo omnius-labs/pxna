@@ -4,7 +4,7 @@ use std::{path::Path, time::Duration};
 
 use tokio::process::Command;
 
-use omnius_pxna_engine::service::MediaOptions;
+use omnius_pxna_engine::service::media::MediaOptions;
 
 use crate::prelude::*;
 

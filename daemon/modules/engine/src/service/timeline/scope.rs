@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, collections::HashMap, sync::Arc};
 
+use crate::core::media::MediaKind;
 use crate::model::{Entry, EntryForm, EntryMetadata};
-use crate::service::MediaKind;
 use crate::{
     prelude::*,
     service::{
@@ -45,7 +45,7 @@ impl RowSequence {
 
 /// One of the sequences that a Scope's timeline is merged from: the rows of the locations without a condition, read together from the timeline index,
 /// or the order of the matches that the snapshot of a location with a condition keeps. Each is in timeline-date order.
-pub enum TimelineSequence {
+pub(crate) enum TimelineSequence {
     Rows(RowSequence),
     Snapshot(SnapshotTimeline),
 }
@@ -340,7 +340,11 @@ mod tests {
 
     use crate::model::Rating;
     use crate::service::listing::test_support::{self, Conditions, values, write_nested_archives};
-    use crate::service::{Engine, EngineConfig, LibraryConfig, ListingConfig};
+    use crate::service::{
+        engine::{Engine, EngineConfig},
+        library::LibraryConfig,
+        listing::ListingConfig,
+    };
 
     use super::*;
 

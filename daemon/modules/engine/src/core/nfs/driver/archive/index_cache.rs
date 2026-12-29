@@ -180,7 +180,7 @@ impl<V> IndexCacheState<V> {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::core::nfs::SourceFingerprint;
+    use crate::core::nfs::driver::archive::SourceFingerprint;
 
     use super::*;
 

@@ -25,7 +25,7 @@ pub struct ScopeListing {
 }
 
 /// The listings of the locations of a Scope as one sequence in sort order, with ties in the order of the locations.
-pub struct ScopeResults {
+pub(crate) struct ScopeResults {
     merged: MergedSources,
     missing: Vec<ScopeLocation>,
 }

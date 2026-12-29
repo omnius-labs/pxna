@@ -1,6 +1,6 @@
 mod external_image;
 mod ffmpeg;
-mod ffprobe;
+pub(crate) mod ffprobe;
 mod heif_dec;
 mod image_inspector;
 mod media_command;
@@ -12,7 +12,6 @@ use std::path::PathBuf;
 
 pub use external_image::*;
 pub use ffmpeg::*;
-pub use ffprobe::*;
 pub use heif_dec::*;
 pub use image_inspector::*;
 pub use media_info::*;

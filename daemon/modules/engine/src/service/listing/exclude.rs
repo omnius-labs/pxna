@@ -7,7 +7,7 @@ use crate::{prelude::*, service::library::LibraryConfig};
 /// How many patterns a listing accepts at most.
 pub const MAX_EXCLUDE_PATTERNS: usize = 64;
 /// How long one pattern is at most.
-pub const MAX_EXCLUDE_PATTERN_LENGTH: usize = 4096;
+pub(crate) const MAX_EXCLUDE_PATTERN_LENGTH: usize = 4096;
 
 const MATCH_OPTIONS: MatchOptions = MatchOptions {
     case_sensitive: false,
@@ -135,7 +135,7 @@ impl ExcludePatterns {
 
 /// The exclusion patterns a Scope names, before they are resolved against the Library names.
 #[derive(Clone, Debug, Default)]
-pub struct ExcludePatternBook {
+pub(crate) struct ExcludePatternBook {
     raw: Vec<String>,
     names: HashMap<String, String>,
     known_names: HashSet<String>,

@@ -7,23 +7,24 @@ use tokio_util::sync::CancellationToken;
 
 use crate::model::Entry;
 use crate::{
+    core::{
+        nfs::{ConflictPolicy, StagingFile},
+        work::WorkClass,
+    },
     model::{FsEntryDetail, NestedPath, NestedPathBuf},
-    service::{ConflictPolicy, ResolvedStoragePath, StagingFile, StorageService, WorkClass},
+    service::storage::{ResolvedStoragePath, StorageService},
 };
 use crate::{
     prelude::*,
-    service::library::LibraryConfig,
-    service::{
-        library::{EntryConverter, LibraryPathResolver, LibraryRelativePath},
+    service::library::{
+        EntryConverter, LibraryConfig, LibraryPathResolver, LibraryRelativePath,
         mutation::{LibraryChangeDispatcher, LibraryRoots, SharedOperation},
     },
 };
 
 mod commit;
 mod files;
-mod folders;
-
-pub use folders::NewFolder;
+pub(crate) mod folders;
 
 /// What every operation shares.
 struct Shared {
@@ -211,8 +212,8 @@ impl LibraryMutationService {
             .execute(&CancellationToken::new(), async |scope| scope.publish(id, Self::local(&dst)?, staging, conflict).await)
             .await?;
         match published {
-            crate::service::Publish::Published { dst, .. } => self.entry(id, &Self::nested(Path::new(&dst))?).await,
-            crate::service::Publish::Skipped => self.entry(id, &self.destination(id, relative).await?).await,
+            crate::core::nfs::Publish::Published { dst, .. } => self.entry(id, &Self::nested(Path::new(&dst))?).await,
+            crate::core::nfs::Publish::Skipped => self.entry(id, &self.destination(id, relative).await?).await,
         }
     }
 
@@ -298,10 +299,19 @@ mod tests {
         tsid::{TsidProvider, TsidProviderImpl},
     };
 
-    use crate::service::{ArchiveRuntime, ConflictPolicy, LocalStorageDriver, Publish, StorageService, WorkBudget};
+    use crate::service::library::{
+        LibraryConfig,
+        mutation::{LibraryChange, LibraryChangeObserver, scope::folders::NewFolder},
+    };
     use crate::{
-        service::library::LibraryConfig,
-        service::library::mutation::{LibraryChange, LibraryChangeObserver, NewFolder},
+        core::{
+            nfs::{
+                ConflictPolicy, Publish,
+                driver::{archive::ArchiveRuntime, local::FileStorageLocal},
+            },
+            work::WorkBudget,
+        },
+        service::storage::StorageService,
     };
 
     use super::*;
@@ -359,7 +369,7 @@ mod tests {
             let tsid: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
             let budget = Arc::new(WorkBudget::default());
             let storage = Arc::new(StorageService::new(
-                Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
+                Arc::new(FileStorageLocal::new(tsid, budget.clone())),
                 Arc::new(ArchiveRuntime::new(Default::default(), budget)?),
             ));
             let library = LibraryConfig {

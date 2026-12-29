@@ -14,14 +14,18 @@ use futures::StreamExt as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    core::{
+        nfs::{ConflictPolicy, Publish},
+        work::WorkClass,
+    },
     model::{Entry, EntryView, FsEntryDetail},
     prelude::*,
     service::{
-        ConflictPolicy, Publish, ResolvedStoragePath, WorkClass,
         library::{
             LibraryRelativePath,
-            mutation::{LibraryMutation, LibraryMutationService, NewFolder},
+            mutation::{LibraryMutation, LibraryMutationService, scope::folders::NewFolder},
         },
+        storage::ResolvedStoragePath,
     },
 };
 
@@ -102,7 +106,7 @@ pub struct WalkOutcome {
 }
 
 /// The state of one walk: the totals it keeps, and the control that stops it.
-pub struct WalkReport {
+pub(crate) struct WalkReport {
     control: WalkControl,
     outcome: Mutex<WalkOutcome>,
 }

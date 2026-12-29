@@ -13,9 +13,13 @@ use tokio::sync::{RwLock, RwLockReadGuard};
 mod repo;
 
 use crate::{
+    core::media::MediaKind,
     model::{Rating, TagName},
     prelude::*,
-    service::{LibraryBrowser, LibraryChangeDispatcher, MediaKind, RATING_TAG_OBSERVER},
+    service::library::{
+        LibraryBrowser,
+        mutation::{LibraryChangeDispatcher, observer::RATING_TAG_OBSERVER},
+    },
 };
 use repo::RatingTagRepo;
 

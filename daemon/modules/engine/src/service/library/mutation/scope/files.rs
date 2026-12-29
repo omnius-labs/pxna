@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use crate::{
+    core::nfs::{ConflictPolicy, Publish, StagingFile},
     model::NestedPath,
-    service::{ConflictPolicy, Publish, StagingFile, StorageService},
+    service::storage::StorageService,
 };
 use crate::{
     prelude::*,

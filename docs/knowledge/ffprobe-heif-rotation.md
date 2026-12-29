@@ -102,4 +102,4 @@ An image without `irot` has no `side_data_list`, so it can be treated as having 
 
 With the checked ffmpeg 5.1.9, 6.1.1, and 7.1.5, an image with `irot` is returned with no rotation and its thumbnails and display images come out unrotated, so the media info and the images still agree.
 The Docker image bundles ffmpeg 9.0, so the rotation of `irot` takes effect there ([design.md](../design.md#bundle-a-pinned-static-build-of-ffmpeg)).
-CI installs the ffmpeg 6.1 of Ubuntu 24.04, so the test in [generator.rs](../../daemon/modules/engine/src/core/thumbnail/generator.rs#L1216) decides the expected rotation from whether the thumbnail of the 90-degree image comes out portrait.
+CI installs the ffmpeg 6.1 of Ubuntu 24.04, so the test in [generator.rs](../../daemon/modules/engine/src/service/thumbnail/generator.rs#L1216) decides the expected rotation from whether the thumbnail of the 90-degree image comes out portrait.

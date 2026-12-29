@@ -6,7 +6,7 @@ use std::{
 
 use tokio_util::sync::CancellationToken;
 
-use crate::service::{ChildProbeVersion, WorkProbe};
+use crate::{core::work::WorkProbe, service::storage::ChildProbeVersion};
 use crate::{
     prelude::*,
     service::listing::{ListingInvalidation, SnapshotVersion, SummaryKey},
@@ -155,7 +155,13 @@ mod tests {
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
 
     use crate::service::listing::test_support::{invalidation, snapshots};
-    use crate::service::{ArchiveRuntime, LocalStorageDriver, StorageService, WorkBudget, WorkClass};
+    use crate::{
+        core::{
+            nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
+            work::{WorkBudget, WorkClass},
+        },
+        service::storage::StorageService,
+    };
     use crate::{service::library::LibraryConfig, service::listing::NameIndex};
 
     use super::*;
@@ -166,7 +172,7 @@ mod tests {
         let budget = Arc::new(WorkBudget::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let storage = Arc::new(StorageService::new(
-            Arc::new(LocalStorageDriver::new(tsid, budget.clone())),
+            Arc::new(FileStorageLocal::new(tsid, budget.clone())),
             Arc::new(ArchiveRuntime::new(Default::default(), budget.clone()).unwrap()),
         ));
         let browser = LibraryBrowser::new(

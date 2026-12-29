@@ -6,18 +6,28 @@ use futures::{Stream, StreamExt as _};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::bytes::Bytes;
 
-pub(crate) use crate::core::nfs::FileStorageLocal as LocalStorageDriver;
 use crate::{
-    core::nfs::{FileStorageDriver, FileStorageLocal, is_cross_device},
-    core::work::WorkClass,
+    core::{
+        nfs::{
+            MaterializedFile, OpenedFile, Publish, StagingFile,
+            driver::{
+                FileStorageDriver,
+                archive::{ArchiveRuntime, EntryCacheKey, FileStorageArchive, SourceFingerprint},
+                local::FileStorageLocal,
+            },
+            is_cross_device,
+        },
+        work::WorkClass,
+    },
+    model::{FsEntryDetail, FsEntryKind, FsMetadata, NestedPath, NestedPathBuf},
     prelude::*,
 };
 pub use probe::*;
-pub use transfer::*;
+pub(crate) use transfer::*;
 // storage の primitive は engine の公開 API に現れるため、service 層から名前を出す。
 pub use crate::core::nfs::{
-    ArchiveBlockGroup, ArchiveIdentity, ArchiveOptions, ArchiveRuntime, CACHE_FORMAT_VERSION, ConflictPolicy, EntryCacheKey, ExtractionCache, FileStorageArchive, MaterializedFile,
-    OpenedFile, Publish, SourceFingerprint, StagingFile, ZipLegacyEncoding,
+    ConflictPolicy,
+    driver::archive::{ArchiveIdentity, ArchiveOptions, ZipLegacyEncoding},
 };
 
 const COPY_CHUNK_BYTES: usize = 64 * 1024;

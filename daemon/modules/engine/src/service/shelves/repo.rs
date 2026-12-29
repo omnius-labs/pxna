@@ -4,7 +4,10 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 
-use crate::prelude::*;
+use crate::{
+    model::{FolderSetting, Shelf, ShelfInput, ShelfLocation, ShelfScope, ShelfType},
+    prelude::*,
+};
 
 #[derive(sqlx::FromRow)]
 struct ShelfRecord {
@@ -36,7 +39,7 @@ struct FolderSettingRecord {
 }
 
 /// The tables of Shelves and folder settings. Only `ShelfService` calls it, after it has checked the input.
-pub struct ShelfRepo {
+pub(crate) struct ShelfRepo {
     db: SqlitePool,
 }
 

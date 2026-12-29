@@ -142,7 +142,7 @@ impl NameKind {
 
 /// One direct child of a folder, as aggregation enumerated it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NameRow {
+pub(crate) struct NameRow {
     pub name: String,
     pub kind: NameKind,
 }
