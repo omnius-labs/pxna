@@ -5,6 +5,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use jiff::Timestamp;
@@ -220,14 +221,28 @@ impl PersistenceState {
 
     async fn remove_files(file: &Path) -> Result<()> {
         for suffix in ["", "-wal", "-shm"] {
-            let path = PathBuf::from(format!("{}{suffix}", file.display()));
+            Self::remove_file(&PathBuf::from(format!("{}{suffix}", file.display()))).await?;
+        }
+        Ok(())
+    }
+
+    /// A connection that failed while opening closes its file on its own worker thread only after it is dropped,
+    /// and Windows refuses to delete a file that is still open, so the removal waits a little for that close.
+    async fn remove_file(path: &Path) -> Result<()> {
+        const SHARING_VIOLATION: i32 = 32;
+        const LAST_DELAY: Duration = Duration::from_secs(2);
+        let mut delay = Duration::from_millis(10);
+        loop {
             match tokio::fs::remove_file(path).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) if cfg!(windows) && error.raw_os_error() == Some(SHARING_VIOLATION) && delay <= LAST_DELAY => {
+                    tokio::time::sleep(delay).await;
+                    delay *= 2;
+                }
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(())
     }
 
     async fn disable(&self, error: &Error) {
