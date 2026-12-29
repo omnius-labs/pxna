@@ -50,12 +50,12 @@ impl From<StoredTimestamp> for Timestamp {
 }
 
 /// `users` と `sessions` を読み書きする。テーブルは生成時に自分で migrate する。
-pub struct AuthRepo {
+pub(crate) struct AuthRepo {
     db: SqlitePool,
 }
 
 /// 失効させた時刻を含む、保存されたままのセッション。
-pub struct StoredSession {
+pub(crate) struct StoredSession {
     pub user: User,
     pub session: Session,
     pub revoked_at: Option<Timestamp>,

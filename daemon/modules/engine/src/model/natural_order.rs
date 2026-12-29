@@ -2,7 +2,7 @@ use std::{cmp::Ordering, iter::Peekable, str::Chars};
 
 /// 名前の自然順。数字の並びは数値として、それ以外は大文字と小文字を区別せずに比べ、
 /// それでも等しい名前はバイト列の順で決める。
-pub struct NaturalOrder;
+pub(crate) struct NaturalOrder;
 
 impl NaturalOrder {
     pub fn compare(a: &str, b: &str) -> Ordering {

@@ -62,21 +62,21 @@ impl ListingSource {
 }
 
 /// An Entry of a merged sequence, with the source it came from.
-pub struct MergedEntry {
+pub(crate) struct MergedEntry {
     /// The position of the source in the order the sources were given.
     pub source: usize,
     pub entry: Entry,
 }
 
 /// A page cut from a merged sequence.
-pub struct MergedPage {
+pub(crate) struct MergedPage {
     pub entries: Vec<MergedEntry>,
     pub total_count: u64,
     pub offset: u64,
 }
 
 /// The listings of several sources as one sequence in sort order. It keeps no copy of the sequence and merges from the head on every page.
-pub struct MergedSources {
+pub(crate) struct MergedSources {
     /// The order the sources were given in. Entries of the same value in sort order are placed by it.
     sources: Vec<ListingSource>,
 }

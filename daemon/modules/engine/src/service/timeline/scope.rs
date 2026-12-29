@@ -45,7 +45,7 @@ impl RowSequence {
 
 /// One of the sequences that a Scope's timeline is merged from: the rows of the locations without a condition, read together from the timeline index,
 /// or the order of the matches that the snapshot of a location with a condition keeps. Each is in timeline-date order.
-pub enum TimelineSequence {
+pub(crate) enum TimelineSequence {
     Rows(RowSequence),
     Snapshot(SnapshotTimeline),
 }

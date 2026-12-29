@@ -8,7 +8,7 @@ use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
 use crate::{model::Rating, prelude::*};
 
 /// Reads and writes the tables of ratings and tags. Only `RatingTagService` calls it, after it has checked the input and ordered the write.
-pub struct RatingTagRepo {
+pub(crate) struct RatingTagRepo {
     db: SqlitePool,
 }
 

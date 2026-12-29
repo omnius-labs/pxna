@@ -4,7 +4,7 @@ use crate::service::library::mutation::{ChangeEndpoint, LibraryChange, LibraryCh
 use crate::service::rating_tags::RatingTagService;
 
 /// Keeps path-keyed ratings and tags with their Entries: forgets them where an Entry was removed or replaced, and carries them on moves.
-pub struct RatingTagObserver {
+pub(crate) struct RatingTagObserver {
     rating_tags: Arc<RatingTagService>,
 }
 

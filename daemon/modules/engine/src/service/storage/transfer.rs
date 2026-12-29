@@ -11,7 +11,7 @@ use crate::{
 /// A move across filesystems whose copy is staged next to the destination and not yet published.
 ///
 /// Dropping it discards the staged copy and leaves the source in place.
-pub struct PreparedMove {
+pub(crate) struct PreparedMove {
     pub(super) staging: StagingFile,
     pub(super) src: String,
     pub(super) dst: String,
@@ -35,7 +35,7 @@ impl PreparedMove {
 
 /// What a move of one file did.
 #[derive(Debug)]
-pub struct MoveOutcome {
+pub(crate) struct MoveOutcome {
     /// The publication at the destination, with the actual name after a conflict.
     pub publish: Publish,
     /// The result of removing the source after publishing across filesystems.

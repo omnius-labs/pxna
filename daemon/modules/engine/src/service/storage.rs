@@ -23,7 +23,7 @@ use crate::{
     prelude::*,
 };
 pub use probe::*;
-pub use transfer::*;
+pub(crate) use transfer::*;
 // storage の primitive は engine の公開 API に現れるため、service 層から名前を出す。
 pub use crate::core::nfs::{
     ConflictPolicy,

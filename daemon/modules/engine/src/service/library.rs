@@ -32,8 +32,8 @@ mod indexed;
 mod path;
 
 pub use content::*;
-pub use entry::*;
-pub use indexed::*;
+pub(crate) use entry::*;
+pub(crate) use indexed::*;
 pub use path::*;
 
 /// Library 相対 path で表された読み取り要求を、`StorageService` の操作へ落とす。

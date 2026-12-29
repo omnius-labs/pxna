@@ -106,7 +106,7 @@ pub struct WalkOutcome {
 }
 
 /// The state of one walk: the totals it keeps, and the control that stops it.
-pub struct WalkReport {
+pub(crate) struct WalkReport {
     control: WalkControl,
     outcome: Mutex<WalkOutcome>,
 }

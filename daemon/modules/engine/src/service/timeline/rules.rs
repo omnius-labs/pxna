@@ -42,7 +42,7 @@ struct DateRule {
 }
 
 /// The ordered `[[timeline.date_rules]]`, which read timeline dates from file names.
-pub struct DateRules {
+pub(crate) struct DateRules {
     rules: Vec<DateRule>,
     fingerprint: String,
 }

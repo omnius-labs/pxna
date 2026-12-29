@@ -43,7 +43,7 @@ pub struct ScanResources {
 
 /// 集計の extraction と ffprobe の同時実行数。ブラウズの枠とは別に持つ。
 #[derive(Debug, Clone, Copy)]
-pub struct ScanLimits {
+pub(crate) struct ScanLimits {
     pub extractions: usize,
     pub probes: usize,
 }
@@ -126,7 +126,7 @@ struct OpenArchive {
 ///
 /// 書き込む直前に、行が属するファイルが読んだときから変わっていないかを Library ごとの排他の中で確かめる。
 /// daemon 自身の変更の反映も同じ排他の中で行うので、変更の前に読んだ結果は書き込まれない。
-pub struct TimelineScanner {
+pub(crate) struct TimelineScanner {
     storage: Arc<StorageService>,
     budget: Arc<WorkBudget>,
     index: Arc<TimelineIndex>,

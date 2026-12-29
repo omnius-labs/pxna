@@ -12,7 +12,7 @@ mod user;
 pub use entry::*;
 pub use fs_entry::*;
 pub use image_types::*;
-pub use natural_order::*;
+pub(crate) use natural_order::*;
 pub use nested_path::*;
 pub use preferences::*;
 pub use rating::*;

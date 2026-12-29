@@ -73,7 +73,7 @@ impl LibraryRelativePath {
 /// archive を含まない path は完全 path の `stat` 1 回で確定する。
 /// `stat` が `ENOENT` か `ENOTDIR` を返したときだけ、先頭の segment から順に archive 境界を探す。
 /// 探索結果は cache しない。境界の位置は size と更新時刻に現れないためである。
-pub struct LibraryPathResolver {
+pub(crate) struct LibraryPathResolver {
     storage: Arc<StorageService>,
     max_nested_depth: usize,
 }

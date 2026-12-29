@@ -39,7 +39,7 @@ struct FolderSettingRecord {
 }
 
 /// The tables of Shelves and folder settings. Only `ShelfService` calls it, after it has checked the input.
-pub struct ShelfRepo {
+pub(crate) struct ShelfRepo {
     db: SqlitePool,
 }
 

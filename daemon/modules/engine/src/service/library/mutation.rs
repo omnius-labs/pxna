@@ -7,8 +7,8 @@ pub(crate) mod observer;
 mod scope;
 mod walk;
 
-pub use change::*;
-pub use dispatcher::*;
+pub(crate) use change::*;
+pub(crate) use dispatcher::*;
 pub use scope::*;
 pub use walk::*;
 

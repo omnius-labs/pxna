@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// Discards the snapshots and summaries of every listing an operation changed, when the operation completes.
-pub struct ListingObserver {
+pub(crate) struct ListingObserver {
     snapshots: Arc<ListingSnapshots>,
 }
 

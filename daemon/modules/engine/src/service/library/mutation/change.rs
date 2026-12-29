@@ -4,7 +4,7 @@ use crate::{prelude::*, service::library::LibraryConfig};
 
 /// What one commit did to the tree, as described in Library Mutation Design §3.1.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LibraryChange {
+pub(crate) enum LibraryChange {
     /// A file was published at a vacant name, including a renamed name after a conflict.
     FileCreated(ChangeEndpoint),
     /// An existing file or link was replaced by a published file.
@@ -32,7 +32,7 @@ pub enum LibraryChange {
 
 /// One side of a change: the physical path and every Library that sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChangeEndpoint {
+pub(crate) struct ChangeEndpoint {
     pub path: PathBuf,
     /// The view the caller named comes first.
     pub views: Vec<LibraryView>,
@@ -71,14 +71,14 @@ impl ChangeEndpoint {
 
 /// What a move means for one Library's rows.
 #[derive(Debug, PartialEq, Eq)]
-pub enum ViewMove<'a> {
+pub(crate) enum ViewMove<'a> {
     Carry { from: &'a LibraryView, to: &'a LibraryView },
     Forget(&'a LibraryView),
 }
 
 /// Where a physical path appears in one Library.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LibraryView {
+pub(crate) struct LibraryView {
     pub library: String,
     /// The Library-relative path. It is `/` when the changed path contains the Library's root, so the whole Library is affected.
     pub path: String,
@@ -93,7 +93,7 @@ impl LibraryView {
 
 /// The configured Library roots, used to find every Library that sees a physical path.
 #[derive(Clone, Debug)]
-pub struct LibraryRoots {
+pub(crate) struct LibraryRoots {
     roots: Vec<(String, PathBuf)>,
 }
 

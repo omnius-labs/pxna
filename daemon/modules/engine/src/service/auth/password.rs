@@ -3,7 +3,7 @@ use argon2::{Argon2, PasswordHasher as _, PasswordVerifier as _};
 use crate::prelude::*;
 
 /// argon2id によるパスワードのハッシュ。保存形式は salt と parameter を含む PHC 文字列である。
-pub struct PasswordDigest;
+pub(crate) struct PasswordDigest;
 
 impl PasswordDigest {
     /// argon2id は意図的に遅いため、blocking worker 上で計算する。

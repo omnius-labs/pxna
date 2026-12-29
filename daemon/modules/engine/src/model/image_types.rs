@@ -20,7 +20,7 @@ pub enum ImageResizeType {
 
 #[allow(unused)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, strum::EnumString, strum::AsRefStr, strum::Display)]
-pub enum ImageResamplerType {
+pub(crate) enum ImageResamplerType {
     #[default]
     #[strum(serialize = "unknown")]
     Unknown,

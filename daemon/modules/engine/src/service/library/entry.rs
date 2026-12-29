@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// engine の entry を、Library 相対の連結 path を持つ API の entry へ写す。
-pub struct EntryConverter<'a> {
+pub(crate) struct EntryConverter<'a> {
     library_root: &'a Path,
 }
 
