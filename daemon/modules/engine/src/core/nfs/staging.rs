@@ -12,7 +12,7 @@ use tokio::{
 };
 
 use crate::{
-    core::nfs::rename::{RenameOutcome, rename_no_replace},
+    core::nfs::{ConflictPolicy, ConflictRename, Publish},
     prelude::*,
 };
 
@@ -22,31 +22,10 @@ pub const STAGING_PREFIX: &str = ".pxna-tmp-";
 /// 孤児と見なすまでの経過時間。
 pub const STAGING_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-/// 候補名の上限。これを超えたら `LimitExceeded` とする。
-const MAX_RENAME_CANDIDATES: u32 = 10_000;
-
 /// このプロセスが保持している生存 staging の集合。
 ///
 /// 孤児回収は、この集合に無いものだけを対象にする。
 pub type LiveStagingSet = Arc<Mutex<HashSet<PathBuf>>>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConflictPolicy {
-    Fail,
-    Skip,
-    Overwrite,
-    Rename,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Publish {
-    /// `replaced` tells whether an existing entry at `dst` was replaced. Only `Overwrite` can replace one.
-    Published {
-        dst: String,
-        replaced: bool,
-    },
-    Skipped,
-}
 
 /// destination と同じ directory に作られた未公開の書き込み先。
 ///
@@ -133,7 +112,7 @@ impl StagingFile {
         self.close().await?;
 
         let src = self.path.clone();
-        let result = StagingPublisher::apply(src, dst_path, conflict).await?;
+        let result = ConflictRename::apply(src, dst_path, conflict).await?;
 
         // rename が成功した時点で staging file は存在しない。drop による削除を止める。
         if !matches!(result, Publish::Skipped) {
@@ -165,89 +144,6 @@ impl Drop for StagingFile {
         }
 
         self.live.lock().remove(&self.path);
-    }
-}
-
-/// conflict policy に従って staging または同一 filesystem 内の file を公開する。
-pub struct StagingPublisher;
-
-impl StagingPublisher {
-    pub async fn apply(src: PathBuf, dst: PathBuf, conflict: ConflictPolicy) -> Result<Publish> {
-        tokio::task::spawn_blocking(move || Self::apply_blocking(&src, &dst, conflict)).await?
-    }
-
-    fn apply_blocking(src: &Path, dst: &Path, conflict: ConflictPolicy) -> Result<Publish> {
-        match conflict {
-            ConflictPolicy::Fail => match rename_no_replace(src, dst)? {
-                RenameOutcome::Renamed => Self::created(dst),
-                RenameOutcome::AlreadyExists => Err(Error::new(ErrorKind::AlreadyExists).with_internal_message(format!("destination already exists: {}", dst.display()))),
-            },
-            ConflictPolicy::Skip => match rename_no_replace(src, dst)? {
-                RenameOutcome::Renamed => Self::created(dst),
-                RenameOutcome::AlreadyExists => Ok(Publish::Skipped),
-            },
-            ConflictPolicy::Overwrite => {
-                // Inspect the final entry without following a link. The answer is exact only while no other writer
-                // touches `dst` before the rename, which the caller must guarantee for its own writes.
-                let replaced = match std::fs::symlink_metadata(dst) {
-                    Ok(_) => true,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-                    Err(e) => return Err(e.into()),
-                };
-                // 既存 destination を先に削除せず、OS の atomic replace に任せる。
-                std::fs::rename(src, dst)?;
-                Ok(Publish::Published {
-                    dst: Self::to_string(dst)?,
-                    replaced,
-                })
-            }
-            ConflictPolicy::Rename => Self::publish_with_rename(src, dst),
-        }
-    }
-
-    fn publish_with_rename(src: &Path, dst: &Path) -> Result<Publish> {
-        if rename_no_replace(src, dst)? == RenameOutcome::Renamed {
-            return Self::created(dst);
-        }
-
-        let dir = dst
-            .parent()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no parent: {}", dst.display())))?;
-        let name = dst
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no file name: {}", dst.display())))?;
-
-        for n in 1..=MAX_RENAME_CANDIDATES {
-            let candidate = dir.join(Self::candidate_name(name, n));
-            if rename_no_replace(src, &candidate)? == RenameOutcome::Renamed {
-                return Self::created(&candidate);
-            }
-        }
-
-        Err(Error::new(ErrorKind::LimitExceeded).with_internal_message(format!("exhausted {MAX_RENAME_CANDIDATES} rename candidates for {}", dst.display())))
-    }
-
-    /// A publication that took a vacant name.
-    fn created(dst: &Path) -> Result<Publish> {
-        Ok(Publish::Published {
-            dst: Self::to_string(dst)?,
-            replaced: false,
-        })
-    }
-
-    /// `photo.jpg` から `photo (1).jpg` を作る。
-    fn candidate_name(name: &str, n: u32) -> String {
-        match name.rfind('.').filter(|&i| i > 0) {
-            Some(i) => format!("{} ({}){}", &name[..i], n, &name[i..]),
-            None => format!("{name} ({n})"),
-        }
-    }
-
-    fn to_string(path: &Path) -> Result<String> {
-        path.to_str()
-            .map(str::to_string)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("path is not valid UTF-8: {}", path.display())))
     }
 }
 
@@ -316,102 +212,6 @@ mod tests {
         let mut staging = StagingFile::create(dir, "0001", live()).await?;
         staging.write_all(content).await?;
         Ok(staging)
-    }
-
-    fn published(dst: &Path, replaced: bool) -> Publish {
-        Publish::Published {
-            dst: dst.to_str().unwrap().to_string(),
-            replaced,
-        }
-    }
-
-    /// The name and the content of every file in `dir`, in name order.
-    fn files(dir: &Path) -> TestResult<Vec<(String, Vec<u8>)>> {
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            files.push((entry.file_name().to_string_lossy().into_owned(), std::fs::read(entry.path())?));
-        }
-        files.sort();
-        Ok(files)
-    }
-
-    fn file(name: &str, content: &[u8]) -> (String, Vec<u8>) {
-        (name.to_string(), content.to_vec())
-    }
-
-    /// Data loss: publishing is how staged content reaches a file of the user.
-    #[tokio::test]
-    async fn a_publication_to_a_free_name_takes_it() -> TestResult {
-        for policy in [ConflictPolicy::Fail, ConflictPolicy::Skip, ConflictPolicy::Overwrite, ConflictPolicy::Rename] {
-            let dir = tempfile::tempdir()?;
-            let dst = dir.path().join("photo.jpg");
-
-            let staging = staged(dir.path(), b"new").await?;
-            assert_eq!(staging.publish(dst.to_str().unwrap(), policy).await?, published(&dst, false), "{policy:?}");
-            assert_eq!(files(dir.path())?, [file("photo.jpg", b"new")], "{policy:?}");
-        }
-        Ok(())
-    }
-
-    /// Data loss: only `Overwrite` may change the file that is there.
-    #[tokio::test]
-    async fn a_publication_onto_an_existing_file_follows_the_conflict_policy() -> TestResult {
-        for (policy, expected, left) in [
-            (ConflictPolicy::Fail, Err(ErrorKind::AlreadyExists), vec![file("photo.jpg", b"old")]),
-            (ConflictPolicy::Skip, Ok(None), vec![file("photo.jpg", b"old")]),
-            (ConflictPolicy::Overwrite, Ok(Some(("photo.jpg", true))), vec![file("photo.jpg", b"new")]),
-            (
-                ConflictPolicy::Rename,
-                Ok(Some(("photo (1).jpg", false))),
-                vec![file("photo (1).jpg", b"new"), file("photo.jpg", b"old")],
-            ),
-        ] {
-            let dir = tempfile::tempdir()?;
-            let expected = expected.map(|taken: Option<(&str, bool)>| taken.map_or(Publish::Skipped, |(name, replaced)| published(&dir.path().join(name), replaced)));
-            let dst = dir.path().join("photo.jpg");
-            std::fs::write(&dst, b"old")?;
-
-            let staging = staged(dir.path(), b"new").await?;
-            let outcome = staging.publish(dst.to_str().unwrap(), policy).await.map_err(|error| error.kind().clone());
-            assert_eq!(outcome, expected, "{policy:?}");
-            assert_eq!(files(dir.path())?, left, "{policy:?}");
-        }
-        Ok(())
-    }
-
-    /// Data loss: a number that is taken belongs to another file.
-    #[tokio::test]
-    async fn a_renamed_publication_takes_the_next_free_number() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let dst = dir.path().join("photo.jpg");
-        std::fs::write(&dst, b"a")?;
-        std::fs::write(dir.path().join("photo (1).jpg"), b"b")?;
-
-        let staging = staged(dir.path(), b"c").await?;
-        assert_eq!(
-            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
-            published(&dir.path().join("photo (2).jpg"), false)
-        );
-        assert_eq!(files(dir.path())?, [file("photo (1).jpg", b"b"), file("photo (2).jpg", b"c"), file("photo.jpg", b"a")]);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_overwrite_replaces_a_link_itself_and_not_its_target() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let target = dir.path().join("target.jpg");
-        let dst = dir.path().join("photo.jpg");
-        tokio::fs::write(&target, b"target").await?;
-        std::os::unix::fs::symlink(&target, &dst)?;
-
-        let staging = staged(dir.path(), b"new").await?;
-        assert_eq!(staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?, published(&dst, true));
-        assert!(!tokio::fs::symlink_metadata(&dst).await?.is_symlink(), "the link entry itself is replaced");
-        assert_eq!(tokio::fs::read(&dst).await?, b"new");
-        assert_eq!(tokio::fs::read(&target).await?, b"target", "the link target is untouched");
-        Ok(())
     }
 
     #[tokio::test]

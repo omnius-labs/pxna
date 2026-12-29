@@ -4,5 +4,5 @@ mod rename;
 mod staging;
 
 pub use materialized::*;
-pub use rename::is_cross_device;
+pub use rename::*;
 pub use staging::*;

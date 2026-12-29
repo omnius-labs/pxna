@@ -15,7 +15,7 @@ use omnius_core_base::tsid::TsidProvider;
 use crate::{
     core::{
         nfs::{
-            ConflictPolicy, LiveStagingSet, MaterializedFile, Publish, STAGING_MAX_AGE, StagingFile, StagingPublisher, StagingSweeper,
+            ConflictPolicy, ConflictRename, LiveStagingSet, MaterializedFile, Publish, STAGING_MAX_AGE, StagingFile, StagingSweeper,
             driver::{FileStorageDriver, FsEntryStream, FsEntrySummaryStream},
         },
         work::{WorkBudget, WorkClass},
@@ -240,7 +240,7 @@ impl FileStorageDriver for FileStorageLocal {
     }
 
     async fn rename(&self, src: &str, dst: &str, conflict: ConflictPolicy) -> Result<Publish> {
-        StagingPublisher::apply(Path::new(src).to_path_buf(), Path::new(dst).to_path_buf(), conflict).await
+        ConflictRename::apply(Path::new(src).to_path_buf(), Path::new(dst).to_path_buf(), conflict).await
     }
 }
 
