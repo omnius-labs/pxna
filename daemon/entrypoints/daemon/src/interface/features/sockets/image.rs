@@ -769,17 +769,14 @@ mod tests {
         })
         .await?;
         let mut socket = harness.open().await?;
-        let logout = send(
-            &harness.router,
-            Method::DELETE,
-            "/api/v1/auth/session",
-            &[("cookie", &harness.cookie), ("origin", "http://localhost")],
-            None,
-        )
-        .await?;
-        assert_eq!(logout.status, StatusCode::NO_CONTENT);
-
-        assert_eq!(Wire::expect_close(&mut socket).await?, Some(4401), "closed at the next ping");
+        let headers = [("cookie", harness.cookie.as_str()), ("origin", "http://localhost")];
+        // The client reads while the logout runs, so that it answers the pings before the session ends, as a browser does.
+        let (logout, code) = tokio::join!(
+            send(&harness.router, Method::DELETE, "/api/v1/auth/session", &headers, None),
+            Wire::expect_close(&mut socket),
+        );
+        assert_eq!(logout?.status, StatusCode::NO_CONTENT);
+        assert_eq!(code?, Some(4401), "closed at the next ping");
         Ok(())
     }
 
