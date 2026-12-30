@@ -159,6 +159,7 @@ With direct children only, one listing per tile suffices.
 It does not need to sort all the direct children, and the smallest name can be chosen in one scan.
 
 The selection of the representative is reused after checking the target's version and a short expiry ([design decision](#representative-selection-cache)).
+The version of a folder reached through a symlink is that of the folder the link names, because that is where the images are added and removed.
 The chosen Entry's attributes are checked on every request, and the cache key of the image itself and the cache key of the representative selection are kept separate.
 The direct children of an archive can be looked up from the index cache, so each file is not extracted to make the selection.
 

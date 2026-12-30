@@ -122,7 +122,7 @@ impl RepresentativeSelection {
         if let Some(identity) = folder.archive_identity() {
             return Ok(Some(Version::Archive(identity)));
         }
-        let entry = folder.get_entry(SymlinkPolicy::NoFollow, class).await?;
+        let entry = folder.get_entry(SymlinkPolicy::Follow, class).await?;
         Ok(entry
             .meta
             .modified
@@ -389,6 +389,30 @@ mod tests {
             set_modified(folder, OLD + Duration::from_secs(1))?;
             assert_eq!(fixture.select(folder).await?.as_deref(), Some("0.png"));
         }
+        Ok(())
+    }
+
+    /// The folder that the link names holds the images, so it is that folder that changes, and not the link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn holds_the_selection_of_a_linked_folder_until_the_target_changes() -> TestResult {
+        let fixture = Fixture::new()?;
+        let album = fixture.album("album")?;
+        let link = fixture.root.path().join("link");
+        std::os::unix::fs::symlink(&album, &link)?;
+        // An old link, whose own time would let a selection be held whatever the target does.
+        let old = rustix::fs::Timespec { tv_sec: 0, tv_nsec: 0 };
+        let times = rustix::fs::Timestamps {
+            last_access: old,
+            last_modification: old,
+        };
+        rustix::fs::utimensat(rustix::fs::CWD, &link, &times, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?;
+
+        assert_eq!(fixture.select(&link).await?.as_deref(), Some("a.png"));
+        add_unnoticed_image(&album)?;
+        assert_eq!(fixture.select(&link).await?.as_deref(), Some("a.png"));
+        set_modified(&album, OLD + Duration::from_secs(1))?;
+        assert_eq!(fixture.select(&link).await?.as_deref(), Some("0.png"));
         Ok(())
     }
 
