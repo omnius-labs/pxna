@@ -182,7 +182,10 @@ How a symlink is handled depends on who placed it.
 The reason for drawing the line by origin and the rejected alternative are recorded in §9.1.
 
 **What is followed is only a path directly named as the operation target.**
-`get_entry`, `exists_file`, `exists_dir`, `open_file`, `read_file`, `materialize_file`, and a symlink given as the copy source look at the target.
+`get_entry` takes a `SymlinkPolicy` from its caller: `Follow` looks at the target, and `NoFollow` returns the link entry itself, as a listing does.
+The policy has no default, so every caller states which one it means.
+It applies to the last segment on the local filesystem, and a symlink inside an archive is returned as a link entry with either value.
+`exists_file`, `exists_dir`, `open_file`, `read_file`, `materialize_file`, and a symlink given as the copy source look at the target.
 On the other hand, a symlink found during the walk of `find_entries` is not followed and is returned as is as a link entry.
 `find_entries(path, true)` also does not descend through links.
 Descending would cause loops and duplicates, and the termination of the walk could not be guaranteed.
@@ -218,8 +221,9 @@ Whether it can actually be opened is decided when it is opened (§6.1).
 
 | Operation | local | archive |
 | --- | --- | --- |
-| `get_entry` | Returns OS metadata | Searches the validated index |
+| `get_entry` | Returns OS metadata of the link or its target by `SymlinkPolicy` (§4.4) | Searches the validated index |
 | `find_entries` | Walks the filesystem as a stream | Returns the prefix range of the index as a stream |
+| `find_entry_summaries` | Streams the names and kinds of the direct children without reading their metadata | Common default implementation |
 | `exists_file` / `exists_dir` | Determines the kind of the final entry | Determines the kind from the index |
 | `materialize_file` | Returns a lease handle of the original file | Extracts the target entry or hits the cache |
 | `open_file` | Common default implementation | Common default implementation |
@@ -965,6 +969,7 @@ The driver contract has the shape of §5.
 `FileStorageDriver` receives a `&str` within the bound namespace in all methods, and `FsEntry.path` is a `String`.
 `FsEntryDetail::Link.target` is an `Option<String>`, and the local driver returns the target it could read as `Some`, and the archive driver returns the target it does not fetch as `None`.
 For reading, `get_entry`, `find_entries`, `exists_file`, `exists_dir`, and `materialize_file` are required, and `open_file` and `read_file` are default implementations on top of `materialize_file`.
+`find_entry_summaries` has a default implementation on top of `find_entries`, which the local driver replaces to avoid reading metadata.
 Writing is only the 5 operations `create_staging`, `make_dir`, `remove_file`, `remove_dir`, and `rename`.
 
 `MaterializedFile`, `OpenedFile`, `ConflictPolicy`, and `StagingFile` are implemented.

@@ -15,7 +15,7 @@ use omnius_core_base::tsid::TsidProvider;
 use crate::{
     core::{
         nfs::{
-            ConflictPolicy, ConflictRename, DiskSync, MaterializedFile, Publish, StagingArea, StagingFile,
+            ConflictPolicy, ConflictRename, DiskSync, MaterializedFile, Publish, StagingArea, StagingFile, SymlinkPolicy,
             driver::{FileStorageDriver, FsEntryStream, FsEntrySummaryStream},
         },
         work::{WorkBudget, WorkClass},
@@ -98,8 +98,10 @@ impl FileStorageLocal {
 
 #[async_trait]
 impl FileStorageDriver for FileStorageLocal {
-    async fn get_entry(&self, path: &str, _class: WorkClass) -> Result<FsEntry> {
-        // 操作対象として直接指名された path なので symlink を追跡する。
+    async fn get_entry(&self, path: &str, symlink: SymlinkPolicy, class: WorkClass) -> Result<FsEntry> {
+        if symlink == SymlinkPolicy::NoFollow {
+            return self.listing.read_entry(path, class).await;
+        }
         let meta = tokio::fs::metadata(path).await.map_err(|e| Self::io_error(e, path))?;
 
         Ok(FsEntry {
@@ -162,10 +164,6 @@ impl FileStorageDriver for FileStorageLocal {
             // metadata_sec は並列 worker の合計、span の時間は消費側の待ちも含む壁時計時間。
             span.record("entry_count", entry_count).record("enumeration_sec", enumeration_sec).record("metadata_sec", metadata_sec);
         }))
-    }
-
-    async fn get_listing_entry(&self, path: &str, class: WorkClass) -> Result<FsEntry> {
-        self.listing.read_entry(path, class).await
     }
 
     async fn find_entry_summaries(&self, path: &str, class: WorkClass) -> Result<FsEntrySummaryStream> {
@@ -314,9 +312,9 @@ mod tests {
         assert_eq!(link.kind, FsEntryKind::Link);
         assert!(!link.archive);
         assert!(summaries.iter().any(|entry| entry.path.ends_with("image.zip") && entry.archive));
-        let detail = driver.get_listing_entry(&link.path, WorkClass::Foreground).await?;
+        let detail = driver.get_entry(&link.path, SymlinkPolicy::NoFollow, WorkClass::Foreground).await?;
         assert!(matches!(detail.detail, FsEntryDetail::Link { target_kind: None, .. }));
-        assert!(driver.get_entry(&link.path, WorkClass::Foreground).await.is_err());
+        assert!(driver.get_entry(&link.path, SymlinkPolicy::Follow, WorkClass::Foreground).await.is_err());
         Ok(())
     }
 
@@ -349,7 +347,7 @@ mod tests {
         let driver = driver();
 
         // A link that is named directly is followed.
-        let entry = driver.get_entry(&s(&link), WorkClass::Foreground).await?;
+        let entry = driver.get_entry(&s(&link), SymlinkPolicy::Follow, WorkClass::Foreground).await?;
         assert_eq!(entry.detail, FsEntryDetail::File { archive: false });
         assert_eq!(entry.meta.len, 5);
         assert!(driver.exists_file(&s(&link), WorkClass::Foreground).await?);

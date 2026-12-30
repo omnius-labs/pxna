@@ -26,7 +26,7 @@ pub use probe::*;
 pub(crate) use transfer::*;
 // storage の primitive は engine の公開 API に現れるため、service 層から名前を出す。
 pub use crate::core::nfs::{
-    ConflictPolicy,
+    ConflictPolicy, SymlinkPolicy,
     driver::archive::{ArchiveIdentity, ArchiveOptions, ZipLegacyEncoding},
 };
 
@@ -67,17 +67,8 @@ impl ResolvedStoragePath {
         self.archive_identity.map(|identity| EntryCacheKey::new(&identity, &self.inner))
     }
 
-    pub async fn get_entry(&self, class: WorkClass) -> Result<NestedFsEntry> {
-        let entry = self.driver.get_entry(&self.inner, class).await?;
-        Ok(NestedFsEntry {
-            path: NestedPathBuf::compose(&self.path.outer_segments(), &entry.path)?,
-            meta: entry.meta,
-            detail: entry.detail,
-        })
-    }
-
-    pub async fn get_listing_entry(&self, class: WorkClass) -> Result<NestedFsEntry> {
-        let entry = self.driver.get_listing_entry(&self.inner, class).await?;
+    pub async fn get_entry(&self, symlink: SymlinkPolicy, class: WorkClass) -> Result<NestedFsEntry> {
+        let entry = self.driver.get_entry(&self.inner, symlink, class).await?;
         Ok(NestedFsEntry {
             path: NestedPathBuf::compose(&self.path.outer_segments(), &entry.path)?,
             meta: entry.meta,
@@ -159,8 +150,8 @@ impl StorageService {
 
     // ---- 読み取り ----
 
-    pub async fn get_entry(&self, path: &NestedPath, class: WorkClass) -> Result<NestedFsEntry> {
-        self.resolve_entry(path, class).await?.get_entry(class).await
+    pub async fn get_entry(&self, path: &NestedPath, symlink: SymlinkPolicy, class: WorkClass) -> Result<NestedFsEntry> {
+        self.resolve_entry(path, class).await?.get_entry(symlink, class).await
     }
 
     pub async fn find_entries(&self, path: &NestedPath, recursive: bool, class: WorkClass) -> Result<NestedFsEntryStream> {
@@ -254,7 +245,7 @@ impl StorageService {
         } = self.resolve_entry(src, WorkClass::Foreground).await?;
         let (dst_driver, dst_inner) = self.resolve_writable(dst)?;
 
-        let modified = src_driver.get_entry(&src_inner, WorkClass::Foreground).await?.meta.modified;
+        let modified = src_driver.get_entry(&src_inner, SymlinkPolicy::Follow, WorkClass::Foreground).await?.meta.modified;
         let mut opened = src_driver.open_file(&src_inner, WorkClass::Foreground).await?;
 
         let mut staging = dst_driver.create_staging(dst_inner).await?;
@@ -337,7 +328,7 @@ impl StorageService {
 
     /// 最外の local の archive を開く。返す driver は、extract の前に source の fingerprint を照合する。
     pub async fn open_archive(&self, local_path: &str, class: WorkClass) -> Result<FileStorageArchive> {
-        let source_entry = self.local.get_entry(local_path, class).await?;
+        let source_entry = self.local.get_entry(local_path, SymlinkPolicy::Follow, class).await?;
         if !source_entry.is_file() {
             return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not an archive file: {local_path}")));
         }
@@ -535,7 +526,7 @@ mod tests {
 
         let service = service();
 
-        let e = service.get_entry(&path, WorkClass::Foreground).await.unwrap_err();
+        let e = service.get_entry(&path, SymlinkPolicy::Follow, WorkClass::Foreground).await.unwrap_err();
         assert_eq!(*e.kind(), ErrorKind::NotFound, "inside a missing archive");
 
         let e = service.make_dir(&path).await.unwrap_err();
@@ -565,7 +556,7 @@ mod tests {
         let x = namespace.at("x.txt")?;
         let y = namespace.at("dir/y.txt")?;
         assert!(Arc::ptr_eq(&x.driver, &y.driver));
-        let x_entry = x.get_entry(WorkClass::Foreground).await?;
+        let x_entry = x.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?;
         assert_eq!(x_entry.path, x.path);
         assert_eq!(x.entry_cache_key(), service.entry_cache_key(x.path()).await?);
         assert_ne!(x.entry_cache_key(), y.entry_cache_key());
@@ -639,7 +630,7 @@ mod tests {
         for _ in 0..=ArchiveOptions::default().max_nested_depth {
             path.push_str("inner.7z")?;
         }
-        let e = service.get_entry(&path, WorkClass::Foreground).await.unwrap_err();
+        let e = service.get_entry(&path, SymlinkPolicy::Follow, WorkClass::Foreground).await.unwrap_err();
         assert_eq!(*e.kind(), ErrorKind::LimitExceeded);
         Ok(())
     }

@@ -11,7 +11,7 @@ use crate::model::{Entry, EntryView};
 use crate::{
     core::work::{WorkBudget, WorkClass},
     model::FsEntryDetail,
-    service::storage::{NestedFsEntry, ResolvedStoragePath, StorageService},
+    service::storage::{NestedFsEntry, ResolvedStoragePath, StorageService, SymlinkPolicy},
 };
 use crate::{
     prelude::*,
@@ -181,8 +181,8 @@ impl LibraryBrowser {
             .map(|(path, relative)| async move {
                 let result = async {
                     let _permit = self.details.acquire().await.map_err(|_| Error::new(ErrorKind::Cancelled))?;
-                    let resolved = self.resolver.resolve_listing_entry(&library.path, &relative).await?;
-                    let entry = resolved.get_listing_entry(WorkClass::Foreground).await?;
+                    let resolved = self.resolver.resolve_entry(&library.path, &relative, SymlinkPolicy::NoFollow).await?;
+                    let entry = resolved.get_entry(SymlinkPolicy::NoFollow, WorkClass::Foreground).await?;
                     EntryConverter::new(&library.path).convert(&entry)
                 }
                 .await;
@@ -211,7 +211,7 @@ impl LibraryBrowser {
             Some(view) => view,
             None => {
                 let library = self.library(library_id)?;
-                let entry = self.resolve(library, path).await?.get_entry(WorkClass::Foreground).await?;
+                let entry = self.resolve(library, path).await?.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?;
                 match entry.detail {
                     FsEntryDetail::Dir { .. } => EntryView::Folder,
                     _ => EntryView::File,
@@ -309,13 +309,13 @@ impl LibraryBrowser {
 
     async fn resolve(&self, library: &LibraryConfig, path: &str) -> Result<ResolvedStoragePath> {
         let relative = LibraryRelativePath::parse(path)?;
-        self.resolver.resolve_entry(&library.path, &relative).await
+        self.resolver.resolve_entry(&library.path, &relative, SymlinkPolicy::Follow).await
     }
 
     /// file 系の endpoint では、archive file を指す path を archive file 自体として解釈する。
     async fn resolve_file(&self, library: &LibraryConfig, path: &str) -> Result<(ResolvedStoragePath, NestedFsEntry)> {
         let nested = self.resolve(library, path).await?;
-        let entry = nested.get_entry(WorkClass::Foreground).await?;
+        let entry = nested.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?;
         if !matches!(entry.detail, FsEntryDetail::File { .. }) {
             return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("not a file: {path}")));
         }
@@ -332,14 +332,14 @@ impl LibraryBrowser {
     /// Resolves `path` as `resolve_folder` does, and tells a file that is neither a folder nor an archive, which is `None`, from an error.
     async fn locate_folder(&self, library: &LibraryConfig, path: &str) -> Result<Option<(ResolvedStoragePath, NestedFsEntry)>> {
         let nested = self.resolve(library, path).await?;
-        let entry = nested.get_entry(WorkClass::Foreground).await?;
+        let entry = nested.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?;
         match entry.detail {
             FsEntryDetail::Dir { .. } => Ok(Some((nested, entry))),
             FsEntryDetail::File { archive: true } => {
                 let mut path = nested.path().to_nested_path_buf();
                 path.push_archive_root().map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
                 let nested = self.storage.resolve_entry(&path, WorkClass::Foreground).await?;
-                let mut root = nested.get_entry(WorkClass::Foreground).await?;
+                let mut root = nested.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?;
                 // archive の root は file 自体の path と名前で見せ、metadata だけを root のものにする。
                 root.path = entry.path;
                 Ok(Some((nested, root)))
@@ -358,7 +358,7 @@ impl LibraryBrowser {
             let Ok(nested) = self.resolve(library, &ancestor).await else {
                 return false;
             };
-            match nested.get_entry(WorkClass::Foreground).await.map(|entry| entry.detail) {
+            match nested.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await.map(|entry| entry.detail) {
                 Ok(FsEntryDetail::Dir { .. }) => {}
                 Ok(FsEntryDetail::File { archive: false }) => return true,
                 _ => return false,

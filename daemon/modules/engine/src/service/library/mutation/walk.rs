@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     core::{
-        nfs::{ConflictPolicy, Publish},
+        nfs::{ConflictPolicy, Publish, SymlinkPolicy},
         work::WorkClass,
     },
     model::{Entry, EntryView, FsEntryDetail},
@@ -495,7 +495,7 @@ impl TreeWalker {
             // 実行中に親が差し替わっても、各エントリを置く前に再度境界を検査する。
             let dst_relative = self.mutation.relative(&transfer.dst_library, &LibraryMutationService::nested(&destination)?)?;
             self.mutation.destination(&transfer.dst_library, &dst_relative).await?;
-            let entry = source.get_entry(WorkClass::Foreground).await?;
+            let entry = source.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?;
             if matches!(entry.detail, FsEntryDetail::Dir { .. }) {
                 // A file in the way of a folder is replaced. A symbolic link is not.
                 if transfer.conflict == ConflictPolicy::Overwrite && tokio::fs::symlink_metadata(&destination).await.is_ok_and(|meta| !meta.is_dir()) {
@@ -643,7 +643,7 @@ impl TreeWalker {
         Box::pin(async move {
             progress.check_cancelled()?;
             self.mutation.destination(library, relative).await?;
-            let entry = source.get_entry(WorkClass::Foreground).await?;
+            let entry = source.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?;
             if matches!(entry.detail, FsEntryDetail::Dir { .. }) {
                 let mut failed = false;
                 for (relative, child) in self.children(&source, relative).await? {

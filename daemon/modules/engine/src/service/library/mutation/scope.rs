@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use crate::model::Entry;
 use crate::{
     core::{
-        nfs::{ConflictPolicy, StagingFile},
+        nfs::{ConflictPolicy, StagingFile, SymlinkPolicy},
         work::WorkClass,
     },
     model::{FsEntryDetail, NestedPath, NestedPathBuf},
@@ -154,14 +154,14 @@ impl LibraryMutationService {
         if writable && relative.segments().is_empty() {
             return Err(Error::new(ErrorKind::InvalidInput).with_message("cannot modify the library root"));
         }
-        let mut resolved = self.shared.resolver.resolve_entry(&library.path, &relative).await?;
+        let mut resolved = self.shared.resolver.resolve_entry(&library.path, &relative, SymlinkPolicy::Follow).await?;
         if writable {
             if resolved.path().rank() != 0 {
                 return Err(Error::new(ErrorKind::ReadOnly).with_message("archive is readonly"));
             }
             self.destination(id, path).await?;
         }
-        let entry = resolved.get_entry(WorkClass::Foreground).await?;
+        let entry = resolved.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?;
         if folder && matches!(entry.detail, FsEntryDetail::File { archive: true }) {
             if writable {
                 return Err(Error::new(ErrorKind::ReadOnly).with_message("archive is readonly"));
@@ -177,7 +177,7 @@ impl LibraryMutationService {
 
     pub async fn entry(&self, id: &str, path: &NestedPathBuf) -> Result<Entry> {
         let library = self.library(id, false)?;
-        EntryConverter::new(&library.path).convert(&self.shared.storage.get_entry(path, WorkClass::Foreground).await?)
+        EntryConverter::new(&library.path).convert(&self.shared.storage.get_entry(path, SymlinkPolicy::Follow, WorkClass::Foreground).await?)
     }
 
     pub fn relative(&self, id: &str, path: &NestedPathBuf) -> Result<String> {
