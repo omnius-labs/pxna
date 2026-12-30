@@ -184,6 +184,7 @@ The reason for drawing the line by origin and the rejected alternative are recor
 **What is followed is only a path directly named as the operation target.**
 `get_entry` takes a `SymlinkPolicy` from its caller: `Follow` looks at the target, and `NoFollow` returns the link entry itself, as a listing does.
 The policy has no default, so every caller states which one it means.
+A recursive copy, move or delete reads the entry that the request names with `Follow` and every entry it finds below with `NoFollow`, and refuses a link among them without touching it.
 It applies to the last segment on the local filesystem, and a symlink inside an archive is returned as a link entry with either value.
 `exists_file`, `exists_dir`, `open_file`, `read_file`, `materialize_file`, and a symlink given as the copy source look at the target.
 On the other hand, a symlink found during the walk of `find_entries` is not followed and is returned as is as a link entry.
