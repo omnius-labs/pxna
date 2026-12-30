@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::core::work::{WorkBudget, WorkClass, WorkPermit};
 use crate::{
+    core::nfs::SymlinkPolicy,
     model::{FsEntry, FsEntryDetail, FsEntryKind, FsEntrySummary},
     prelude::*,
 };
@@ -33,16 +34,20 @@ struct LocalListedEntry {
 
 /// Reads the attributes of one path from the OS.
 trait LocalEntryReader: Send + Sync {
-    fn read(&self, path: &Path) -> Result<LocalListedEntry>;
+    fn read(&self, path: &Path, symlink: SymlinkPolicy) -> Result<LocalListedEntry>;
 }
 
 struct MetadataReader;
 
 impl LocalEntryReader for MetadataReader {
-    fn read(&self, path: &Path) -> Result<LocalListedEntry> {
+    fn read(&self, path: &Path, symlink: SymlinkPolicy) -> Result<LocalListedEntry> {
         let text = FileStorageLocal::to_utf8(path)?;
         let started = Instant::now();
-        let meta = std::fs::symlink_metadata(path).map_err(|e| FileStorageLocal::io_error(e, &text))?;
+        let meta = match symlink {
+            SymlinkPolicy::Follow => std::fs::metadata(path),
+            SymlinkPolicy::NoFollow => std::fs::symlink_metadata(path),
+        }
+        .map_err(|e| FileStorageLocal::io_error(e, &text))?;
         let metadata_sec = started.elapsed().as_secs_f64();
         let detail = if meta.is_symlink() {
             let target = std::fs::read_link(path).map_err(|e| FileStorageLocal::io_error(e, &text))?;
@@ -56,14 +61,8 @@ impl LocalEntryReader for MetadataReader {
                 target: Some(target),
                 target_kind,
             }
-        } else if meta.is_dir() {
-            FsEntryDetail::Dir { has_children: None }
-        } else if meta.is_file() {
-            FsEntryDetail::File {
-                archive: ArchiveFormat::supports_path(&text),
-            }
         } else {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("unsupported entry: {text}")));
+            FileStorageLocal::to_file_or_dir_detail(&meta, &text)?
         };
         Ok(LocalListedEntry {
             entry: FsEntry {
@@ -92,15 +91,16 @@ impl LocalListingRuntime {
         self.budget.streams().ticket(class).acquire().await
     }
 
-    pub async fn read_entry(&self, path: &str, class: WorkClass) -> Result<FsEntry> {
-        let cancellation = CancellationToken::new();
-        let _cancel_on_drop = cancellation.clone().drop_guard();
-        let batch = self.read_batch(vec![PathBuf::from(path)], cancellation, class).await?;
-        batch
-            .entries
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_internal_message("empty metadata batch"))
+    /// Reads one entry in a pool of its own, so that it never waits behind the batches of a listing.
+    pub async fn read_entry(&self, path: &str, symlink: SymlinkPolicy, class: WorkClass) -> Result<FsEntry> {
+        let (reader, path) = (self.reader.clone(), PathBuf::from(path));
+        self.budget
+            .entries()
+            .ticket(class)
+            .acquire()
+            .await?
+            .run_blocking(move || Ok(reader.read(&path, symlink)?.entry))
+            .await?
     }
 
     pub async fn open_directory(&self, path: PathBuf, cancellation: CancellationToken, class: WorkClass) -> Result<LocalDirectory> {
@@ -197,7 +197,7 @@ impl LocalListingRuntime {
                     if cancellation.is_cancelled() {
                         return Err(Error::new(ErrorKind::Cancelled));
                     }
-                    let listed = reader.read(&path)?;
+                    let listed = reader.read(&path, SymlinkPolicy::NoFollow)?;
                     entries.push(listed.entry);
                     metadata_sec += listed.metadata_sec;
                 }
@@ -255,11 +255,11 @@ mod tests {
     }
 
     impl LocalEntryReader for BlockedReader {
-        fn read(&self, path: &Path) -> Result<LocalListedEntry> {
+        fn read(&self, path: &Path, symlink: SymlinkPolicy) -> Result<LocalListedEntry> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let _ = self.entered.send(());
             let _released = self.release_signal.wait_while(self.released.lock().unwrap(), |released| !*released).unwrap();
-            MetadataReader.read(path)
+            MetadataReader.read(path, symlink)
         }
     }
 
@@ -313,6 +313,24 @@ mod tests {
         assert_eq!(paths?, [dir.path().join("file.zip")]);
         assert!(summaries?[0].archive);
         assert_eq!(details?.entries.len(), 1);
+        Ok(())
+    }
+
+    /// Concurrency: a batch of a listing can hold its slot for as long as 64 reads take, and somebody waits for this one entry.
+    #[tokio::test]
+    async fn a_read_of_one_entry_waits_for_other_entries_and_not_for_a_listing() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().to_str().unwrap();
+        let budget = Arc::new(WorkBudget::default());
+        let driver = driver(budget.clone());
+        let _listings = fill(budget.io());
+        for symlink in [SymlinkPolicy::Follow, SymlinkPolicy::NoFollow] {
+            let held = fill(budget.entries());
+            let mut entry = driver.get_entry(path, symlink, WorkClass::Foreground);
+            assert!(futures::poll!(&mut entry).is_pending(), "{symlink:?}");
+            drop(held);
+            assert!(tokio::time::timeout(HANG, entry).await??.is_dir());
+        }
         Ok(())
     }
 

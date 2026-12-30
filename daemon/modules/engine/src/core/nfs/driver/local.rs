@@ -99,16 +99,7 @@ impl FileStorageLocal {
 #[async_trait]
 impl FileStorageDriver for FileStorageLocal {
     async fn get_entry(&self, path: &str, symlink: SymlinkPolicy, class: WorkClass) -> Result<FsEntry> {
-        if symlink == SymlinkPolicy::NoFollow {
-            return self.listing.read_entry(path, class).await;
-        }
-        let meta = tokio::fs::metadata(path).await.map_err(|e| Self::io_error(e, path))?;
-
-        Ok(FsEntry {
-            path: path.to_string(),
-            meta: Self::to_fs_metadata(&meta),
-            detail: Self::to_file_or_dir_detail(&meta, path)?,
-        })
+        self.listing.read_entry(path, symlink, class).await
     }
 
     async fn find_entries(&self, path: &str, recursive: bool, class: WorkClass) -> Result<FsEntryStream> {

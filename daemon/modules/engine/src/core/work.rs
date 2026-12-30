@@ -20,7 +20,7 @@
 //! - 誰も待っていない札が行列に残らない。行列から外すのは、枠を得た札、drop された札、[`WorkRaiseHandle::discard`] された札だけで、
 //!   すべて 1 つの lock の中で行う。残った札は、その段の保留を止め続けてしまう。
 //!
-//! 一覧の io と stream の 2 つの資源もここに持つ。HTTP の受付数や他の storage 操作は制限しない。
+//! 一覧の io と stream、1 件の Entry の読み取りの 3 つの資源もここに持つ。HTTP の受付数や他の storage 操作は制限しない。
 use std::{
     collections::VecDeque,
     future::Future,
@@ -57,6 +57,8 @@ impl WorkClass {
 pub struct WorkBudget {
     /// ファイルを読む処理（一覧の走査、EXIF の読み取り、archive の探査など）の資源。
     io: WorkPriorityPool,
+    /// Reads of the attributes of one entry. They are apart from `io`, where a batch of a listing holds its slot for up to 64 reads.
+    entries: WorkPriorityPool,
     streams: WorkPriorityPool,
 }
 
@@ -78,6 +80,12 @@ impl WorkBudget {
         interactive: 0,
         background: 1,
     };
+    /// The attributes of one entry. The shared slots are as many as the items that detail requests resolve at the same time.
+    const ENTRY_LIMITS: WorkPoolLimits = WorkPoolLimits {
+        shared: 4,
+        interactive: 0,
+        background: 1,
+    };
     /// 一覧の stream の受付。Interactive と Foreground で 12、Background に 4。
     const STREAM_LIMITS: WorkPoolLimits = WorkPoolLimits {
         shared: 12,
@@ -85,15 +93,20 @@ impl WorkBudget {
         background: 4,
     };
 
-    /// `scheduler` の資源として、一覧の io と stream の枠を足す。
+    /// `scheduler` の資源として、一覧の io と stream、1 件の Entry の読み取りの枠を足す。
     pub fn new(scheduler: &Arc<WorkScheduler>) -> Self {
         Self {
             io: scheduler.pool(Self::IO_LIMITS),
+            entries: scheduler.pool(Self::ENTRY_LIMITS),
             streams: scheduler.pool(Self::STREAM_LIMITS),
         }
     }
     pub fn io(&self) -> &WorkPriorityPool {
         &self.io
+    }
+    /// The resource of the reads of one entry.
+    pub fn entries(&self) -> &WorkPriorityPool {
+        &self.entries
     }
     /// stream の受付の資源。
     pub fn streams(&self) -> &WorkPriorityPool {
