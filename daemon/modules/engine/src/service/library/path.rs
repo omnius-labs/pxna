@@ -4,7 +4,7 @@ use crate::core::work::WorkClass;
 use crate::prelude::*;
 use crate::{
     model::NestedPathBuf,
-    service::storage::{ResolvedStoragePath, StorageService},
+    service::storage::{ResolvedStoragePath, StorageService, SymlinkPolicy},
 };
 
 /// クライアントが送った Library 相対 path を検査し、segment に分けた値。
@@ -83,23 +83,17 @@ impl LibraryPathResolver {
         Self { storage, max_nested_depth }
     }
 
-    /// 詳細一覧の leaf は lstat で存在を確認し、壊れた symlink も解決する。
-    pub async fn resolve_listing_entry(&self, library_root: &Path, relative: &LibraryRelativePath) -> Result<ResolvedStoragePath> {
-        let mut full = library_root.to_path_buf();
-        full.extend(relative.segments());
-        match tokio::fs::symlink_metadata(&full).await {
-            Ok(_) => Ok(self.storage.resolve_entry(&Self::local(&full)?, WorkClass::Foreground).await?),
-            Err(error) if Self::is_missing(&error) => self.resolve_entry(library_root, relative).await,
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    pub async fn resolve_entry(&self, library_root: &Path, relative: &LibraryRelativePath) -> Result<ResolvedStoragePath> {
+    /// With `NoFollow`, a broken symlink exists and resolves too.
+    pub async fn resolve_entry(&self, library_root: &Path, relative: &LibraryRelativePath, symlink: SymlinkPolicy) -> Result<ResolvedStoragePath> {
         let segments = relative.segments();
         let mut full = library_root.to_path_buf();
         full.extend(segments);
 
-        match self.stat(&full).await {
+        let found = match symlink {
+            SymlinkPolicy::Follow => self.stat(&full).await,
+            SymlinkPolicy::NoFollow => tokio::fs::symlink_metadata(&full).await,
+        };
+        match found {
             Ok(_) => return self.storage.resolve_entry(&Self::local(&full)?, WorkClass::Foreground).await,
             Err(error) if Self::is_missing(&error) => {}
             Err(error) => return Err(error.into()),
@@ -133,7 +127,7 @@ impl LibraryPathResolver {
             root.push_archive_root().map_err(Self::path_error)?;
             let namespace = self.storage.resolve_entry(&root, WorkClass::Foreground).await?;
             let candidate = namespace.at(&rest.join("/"))?;
-            match candidate.get_entry(WorkClass::Foreground).await {
+            match candidate.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await {
                 Ok(_) => return Ok(candidate),
                 Err(error) if error.kind() == &crate::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
@@ -143,7 +137,7 @@ impl LibraryPathResolver {
             for index in 0..rest.len() {
                 let prefix = rest[..=index].join("/");
                 let candidate = namespace.at(&prefix)?;
-                match candidate.get_entry(WorkClass::Foreground).await {
+                match candidate.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await {
                     Ok(entry) if entry.detail.kind() == crate::model::FsEntryKind::Dir => {}
                     Ok(_) => {
                         boundary = Some((candidate, index));
@@ -234,7 +228,7 @@ mod tests {
     }
 
     async fn resolve(resolver: &LibraryPathResolver, root: &Path, relative: &str) -> Result<Vec<String>> {
-        let resolved = resolver.resolve_entry(root, &LibraryRelativePath::parse(relative)?).await?;
+        let resolved = resolver.resolve_entry(root, &LibraryRelativePath::parse(relative)?, SymlinkPolicy::Follow).await?;
         Ok(resolved.path().iter().map(str::to_string).collect())
     }
 

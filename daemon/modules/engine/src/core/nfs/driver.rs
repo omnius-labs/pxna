@@ -7,7 +7,7 @@ use tokio_util::bytes::{Bytes, BytesMut};
 
 use crate::{
     core::{
-        nfs::{ConflictPolicy, MaterializedFile, OpenedFile, Publish, StagingFile},
+        nfs::{ConflictPolicy, MaterializedFile, OpenedFile, Publish, StagingFile, SymlinkPolicy},
         work::WorkClass,
     },
     model::{FsEntry, FsEntrySummary},
@@ -32,16 +32,11 @@ pub const MAX_READ_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// 入れ子の解決は `StorageService` の責務である。
 #[async_trait]
 pub trait FileStorageDriver: Send + Sync {
-    async fn get_entry(&self, path: &str, class: WorkClass) -> Result<FsEntry>;
+    async fn get_entry(&self, path: &str, symlink: SymlinkPolicy, class: WorkClass) -> Result<FsEntry>;
 
     /// `recursive` が `false` なら直下だけ、`true` なら全 descendant を返す。
     /// 順序は contract に含めない。
     async fn find_entries(&self, path: &str, recursive: bool, class: WorkClass) -> Result<FsEntryStream>;
-
-    /// 一覧の leaf と同じく symlink を追わない詳細。archive は索引の Entry をそのまま返す。
-    async fn get_listing_entry(&self, path: &str, class: WorkClass) -> Result<FsEntry> {
-        self.get_entry(path, class).await
-    }
 
     /// 直下の名前と種別。属性が既にある namespace は既存の一覧から写せる。
     async fn find_entry_summaries(&self, path: &str, class: WorkClass) -> Result<FsEntrySummaryStream> {

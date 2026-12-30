@@ -21,7 +21,7 @@ use crate::{
     prelude::*,
     service::{
         media::MediaInfoService,
-        storage::{NestedFsEntry, ResolvedStoragePath, StorageService},
+        storage::{NestedFsEntry, ResolvedStoragePath, StorageService, SymlinkPolicy},
         thumbnail::{
             Thumbnail, ThumbnailRequest, ThumbnailVariant,
             cache::{CacheBucket, CachedImage, ThumbnailCache, ThumbnailCacheOptions},
@@ -371,7 +371,7 @@ impl Inner {
     async fn locate(&self, resolved: ResolvedStoragePath, request: &ThumbnailRequest) -> Result<Located> {
         let inner = self;
         let path = resolved.path().to_nested_path_buf();
-        let entry = resolved.get_entry(READ_CLASS).await?;
+        let entry = resolved.get_entry(SymlinkPolicy::Follow, READ_CLASS).await?;
         let (target, entry) = match entry.detail.clone() {
             FsEntryDetail::File { archive: false } => (resolved, entry),
             FsEntryDetail::Dir { .. } | FsEntryDetail::File { archive: true } => {
@@ -382,17 +382,17 @@ impl Inner {
                 let folder = if folder == path { resolved } else { inner.fs.resolve_entry(&folder, READ_CLASS).await? };
                 let mut target = inner.selection.select(&folder, READ_CLASS).await?;
                 let entry = async {
-                    match target.get_listing_entry(READ_CLASS).await {
+                    match target.get_entry(SymlinkPolicy::NoFollow, READ_CLASS).await {
                         Ok(entry) if matches!(entry.detail, FsEntryDetail::File { .. }) => Ok(entry),
                         Ok(_) => {
                             inner.selection.forget_target(&folder.path().to_nested_path_buf());
                             target = inner.selection.select(&folder, READ_CLASS).await?;
-                            target.get_listing_entry(READ_CLASS).await
+                            target.get_entry(SymlinkPolicy::NoFollow, READ_CLASS).await
                         }
                         Err(error) if error.kind() == &ErrorKind::NotFound => {
                             inner.selection.forget_target(&folder.path().to_nested_path_buf());
                             target = inner.selection.select(&folder, READ_CLASS).await?;
-                            target.get_listing_entry(READ_CLASS).await
+                            target.get_entry(SymlinkPolicy::NoFollow, READ_CLASS).await
                         }
                         Err(error) => Err(error),
                     }
@@ -1031,7 +1031,7 @@ mod tests {
 
         async fn source_of(&self, path: &NestedPath) -> TestResult<SourceId> {
             let resolved = self.resolve(path).await?;
-            let entry = resolved.get_entry(WorkClass::Foreground).await?;
+            let entry = resolved.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?;
             Ok(self.generator.inner.source_id(&resolved, &entry).ok_or("the file has no cache key")?)
         }
 

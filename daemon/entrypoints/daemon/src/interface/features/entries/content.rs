@@ -16,6 +16,7 @@ use tokio_util::io::ReaderStream;
 use validator::Validate as _;
 
 use omnius_pxna_engine::service::library::ReadRange;
+use omnius_pxna_engine::service::storage::SymlinkPolicy;
 use omnius_pxna_engine::service::work::WorkClass;
 use omnius_pxna_engine::{
     model::{Entry, FsEntryDetail},
@@ -56,7 +57,7 @@ impl FileContentRoute {
             query.validate().map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.to_string()))?;
             let range = ReadRange::parse(headers.get(RANGE).and_then(|value| value.to_str().ok()), query.offset, query.limit)?;
             let source = state.library.thumbnail_source(&library_id, &query.path).await?;
-            if !matches!(source.get_entry(WorkClass::Foreground).await?.detail, FsEntryDetail::File { .. }) {
+            if !matches!(source.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?.detail, FsEntryDetail::File { .. }) {
                 return Err(Error::new(ErrorKind::InvalidInput).with_message("not a file"));
             }
             let mut file = source.open_file(WorkClass::Foreground).await?;

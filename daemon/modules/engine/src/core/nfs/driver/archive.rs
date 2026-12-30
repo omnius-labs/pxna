@@ -10,7 +10,7 @@ use tokio::{io::AsyncReadExt as _, sync::Semaphore};
 use crate::{
     core::{
         nfs::{
-            MaterializedFile, StagingFile,
+            MaterializedFile, StagingFile, SymlinkPolicy,
             driver::{FileStorageDriver, FsEntryStream},
         },
         work::{WorkBudget, WorkClass, WorkScheduler},
@@ -279,7 +279,7 @@ impl FileStorageArchive {
 
 #[async_trait]
 impl FileStorageDriver for FileStorageArchive {
-    async fn get_entry(&self, path: &str, _class: WorkClass) -> Result<FsEntry> {
+    async fn get_entry(&self, path: &str, _symlink: SymlinkPolicy, _class: WorkClass) -> Result<FsEntry> {
         self.inspected.index.get(path).map(|entry| entry.fs_entry.clone()).ok_or_else(|| Self::not_found(path))
     }
 
@@ -516,7 +516,10 @@ mod tests {
         drop(materialized);
         assert!(!target_path.exists());
 
-        assert_eq!(driver.get_entry("missing", WorkClass::Foreground).await.unwrap_err().kind(), &ErrorKind::NotFound);
+        assert_eq!(
+            driver.get_entry("missing", SymlinkPolicy::NoFollow, WorkClass::Foreground).await.unwrap_err().kind(),
+            &ErrorKind::NotFound
+        );
         assert_eq!(driver.create_staging("").await.err().unwrap().kind(), &ErrorKind::ReadOnly);
         assert_eq!(driver.make_dir("x").await.unwrap_err().kind(), &ErrorKind::ReadOnly);
         assert_eq!(driver.remove_file("x").await.unwrap_err().kind(), &ErrorKind::ReadOnly);
@@ -567,7 +570,7 @@ mod tests {
         .await?;
         let driver = open(&path, ArchiveOptions::default()).await?;
         assert_eq!(
-            driver.get_entry("link", WorkClass::Foreground).await?.detail,
+            driver.get_entry("link", SymlinkPolicy::Follow, WorkClass::Foreground).await?.detail,
             FsEntryDetail::Link { target: None, target_kind: None }
         );
         assert_eq!(
@@ -694,7 +697,7 @@ mod tests {
         writer.finish()?;
         let driver = open(&symlink, ArchiveOptions::default()).await?;
         assert_eq!(
-            driver.get_entry("link", WorkClass::Foreground).await?.detail,
+            driver.get_entry("link", SymlinkPolicy::Follow, WorkClass::Foreground).await?.detail,
             FsEntryDetail::Link { target: None, target_kind: None }
         );
         assert_eq!(

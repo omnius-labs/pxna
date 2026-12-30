@@ -15,7 +15,7 @@ use crate::{
     model::{FsEntryKind, NaturalOrder, NestedPathBuf},
     perf_span,
     prelude::*,
-    service::storage::ResolvedStoragePath,
+    service::storage::{ResolvedStoragePath, SymlinkPolicy},
 };
 
 const CAPACITY: usize = 4096;
@@ -122,7 +122,7 @@ impl RepresentativeSelection {
         if let Some(identity) = folder.archive_identity() {
             return Ok(Some(Version::Archive(identity)));
         }
-        let entry = folder.get_listing_entry(class).await?;
+        let entry = folder.get_entry(SymlinkPolicy::NoFollow, class).await?;
         Ok(entry
             .meta
             .modified
