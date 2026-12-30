@@ -867,18 +867,19 @@ The class is passed explicitly by the caller: the scheduler keeps no task-local 
 Each resource is one pool of a single scheduler. A pool has shared slots for Interactive and Foreground, slots only Interactive uses, and slots only Background uses.
 Foreground does not start while Interactive runs or waits in the same pool. Background does not start while Interactive or Foreground runs or waits in any pool. Work that started is not stopped, and within a class work starts in arrival order.
 Interactive and Foreground never wait for a Background slot, so Background work that holds one pool while it waits for another does not stall them.
-The pools are the listing workers and the listing streams below, image conversion, and ffmpeg and heif-dec runs ([Thumbnail Design §7](./thumbnail.md#7-order-and-concurrency-of-generation)).
+The pools are the listing workers, the reads of one entry and the listing streams below, image conversion, and ffmpeg and heif-dec runs ([Thumbnail Design §7](./thumbnail.md#7-order-and-concurrency-of-generation)).
 While a video segment the player waits for is not yet written, and while the media info of an opened file is read, the video pool (`video_slots`) counts Interactive work for a video or a file of unknown type, and the image process pool (`process_slots`) counts it for an image, without using a slot.
 The child processes that Background work starts run with nice 10.
 
-Across all Libraries and all requests of the same local driver, the attribute-fetch batches of listings, the batches of name enumeration, and the leaf attribute fetches of detail fetching are summed. 3 shared slots and 1 Background slot are reserved, for a total of at most 4 slots.
+Across all Libraries and all requests of the same local driver, the attribute-fetch batches of listings, and the batches of name enumeration are summed. 3 shared slots and 1 Background slot are reserved, for a total of at most 4 slots.
 The background slot is also shared with the timeline's local enumeration, fetching dates and probes from contents, background extraction of archives, and serialization and persistent writes of the browse index. The same slot is not acquired in a nested way, and is returned at the boundaries of enumeration, extraction, and content reading.
-The maximum of 4 items of a detail batch is the number of items admitted including boundary resolution, and is not a slot that adds 4 more local attribute workers. A leaf's attribute fetch is included in the same 3 foreground slots as an ordinary listing, and resolution processing that took an item slot does not preempt the foreground attribute slot, and acquires it only for the leaf's processing.
+The maximum of 4 items of a detail batch is the number of items admitted including boundary resolution, and is not a slot that adds 4 more workers for listings. Resolution processing that took an item slot acquires a slot for the read of one entry only for the leaf's processing.
+Every `get_entry` on the local filesystem, whichever `SymlinkPolicy` it takes, uses a pool of its own with 4 shared slots and 1 Background slot. A batch of a listing holds its slot for up to 64 reads, and one entry that waited behind such batches would take as long as they do on slow storage.
 A batch is at most 64 Entries, the stream admission slots are reserved as 12 shared and 4 Background for a total of 16, and each stream's prefetch is at most 128 items. Background admission waits do not fill the shared stream slots. Background processing yields at the boundary of a batch or of one file or one block.
 The background acquisition order is the shared background slot, then the processing's existing probe, extraction, and DB-write exclusion. It does not hold in the reverse order and wait for the background slot. Before moving to the next processing unit, both are returned, and the same background slot is not reacquired internally while held.
 Probing for whether there are children tries the background slot and the background stream slot only when neither the normal background workers nor streams have waiters, and returns unconfirmed if it cannot get them.
 
-What this budget limits is the processing units above, and it does not limit HTTP acceptance, admission-waiting futures, stat of the root, search targets of recursion, or all I/O of writes and file delivery to 4.
+What this budget limits is the processing units above, and it does not limit HTTP acceptance, admission-waiting futures, the stat that resolves a path in a Library, the check of the root of a listing, search targets of recursion, or all I/O of writes and file delivery to 4.
 The archive's process-wide extraction slot and the slots of video transcoding keep their existing separate budgets. Limits on different resources are not reported as the same counter.
 max_concurrent_probes and max_concurrent_extractions are additional limits on the background side and do not increase the shared background slot. Even with multiple Libraries, heavy background processing is limited to 1 unit at a time.
 It does not forcibly stop blocking processing that has started, and even after cancellation it holds the slot until actual termination. That waiters alone do not keep increasing is verified together with the existing stream admission slots.
@@ -963,7 +964,7 @@ The local driver, archive runtime, library browser, listing snapshots, timeline 
 
 [core/work.rs](../../daemon/modules/engine/src/core/work.rs) defines the priority rules and [service/work.rs](../../daemon/modules/engine/src/service/work.rs) exports the scheduling types.
 The caller passes the class of a read or an external process explicitly. `ticket(class)` queues the work, `counted(kind)` attaches the kind, and `acquire()` waits for a slot.
-`WorkBudget` holds the I/O pool with 3 shared slots and 1 Background slot, and the stream pool with 12 shared slots and 4 Background slots.
+`WorkBudget` holds the I/O pool with 3 shared slots and 1 Background slot, the pool for the reads of one entry with 4 shared slots and 1 Background slot, and the stream pool with 12 shared slots and 4 Background slots.
 Name enumeration and attribute fetching acquire slots 64 items at a time and hold them until the blocking worker actually finishes. Child probes try both slots only when neither the normal background workers nor streams have waiters.
 
 The driver contract has the shape of §5.
