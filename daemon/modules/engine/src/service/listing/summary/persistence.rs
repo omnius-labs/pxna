@@ -1,6 +1,6 @@
 use std::{
     io::Write,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -9,10 +9,6 @@ use std::{
 
 use jiff::Timestamp;
 use ring::digest::{SHA256, digest};
-use sqlx::{
-    Row as _, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
-};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tracing::Instrument as _;
 
@@ -21,15 +17,19 @@ use omnius_core_base::clock::Clock;
 use crate::{
     core::work::{WorkBudget, WorkClass},
     perf_span,
+    prelude::*,
+    service::listing::{ListingConfig, ListingInvalidation},
 };
-use crate::{prelude::*, service::listing::ListingConfig, service::listing::ListingInvalidation};
+use repo::{StoredPayload, SummaryLimits, SummaryRepo, SummaryRow};
 
 use super::{SummaryEpochs, SummaryKey, SummarySnapshot};
 
-const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
-const FORMAT_VERSION: i64 = 1;
+mod repo;
 
-/// JSON の生成中にも上限を守り、大きい一覧で無制限の一時 Vec を作らない。
+/// The largest JSON of one summary that is stored or read.
+const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
+
+/// Applies the limit while the JSON is generated, so that a large listing does not fill the memory first.
 struct PayloadWriter {
     bytes: Vec<u8>,
     limit: usize,
@@ -55,16 +55,16 @@ enum PendingWrite {
 
 struct PersistenceState {
     budget: Arc<WorkBudget>,
-    pool: SqlitePool,
-    file: PathBuf,
+    repo: SummaryRepo,
     usable: AtomicBool,
     config: ListingConfig,
     clock: Arc<dyn Clock + Send + Sync>,
     epochs: Arc<SummaryEpochs>,
+    /// Held by every write, so that a save which has checked its epoch ends before an invalidation of that epoch deletes rows.
     gate: AsyncMutex<()>,
 }
 
-/// 1 本の writer と待機 1 件だけを所有する。満杯なら派生状態の保存を省略する。
+/// Owns one writer and one place in its queue. A write that finds the place taken is skipped, because a summary can be made again.
 pub(super) struct SummaryPersistence {
     state: Arc<PersistenceState>,
     writer: mpsc::Sender<PendingWrite>,
@@ -72,9 +72,8 @@ pub(super) struct SummaryPersistence {
 
 impl SummaryPersistence {
     pub async fn open(dir: &Path, config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, epochs: Arc<SummaryEpochs>, budget: Arc<WorkBudget>) -> Option<Self> {
-        let file = dir.join("summary.db");
-        let pool = match PersistenceState::connect(dir, &file).await {
-            Ok(pool) => pool,
+        let repo = match SummaryRepo::open(dir.join("summary.db")).await {
+            Ok(repo) => repo,
             Err(error) => {
                 warn!(?error, "summary index unavailable; using directory scan");
                 return None;
@@ -82,22 +81,14 @@ impl SummaryPersistence {
         };
         let state = Arc::new(PersistenceState {
             budget,
-            pool,
-            file,
+            repo,
             usable: AtomicBool::new(true),
             config,
             clock,
             epochs,
             gate: AsyncMutex::new(()),
         });
-        let initialized = async {
-            let mut transaction = state.pool.begin().await?;
-            state.trim(&mut transaction).await?;
-            transaction.commit().await?;
-            Ok::<_, Error>(())
-        }
-        .await;
-        if let Err(error) = initialized {
+        if let Err(error) = state.repo.trim(state.limits()).await {
             state.disable(&error).await;
             return None;
         }
@@ -146,123 +137,51 @@ impl SummaryPersistence {
         if !self.state.usable.load(Ordering::Acquire) {
             return;
         }
-        let result = async {
-            let _gate = self.state.gate.lock().await;
-            let mut transaction = self.state.pool.begin().await?;
-            for library in invalidation.entries().keys() {
-                let rows = sqlx::query("SELECT cache_key, path FROM summaries WHERE library = ?")
-                    .bind(library)
-                    .fetch_all(&mut *transaction)
-                    .await?;
-                for row in rows {
-                    let path: String = row.try_get("path")?;
-                    if invalidation.affects(library, &path) {
-                        let key: String = row.try_get("cache_key")?;
-                        sqlx::query("DELETE FROM summaries WHERE cache_key = ?").bind(key).execute(&mut *transaction).await?;
-                    }
-                }
-            }
-            transaction.commit().await?;
-            Ok::<_, Error>(())
-        }
-        .await;
-        if let Err(error) = result {
+        let _gate = self.state.gate.lock().await;
+        if let Err(error) = self.state.repo.delete_affected(invalidation).await {
             self.state.disable(&error).await;
         }
     }
 }
 
 impl PersistenceState {
-    fn sql_error(error: sqlx::Error) -> Error {
-        let corrupt = matches!(&error, sqlx::Error::Database(error) if error.code().and_then(|code| code.parse::<i32>().ok()).is_some_and(|code| matches!(code & 255, 11 | 26)));
-        Error::from_error(error, if corrupt { ErrorKind::InvalidFormat } else { ErrorKind::DatabaseError })
-    }
-
-    async fn connect(dir: &Path, file: &Path) -> Result<SqlitePool> {
-        tokio::fs::create_dir_all(dir).await?;
-        match Self::connect_once(file).await {
-            Ok(pool) => Ok(pool),
-            Err(error) if *error.kind() == ErrorKind::InvalidFormat => {
-                warn!(?error, "discarding invalid derived summary index");
-                Self::remove_files(file).await?;
-                Self::connect_once(file).await
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    async fn connect_once(file: &Path) -> Result<SqlitePool> {
-        let options = SqliteConnectOptions::new().filename(file).create_if_missing(true);
-        let pool = SqlitePoolOptions::new().max_connections(2).connect_with(options).await.map_err(Self::sql_error)?;
-        let initialized = async {
-            // Not a connect option: a connection that fails while connecting is dropped without waiting for its file to close,
-            // and Windows cannot delete the file until then. A failure here goes through `pool.close()`, which waits.
-            sqlx::query("PRAGMA journal_mode = WAL").execute(&pool).await.map_err(Self::sql_error)?;
-            let result: String = sqlx::query_scalar("PRAGMA quick_check").fetch_one(&pool).await.map_err(Self::sql_error)?;
-            if result != "ok" { return Err(Error::new(ErrorKind::InvalidFormat).with_message("summary index integrity check failed")); }
-            let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await.map_err(Self::sql_error)?;
-            if !matches!(version, 0 | FORMAT_VERSION) { return Err(Error::new(ErrorKind::InvalidFormat).with_message("unknown summary index format")); }
-            sqlx::query("CREATE TABLE IF NOT EXISTS summaries (cache_key TEXT PRIMARY KEY, library TEXT NOT NULL, path TEXT NOT NULL, payload BLOB NOT NULL, checksum TEXT NOT NULL, entry_count INTEGER NOT NULL, used_at INTEGER NOT NULL)")
-                .execute(&pool).await.map_err(Self::sql_error)?;
-            sqlx::query("SELECT cache_key, library, path, payload, checksum, entry_count, used_at FROM summaries LIMIT 0").fetch_all(&pool).await
-                .map_err(|error| Error::from_error(error, ErrorKind::InvalidFormat).with_message("unexpected summary index columns"))?;
-            // 同じ DB が書き込み可能かも確認し、読めるだけの索引を次の変更後にも信頼しない。
-            let mut transaction = pool.begin().await.map_err(Self::sql_error)?;
-            sqlx::query("INSERT OR REPLACE INTO summaries VALUES ('write-check', '', '', x'', '', 0, 0)").execute(&mut *transaction).await.map_err(Self::sql_error)?;
-            sqlx::query("DELETE FROM summaries WHERE cache_key = 'write-check'").execute(&mut *transaction).await.map_err(Self::sql_error)?;
-            sqlx::query("PRAGMA user_version = 1").execute(&mut *transaction).await.map_err(Self::sql_error)?;
-            transaction.commit().await.map_err(Self::sql_error)?;
-            Ok::<_, Error>(())
-        }.await;
-        if let Err(error) = initialized {
-            pool.close().await;
-            return Err(error);
-        }
-        Ok(pool)
-    }
-
-    async fn remove_files(file: &Path) -> Result<()> {
-        for suffix in ["", "-wal", "-shm"] {
-            let path = PathBuf::from(format!("{}{suffix}", file.display()));
-            match tokio::fs::remove_file(path).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(())
-    }
-
     async fn disable(&self, error: &Error) {
         if self.usable.swap(false, Ordering::AcqRel) {
             warn!(?error, "summary persistence disabled; using directory scan");
-            // 閉じた後に専用 DB だけを捨て、失効に失敗した行を次回の起動へ残さない。
-            self.pool.close().await;
-            if let Err(error) = Self::remove_files(&self.file).await {
+            // An invalidation that failed would leave stale rows to the next run.
+            if let Err(error) = self.repo.discard().await {
                 warn!(?error, "cannot remove derived summary index");
             }
         }
     }
 
-    fn key(key: &SummaryKey) -> Option<String> {
+    fn limits(&self) -> SummaryLimits {
+        SummaryLimits {
+            entries: self.config.snapshot_capacity_entries as i64,
+            payload_bytes: self.config.summary_index_capacity_bytes.min(i64::MAX as u64) as i64,
+        }
+    }
+
+    /// Whether a write that was queued at `epoch` still describes the library.
+    fn is_current(&self, key: &SummaryKey, epoch: u64) -> bool {
+        self.usable.load(Ordering::Acquire) && self.epochs.current(&key.library) == epoch
+    }
+
+    fn cache_key(key: &SummaryKey) -> Option<String> {
         serde_json::to_vec(key).ok().map(|bytes| hex::encode(digest(&SHA256, &bytes).as_ref()))
     }
 
     async fn load(&self, key: &SummaryKey, version: &Option<String>, now: Timestamp) -> Result<Option<SummarySnapshot>> {
-        let Some(encoded_key) = Self::key(key) else {
+        let Some(cache_key) = Self::cache_key(key) else {
             return Ok(None);
         };
-        let row = sqlx::query("SELECT payload, checksum FROM summaries WHERE cache_key = ? AND length(payload) <= ? AND entry_count <= ?")
-            .bind(&encoded_key)
-            .bind(self.config.summary_index_capacity_bytes.min(MAX_PAYLOAD as u64) as i64)
-            .bind(self.config.snapshot_capacity_entries as i64)
-            .fetch_optional(&self.pool)
-            .await?;
-        let Some(row) = row else {
+        let limits = SummaryLimits {
+            payload_bytes: self.limits().payload_bytes.min(MAX_PAYLOAD as i64),
+            ..self.limits()
+        };
+        let Some(StoredPayload { payload, checksum }) = self.repo.find(&cache_key, limits).await? else {
             return Ok(None);
         };
-        let payload: Vec<u8> = row.try_get("payload")?;
-        let checksum: String = row.try_get("checksum")?;
         let expected_key = key.clone();
         let capacity = self.config.snapshot_capacity_entries;
         let snapshot = self
@@ -288,120 +207,93 @@ impl PersistenceState {
             Ok(Some(snapshot))
         } else {
             let _gate = self.gate.lock().await;
-            sqlx::query("DELETE FROM summaries WHERE cache_key = ?").bind(encoded_key).execute(&self.pool).await?;
+            self.repo.delete(&cache_key).await?;
             Ok(None)
         }
     }
 
     async fn write(&self, job: PendingWrite) -> Result<()> {
-        if !self.usable.load(Ordering::Acquire) {
+        match job {
+            PendingWrite::Save { snapshot, epoch } => self.write_snapshot(snapshot, epoch).await,
+            PendingWrite::Touch { key, epoch } => self.write_use(&key, epoch).await,
+        }
+    }
+
+    async fn write_snapshot(&self, snapshot: Arc<SummarySnapshot>, epoch: u64) -> Result<()> {
+        let key = &snapshot.key;
+        if !self.is_current(key, epoch) {
             return Ok(());
         }
-        let (key, epoch) = match &job {
-            PendingWrite::Save { snapshot, epoch } => (&snapshot.key, *epoch),
-            PendingWrite::Touch { key, epoch } => (key, *epoch),
-        };
-        if self.epochs.current(&key.library) != epoch {
-            return Ok(());
-        }
-        let Some(encoded_key) = Self::key(key) else {
+        let Some(cache_key) = Self::cache_key(key) else {
             return Ok(());
         };
-        let Some(payload) = self.encode(&job).await? else {
+        let Some(payload) = self.encode(snapshot.clone()).await? else {
             return Ok(());
         };
+
         let _background = self.budget.io().ticket(WorkClass::Background).acquire().await?;
         let _gate = self.gate.lock().await;
-        if !self.usable.load(Ordering::Acquire) || self.epochs.current(&key.library) != epoch {
+        // The encoding and the waits take time, so what was checked before them is checked again.
+        let now = self.clock.now();
+        let entry_count = snapshot.data.entries.len();
+        if !self.is_current(key, epoch)
+            || snapshot.version.is_none()
+            || !snapshot.fresh(&snapshot.version, now, &self.config)
+            || entry_count.max(1) > self.config.snapshot_capacity_entries
+        {
             return Ok(());
         }
-        let now = self.clock.now().as_millisecond();
-        match &job {
-            PendingWrite::Save { snapshot, .. } => {
-                if snapshot.version.is_none() || !snapshot.fresh(&snapshot.version, self.clock.now(), &self.config) {
-                    return Ok(());
-                }
-                let cost = snapshot.data.entries.len().max(1);
-                if cost > self.config.snapshot_capacity_entries {
-                    return Ok(());
-                }
-                let checksum = hex::encode(digest(&SHA256, &payload).as_ref());
-                let span = perf_span!("summary_persist", entry_count = snapshot.data.entries.len());
-                async {
-                    let mut transaction = self.pool.begin().await?;
-                    sqlx::query("INSERT OR REPLACE INTO summaries (cache_key, library, path, payload, checksum, entry_count, used_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-                        .bind(encoded_key)
-                        .bind(&key.library)
-                        .bind(&key.path)
-                        .bind(payload)
-                        .bind(checksum)
-                        .bind(cost as i64)
-                        .bind(now)
-                        .execute(&mut *transaction)
-                        .await?;
-                    self.trim(&mut transaction).await?;
-                    transaction.commit().await?;
-                    Ok::<_, Error>(())
-                }
-                .instrument(span)
-                .await?;
-            }
-            PendingWrite::Touch { .. } => {
-                sqlx::query("UPDATE summaries SET used_at = ? WHERE cache_key = ?")
-                    .bind(now)
-                    .bind(encoded_key)
-                    .execute(&self.pool)
-                    .await?;
-            }
-        }
-        Ok(())
+        let row = SummaryRow {
+            cache_key: &cache_key,
+            library: &key.library,
+            path: &key.path,
+            payload: &payload,
+            checksum: &hex::encode(digest(&SHA256, &payload).as_ref()),
+            entry_count: entry_count.max(1) as i64,
+            used_at: now.as_millisecond(),
+        };
+        self.repo.put(row, self.limits()).instrument(perf_span!("summary_persist", entry_count = entry_count)).await
     }
 
-    async fn trim(&self, transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()> {
-        loop {
-            let (entries, bytes): (i64, i64) = sqlx::query_as("SELECT COALESCE(SUM(entry_count), 0), COALESCE(SUM(length(payload)), 0) FROM summaries")
-                .fetch_one(&mut **transaction)
-                .await?;
-            if entries <= self.config.snapshot_capacity_entries as i64 && bytes <= self.config.summary_index_capacity_bytes.min(i64::MAX as u64) as i64 {
-                break;
-            }
-            sqlx::query("DELETE FROM summaries WHERE cache_key = (SELECT cache_key FROM summaries ORDER BY used_at, cache_key LIMIT 1)")
-                .execute(&mut **transaction)
-                .await?;
+    async fn write_use(&self, key: &SummaryKey, epoch: u64) -> Result<()> {
+        if !self.is_current(key, epoch) {
+            return Ok(());
         }
-        Ok(())
+        let Some(cache_key) = Self::cache_key(key) else {
+            return Ok(());
+        };
+
+        let _background = self.budget.io().ticket(WorkClass::Background).acquire().await?;
+        let _gate = self.gate.lock().await;
+        if !self.is_current(key, epoch) {
+            return Ok(());
+        }
+        self.repo.set_used_at(&cache_key, self.clock.now().as_millisecond()).await
     }
 
-    async fn encode(&self, job: &PendingWrite) -> Result<Option<Vec<u8>>> {
-        match job {
-            PendingWrite::Save { snapshot, .. } => {
-                let snapshot = snapshot.clone();
-                let limit = self.config.summary_index_capacity_bytes.min(MAX_PAYLOAD as u64) as usize;
-                let encoded = self
-                    .budget
-                    .io()
-                    .ticket(WorkClass::Background)
-                    .acquire()
-                    .await?
-                    .run_blocking(move || {
-                        let mut output = PayloadWriter {
-                            bytes: Vec::with_capacity(limit.min(32768)),
-                            limit,
-                        };
-                        serde_json::to_writer(&mut output, &*snapshot).ok().map(|()| output.bytes)
-                    })
-                    .await
-                    .map_err(|error| error.with_message("cannot encode summary index"))?;
-                Ok(encoded)
-            }
-            PendingWrite::Touch { .. } => Ok(Some(Vec::new())),
-        }
+    /// The JSON of the snapshot, or `None` when it is over the limit.
+    async fn encode(&self, snapshot: Arc<SummarySnapshot>) -> Result<Option<Vec<u8>>> {
+        let limit = self.config.summary_index_capacity_bytes.min(MAX_PAYLOAD as u64) as usize;
+        self.budget
+            .io()
+            .ticket(WorkClass::Background)
+            .acquire()
+            .await?
+            .run_blocking(move || {
+                let mut output = PayloadWriter {
+                    bytes: Vec::with_capacity(limit.min(32768)),
+                    limit,
+                };
+                serde_json::to_writer(&mut output, &*snapshot).ok().map(|()| output.bytes)
+            })
+            .await
+            .map_err(|error| error.with_message("cannot encode summary index"))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{path::PathBuf, time::Duration};
 
     use jiff::SignedDuration;
     use testresult::TestResult;
@@ -563,7 +455,7 @@ mod tests {
         std::fs::write(&neighbor, b"untouched")?;
         let persistence = fixture.open(Default::default()).await.unwrap();
         fixture.store(&persistence, "/").await;
-        sqlx::query("UPDATE summaries SET checksum = 'bad'").execute(&persistence.state.pool).await?;
+        sqlx::query("UPDATE summaries SET checksum = 'bad'").execute(&persistence.state.repo.db).await?;
         assert!(!fixture.is_stored(&persistence, "/").await);
         assert!(!fixture.file().exists());
         assert_eq!(std::fs::read(neighbor)?, b"untouched");
@@ -576,13 +468,13 @@ mod tests {
         let fixture = Fixture::new()?;
         let other_format = fixture.open(Default::default()).await.unwrap();
         fixture.store(&other_format, "/").await;
-        sqlx::query("PRAGMA user_version = 999").execute(&other_format.state.pool).await?;
-        other_format.state.pool.close().await;
+        sqlx::query("PRAGMA user_version = 999").execute(&other_format.state.repo.db).await?;
+        other_format.state.repo.db.close().await;
 
         let replaced = fixture.open(Default::default()).await.unwrap();
         assert!(!fixture.is_stored(&replaced, "/").await, "another format");
         fixture.store(&replaced, "/").await;
-        replaced.state.pool.close().await;
+        replaced.state.repo.db.close().await;
 
         std::fs::write(fixture.file(), b"not a SQLite database")?;
         let repaired = fixture.open(Default::default()).await.unwrap();
@@ -600,7 +492,7 @@ mod tests {
         let fixture = Fixture::new()?;
         let persistence = fixture.open(Default::default()).await.unwrap();
         fixture.store(&persistence, "/").await;
-        persistence.state.pool.close().await;
+        persistence.state.repo.db.close().await;
         std::fs::set_permissions(fixture.file(), std::fs::Permissions::from_mode(0o400))?;
         let reopened = fixture.open(Default::default()).await;
         std::fs::set_permissions(fixture.file(), std::fs::Permissions::from_mode(0o600))?;
@@ -630,7 +522,7 @@ mod tests {
         assert!(persistence.save(Arc::new(empty), 0));
         written(&persistence).await;
         assert!(!fixture.is_stored(&persistence, "/a").await, "a folder without an Entry counts as one");
-        persistence.state.pool.close().await;
+        persistence.state.repo.db.close().await;
 
         let reduced = fixture.open(config(1)).await.unwrap();
         assert!(!fixture.is_stored(&reduced, "/c").await, "a smaller limit applies at startup");
