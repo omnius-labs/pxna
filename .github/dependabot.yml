@@ -22,6 +22,9 @@ updates:
       interval: "weekly"
     labels:
       - "dependabot"
+    ignore:
+      # The generated interface crate pins these; openapi-generator decides the version.
+      - dependency-name: "frunk*"
     groups:
       dependencies:
         applies-to: version-updates
