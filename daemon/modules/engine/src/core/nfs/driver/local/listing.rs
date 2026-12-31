@@ -6,7 +6,7 @@ use std::{
 
 use tokio_util::sync::CancellationToken;
 
-use crate::core::work::{WorkBudget, WorkClass, WorkPermit};
+use crate::core::work::{IoPools, WorkClass, WorkPermit};
 use crate::{
     core::nfs::SymlinkPolicy,
     model::{FsEntry, FsEntryDetail, FsEntryKind, FsEntrySummary},
@@ -18,7 +18,7 @@ use super::{ArchiveFormat, FileStorageLocal};
 pub(super) type LocalDirectory = Arc<Mutex<std::fs::ReadDir>>;
 
 pub(super) struct LocalListingRuntime {
-    budget: Arc<WorkBudget>,
+    io_pools: Arc<IoPools>,
     reader: Arc<dyn LocalEntryReader>,
 }
 
@@ -79,22 +79,22 @@ impl LocalListingRuntime {
     pub const BATCH_SIZE: usize = 64;
     pub const PARALLEL_BATCHES: usize = 2;
 
-    pub fn new(budget: Arc<WorkBudget>) -> Self {
+    pub fn new(io_pools: Arc<IoPools>) -> Self {
         Self {
-            budget,
+            io_pools,
             reader: Arc::new(MetadataReader),
         }
     }
 
     /// 一覧の stream の受付枠を、`class` として取る。
     pub async fn enter(&self, class: WorkClass) -> Result<WorkPermit> {
-        self.budget.streams().ticket(class).acquire().await
+        self.io_pools.streams().ticket(class).acquire().await
     }
 
     /// Reads one entry in a pool of its own, so that it never waits behind the batches of a listing.
     pub async fn read_entry(&self, path: &str, symlink: SymlinkPolicy, class: WorkClass) -> Result<FsEntry> {
         let (reader, path) = (self.reader.clone(), PathBuf::from(path));
-        self.budget
+        self.io_pools
             .entries()
             .ticket(class)
             .acquire()
@@ -104,8 +104,8 @@ impl LocalListingRuntime {
     }
 
     pub async fn open_directory(&self, path: PathBuf, cancellation: CancellationToken, class: WorkClass) -> Result<LocalDirectory> {
-        self.budget
-            .io()
+        self.io_pools
+            .files()
             .ticket(class)
             .acquire()
             .await?
@@ -120,8 +120,8 @@ impl LocalListingRuntime {
     }
 
     pub async fn read_paths(&self, directory: LocalDirectory, cancellation: CancellationToken, class: WorkClass) -> Result<Vec<PathBuf>> {
-        self.budget
-            .io()
+        self.io_pools
+            .files()
             .ticket(class)
             .acquire()
             .await?
@@ -143,8 +143,8 @@ impl LocalListingRuntime {
     }
 
     pub async fn read_summaries(&self, directory: LocalDirectory, cancellation: CancellationToken, class: WorkClass) -> Result<Vec<FsEntrySummary>> {
-        self.budget
-            .io()
+        self.io_pools
+            .files()
             .ticket(class)
             .acquire()
             .await?
@@ -185,8 +185,8 @@ impl LocalListingRuntime {
 
     pub async fn read_batch(&self, paths: Vec<PathBuf>, cancellation: CancellationToken, class: WorkClass) -> Result<LocalListingBatch> {
         let reader = self.reader.clone();
-        self.budget
-            .io()
+        self.io_pools
+            .files()
             .ticket(class)
             .acquire()
             .await?
@@ -274,13 +274,13 @@ mod tests {
 
     fn runtime(reader: Arc<BlockedReader>) -> Arc<LocalListingRuntime> {
         Arc::new(LocalListingRuntime {
-            budget: Arc::new(WorkBudget::default()),
+            io_pools: Arc::new(IoPools::default()),
             reader,
         })
     }
 
-    fn driver(budget: Arc<WorkBudget>) -> FileStorageLocal {
-        FileStorageLocal::new(Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16))), budget)
+    fn driver(io_pools: Arc<IoPools>) -> FileStorageLocal {
+        FileStorageLocal::new(Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16))), io_pools)
     }
 
     /// Takes every slot of the pool that the foreground can use.
@@ -293,11 +293,11 @@ mod tests {
     async fn every_read_waits_for_a_slot_of_the_shared_pool() -> TestResult {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("file.zip"), b"")?;
-        let runtime = LocalListingRuntime::new(Arc::new(WorkBudget::default()));
+        let runtime = LocalListingRuntime::new(Arc::new(IoPools::default()));
         let open = || runtime.open_directory(dir.path().to_path_buf(), CancellationToken::new(), WorkClass::Foreground);
         let (for_paths, for_summaries) = (open().await?, open().await?);
 
-        let held = fill(runtime.budget.io());
+        let held = fill(runtime.io_pools.files());
         let mut directory = Box::pin(open());
         let mut paths = Box::pin(runtime.read_paths(for_paths, CancellationToken::new(), WorkClass::Foreground));
         let mut summaries = Box::pin(runtime.read_summaries(for_summaries, CancellationToken::new(), WorkClass::Foreground));
@@ -321,11 +321,11 @@ mod tests {
     async fn a_read_of_one_entry_waits_for_other_entries_and_not_for_a_listing() -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().to_str().unwrap();
-        let budget = Arc::new(WorkBudget::default());
-        let driver = driver(budget.clone());
-        let _listings = fill(budget.io());
+        let io_pools = Arc::new(IoPools::default());
+        let driver = driver(io_pools.clone());
+        let _listings = fill(io_pools.files());
         for symlink in [SymlinkPolicy::Follow, SymlinkPolicy::NoFollow] {
-            let held = fill(budget.entries());
+            let held = fill(io_pools.entries());
             let mut entry = driver.get_entry(path, symlink, WorkClass::Foreground);
             assert!(futures::poll!(&mut entry).is_pending(), "{symlink:?}");
             drop(held);
@@ -350,8 +350,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_listing_waits_for_a_slot_of_the_streams() -> TestResult {
-        let runtime = LocalListingRuntime::new(Arc::new(WorkBudget::default()));
-        let held = fill(runtime.budget.streams());
+        let runtime = LocalListingRuntime::new(Arc::new(IoPools::default()));
+        let held = fill(runtime.io_pools.streams());
         let next = runtime.enter(WorkClass::Foreground);
         tokio::pin!(next);
         assert!(futures::poll!(&mut next).is_pending());
@@ -363,9 +363,9 @@ mod tests {
     #[tokio::test]
     async fn a_listing_stream_reads_in_the_class_it_was_created_with() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let budget = Arc::new(WorkBudget::default());
-        let driver = driver(budget.clone());
-        let held = budget.io().ticket(WorkClass::Background).acquire().await?;
+        let io_pools = Arc::new(IoPools::default());
+        let driver = driver(io_pools.clone());
+        let held = io_pools.files().ticket(WorkClass::Background).acquire().await?;
         let mut stream = driver.find_entries(dir.path().to_str().unwrap(), false, WorkClass::Background).await?;
         let item = stream.next();
         tokio::pin!(item);
@@ -404,8 +404,8 @@ mod tests {
         let (reader, mut entered) = BlockedReader::new();
         let _release = ReleaseOnDrop(reader.clone());
         let runtime = runtime(reader.clone());
-        let slots = fill(runtime.budget.io()).len();
-        let mut driver = driver(runtime.budget.clone());
+        let slots = fill(runtime.io_pools.files()).len();
+        let mut driver = driver(runtime.io_pools.clone());
         driver.listing = runtime.clone();
         let mut stream = driver.find_entries(dir.path().to_str().unwrap(), false, WorkClass::Foreground).await?;
         tokio::select! {
@@ -418,7 +418,7 @@ mod tests {
         // Every slot comes back only after the running reads end.
         let mut permits = Vec::new();
         for _ in 0..slots {
-            permits.push(tokio::time::timeout(HANG, runtime.budget.io().ticket(WorkClass::Foreground).acquire()).await??);
+            permits.push(tokio::time::timeout(HANG, runtime.io_pools.files().ticket(WorkClass::Foreground).acquire()).await??);
         }
         assert!(reader.calls.load(Ordering::SeqCst) <= LocalListingRuntime::PARALLEL_BATCHES);
         Ok(())

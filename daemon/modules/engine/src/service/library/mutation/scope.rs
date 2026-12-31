@@ -301,7 +301,7 @@ mod tests {
                 ConflictPolicy, Publish,
                 driver::{archive::ArchiveRuntime, local::FileStorageLocal},
             },
-            work::WorkBudget,
+            work::IoPools,
         },
         service::storage::StorageService,
     };
@@ -359,10 +359,10 @@ mod tests {
             let root = dir.path().join("library");
             std::fs::create_dir(&root)?;
             let tsid: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-            let budget = Arc::new(WorkBudget::default());
+            let io_pools = Arc::new(IoPools::default());
             let storage = Arc::new(StorageService::new(
-                Arc::new(FileStorageLocal::new(tsid, budget.clone())),
-                Arc::new(ArchiveRuntime::new(Default::default(), budget)?),
+                Arc::new(FileStorageLocal::new(tsid, io_pools.clone())),
+                Arc::new(ArchiveRuntime::new(Default::default(), io_pools)?),
             ));
             let library = LibraryConfig {
                 id: LIBRARY.to_string(),

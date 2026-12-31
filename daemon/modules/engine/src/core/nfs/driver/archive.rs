@@ -13,7 +13,7 @@ use crate::{
             MaterializedFile, StagingFile, SymlinkPolicy,
             driver::{FileStorageDriver, FsEntryStream},
         },
-        work::{WorkBudget, WorkClass, WorkScheduler},
+        work::{IoPools, WorkClass, WorkScheduler},
     },
     model::{FsEntry, FsEntryDetail},
     prelude::*,
@@ -52,8 +52,8 @@ pub(super) struct InspectedArchive {
 }
 
 impl InspectedArchive {
-    async fn inspect(path: PathBuf, name: String, options: ArchiveOptions, budget: Arc<WorkBudget>, class: WorkClass) -> Result<Self> {
-        let background = budget.background(class).await?;
+    async fn inspect(path: PathBuf, name: String, options: ArchiveOptions, io_pools: Arc<IoPools>, class: WorkClass) -> Result<Self> {
+        let background = io_pools.background(class).await?;
         let mut file = tokio::fs::File::open(&path).await?;
         let mut head = [0_u8; 6];
         let read = file.read(&mut head).await?;
@@ -185,10 +185,10 @@ impl FileStorageArchive {
         let path = source.path().to_path_buf();
         let name = name.to_string();
         let options = runtime.options().clone();
-        let budget = runtime.work_budget().clone();
+        let io_pools = runtime.io_pools().clone();
         let inspected = runtime
             .index_cache()
-            .get_or_inspect(identity, move || InspectedArchive::inspect(path, name, options, budget, class))
+            .get_or_inspect(identity, move || InspectedArchive::inspect(path, name, options, io_pools, class))
             .await?;
 
         Ok(Self {
@@ -449,14 +449,14 @@ mod tests {
             MaterializedFile::borrowed(path),
             &path.to_string_lossy(),
             identity,
-            Arc::new(ArchiveRuntime::new(options, Arc::new(WorkBudget::default()))?),
+            Arc::new(ArchiveRuntime::new(options, Arc::new(IoPools::default()))?),
             WorkClass::Foreground,
         )
         .await
     }
 
     async fn cached_runtime(dir: &std::path::Path, options: ArchiveOptions) -> Result<Arc<ArchiveRuntime>> {
-        Ok(Arc::new(ArchiveRuntime::open(options, dir, Arc::new(WorkBudget::default())).await?))
+        Ok(Arc::new(ArchiveRuntime::open(options, dir, Arc::new(IoPools::default())).await?))
     }
 
     async fn open_with(path: &std::path::Path, runtime: &Arc<ArchiveRuntime>) -> Result<FileStorageArchive> {
@@ -717,7 +717,7 @@ mod tests {
             source.clone(),
             &path.to_string_lossy(),
             identity(&path).await?,
-            Arc::new(ArchiveRuntime::new(ArchiveOptions::default(), Arc::new(WorkBudget::default()))?),
+            Arc::new(ArchiveRuntime::new(ArchiveOptions::default(), Arc::new(IoPools::default()))?),
             WorkClass::Foreground,
         )
         .await?;

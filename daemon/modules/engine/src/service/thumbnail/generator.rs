@@ -970,7 +970,7 @@ mod tests {
             archive::{ArchiveOptions, ArchiveRuntime},
             local::FileStorageLocal,
         },
-        work::{WorkBudget, WorkClass, WorkOptions, WorkScheduler},
+        work::{IoPools, WorkClass, WorkOptions, WorkScheduler},
     };
 
     use super::*;
@@ -998,12 +998,12 @@ mod tests {
             let tsid_provider: Arc<Mutex<dyn omnius_core_base::tsid::TsidProvider + Send + Sync>> =
                 Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
             let scheduler = Arc::new(WorkScheduler::default());
-            let budget = Arc::new(WorkBudget::new(&scheduler));
+            let io_pools = Arc::new(IoPools::new(&scheduler));
             let pools = WorkPools::new(&scheduler, &WorkOptions::default());
-            let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &dir.path().join("archive-cache"), budget.clone()).await?);
-            let fs = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget.clone())), runtime));
+            let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &dir.path().join("archive-cache"), io_pools.clone()).await?);
+            let fs = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, io_pools.clone())), runtime));
             let timeout = options.video_timeout;
-            let media_info = Arc::new(MediaInfoService::new(Ffprobe::new(media.ffprobe_path, timeout), budget));
+            let media_info = Arc::new(MediaInfoService::new(Ffprobe::new(media.ffprobe_path, timeout), io_pools));
             let ffmpeg = Ffmpeg::new(media.ffmpeg_path, timeout);
             let external_images = ExternalImageDecoder::new(ffmpeg.clone(), HeifDec::new(media.heif_dec_path, timeout));
             let generator = ThumbnailGenerator::open(fs, &dir.path().join("thumbnail"), options, ffmpeg, external_images, media_info, pools).await?;

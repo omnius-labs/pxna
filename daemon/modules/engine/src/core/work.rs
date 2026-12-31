@@ -20,7 +20,7 @@
 //! - 誰も待っていない札が行列に残らない。行列から外すのは、枠を得た札、drop された札、[`WorkRaiseHandle::discard`] された札だけで、
 //!   すべて 1 つの lock の中で行う。残った札は、その段の保留を止め続けてしまう。
 //!
-//! 一覧の io と stream、1 件の Entry の読み取りの 3 つの資源もここに持つ。HTTP の受付数や他の storage 操作は制限しない。
+//! 一覧の files と stream、1 件の Entry の読み取りの 3 つの資源もここに持つ。HTTP の受付数や他の storage 操作は制限しない。
 use std::{
     collections::VecDeque,
     future::Future,
@@ -54,10 +54,10 @@ impl WorkClass {
     pub const ALL: [Self; 3] = [Self::Interactive, Self::Foreground, Self::Background];
 }
 
-pub struct WorkBudget {
+pub struct IoPools {
     /// ファイルを読む処理（一覧の走査、EXIF の読み取り、archive の探査など）の資源。
-    io: WorkPriorityPool,
-    /// Reads of the attributes of one entry. They are apart from `io`, where a batch of a listing holds its slot for up to 64 reads.
+    files: WorkPriorityPool,
+    /// Reads of the attributes of one entry. They are apart from `files`, where a batch of a listing holds its slot for up to 64 reads.
     entries: WorkPriorityPool,
     streams: WorkPriorityPool,
 }
@@ -68,14 +68,14 @@ pub struct WorkProbe {
     pub stream: WorkPermit,
 }
 
-impl Default for WorkBudget {
+impl Default for IoPools {
     fn default() -> Self {
         Self::new(&Arc::new(WorkScheduler::default()))
     }
 }
-impl WorkBudget {
+impl IoPools {
     /// ファイルを読む処理。Interactive と Foreground で 3、Background に 1。
-    const IO_LIMITS: WorkPoolLimits = WorkPoolLimits {
+    const FILE_LIMITS: WorkPoolLimits = WorkPoolLimits {
         shared: 3,
         interactive: 0,
         background: 1,
@@ -93,16 +93,16 @@ impl WorkBudget {
         background: 4,
     };
 
-    /// `scheduler` の資源として、一覧の io と stream、1 件の Entry の読み取りの枠を足す。
+    /// `scheduler` の資源として、一覧の files と stream、1 件の Entry の読み取りの枠を足す。
     pub fn new(scheduler: &Arc<WorkScheduler>) -> Self {
         Self {
-            io: scheduler.pool(Self::IO_LIMITS),
+            files: scheduler.pool(Self::FILE_LIMITS),
             entries: scheduler.pool(Self::ENTRY_LIMITS),
             streams: scheduler.pool(Self::STREAM_LIMITS),
         }
     }
-    pub fn io(&self) -> &WorkPriorityPool {
-        &self.io
+    pub fn files(&self) -> &WorkPriorityPool {
+        &self.files
     }
     /// The resource of the reads of one entry.
     pub fn entries(&self) -> &WorkPriorityPool {
@@ -112,16 +112,16 @@ impl WorkBudget {
     pub fn streams(&self) -> &WorkPriorityPool {
         &self.streams
     }
-    /// 待たずに始められるときだけ、子の有無の探査の枠を取る。Background の io か stream に待ちがあれば取らない。
+    /// 待たずに始められるときだけ、子の有無の探査の枠を取る。Background の files か stream に待ちがあれば取らない。
     pub fn try_probe(&self) -> Option<WorkProbe> {
         let stream = self.streams.try_acquire(WorkClass::Background)?;
-        let worker = self.io.try_acquire(WorkClass::Background)?;
+        let worker = self.files.try_acquire(WorkClass::Background)?;
         Some(WorkProbe { worker, stream })
     }
     /// Background の処理として動くときだけ、その処理の枠を取る。
     pub async fn background(&self, class: WorkClass) -> Result<Option<WorkPermit>> {
         if class == WorkClass::Background {
-            Ok(Some(self.io.ticket(class).acquire().await?))
+            Ok(Some(self.files.ticket(class).acquire().await?))
         } else {
             Ok(None)
         }
@@ -527,7 +527,7 @@ impl WorkOptions {
 }
 
 /// 処理の中身（資源の種類）ごとに分けた、サムネイルと表示用画像の生成が使う資源。
-/// 一覧の走査や EXIF の読み取りなど、ファイルを読む処理の資源（`io`）は [`WorkBudget`] が持つ。
+/// 一覧の走査や EXIF の読み取りなど、ファイルを読む処理の資源（`files`）は [`IoPools`] が持つ。
 #[derive(Clone)]
 pub struct WorkPools {
     /// CPU を使う処理: 画像の変換（decode、縮小、encode）。
@@ -863,14 +863,14 @@ mod tests {
 
     #[tokio::test]
     async fn background_runs_beside_foreground_only_in_its_own_slot() -> TestResult {
-        let budget = Arc::new(WorkBudget::default());
-        let background = budget.io().ticket(WorkClass::Background).acquire().await?;
+        let io_pools = Arc::new(IoPools::default());
+        let background = io_pools.files().ticket(WorkClass::Background).acquire().await?;
         let mut foreground = Vec::new();
         for _ in 0..3 {
-            foreground.push(budget.io().ticket(WorkClass::Foreground).acquire().await?);
+            foreground.push(io_pools.files().ticket(WorkClass::Foreground).acquire().await?);
         }
-        let next_fg = budget.io().ticket(WorkClass::Foreground).acquire();
-        let next_bg = budget.io().ticket(WorkClass::Background).acquire();
+        let next_fg = io_pools.files().ticket(WorkClass::Foreground).acquire();
+        let next_bg = io_pools.files().ticket(WorkClass::Background).acquire();
         tokio::pin!(next_fg, next_bg);
         assert!(futures::poll!(&mut next_fg).is_pending());
         assert!(futures::poll!(&mut next_bg).is_pending());
@@ -885,20 +885,20 @@ mod tests {
         let mut streams = Vec::new();
         drop(next_bg);
         for _ in 0..4 {
-            streams.push(budget.streams().ticket(WorkClass::Background).acquire().await?);
+            streams.push(io_pools.streams().ticket(WorkClass::Background).acquire().await?);
         }
-        let foreground_stream = budget.streams().ticket(WorkClass::Foreground).acquire().await?;
-        let extra = budget.streams().ticket(WorkClass::Background).acquire();
+        let foreground_stream = io_pools.streams().ticket(WorkClass::Foreground).acquire().await?;
+        let extra = io_pools.streams().ticket(WorkClass::Background).acquire();
         tokio::pin!(extra);
         assert!(futures::poll!(&mut extra).is_pending());
         // Ordinary background stream waiters also exclude opportunistic probes.
-        assert!(budget.try_probe().is_none());
+        assert!(io_pools.try_probe().is_none());
         drop(foreground_stream);
         streams.pop();
         let _extra = ends(extra).await??;
         drop(streams);
         drop(_extra);
-        assert!(budget.try_probe().is_some());
+        assert!(io_pools.try_probe().is_some());
         Ok(())
     }
 }

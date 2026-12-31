@@ -256,7 +256,7 @@ mod tests {
     use crate::{
         core::{
             nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
-            work::{WorkBudget, WorkPermit},
+            work::{IoPools, WorkPermit},
         },
         service::storage::StorageService,
     };
@@ -266,19 +266,19 @@ mod tests {
     struct Fixture {
         root: tempfile::TempDir,
         fs: StorageService,
-        budget: Arc<WorkBudget>,
+        io_pools: Arc<IoPools>,
         selection: Arc<RepresentativeSelection>,
     }
 
     impl Fixture {
         fn new() -> TestResult<Self> {
             let ids: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-            let budget = Arc::new(WorkBudget::default());
-            let runtime = ArchiveRuntime::new(Default::default(), budget.clone())?;
+            let io_pools = Arc::new(IoPools::default());
+            let runtime = ArchiveRuntime::new(Default::default(), io_pools.clone())?;
             Ok(Self {
                 root: tempfile::tempdir()?,
-                fs: StorageService::new(Arc::new(FileStorageLocal::new(ids, budget.clone())), Arc::new(runtime)),
-                budget,
+                fs: StorageService::new(Arc::new(FileStorageLocal::new(ids, io_pools.clone())), Arc::new(runtime)),
+                io_pools,
                 selection: Arc::new(RepresentativeSelection::new()),
             })
         }
@@ -312,7 +312,7 @@ mod tests {
 
         /// Takes every permit of the listing streams, so that a lookup that starts stays before its scan.
         fn hold_scans(&self) -> Vec<WorkPermit> {
-            std::iter::from_fn(|| self.budget.streams().try_acquire(WorkClass::Foreground)).collect()
+            std::iter::from_fn(|| self.io_pools.streams().try_acquire(WorkClass::Foreground)).collect()
         }
 
         async fn until_lookups_started(&self, count: u64) -> TestResult {

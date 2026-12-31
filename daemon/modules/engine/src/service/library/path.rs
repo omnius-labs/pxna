@@ -196,7 +196,7 @@ mod tests {
             archive::{ArchiveOptions, ArchiveRuntime},
             local::FileStorageLocal,
         },
-        work::WorkBudget,
+        work::IoPools,
     };
 
     use super::*;
@@ -212,18 +212,18 @@ mod tests {
 
     fn resolver(max_nested_depth: usize) -> LibraryPathResolver {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        let budget = Arc::new(WorkBudget::default());
+        let io_pools = Arc::new(IoPools::default());
         let runtime = Arc::new(
             ArchiveRuntime::new(
                 ArchiveOptions {
                     max_nested_depth,
                     ..ArchiveOptions::default()
                 },
-                budget.clone(),
+                io_pools.clone(),
             )
             .unwrap(),
         );
-        let storage = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget)), runtime));
+        let storage = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, io_pools)), runtime));
         LibraryPathResolver::new(storage, max_nested_depth)
     }
 

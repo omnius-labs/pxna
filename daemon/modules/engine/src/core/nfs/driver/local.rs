@@ -18,7 +18,7 @@ use crate::{
             ConflictPolicy, ConflictRename, DiskSync, MaterializedFile, Publish, StagingArea, StagingFile, SymlinkPolicy,
             driver::{FileStorageDriver, FsEntryStream, FsEntrySummaryStream},
         },
-        work::{WorkBudget, WorkClass},
+        work::{IoPools, WorkClass},
     },
     model::{FsEntry, FsEntryDetail, FsMetadata},
     perf_span,
@@ -40,10 +40,10 @@ pub struct FileStorageLocal {
 }
 
 impl FileStorageLocal {
-    pub fn new(tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>, budget: Arc<WorkBudget>) -> Self {
+    pub fn new(tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>, io_pools: Arc<IoPools>) -> Self {
         Self {
             staging: StagingArea::new(tsid_provider),
-            listing: Arc::new(LocalListingRuntime::new(budget)),
+            listing: Arc::new(LocalListingRuntime::new(io_pools)),
         }
     }
 
@@ -242,7 +242,7 @@ mod tests {
 
     fn driver() -> FileStorageLocal {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        FileStorageLocal::new(tsid_provider, Arc::new(WorkBudget::default()))
+        FileStorageLocal::new(tsid_provider, Arc::new(IoPools::default()))
     }
 
     fn s(path: &Path) -> String {

@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 
 use crate::model::{Entry, EntryView};
 use crate::{
-    core::work::{WorkBudget, WorkClass},
+    core::work::{IoPools, WorkClass},
     model::FsEntryDetail,
     service::storage::{NestedFsEntry, ResolvedStoragePath, StorageService, SymlinkPolicy},
 };
@@ -41,7 +41,7 @@ pub struct LibraryBrowser {
     /// 一覧で返す順序を保つため、設定に書いた順のまま持つ。
     libraries: Vec<LibraryConfig>,
     storage: Arc<StorageService>,
-    budget: Arc<WorkBudget>,
+    io_pools: Arc<IoPools>,
     resolver: Arc<LibraryPathResolver>,
     snapshots: Arc<ListingSnapshots>,
     details: Arc<Semaphore>,
@@ -55,7 +55,7 @@ impl LibraryBrowser {
         max_nested_depth: usize,
         snapshots: Arc<ListingSnapshots>,
         names: Arc<NameIndex>,
-        budget: Arc<WorkBudget>,
+        io_pools: Arc<IoPools>,
     ) -> Self {
         let resolver = Arc::new(LibraryPathResolver::new(storage.clone(), max_nested_depth));
         let details = Arc::new(Semaphore::new(4));
@@ -64,7 +64,7 @@ impl LibraryBrowser {
             indexed: Arc::new(IndexedListing::new(names, resolver.clone(), details.clone())),
             resolver,
             storage,
-            budget,
+            io_pools,
             snapshots,
             details,
         }
@@ -153,10 +153,10 @@ impl LibraryBrowser {
         let version = SnapshotVersion::for_folder(&folder, &entry, false);
         let root = library.path.clone();
         let include_hidden = options.include_hidden();
-        let budget = self.budget.clone();
+        let io_pools = self.io_pools.clone();
         self.snapshots
             .summaries()
-            .get_or_scan(key, version, move || async move { SummaryData::scan(&folder, &root, include_hidden, &budget).await })
+            .get_or_scan(key, version, move || async move { SummaryData::scan(&folder, &root, include_hidden, &io_pools).await })
             .await
     }
 

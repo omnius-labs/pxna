@@ -395,7 +395,7 @@ mod tests {
         core::{
             media::ffprobe::Ffprobe,
             nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
-            work::WorkBudget,
+            work::IoPools,
         },
         service::storage::StorageService,
     };
@@ -483,10 +483,10 @@ mod tests {
         ) -> TestResult<Arc<TimelineService>> {
             let rng = ChaCha20Rng::try_from_rng(&mut rand::rngs::SysRng)?;
             let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(omnius_core_base::clock::ClockUtc, rng, 16)));
-            let budget = Arc::new(WorkBudget::default());
+            let io_pools = Arc::new(IoPools::default());
             let storage = Arc::new(StorageService::new(
-                Arc::new(FileStorageLocal::new(tsid, budget.clone())),
-                Arc::new(ArchiveRuntime::new(Default::default(), budget.clone())?),
+                Arc::new(FileStorageLocal::new(tsid, io_pools.clone())),
+                Arc::new(ArchiveRuntime::new(Default::default(), io_pools.clone())?),
             ));
             let config = TimelineConfig {
                 time_zone: Some(zone.to_string()),
@@ -500,7 +500,7 @@ mod tests {
                 ScanResources {
                     storage,
                     ffprobe: Ffprobe::new(self.ffprobe.clone(), SCAN_HANG),
-                    budget,
+                    io_pools,
                 },
                 names,
                 &self.state,

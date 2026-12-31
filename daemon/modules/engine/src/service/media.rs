@@ -11,7 +11,7 @@ use crate::{
     core::{
         media::{ImageInspector, ffprobe::Ffprobe},
         nfs::driver::archive::{ArchiveIdentity, SourceFingerprint},
-        work::{WorkBudget, WorkClass},
+        work::{IoPools, WorkClass},
     },
     prelude::*,
     service::storage::ResolvedStoragePath,
@@ -23,17 +23,17 @@ pub struct MediaInfoService {
     cache: Mutex<VecDeque<(String, MediaInfo)>>,
     permits: Arc<Semaphore>,
     guards: Mutex<HashMap<String, Weak<TokioMutex<()>>>>,
-    budget: Arc<WorkBudget>,
+    io_pools: Arc<IoPools>,
 }
 
 impl MediaInfoService {
-    pub fn new(ffprobe: Ffprobe, budget: Arc<WorkBudget>) -> Self {
+    pub fn new(ffprobe: Ffprobe, io_pools: Arc<IoPools>) -> Self {
         Self {
             ffprobe,
             cache: Mutex::new(VecDeque::new()),
             permits: Arc::new(Semaphore::new(2)),
             guards: Mutex::new(HashMap::new()),
-            budget,
+            io_pools,
         }
     }
 
@@ -104,8 +104,8 @@ impl MediaInfoService {
             Some(MediaKind::Image) => {
                 let path = file.to_path_buf();
                 let (width, height, exif) = self
-                    .budget
-                    .io()
+                    .io_pools
+                    .files()
                     .ticket(class)
                     .acquire()
                     .await?
@@ -121,8 +121,8 @@ impl MediaInfoService {
                 let probed = self.ffprobe.probe_image_info(file, class).await?;
                 let path = file.to_path_buf();
                 let exif = self
-                    .budget
-                    .io()
+                    .io_pools
+                    .files()
                     .ticket(class)
                     .acquire()
                     .await?

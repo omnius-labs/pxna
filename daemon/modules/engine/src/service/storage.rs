@@ -371,28 +371,28 @@ mod tests {
         tsid::{TsidProvider, TsidProviderImpl},
     };
 
-    use crate::core::work::WorkBudget;
+    use crate::core::work::IoPools;
 
     use super::*;
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: std::time::Duration = std::time::Duration::from_secs(30);
 
-    fn service_with(budget: Arc<WorkBudget>, runtime: ArchiveRuntime) -> StorageService {
+    fn service_with(io_pools: Arc<IoPools>, runtime: ArchiveRuntime) -> StorageService {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget)), Arc::new(runtime))
+        StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, io_pools)), Arc::new(runtime))
     }
 
     fn service() -> StorageService {
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = ArchiveRuntime::new(ArchiveOptions::default(), budget.clone()).unwrap();
-        service_with(budget, runtime)
+        let io_pools = Arc::new(IoPools::default());
+        let runtime = ArchiveRuntime::new(ArchiveOptions::default(), io_pools.clone()).unwrap();
+        service_with(io_pools, runtime)
     }
 
     async fn cached_service(cache_dir: &Path) -> TestResult<StorageService> {
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = ArchiveRuntime::open(ArchiveOptions::default(), cache_dir, budget.clone()).await?;
-        Ok(service_with(budget, runtime))
+        let io_pools = Arc::new(IoPools::default());
+        let runtime = ArchiveRuntime::open(ArchiveOptions::default(), cache_dir, io_pools.clone()).await?;
+        Ok(service_with(io_pools, runtime))
     }
 
     fn nested(path: &Path) -> NestedPathBuf {
@@ -604,14 +604,14 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let archive = dir.path().join("a.7z");
         write_7z(&archive, &[("x.txt", b"x")])?;
-        let budget = Arc::new(WorkBudget::default());
+        let io_pools = Arc::new(IoPools::default());
         // Without an extraction cache, each request decodes the block.
-        let service = service_with(budget.clone(), ArchiveRuntime::new(ArchiveOptions::default(), budget.clone())?);
+        let service = service_with(io_pools.clone(), ArchiveRuntime::new(ArchiveOptions::default(), io_pools.clone())?);
         let mut entry = nested(&archive);
         entry.push_str("x.txt")?;
         let resolved = service.resolve_entry(&entry, WorkClass::Background).await?;
 
-        let held = budget.io().ticket(WorkClass::Background).acquire().await?;
+        let held = io_pools.files().ticket(WorkClass::Background).acquire().await?;
         let foreground = tokio::time::timeout(HANG, resolved.materialize_file(WorkClass::Foreground)).await??;
         assert!(foreground.path().exists());
         let background = resolved.materialize_file(WorkClass::Background);

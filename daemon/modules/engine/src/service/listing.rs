@@ -800,7 +800,7 @@ mod tests {
                 archive::{ArchiveOptions, ArchiveRuntime},
                 local::FileStorageLocal,
             },
-            work::WorkBudget,
+            work::IoPools,
         },
         service::storage::StorageService,
     };
@@ -949,9 +949,9 @@ mod tests {
 
     async fn storage(root: &Path, options: ArchiveOptions) -> Result<Arc<StorageService>> {
         let provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(1), 16)));
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = Arc::new(ArchiveRuntime::open(options, &root.join("cache"), budget.clone()).await?);
-        Ok(Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(provider, budget)), runtime)))
+        let io_pools = Arc::new(IoPools::default());
+        let runtime = Arc::new(ArchiveRuntime::open(options, &root.join("cache"), io_pools.clone()).await?);
+        Ok(Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(provider, io_pools)), runtime)))
     }
 
     /// Walks the archive `pack.7z` of `root/library` as an archive location is walked, and returns every path it lists and whether it read archives like folders.

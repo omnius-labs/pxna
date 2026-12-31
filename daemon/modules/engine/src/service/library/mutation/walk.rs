@@ -724,7 +724,7 @@ mod tests {
     use crate::{
         core::{
             nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
-            work::WorkBudget,
+            work::IoPools,
         },
         service::{
             library::{LibraryConfig, mutation::LibraryChangeDispatcher},
@@ -752,10 +752,10 @@ mod tests {
             std::fs::write(dir.path().join("outside/secret"), b"secret")?;
 
             let tsid: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-            let budget = Arc::new(WorkBudget::default());
+            let io_pools = Arc::new(IoPools::default());
             let storage = Arc::new(StorageService::new(
-                Arc::new(FileStorageLocal::new(tsid, budget.clone())),
-                Arc::new(ArchiveRuntime::new(Default::default(), budget)?),
+                Arc::new(FileStorageLocal::new(tsid, io_pools.clone())),
+                Arc::new(ArchiveRuntime::new(Default::default(), io_pools)?),
             ));
             let libraries = ["src", "dst"].map(|id| LibraryConfig {
                 id: id.to_string(),
