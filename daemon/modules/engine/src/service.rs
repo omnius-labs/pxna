@@ -4,6 +4,7 @@ pub mod engine;
 pub mod library;
 pub mod listing;
 pub mod media;
+mod path_range;
 pub mod preferences;
 pub mod rating_tags;
 pub mod shelves;

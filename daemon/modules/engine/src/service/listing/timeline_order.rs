@@ -350,9 +350,9 @@ mod tests {
         assert_eq!(paths(&timeline.newer(&tie("aaa"), 1)), ["/new.png"]);
 
         // A month starts at the newest match before the end of that month, or of the next older month that has any.
-        assert_eq!(paths(&timeline.older_than_date(&TimelineIndex::month_end("2024-03")?, 2)), ["/new.png", "/a.png"]);
-        assert_eq!(paths(&timeline.older_than_date(&TimelineIndex::month_end("2024-02")?, 5)), ["/old.png"]);
-        assert!(timeline.older_than_date(&TimelineIndex::month_end("2024-01")?, 5).is_empty());
+        assert_eq!(paths(&timeline.older_than_date(&TimelineDate::month_end("2024-03")?, 2)), ["/new.png", "/a.png"]);
+        assert_eq!(paths(&timeline.older_than_date(&TimelineDate::month_end("2024-02")?, 5)), ["/old.png"]);
+        assert!(timeline.older_than_date(&TimelineDate::month_end("2024-01")?, 5).is_empty());
 
         // Around: the named match, and none for a path that is not among the matches.
         assert_eq!(timeline.find("/mid.png").map(|found| found.entry.path), Some("/mid.png".to_string()));

@@ -1,8 +1,11 @@
-use jiff::{Timestamp, civil::DateTime as CivilDateTime};
+use jiff::{
+    Timestamp,
+    civil::{Date, DateTime as CivilDateTime},
+};
 
 use crate::prelude::*;
 
-/// 並びの日時をどの値から得たか。
+/// Which value a timeline date was obtained from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineDateSource {
     Exif,
@@ -35,9 +38,9 @@ impl TimelineDateSource {
     }
 }
 
-/// タイムラインで Entry を並べる、タイムゾーンを持たない日時と、その出どころ。
+/// The date and time without a time zone that orders an Entry in the timeline, and where it was obtained from.
 ///
-/// UTC の瞬間から得た日時は、タイムゾーンを変えたときに直せるよう、元の瞬間も持つ。
+/// A date obtained from a UTC instant also holds the instant, so that it can be converted again when the time zone is changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimelineDate {
     pub value: CivilDateTime,
@@ -46,7 +49,7 @@ pub struct TimelineDate {
 }
 
 impl TimelineDate {
-    /// 索引と API で使う形。年が 4 桁の範囲では、文字列の順と日時の順が一致する。
+    /// The form used in the index and the API. For years of 4 digits, the order of the strings is the order of the dates.
     pub const FORMAT: &'static str = "%Y-%m-%dT%H:%M:%S";
 
     /// Use the first value out of the file name, the contents, the Entry's modification time, and the containing archive's modification time.
@@ -69,7 +72,7 @@ impl TimelineDate {
         }
     }
 
-    /// Exif の撮影日時（`YYYY-MM-DDTHH:MM:SS`）から作る。読めない値と、4 桁に収まらない年は `None` にする。
+    /// From the date an Exif was taken at (`YYYY-MM-DDTHH:MM:SS`). An unreadable value and a year that does not have 4 digits are `None`.
     pub fn from_exif(taken_at: &str) -> Option<Self> {
         let value = CivilDateTime::strptime(Self::FORMAT, taken_at).ok()?;
         Self::in_range(value).then_some(Self {
@@ -92,7 +95,7 @@ impl TimelineDate {
         })
     }
 
-    /// 索引から読んだ値で作る。
+    /// From the values read from the index.
     pub fn parse(value: &str, source: &str, instant: Option<i64>) -> Result<Self> {
         let value = CivilDateTime::strptime(Self::FORMAT, value).map_err(|error| Error::from_error(error, ErrorKind::InvalidFormat).with_message("unreadable timeline date"))?;
         let instant = instant.and_then(|nanos| Timestamp::from_nanosecond(i128::from(nanos)).ok());
@@ -103,7 +106,7 @@ impl TimelineDate {
         })
     }
 
-    /// 同じ瞬間を、別のタイムゾーンで直した値にする。瞬間を持たない値はそのまま返す。
+    /// The same instant converted to another time zone. A value without an instant is returned unchanged.
     pub fn in_zone(self, zone: &TimelineZone) -> Self {
         match self.instant {
             Some(time) => Self { value: zone.local(time), ..self },
@@ -115,9 +118,20 @@ impl TimelineDate {
         self.value.strftime(Self::FORMAT).to_string()
     }
 
-    /// 索引に置く元の瞬間（UNIX 時刻のナノ秒）。
+    /// The original instant as the index holds it, in nanoseconds of UNIX time.
     pub fn instant_nanos(&self) -> Option<i64> {
         self.instant.and_then(|time| i64::try_from(time.as_nanosecond()).ok())
+    }
+
+    /// Midnight of the first day of the month after `YYYY-MM`. Every Entry of the month is dated before it.
+    pub fn month_end(month: &str) -> Result<String> {
+        let invalid = || Error::new(ErrorKind::InvalidInput).with_message("month must be YYYY-MM");
+        let first = Date::strptime("%Y-%m-%d", format!("{month}-01")).map_err(|_| invalid())?;
+        if month.len() != 7 {
+            return Err(invalid());
+        }
+        let next = first.checked_add(jiff::Span::new().months(1)).map_err(|_| invalid())?;
+        Ok(format!("{}T00:00:00", next.strftime("%Y-%m-%d")))
     }
 
     fn in_range(value: CivilDateTime) -> bool {
@@ -125,7 +139,7 @@ impl TimelineDate {
     }
 }
 
-/// 更新日時と `creation_time` を、並びの日時へ直すタイムゾーン。
+/// The time zone that modification times and `creation_time` are converted to as timeline dates.
 #[derive(Debug, Clone)]
 pub struct TimelineZone {
     zone: jiff::tz::TimeZone,
@@ -133,7 +147,7 @@ pub struct TimelineZone {
 }
 
 impl TimelineZone {
-    /// IANA の名前で指定する。省略したときは環境変数 `TZ` か OS の設定から得て、どちらからも得られなければ UTC にする。
+    /// By its IANA name. Without one, it is taken from the environment variable `TZ` or the OS setting, and is UTC when neither gives one.
     pub fn new(name: Option<&str>) -> Result<Self> {
         let zone = match name {
             Some(name) => jiff::tz::TimeZone::get(name).map_err(|error| Error::from_error(error, ErrorKind::InvalidFormat).with_message(format!("unknown time zone: {name}")))?,
@@ -143,7 +157,7 @@ impl TimelineZone {
         Ok(Self { zone, name })
     }
 
-    /// 索引に記録する名前。
+    /// The name recorded in the index.
     pub fn name(&self) -> &str {
         &self.name
     }

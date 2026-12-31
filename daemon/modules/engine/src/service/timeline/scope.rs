@@ -7,7 +7,7 @@ use crate::{
     service::{
         library::LibraryBrowser,
         listing::{ListOptions, MarkSelection, ResolvedScope, Scope, ScopeLocation, SnapshotTimeline, TimelineMatch},
-        timeline::{TimelineAnchor, TimelineCursor, TimelineIndex, TimelineKind, TimelineListedRow, TimelineLocation, TimelineReading, TimelineService},
+        timeline::{TimelineAnchor, TimelineCursor, TimelineDate, TimelineIndex, TimelineKind, TimelineListedRow, TimelineLocation, TimelineReading, TimelineService},
     },
 };
 
@@ -168,7 +168,7 @@ impl<'a> ScopeTimeline<'a> {
             TimelineAnchor::After(cursor) => Self::older(sequences, Some(cursor), limit).await?,
             TimelineAnchor::Before(cursor) => Self::newer(sequences, cursor, limit).await?,
             TimelineAnchor::Month(month) => {
-                let end = TimelineIndex::month_end(month)?;
+                let end = TimelineDate::month_end(month)?;
                 let mut found = Vec::new();
                 for sequence in sequences {
                     found.extend(sequence.older_than_date(&end, limit).await?);

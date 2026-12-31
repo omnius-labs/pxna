@@ -797,7 +797,10 @@ Timeline dates are decided by the engine's `service/timeline`.
 `service/timeline/rules.rs` compiles `[[timeline.date_rules]]` at startup and reads matching file names before Exif, and `TimelineIndex::reset_for_date_rules` discards the index when the rule list changes.
 `TimelineScanner` scans the Library, and decides whether rereading is needed by size and modification time for local images and videos and by `ArchiveIdentity` for archives.
 For archives, `FileStorageArchive::block_groups` and `extract_group` extract each block exactly once without going through the extraction cache.
-`TimelineIndex` holds the SQLite index and the triggers that increase and decrease the per-month counts, and `TimelineService` handles periodic aggregation, manual aggregation, state, and the reflection of the daemon's own changes.
+`TimelineIndex` holds the timeline index.
+Its `TimelineRepo` runs all of its SQL and owns the tables, with the triggers that increase and decrease the per-month counts.
+A row of an archive whose reading is not finished has the version `TimelineFileVersion::UnfinishedArchive`, which only `TimelineRepo` converts to and from the stored empty string.
+`TimelineService` handles periodic aggregation, manual aggregation, state, and the reflection of the daemon's own changes.
 The Timeline observer applies each of the daemon's changes through `TimelineService`: `removed` for a deletion, `replaced` for a file that was overwritten, `reconcile` for the paths that exist after the operation.
 For renames and moves within the same Library, `renamed` reassigns the rows' paths.
 The timeline of a Shelf is read through `listEntries` over its Scope and Filter in timeline-date order and its months through `listEntryMonths`; `GET /timeline/status` and `POST /timeline/scans` each take a set of Libraries, and `OperationService::follow_scan` follows a requested aggregation with a `timelineScan` Operation, joining the aggregation already running for the Library.
