@@ -22,8 +22,8 @@ dependencies = ["fmt-check", "clippy", "lint-style"]
 [tasks.test]
 workspace = false
 command = "cargo"
-args = ["nextest", "run", "--all-features"]
-dependencies = ["lint", "test-doc"]
+args = ["nextest", "run", "--all-features", "${@}"]
+dependencies = ["test-doc"]
 
 # nextest does not run doctests, and the order of the work slots is checked by one that must not compile.
 [tasks.test-doc]
