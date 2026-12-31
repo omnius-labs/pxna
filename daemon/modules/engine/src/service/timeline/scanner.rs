@@ -15,7 +15,7 @@ use crate::{
     core::{
         media::{ImageInspector, MediaKind, ffprobe::Ffprobe},
         nfs::driver::archive::{ArchiveIdentity, FileStorageArchive, SourceFingerprint},
-        work::{IoPools, WorkClass},
+        work::{IoPools, IoScope, WorkClass},
     },
     model::{FsEntry, FsEntryDetail, NestedPathBuf},
     service::storage::StorageService,
@@ -255,7 +255,12 @@ impl TimelineScanner {
     /// The direct children of a local folder. They are read through the storage's local driver, so that symbolic links are not followed, as elsewhere in the scan.
     async fn entries(&self, folder: &Path) -> Result<Vec<FsEntry>> {
         let nested = Self::nested(folder)?;
-        let entries = self.storage.find_entries(&nested, false, WorkClass::Background).await?.try_collect::<Vec<_>>().await?;
+        let entries = self
+            .storage
+            .find_entries(&nested, false, IoScope::detached(WorkClass::Background))
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
         Ok(entries
             .into_iter()
             .map(|entry| FsEntry {
@@ -411,7 +416,7 @@ impl TimelineScanner {
         let file = (candidate.relative.clone(), TimelineFileVersion::Archive(identity.clone()));
         let local = candidate.local.to_string_lossy().into_owned();
         let mut names = ArchiveNames::default();
-        let archive = match self.storage.open_archive(&local, WorkClass::Background).await {
+        let archive = match self.storage.open_archive(&local, IoScope::detached(WorkClass::Background)).await {
             Ok(archive) => archive,
             Err(error) => {
                 debug!(archive = %local, ?error, "timeline: cannot open archive");
@@ -459,7 +464,7 @@ impl TimelineScanner {
                 .map(|entry| entry.path.clone())
                 .collect::<Vec<_>>();
             for group in open.archive.block_groups(wanted) {
-                let files = match open.archive.extract_group(&group, self.extractions.clone(), WorkClass::Background).await {
+                let files = match open.archive.extract_group(&group, self.extractions.clone(), IoScope::detached(WorkClass::Background)).await {
                     Ok(files) => files,
                     Err(error) if *error.kind() == crate::ErrorKind::SourceChanged => {
                         debug!(archive = %local, "timeline: archive changed while reading");
@@ -494,7 +499,7 @@ impl TimelineScanner {
                         }
                         target.progress.fetch_add(1, Ordering::Relaxed);
                     } else if let Some(source) = files.get(path) {
-                        match open.archive.open_inner(path, source.clone(), WorkClass::Background).await {
+                        match open.archive.open_inner(path, source.clone(), IoScope::detached(WorkClass::Background)).await {
                             Ok(inner) => stack.push(OpenArchive {
                                 archive: inner,
                                 prefix: relative,
@@ -558,8 +563,7 @@ impl TimelineScanner {
                 let exif = self
                     .io_pools
                     .files()
-                    .ticket(WorkClass::Background)
-                    .acquire()
+                    .acquire(IoScope::detached(WorkClass::Background))
                     .await
                     .ok()?
                     .run_blocking(move || ImageInspector::read_exif(&path))
@@ -568,7 +572,7 @@ impl TimelineScanner {
                 exif.taken_at.as_deref().and_then(TimelineDate::from_exif)
             }
             MediaKind::Video => {
-                let background = self.io_pools.files().ticket(WorkClass::Background).acquire().await.ok()?;
+                let background = self.io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await.ok()?;
                 let permit = self.probes.clone().acquire_owned().await.ok()?;
                 let ffprobe = self.ffprobe.clone();
                 let path = file.to_path_buf();
@@ -693,7 +697,13 @@ mod tests {
     async fn assert_waits<T>(storage: &StorageService, folder: &Path, mut work: impl Future<Output = T> + Unpin) -> TestResult {
         let nested = TimelineScanner::nested(folder)?;
         for _ in 0..50 {
-            let listing = async { storage.find_entries(&nested, false, WorkClass::Foreground).await?.try_collect::<Vec<_>>().await };
+            let listing = async {
+                storage
+                    .find_entries(&nested, false, IoScope::detached(WorkClass::Foreground))
+                    .await?
+                    .try_collect::<Vec<_>>()
+                    .await
+            };
             tokio::select! {
                 biased;
                 _ = &mut work => return Err("the work ended without the slot".into()),
@@ -729,7 +739,7 @@ mod tests {
         );
         let file = dir.path().join("image.jpg");
         std::fs::write(&file, b"invalid image")?;
-        let held = io_pools.files().ticket(WorkClass::Background).acquire().await?;
+        let held = io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await?;
         let exif = scanner.content_date(MediaKind::Image, &file);
         tokio::pin!(exif);
         assert_waits(&storage, dir.path(), &mut exif).await?;
@@ -772,7 +782,7 @@ mod tests {
             ScanLimits { extractions: 1, probes: 1 },
         );
 
-        let held = io_pools.files().ticket(WorkClass::Background).acquire().await?;
+        let held = io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await?;
         let entries = scanner.entries(&folder);
         tokio::pin!(entries);
         assert_waits(&storage, &folder, &mut entries).await?;

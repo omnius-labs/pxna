@@ -158,7 +158,7 @@ mod tests {
     use crate::{
         core::{
             nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
-            work::{IoPools, WorkClass},
+            work::{IoPools, IoScope, WorkClass},
         },
         service::storage::StorageService,
     };
@@ -282,11 +282,11 @@ mod tests {
         tokio::select! { _ = ready => {}, _ = &mut probe => panic!("worker must start") }
         assert_eq!(probe.await.has_children, None);
         assert!(io_pools.try_probe().is_none());
-        let foreground = tokio::time::timeout(HANG, io_pools.files().ticket(WorkClass::Foreground).acquire()).await??;
+        let foreground = tokio::time::timeout(HANG, io_pools.files().acquire(IoScope::detached(WorkClass::Foreground))).await??;
         release.send(())?;
         tokio::time::timeout(HANG, ended).await??;
         drop(foreground);
-        let _next = tokio::time::timeout(HANG, io_pools.files().ticket(WorkClass::Background).acquire()).await??;
+        let _next = tokio::time::timeout(HANG, io_pools.files().acquire(IoScope::detached(WorkClass::Background))).await??;
         Ok(())
     }
 }

@@ -11,7 +11,7 @@ use tracing::{Instrument as _, Span, field::Empty};
 
 use crate::{
     base::util::SingleFlight,
-    core::{media::MediaKind, nfs::driver::archive::ArchiveIdentity, work::WorkClass},
+    core::{media::MediaKind, nfs::driver::archive::ArchiveIdentity, work::IoScope},
     model::{FsEntryKind, NaturalOrder, NestedPathBuf},
     perf_span,
     prelude::*,
@@ -118,11 +118,11 @@ impl RepresentativeSelection {
         self.flights.forget(|key| affected(&key.path));
     }
 
-    async fn version(folder: &ResolvedStoragePath, class: WorkClass) -> Result<Option<Version>> {
+    async fn version(folder: &ResolvedStoragePath, io: IoScope<'_>) -> Result<Option<Version>> {
         if let Some(identity) = folder.archive_identity() {
             return Ok(Some(Version::Archive(identity)));
         }
-        let entry = folder.get_entry(SymlinkPolicy::Follow, class).await?;
+        let entry = folder.get_entry(SymlinkPolicy::Follow, io).await?;
         Ok(entry
             .meta
             .modified
@@ -130,16 +130,14 @@ impl RepresentativeSelection {
             .map(Version::Local))
     }
 
-    pub async fn select(&self, folder: &ResolvedStoragePath, class: WorkClass) -> Result<ResolvedStoragePath> {
-        self.select_traced(folder, class)
-            .instrument(perf_span!("representative_selection", cache_hit = Empty))
-            .await
+    pub async fn select(&self, folder: &ResolvedStoragePath, io: IoScope<'_>) -> Result<ResolvedStoragePath> {
+        self.select_traced(folder, io).instrument(perf_span!("representative_selection", cache_hit = Empty)).await
     }
 
-    async fn select_traced(&self, folder: &ResolvedStoragePath, class: WorkClass) -> Result<ResolvedStoragePath> {
+    async fn select_traced(&self, folder: &ResolvedStoragePath, io: IoScope<'_>) -> Result<ResolvedStoragePath> {
         let key = SelectionKey {
             path: folder.path().to_nested_path_buf(),
-            version: Self::version(folder, class).await?,
+            version: Self::version(folder, io).await?,
         };
         if let Some(path) = self.state.lock().get(&key, Instant::now()) {
             Span::current().record("cache_hit", true);
@@ -147,6 +145,8 @@ impl RepresentativeSelection {
         }
         Span::current().record("cache_hit", false);
 
+        // The lookup is shared by its waiters and outlives this call, so it does not borrow the scope of the caller.
+        let io = IoScope::detached(io.class());
         let (state, owned, flight_key) = (self.state.clone(), folder.clone(), key.clone());
         let result = self
             .flights
@@ -156,8 +156,8 @@ impl RepresentativeSelection {
                 if let Some(path) = state.lock().get(&flight_key, Instant::now()) {
                     return Ok(path);
                 }
-                let best = Self::scan(&owned, class).await?;
-                let current_version = Self::version(&owned, class).await?;
+                let best = Self::scan(&owned, io).await?;
+                let current_version = Self::version(&owned, io).await?;
                 if flight_key.version.is_some() && current_version == flight_key.version {
                     let mut state = state.lock();
                     if state.running.get(&lookup.path) == Some(&lookup.id) {
@@ -171,10 +171,10 @@ impl RepresentativeSelection {
     }
 
     /// 直下の画像と動画から、自然順で最初の名前を選ぶ。
-    async fn scan(folder: &ResolvedStoragePath, class: WorkClass) -> Result<Option<String>> {
+    async fn scan(folder: &ResolvedStoragePath, io: IoScope<'_>) -> Result<Option<String>> {
         let span = perf_span!("representative_scan", entry_count = Empty, has_candidate = Empty);
         async {
-            let mut entries = folder.find_entry_summaries(class).await?;
+            let mut entries = folder.find_entry_summaries(io).await?;
             let mut best: Option<String> = None;
             let mut count = 0_u64;
             while let Some(entry) = entries.next().await {
@@ -256,7 +256,7 @@ mod tests {
     use crate::{
         core::{
             nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
-            work::{IoPools, WorkPermit},
+            work::{IoPools, WorkClass, WorkPermit},
         },
         service::storage::StorageService,
     };
@@ -294,7 +294,7 @@ mod tests {
 
         /// The name of the image selected for `path`, or `None` when the folder has none.
         async fn select(&self, path: &Path) -> TestResult<Option<String>> {
-            match self.selection.select(&self.resolve(path).await?, WorkClass::Foreground).await {
+            match self.selection.select(&self.resolve(path).await?, IoScope::detached(WorkClass::Foreground)).await {
                 Ok(selected) => Ok(selected.path().as_str().rsplit(['/', '\\']).next().map(str::to_string)),
                 Err(error) if *error.kind() == ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
@@ -302,17 +302,17 @@ mod tests {
         }
 
         async fn resolve(&self, path: &Path) -> TestResult<ResolvedStoragePath> {
-            Ok(self.fs.resolve_entry(&NestedPathBuf::try_from(path)?, WorkClass::Foreground).await?)
+            Ok(self.fs.resolve_entry(&NestedPathBuf::try_from(path)?, IoScope::detached(WorkClass::Foreground)).await?)
         }
 
         fn spawn_select(&self, folder: &ResolvedStoragePath) -> tokio::task::JoinHandle<Result<ResolvedStoragePath>> {
             let (selection, folder) = (self.selection.clone(), folder.clone());
-            tokio::spawn(async move { selection.select(&folder, WorkClass::Foreground).await })
+            tokio::spawn(async move { selection.select(&folder, IoScope::detached(WorkClass::Foreground)).await })
         }
 
         /// Takes every permit of the listing streams, so that a lookup that starts stays before its scan.
-        fn hold_scans(&self) -> Vec<WorkPermit> {
-            std::iter::from_fn(|| self.io_pools.streams().try_acquire(WorkClass::Foreground)).collect()
+        fn hold_scans(&self) -> Vec<WorkPermit<'static>> {
+            std::iter::from_fn(|| self.io_pools.streams().try_acquire(IoScope::detached(WorkClass::Foreground))).collect()
         }
 
         async fn until_lookups_started(&self, count: u64) -> TestResult {
@@ -435,7 +435,12 @@ mod tests {
         let socket = std::os::unix::net::UnixListener::bind(album.join("socket"))?;
         set_modified(&album, OLD)?;
         let folder = fixture.resolve(&album).await?;
-        let error = fixture.selection.select(&folder, WorkClass::Foreground).await.err().ok_or("a socket is not supported")?;
+        let error = fixture
+            .selection
+            .select(&folder, IoScope::detached(WorkClass::Foreground))
+            .await
+            .err()
+            .ok_or("a socket is not supported")?;
         assert_eq!(*error.kind(), ErrorKind::UnsupportedType);
 
         drop(socket);
@@ -534,7 +539,9 @@ mod tests {
         let held = fixture.hold_scans();
         let first = fixture.spawn_select(&folder);
         fixture.until_lookups_started(1).await?;
-        let mut rest = (0..4).map(|_| Box::pin(fixture.selection.select(&folder, WorkClass::Foreground))).collect::<Vec<_>>();
+        let mut rest = (0..4)
+            .map(|_| Box::pin(fixture.selection.select(&folder, IoScope::detached(WorkClass::Foreground))))
+            .collect::<Vec<_>>();
         for waiter in &mut rest {
             assert!(futures::poll!(waiter).is_pending());
         }

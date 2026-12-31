@@ -15,7 +15,7 @@ use tracing::Instrument as _;
 use omnius_core_base::clock::Clock;
 
 use crate::{
-    core::work::{IoPools, WorkClass},
+    core::work::{IoPools, IoScope, WorkClass},
     perf_span,
     prelude::*,
     service::listing::{ListingConfig, ListingInvalidation},
@@ -187,8 +187,7 @@ impl PersistenceState {
         let snapshot = self
             .io_pools
             .files()
-            .ticket(WorkClass::Foreground)
-            .acquire()
+            .acquire(IoScope::detached(WorkClass::Foreground))
             .await?
             .run_blocking(move || -> Result<SummarySnapshot> {
                 if hex::encode(digest(&SHA256, &payload).as_ref()) != checksum {
@@ -231,7 +230,7 @@ impl PersistenceState {
             return Ok(());
         };
 
-        let _background = self.io_pools.files().ticket(WorkClass::Background).acquire().await?;
+        let _background = self.io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await?;
         let _gate = self.gate.lock().await;
         // The encoding and the waits take time, so what was checked before them is checked again.
         let now = self.clock.now();
@@ -263,7 +262,7 @@ impl PersistenceState {
             return Ok(());
         };
 
-        let _background = self.io_pools.files().ticket(WorkClass::Background).acquire().await?;
+        let _background = self.io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await?;
         let _gate = self.gate.lock().await;
         if !self.is_current(key, epoch) {
             return Ok(());
@@ -276,8 +275,7 @@ impl PersistenceState {
         let limit = self.config.summary_index_capacity_bytes.min(MAX_PAYLOAD as u64) as usize;
         self.io_pools
             .files()
-            .ticket(WorkClass::Background)
-            .acquire()
+            .acquire(IoScope::detached(WorkClass::Background))
             .await?
             .run_blocking(move || {
                 let mut output = PayloadWriter {

@@ -8,7 +8,7 @@ use tokio::{sync::Semaphore, time::Instant};
 
 use crate::{
     base::util::SingleFlight,
-    core::work::{IoPools, WorkClass, WorkScheduler},
+    core::work::{IoPools, IoScope, WorkScheduler},
     prelude::*,
 };
 
@@ -148,22 +148,22 @@ impl ArchiveRuntime {
         }
     }
 
-    pub(super) async fn run_blocking<T, F>(&self, class: WorkClass, task: F) -> Result<T>
+    pub(super) async fn run_blocking<T, F>(&self, io: IoScope<'_>, task: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
-        self.run_blocking_with(class, &self.semaphore, task).await
+        self.run_blocking_with(io, &self.semaphore, task).await
     }
 
     /// `semaphore` の permit を持って decoder を動かす。期限は閲覧と同じ `extract_timeout` である。
-    pub(super) async fn run_blocking_with<T, F>(&self, class: WorkClass, semaphore: &Arc<Semaphore>, task: F) -> Result<T>
+    pub(super) async fn run_blocking_with<T, F>(&self, io: IoScope<'_>, semaphore: &Arc<Semaphore>, task: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
         let deadline = Instant::now() + self.options.extract_timeout;
-        let background = tokio::time::timeout_at(deadline, self.io_pools.background(class))
+        let background = tokio::time::timeout_at(deadline, self.io_pools.background(io))
             .await
             .map_err(|_| Error::new(ErrorKind::Timeout))??;
         let permit = tokio::time::timeout_at(deadline, semaphore.clone().acquire_owned())
@@ -171,7 +171,7 @@ impl ArchiveRuntime {
             .map_err(|_| Error::new(ErrorKind::Timeout).with_internal_message("archive extraction timed out while waiting for a worker"))?
             .map_err(|_| Error::new(ErrorKind::Cancelled).with_internal_message("archive extraction runtime is shutting down"))?;
 
-        let worker = WorkScheduler::run_blocking_with((background, permit), task);
+        let worker = WorkScheduler::run_blocking_with(background, permit, task);
 
         tokio::time::timeout_at(deadline, worker)
             .await
@@ -190,7 +190,7 @@ impl std::fmt::Debug for ArchiveRuntime {
 mod tests {
     use testresult::TestResult;
 
-    use crate::core::nfs::MaterializedFile;
+    use crate::core::{nfs::MaterializedFile, work::WorkClass};
 
     use super::*;
 
@@ -207,20 +207,23 @@ mod tests {
 
         let (started, mut ready) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();
-        let mut extraction = Box::pin(runtime.run_blocking(WorkClass::Background, move || {
+        let mut extraction = Box::pin(runtime.run_blocking(IoScope::detached(WorkClass::Background), move || {
             let _ = started.send(());
             let _ = wait.recv();
             Ok(())
         }));
         assert!(futures::poll!(&mut extraction).is_pending());
 
-        let next = io_pools.files().ticket(WorkClass::Background).acquire();
+        let next = io_pools.files().acquire(IoScope::detached(WorkClass::Background));
         tokio::pin!(next);
         assert!(
             futures::poll!(&mut next).is_pending(),
             "the extraction takes the background slot before it waits for a decoder"
         );
-        assert!(io_pools.files().try_acquire(WorkClass::Foreground).is_some(), "the slots of the foreground stay free");
+        assert!(
+            io_pools.files().try_acquire(IoScope::detached(WorkClass::Foreground)).is_some(),
+            "the slots of the foreground stay free"
+        );
 
         drop(held);
         tokio::select! {
@@ -248,7 +251,7 @@ mod tests {
         )?;
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let error = runtime
-            .run_blocking(WorkClass::Foreground, move || {
+            .run_blocking(IoScope::detached(WorkClass::Foreground), move || {
                 let _ = wait.recv();
                 Ok(())
             })
@@ -257,7 +260,7 @@ mod tests {
         assert_eq!(error.kind(), &ErrorKind::Timeout);
 
         let error = runtime
-            .run_blocking(WorkClass::Foreground, || -> Result<()> { panic!("a second decoder started") })
+            .run_blocking(IoScope::detached(WorkClass::Foreground), || -> Result<()> { panic!("a second decoder started") })
             .await
             .unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::Timeout);
@@ -281,7 +284,7 @@ mod tests {
         let worker_path = path.clone();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let error = runtime
-            .run_blocking(WorkClass::Foreground, move || {
+            .run_blocking(IoScope::detached(WorkClass::Foreground), move || {
                 let _ = wait.recv();
                 Ok(MaterializedFile::owned_temp(worker_path))
             })

@@ -20,10 +20,14 @@
 //! - 誰も待っていない札が行列に残らない。行列から外すのは、枠を得た札、drop された札、[`WorkRaiseHandle::discard`] された札だけで、
 //!   すべて 1 つの lock の中で行う。残った札は、その段の保留を止め続けてしまう。
 //!
+//! 変換の枠（[`WorkPools`]）と I/O の枠（[`IoPools`]）は、この順にだけ重ねて取る。I/O の枠を持ったまま変換の枠を待つと、
+//! 逆の順に取った処理と互いに待ち合って止まる。順序は [`WorkScope`] と [`IoScope`] の借用で守る。
+//!
 //! 一覧の files と stream、1 件の Entry の読み取りの 3 つの資源もここに持つ。HTTP の受付数や他の storage 操作は制限しない。
 use std::{
     collections::VecDeque,
     future::Future,
+    marker::PhantomData,
     pin::pin,
     sync::{
         Arc,
@@ -54,18 +58,88 @@ impl WorkClass {
     pub const ALL: [Self; 3] = [Self::Interactive, Self::Foreground, Self::Background];
 }
 
+/// The right to take a slot of [`WorkPools`], held by one piece of work.
+///
+/// Taking a conversion slot borrows the scope mutably, and an [`IoScope`] made from it borrows it for as long as an I/O slot or a listing stream lives.
+/// Waiting for a conversion slot while holding an I/O slot therefore does not compile.
+///
+/// ```
+/// # use omnius_pxna_engine::service::work::*;
+/// # async fn nested(pool: &WorkPriorityPool, take_io: impl AsyncFn(IoScope<'_>) -> WorkPermit<'_>) -> omnius_pxna_engine::Result<()> {
+/// # #[allow(clippy::disallowed_methods)]
+/// let mut scope = WorkScope::new();
+/// let conversion = pool.ticket(WorkClass::Foreground).acquire(&mut scope).await?;
+/// let io = take_io(conversion.io(WorkClass::Foreground)).await;
+/// # drop(io);
+/// # drop(conversion);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// ```compile_fail,E0502
+/// # use omnius_pxna_engine::service::work::*;
+/// # async fn reversed(pool: &WorkPriorityPool, take_io: impl AsyncFn(IoScope<'_>) -> WorkPermit<'_>) -> omnius_pxna_engine::Result<()> {
+/// # #[allow(clippy::disallowed_methods)]
+/// let mut scope = WorkScope::new();
+/// let io = take_io(scope.io(WorkClass::Foreground)).await;
+/// let conversion = pool.ticket(WorkClass::Foreground).acquire(&mut scope).await?; // error[E0502]
+/// # Ok(())
+/// # }
+/// ```
+///
+/// The borrow checker cannot see a second scope, or an [`IoScope::detached`] slot, that the same work holds.
+/// `clippy.toml` therefore disallows [`WorkScope::new`], and each place that allows it states why no I/O slot is held there.
+pub struct WorkScope {
+    _private: (),
+}
+
+impl WorkScope {
+    /// Starts work that takes a conversion slot. The caller must hold no slot of [`IoPools`].
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self { _private: () }
+    }
+
+    /// The scope for reads before the conversion slot is taken, or after it is returned.
+    pub fn io(&self, class: WorkClass) -> IoScope<'_> {
+        IoScope { class, _scope: PhantomData }
+    }
+}
+
+/// The right to take slots of [`IoPools`], and the class in which the reads start.
+#[derive(Clone, Copy)]
+pub struct IoScope<'a> {
+    class: WorkClass,
+    _scope: PhantomData<&'a WorkScope>,
+}
+
+impl IoScope<'static> {
+    /// The scope of work that takes no conversion slot, and of a task that outlives the scope of its caller.
+    /// Work that has a [`WorkScope`] or a conversion slot derives its scope from that instead.
+    pub fn detached(class: WorkClass) -> Self {
+        Self { class, _scope: PhantomData }
+    }
+}
+
+impl IoScope<'_> {
+    pub fn class(&self) -> WorkClass {
+        self.class
+    }
+}
+
+/// ファイルを読む処理の枠。変換の枠（[`WorkPools`]）を持ったまま取ってよいが、逆の順には取れない（[`WorkScope`]）。
 pub struct IoPools {
     /// ファイルを読む処理（一覧の走査、EXIF の読み取り、archive の探査など）の資源。
-    files: WorkPriorityPool,
+    files: IoPool,
     /// Reads of the attributes of one entry. They are apart from `files`, where a batch of a listing holds its slot for up to 64 reads.
-    entries: WorkPriorityPool,
-    streams: WorkPriorityPool,
+    entries: IoPool,
+    streams: IoPool,
 }
 
 /// 子の有無の探査が取る 2 つの枠。`worker` は属性の取得、`stream` は stream の受付である。
 pub struct WorkProbe {
-    pub worker: WorkPermit,
-    pub stream: WorkPermit,
+    pub worker: WorkPermit<'static>,
+    pub stream: WorkPermit<'static>,
 }
 
 impl Default for IoPools {
@@ -96,32 +170,33 @@ impl IoPools {
     /// `scheduler` の資源として、一覧の files と stream、1 件の Entry の読み取りの枠を足す。
     pub fn new(scheduler: &Arc<WorkScheduler>) -> Self {
         Self {
-            files: scheduler.pool(Self::FILE_LIMITS),
-            entries: scheduler.pool(Self::ENTRY_LIMITS),
-            streams: scheduler.pool(Self::STREAM_LIMITS),
+            files: IoPool(scheduler.pool(Self::FILE_LIMITS)),
+            entries: IoPool(scheduler.pool(Self::ENTRY_LIMITS)),
+            streams: IoPool(scheduler.pool(Self::STREAM_LIMITS)),
         }
     }
-    pub fn files(&self) -> &WorkPriorityPool {
+    pub fn files(&self) -> &IoPool {
         &self.files
     }
     /// The resource of the reads of one entry.
-    pub fn entries(&self) -> &WorkPriorityPool {
+    pub fn entries(&self) -> &IoPool {
         &self.entries
     }
     /// stream の受付の資源。
-    pub fn streams(&self) -> &WorkPriorityPool {
+    pub fn streams(&self) -> &IoPool {
         &self.streams
     }
     /// 待たずに始められるときだけ、子の有無の探査の枠を取る。Background の files か stream に待ちがあれば取らない。
     pub fn try_probe(&self) -> Option<WorkProbe> {
-        let stream = self.streams.try_acquire(WorkClass::Background)?;
-        let worker = self.files.try_acquire(WorkClass::Background)?;
+        let io = IoScope::detached(WorkClass::Background);
+        let stream = self.streams.try_acquire(io)?;
+        let worker = self.files.try_acquire(io)?;
         Some(WorkProbe { worker, stream })
     }
     /// Background の処理として動くときだけ、その処理の枠を取る。
-    pub async fn background(&self, class: WorkClass) -> Result<Option<WorkPermit>> {
-        if class == WorkClass::Background {
-            Ok(Some(self.files.ticket(class).acquire().await?))
+    pub async fn background<'a>(&self, io: IoScope<'a>) -> Result<Option<WorkPermit<'a>>> {
+        if io.class() == WorkClass::Background {
+            Ok(Some(self.files.acquire(io).await?))
         } else {
             Ok(None)
         }
@@ -266,16 +341,18 @@ impl WorkScheduler {
         }
     }
 
-    /// Runs `f` on a blocking thread while holding `guards` until it really ends.
-    /// Dropping the returned future does not stop `f` or release the guards. The span is carried over.
-    pub async fn run_blocking_with<G, T, F>(guards: G, f: F) -> Result<T>
+    /// Runs `f` on a blocking thread while holding the slot of `permit` and `guards` until it really ends.
+    /// Dropping the returned future does not stop `f` or release them. The span is carried over.
+    pub async fn run_blocking_with<G, T, F>(permit: Option<WorkPermit<'_>>, guards: G, f: F) -> Result<T>
     where
         G: Send + 'static,
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
         let span = Span::current();
+        let slot = permit.map(|permit| permit.slot);
         tokio::task::spawn_blocking(move || {
+            let _slot = slot;
             let _guards = guards;
             span.in_scope(f)
         })
@@ -291,22 +368,62 @@ pub struct WorkPriorityPool {
     index: usize,
 }
 
-/// 枠を使っている間持つ。drop すると枠を返す。
-pub struct WorkPermit {
+/// One of the [`IoPools`]. Its slots are taken with an [`IoScope`].
+pub struct IoPool(WorkPriorityPool);
+
+impl IoPool {
+    /// Joins the queue at once, and waits for a slot in the returned future. Dropping the future leaves the queue.
+    pub fn acquire<'a>(&self, io: IoScope<'a>) -> impl Future<Output = Result<WorkPermit<'a>>> + Send + use<'a> {
+        self.0.ticket(io.class()).wait()
+    }
+
+    /// Takes a slot only when the work can start without waiting. Fails while others wait in the same class.
+    pub fn try_acquire<'a>(&self, io: IoScope<'a>) -> Option<WorkPermit<'a>> {
+        self.0.try_slot(io.class()).map(WorkPermit::new)
+    }
+}
+
+/// 枠を使っている間持つ。drop すると枠を返す。`'a` は、枠を取るのに使った [`WorkScope`] の借用である。
+pub struct WorkPermit<'a> {
+    slot: WorkSlot,
+    _hold: ScopeHold<'a>,
+}
+
+/// Keeps the borrow of the scope until the permit is dropped. Without `Drop`, the borrow would end at the last use of the permit.
+struct ScopeHold<'a>(PhantomData<&'a WorkScope>);
+
+impl Drop for ScopeHold<'_> {
+    fn drop(&mut self) {}
+}
+
+/// The slot itself, which moves into the task or the thread that does the work.
+struct WorkSlot {
     pool: WorkPriorityPool,
     class: WorkClass,
 }
 
-impl Drop for WorkPermit {
+impl Drop for WorkSlot {
     fn drop(&mut self) {
         self.pool.scheduler.state.lock().pools[self.pool.index].running[self.class.index()] -= 1;
         self.pool.scheduler.wake.notify_waiters();
     }
 }
 
-impl WorkPermit {
+impl WorkPermit<'_> {
+    fn new(slot: WorkSlot) -> Self {
+        Self {
+            slot,
+            _hold: ScopeHold(PhantomData),
+        }
+    }
+
     pub fn class(&self) -> WorkClass {
-        self.class
+        self.slot.class
+    }
+
+    /// The scope for reads that run while this slot is held.
+    pub fn io(&self, class: WorkClass) -> IoScope<'_> {
+        IoScope { class, _scope: PhantomData }
     }
 
     /// 持っている枠のまま `future` を task として動かす。枠は `future` が本当に終わるまで返さない。
@@ -326,9 +443,10 @@ impl WorkPermit {
         T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
     {
+        let slot = self.slot;
         tokio::spawn(
             async move {
-                let _permit = self;
+                let _slot = slot;
                 let _guards = guards;
                 future.await
             }
@@ -355,7 +473,7 @@ impl WorkPermit {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        WorkScheduler::run_blocking_with((self, guards), f).await
+        WorkScheduler::run_blocking_with(Some(self), guards, f).await
     }
 }
 
@@ -424,7 +542,13 @@ impl WorkTicket {
 
     /// 枠が空き、規則で始めてよくなるまで待つ。段は待っている間に上がることがある。
     /// 待つ間に drop されたら何も始まらない。[`WorkRaiseHandle::discard`] で外されたら `Cancelled` を返す。
-    pub async fn acquire(mut self) -> Result<WorkPermit> {
+    pub async fn acquire(self, scope: &mut WorkScope) -> Result<WorkPermit<'_>> {
+        let _ = scope;
+        self.wait().await
+    }
+
+    /// The wait shared by the conversion and the I/O pools. The public methods tie the permit to a scope.
+    async fn wait<'a>(mut self) -> Result<WorkPermit<'a>> {
         let scheduler = self.pool.scheduler.clone();
         loop {
             let mut wake = pin!(scheduler.wake.notified());
@@ -443,7 +567,7 @@ impl WorkTicket {
                     drop(state);
                     // 先頭が抜けたので、同じ段の次の待ちが始められるかもしれない。
                     scheduler.wake.notify_waiters();
-                    return Ok(WorkPermit { pool: self.pool.clone(), class });
+                    return Ok(WorkPermit::new(WorkSlot { pool: self.pool.clone(), class }));
                 }
             }
             wake.await;
@@ -467,14 +591,19 @@ impl WorkPriorityPool {
     }
 
     /// 待たずに始められるときだけ枠を取る。同じ段に待ちがあれば取らない。
-    pub fn try_acquire(&self, class: WorkClass) -> Option<WorkPermit> {
+    pub fn try_acquire<'a>(&self, scope: &'a mut WorkScope, class: WorkClass) -> Option<WorkPermit<'a>> {
+        let _ = scope;
+        self.try_slot(class).map(WorkPermit::new)
+    }
+
+    fn try_slot(&self, class: WorkClass) -> Option<WorkSlot> {
         let mut state = self.scheduler.state.lock();
         if !state.can_start(self.index, class, None) {
             return None;
         }
         state.pools[self.index].running[class.index()] += 1;
         drop(state);
-        Some(WorkPermit { pool: self.clone(), class })
+        Some(WorkSlot { pool: self.clone(), class })
     }
 
     /// 枠を使わずに、`class` の処理がこの資源で動いているものとして数える。
@@ -593,10 +722,10 @@ mod tests {
     #[tokio::test]
     async fn interactive_uses_its_reserved_slot_when_the_shared_slots_are_full() -> TestResult {
         let (pool, _) = pools();
-        let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
-        let _b = pool.ticket(WorkClass::Foreground).acquire().await?;
-        let interactive = pool.ticket(WorkClass::Interactive).acquire().await?;
-        let second = pool.ticket(WorkClass::Interactive).acquire();
+        let _a = pool.ticket(WorkClass::Foreground).wait().await?;
+        let _b = pool.ticket(WorkClass::Foreground).wait().await?;
+        let interactive = pool.ticket(WorkClass::Interactive).wait().await?;
+        let second = pool.ticket(WorkClass::Interactive).wait();
         let mut second = pin!(second);
         assert!(is_pending(second.as_mut()).await, "one slot is reserved");
         drop(interactive);
@@ -607,11 +736,11 @@ mod tests {
     #[tokio::test]
     async fn foreground_waits_while_interactive_runs_or_waits_in_the_same_pool() -> TestResult {
         let (pool, other) = pools();
-        let interactive = pool.ticket(WorkClass::Interactive).acquire().await?;
-        let foreground = pool.ticket(WorkClass::Foreground).acquire();
+        let interactive = pool.ticket(WorkClass::Interactive).wait().await?;
+        let foreground = pool.ticket(WorkClass::Foreground).wait();
         let mut foreground = pin!(foreground);
         assert!(is_pending(foreground.as_mut()).await, "nothing starts while Interactive runs, even with room");
-        let _elsewhere = other.try_acquire(WorkClass::Foreground).ok_or("Foreground of another pool goes on")?;
+        let _elsewhere = other.try_slot(WorkClass::Foreground).ok_or("Foreground of another pool goes on")?;
         drop(interactive);
         let _foreground = ends(foreground).await?;
         Ok(())
@@ -620,9 +749,9 @@ mod tests {
     #[tokio::test]
     async fn background_waits_while_any_pool_has_higher_work() -> TestResult {
         let (pool, other) = pools();
-        let foreground = other.ticket(WorkClass::Foreground).acquire().await?;
-        assert!(pool.try_acquire(WorkClass::Background).is_none());
-        let background = pool.ticket(WorkClass::Background).acquire();
+        let foreground = other.ticket(WorkClass::Foreground).wait().await?;
+        assert!(pool.try_slot(WorkClass::Background).is_none());
+        let background = pool.ticket(WorkClass::Background).wait();
         let mut background = pin!(background);
         assert!(is_pending(background.as_mut()).await, "Foreground of another pool holds back Background too");
         drop(foreground);
@@ -633,23 +762,23 @@ mod tests {
     #[tokio::test]
     async fn higher_classes_never_wait_for_background_slots() -> TestResult {
         let (pool, _) = pools();
-        let _background = pool.ticket(WorkClass::Background).acquire().await?;
-        let _a = pool.try_acquire(WorkClass::Foreground).ok_or("Background uses no shared slot")?;
-        let _b = pool.try_acquire(WorkClass::Foreground).ok_or("Background uses no shared slot")?;
+        let _background = pool.ticket(WorkClass::Background).wait().await?;
+        let _a = pool.try_slot(WorkClass::Foreground).ok_or("Background uses no shared slot")?;
+        let _b = pool.try_slot(WorkClass::Foreground).ok_or("Background uses no shared slot")?;
         Ok(())
     }
 
     #[tokio::test]
     async fn waiters_of_one_class_start_in_order_and_a_dropped_waiter_leaves_the_queue() -> TestResult {
         let (pool, _) = pools();
-        let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
-        let b = pool.ticket(WorkClass::Foreground).acquire().await?;
-        let first = pool.ticket(WorkClass::Foreground).acquire();
-        let second = pool.ticket(WorkClass::Foreground).acquire();
+        let _a = pool.ticket(WorkClass::Foreground).wait().await?;
+        let b = pool.ticket(WorkClass::Foreground).wait().await?;
+        let first = pool.ticket(WorkClass::Foreground).wait();
+        let second = pool.ticket(WorkClass::Foreground).wait();
         let (mut first, mut second) = (Box::pin(first), pin!(second));
         assert!(is_pending(first.as_mut()).await);
         assert!(is_pending(second.as_mut()).await);
-        assert!(pool.try_acquire(WorkClass::Foreground).is_none(), "nobody goes ahead of a waiter");
+        assert!(pool.try_slot(WorkClass::Foreground).is_none(), "nobody goes ahead of a waiter");
         drop(first);
         drop(b);
         let _second = ends(second).await?;
@@ -660,11 +789,11 @@ mod tests {
     async fn occupancy_holds_lower_classes_without_using_a_slot() -> TestResult {
         let (pool, _) = pools();
         let occupancy = pool.occupy(WorkClass::Interactive);
-        assert!(pool.try_acquire(WorkClass::Foreground).is_none());
-        let _interactive = pool.try_acquire(WorkClass::Interactive).ok_or("it uses no slot")?;
+        assert!(pool.try_slot(WorkClass::Foreground).is_none());
+        let _interactive = pool.try_slot(WorkClass::Interactive).ok_or("it uses no slot")?;
         drop(occupancy);
         drop(_interactive);
-        let _foreground = pool.try_acquire(WorkClass::Foreground).ok_or("the class may start once it is no longer counted")?;
+        let _foreground = pool.try_slot(WorkClass::Foreground).ok_or("the class may start once it is no longer counted")?;
         Ok(())
     }
 
@@ -673,37 +802,37 @@ mod tests {
         let (pool, _) = pools();
         let ticket = pool.ticket(WorkClass::Foreground);
         let handle = ticket.handle();
-        let permit = ticket.acquire().await?;
+        let permit = ticket.wait().await?;
         handle.raise(WorkClass::Interactive);
         handle.discard();
-        let other = pool.try_acquire(WorkClass::Foreground).ok_or("no ticket went back to the queue")?;
-        assert!(pool.try_acquire(WorkClass::Foreground).is_none(), "the permit still holds one of the two slots");
+        let other = pool.try_slot(WorkClass::Foreground).ok_or("no ticket went back to the queue")?;
+        assert!(pool.try_slot(WorkClass::Foreground).is_none(), "the permit still holds one of the two slots");
         drop(other);
         drop(permit);
-        assert!(pool.try_acquire(WorkClass::Background).is_some(), "no waiter is left behind to hold back Background");
+        assert!(pool.try_slot(WorkClass::Background).is_some(), "no waiter is left behind to hold back Background");
 
         let ticket = pool.ticket(WorkClass::Foreground);
         let handle = ticket.handle();
         drop(ticket);
         handle.raise(WorkClass::Interactive);
-        assert!(pool.try_acquire(WorkClass::Background).is_some(), "a dropped ticket does not come back to the queue");
+        assert!(pool.try_slot(WorkClass::Background).is_some(), "a dropped ticket does not come back to the queue");
         Ok(())
     }
 
     #[tokio::test]
     async fn discarding_a_waiter_ends_its_acquire_and_leaves_the_queue() -> TestResult {
         let (pool, _) = pools();
-        let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
-        let _b = pool.ticket(WorkClass::Foreground).acquire().await?;
+        let _a = pool.ticket(WorkClass::Foreground).wait().await?;
+        let _b = pool.ticket(WorkClass::Foreground).wait().await?;
         let ticket = pool.ticket(WorkClass::Foreground);
         let handle = ticket.handle();
-        let mut waiting = Box::pin(ticket.acquire());
+        let mut waiting = Box::pin(ticket.wait());
         assert!(is_pending(waiting.as_mut()).await);
         handle.discard();
         let error = tokio::time::timeout(std::time::Duration::from_millis(100), waiting).await?.err().ok_or("discarded")?;
         assert_eq!(error.kind(), &ErrorKind::Cancelled);
         drop((_a, _b));
-        assert!(pool.try_acquire(WorkClass::Background).is_some(), "the discarded waiter holds back no lower class");
+        assert!(pool.try_slot(WorkClass::Background).is_some(), "the discarded waiter holds back no lower class");
         Ok(())
     }
 
@@ -716,7 +845,7 @@ mod tests {
             let pool = pool.clone();
             tokio::spawn(async move {
                 pool.ticket(WorkClass::Foreground)
-                    .acquire()
+                    .wait()
                     .await
                     .expect("the pool has a slot")
                     .run_blocking(move || {
@@ -729,16 +858,16 @@ mod tests {
         ends(ready).await??;
         job.abort();
         let _ = ends(job).await?;
-        assert!(pool.try_acquire(WorkClass::Background).is_none(), "the worker still runs after its caller is gone");
+        assert!(pool.try_slot(WorkClass::Background).is_none(), "the worker still runs after its caller is gone");
         release.send(())?;
-        let _next = tokio::time::timeout(HANG, pool.ticket(WorkClass::Background).acquire()).await??;
+        let _next = tokio::time::timeout(HANG, pool.ticket(WorkClass::Background).wait()).await??;
         Ok(())
     }
 
     #[tokio::test]
     async fn a_ticket_keeps_the_class_it_was_issued_with() -> TestResult {
         let (pool, _) = pools();
-        let permit = pool.ticket(WorkClass::Background).acquire().await?;
+        let permit = pool.ticket(WorkClass::Background).wait().await?;
         assert_eq!(permit.class(), WorkClass::Background);
         let value = permit.run_blocking(|| 7).await?;
         assert_eq!(value, 7);
@@ -748,16 +877,16 @@ mod tests {
     #[tokio::test]
     async fn raised_waiters_start_in_arrival_order_in_the_target_class() -> TestResult {
         let (pool, _) = pools();
-        let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
-        let _b = pool.ticket(WorkClass::Foreground).acquire().await?;
-        let reserved = pool.ticket(WorkClass::Interactive).acquire().await?;
+        let _a = pool.ticket(WorkClass::Foreground).wait().await?;
+        let _b = pool.ticket(WorkClass::Foreground).wait().await?;
+        let reserved = pool.ticket(WorkClass::Interactive).wait().await?;
         let first = pool.ticket(WorkClass::Foreground);
         let second = pool.ticket(WorkClass::Foreground);
         let third = pool.ticket(WorkClass::Foreground);
         // The later ticket is raised first, and the queue still keeps the order of arrival.
         third.handle().raise(WorkClass::Interactive);
         second.handle().raise(WorkClass::Interactive);
-        let (mut first, mut second, mut third) = (Box::pin(first.acquire()), Box::pin(second.acquire()), Box::pin(third.acquire()));
+        let (mut first, mut second, mut third) = (Box::pin(first.wait()), Box::pin(second.wait()), Box::pin(third.wait()));
         assert!(is_pending(first.as_mut()).await);
         assert!(is_pending(second.as_mut()).await);
         assert!(is_pending(third.as_mut()).await);
@@ -773,12 +902,12 @@ mod tests {
     #[tokio::test]
     async fn discarding_the_front_waiter_lets_the_next_one_start() -> TestResult {
         let (pool, _) = pools();
-        let _a = pool.ticket(WorkClass::Foreground).acquire().await?;
-        let hold = pool.ticket(WorkClass::Foreground).acquire().await?;
+        let _a = pool.ticket(WorkClass::Foreground).wait().await?;
+        let hold = pool.ticket(WorkClass::Foreground).wait().await?;
         let front = pool.ticket(WorkClass::Foreground);
         let next = pool.ticket(WorkClass::Foreground);
         let handle = front.handle();
-        let (mut front, mut next) = (Box::pin(front.acquire()), Box::pin(next.acquire()));
+        let (mut front, mut next) = (Box::pin(front.wait()), Box::pin(next.wait()));
         assert!(is_pending(front.as_mut()).await);
         assert!(is_pending(next.as_mut()).await);
         drop(hold);
@@ -818,7 +947,7 @@ mod tests {
         let guard = Arc::new(());
         let (started, ready) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();
-        let permit = pool.ticket(WorkClass::Foreground).acquire().await?;
+        let permit = pool.ticket(WorkClass::Foreground).wait().await?;
         let job = tokio::spawn(permit.run_blocking_with(guard.clone(), move || {
             started.send(()).unwrap();
             wait.recv().unwrap();
@@ -843,7 +972,7 @@ mod tests {
         let guard = Arc::new(());
         let (started, ready) = tokio::sync::oneshot::channel();
         let (release, wait) = tokio::sync::oneshot::channel::<()>();
-        let permit = pool.ticket(WorkClass::Background).acquire().await?;
+        let permit = pool.ticket(WorkClass::Background).wait().await?;
         let class = permit.class();
         let job = tokio::spawn(permit.run_with(guard.clone(), async move {
             started.send(()).unwrap();
@@ -853,10 +982,10 @@ mod tests {
         assert_eq!(class, WorkClass::Background);
         job.abort();
         let _ = ends(job).await?;
-        assert!(pool.try_acquire(WorkClass::Background).is_none(), "the task still runs after its caller is gone");
+        assert!(pool.try_slot(WorkClass::Background).is_none(), "the task still runs after its caller is gone");
         assert_eq!(Arc::strong_count(&guard), 2);
         release.send(()).map_err(|()| "the job was dropped")?;
-        let _next = tokio::time::timeout(HANG, pool.ticket(WorkClass::Background).acquire()).await??;
+        let _next = tokio::time::timeout(HANG, pool.ticket(WorkClass::Background).wait()).await??;
         assert_eq!(Arc::strong_count(&guard), 1);
         Ok(())
     }
@@ -864,13 +993,13 @@ mod tests {
     #[tokio::test]
     async fn background_runs_beside_foreground_only_in_its_own_slot() -> TestResult {
         let io_pools = Arc::new(IoPools::default());
-        let background = io_pools.files().ticket(WorkClass::Background).acquire().await?;
+        let background = io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await?;
         let mut foreground = Vec::new();
         for _ in 0..3 {
-            foreground.push(io_pools.files().ticket(WorkClass::Foreground).acquire().await?);
+            foreground.push(io_pools.files().acquire(IoScope::detached(WorkClass::Foreground)).await?);
         }
-        let next_fg = io_pools.files().ticket(WorkClass::Foreground).acquire();
-        let next_bg = io_pools.files().ticket(WorkClass::Background).acquire();
+        let next_fg = io_pools.files().acquire(IoScope::detached(WorkClass::Foreground));
+        let next_bg = io_pools.files().acquire(IoScope::detached(WorkClass::Background));
         tokio::pin!(next_fg, next_bg);
         assert!(futures::poll!(&mut next_fg).is_pending());
         assert!(futures::poll!(&mut next_bg).is_pending());
@@ -885,10 +1014,10 @@ mod tests {
         let mut streams = Vec::new();
         drop(next_bg);
         for _ in 0..4 {
-            streams.push(io_pools.streams().ticket(WorkClass::Background).acquire().await?);
+            streams.push(io_pools.streams().acquire(IoScope::detached(WorkClass::Background)).await?);
         }
-        let foreground_stream = io_pools.streams().ticket(WorkClass::Foreground).acquire().await?;
-        let extra = io_pools.streams().ticket(WorkClass::Background).acquire();
+        let foreground_stream = io_pools.streams().acquire(IoScope::detached(WorkClass::Foreground)).await?;
+        let extra = io_pools.streams().acquire(IoScope::detached(WorkClass::Background));
         tokio::pin!(extra);
         assert!(futures::poll!(&mut extra).is_pending());
         // Ordinary background stream waiters also exclude opportunistic probes.

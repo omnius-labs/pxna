@@ -23,7 +23,13 @@ dependencies = ["fmt-check", "clippy", "lint-style"]
 workspace = false
 command = "cargo"
 args = ["nextest", "run", "--all-features"]
-dependencies = ["lint"]
+dependencies = ["lint", "test-doc"]
+
+# nextest does not run doctests, and the order of the work slots is checked by one that must not compile.
+[tasks.test-doc]
+workspace = false
+command = "cargo"
+args = ["test", "--doc", "--package", "omnius-pxna-engine", "--all-features"]
 
 [tasks.watch]
 workspace = false

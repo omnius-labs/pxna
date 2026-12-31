@@ -1,6 +1,6 @@
 use std::{io, path::Path, sync::Arc};
 
-use crate::core::work::WorkClass;
+use crate::core::work::{IoScope, WorkClass};
 use crate::prelude::*;
 use crate::{
     model::NestedPathBuf,
@@ -94,7 +94,7 @@ impl LibraryPathResolver {
             SymlinkPolicy::NoFollow => tokio::fs::symlink_metadata(&full).await,
         };
         match found {
-            Ok(_) => return self.storage.resolve_entry(&Self::local(&full)?, WorkClass::Foreground).await,
+            Ok(_) => return self.storage.resolve_entry(&Self::local(&full)?, IoScope::detached(WorkClass::Foreground)).await,
             Err(error) if Self::is_missing(&error) => {}
             Err(error) => return Err(error.into()),
         }
@@ -125,9 +125,9 @@ impl LibraryPathResolver {
 
             let mut root = outer.clone();
             root.push_archive_root().map_err(Self::path_error)?;
-            let namespace = self.storage.resolve_entry(&root, WorkClass::Foreground).await?;
+            let namespace = self.storage.resolve_entry(&root, IoScope::detached(WorkClass::Foreground)).await?;
             let candidate = namespace.at(&rest.join("/"))?;
-            match candidate.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await {
+            match candidate.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await {
                 Ok(_) => return Ok(candidate),
                 Err(error) if error.kind() == &crate::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
@@ -137,7 +137,7 @@ impl LibraryPathResolver {
             for index in 0..rest.len() {
                 let prefix = rest[..=index].join("/");
                 let candidate = namespace.at(&prefix)?;
-                match candidate.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await {
+                match candidate.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await {
                     Ok(entry) if entry.detail.kind() == crate::model::FsEntryKind::Dir => {}
                     Ok(_) => {
                         boundary = Some((candidate, index));

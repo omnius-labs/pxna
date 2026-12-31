@@ -11,7 +11,7 @@ use crate::{
     core::{
         media::{ImageInspector, ffprobe::Ffprobe},
         nfs::driver::archive::{ArchiveIdentity, SourceFingerprint},
-        work::{IoPools, WorkClass},
+        work::{IoPools, IoScope},
     },
     prelude::*,
     service::storage::ResolvedStoragePath,
@@ -38,12 +38,12 @@ impl MediaInfoService {
     }
 
     /// 動画の情報を得る。画像のときは `UnsupportedType` にする。
-    pub async fn probe_video(&self, source: &ResolvedStoragePath, class: WorkClass) -> Result<VideoInfo> {
-        Ok(self.probe(source, class).await?.video()?.clone())
+    pub async fn probe_video(&self, source: &ResolvedStoragePath, io: IoScope<'_>) -> Result<VideoInfo> {
+        Ok(self.probe(source, io).await?.video()?.clone())
     }
 
     /// 拡張子で画像か動画かを決めて、メディア情報を得る。拡張子が表にない file は、動画として ffprobe に渡す。
-    pub async fn probe(&self, source: &ResolvedStoragePath, class: WorkClass) -> Result<MediaInfo> {
+    pub async fn probe(&self, source: &ResolvedStoragePath, io: IoScope<'_>) -> Result<MediaInfo> {
         let (key, fingerprint) = match source.entry_cache_key() {
             Some(key) => (key.to_hex(), None),
             None => {
@@ -69,9 +69,9 @@ impl MediaInfoService {
         if let Some(info) = self.cached(&key) {
             return Ok(info);
         }
-        let file = source.materialize_file(class).await?;
+        let file = source.materialize_file(io).await?;
         let name = Self::file_name(source);
-        let info = self.inspect(file.path(), name, class).await.map_err(|error| {
+        let info = self.inspect(file.path(), name, io).await.map_err(|error| {
             let kind = error.kind().clone();
             Error::from_error(error, kind).with_internal_message("cannot inspect media")
         })?;
@@ -85,7 +85,7 @@ impl MediaInfoService {
         Ok(info)
     }
 
-    async fn inspect(&self, file: &Path, name: &str, class: WorkClass) -> Result<MediaInfo> {
+    async fn inspect(&self, file: &Path, name: &str, io: IoScope<'_>) -> Result<MediaInfo> {
         let image = |width, height| {
             let content_type = MediaKind::content_type(name).unwrap_or("application/octet-stream").to_string();
             (content_type, width, height)
@@ -106,8 +106,7 @@ impl MediaInfoService {
                 let (width, height, exif) = self
                     .io_pools
                     .files()
-                    .ticket(class)
-                    .acquire()
+                    .acquire(io)
                     .await?
                     .run_blocking(move || -> Result<_> {
                         let (width, height) = ImageInspector::read_size(&path)
@@ -118,19 +117,12 @@ impl MediaInfoService {
                 Ok(to_info(image(width, height), 0, false, exif))
             }
             Some(MediaKind::FfmpegImage | MediaKind::HeifImage) => {
-                let probed = self.ffprobe.probe_image_info(file, class).await?;
+                let probed = self.ffprobe.probe_image_info(file, io.class()).await?;
                 let path = file.to_path_buf();
-                let exif = self
-                    .io_pools
-                    .files()
-                    .ticket(class)
-                    .acquire()
-                    .await?
-                    .run_blocking(move || ImageInspector::read_exif(&path))
-                    .await?;
+                let exif = self.io_pools.files().acquire(io).await?.run_blocking(move || ImageInspector::read_exif(&path)).await?;
                 Ok(to_info(image(probed.width, probed.height), probed.rotation, probed.has_alpha, exif))
             }
-            Some(MediaKind::Video) | None => Ok(MediaInfo::Video(self.ffprobe.probe_video_info(file, class).await?)),
+            Some(MediaKind::Video) | None => Ok(MediaInfo::Video(self.ffprobe.probe_video_info(file, io.class()).await?)),
         }
     }
 

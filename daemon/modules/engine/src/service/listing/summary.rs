@@ -19,7 +19,7 @@ use omnius_core_base::clock::Clock;
 use crate::model::{EntrySummary, EntryType};
 use crate::service::listing::{ListRequest, PageKind};
 use crate::{
-    core::work::{IoPools, WorkClass},
+    core::work::{IoPools, IoScope, WorkClass},
     perf_span,
     service::storage::ResolvedStoragePath,
 };
@@ -175,7 +175,7 @@ impl SummaryData {
     }
 
     async fn scan_traced(folder: &ResolvedStoragePath, root: &Path, include_hidden: bool, io_pools: &IoPools) -> Result<Self> {
-        let mut stream = folder.find_entry_summaries(WorkClass::Foreground).await?;
+        let mut stream = folder.find_entry_summaries(IoScope::detached(WorkClass::Foreground)).await?;
         let converter = EntryConverter::new(root);
         let mut entries = Vec::new();
         while let Some(entry) = stream.next().await {
@@ -190,8 +190,7 @@ impl SummaryData {
         }
         let data = io_pools
             .files()
-            .ticket(WorkClass::Foreground)
-            .acquire()
+            .acquire(IoScope::detached(WorkClass::Foreground))
             .await?
             .run_blocking(move || Self::new(entries))
             .await

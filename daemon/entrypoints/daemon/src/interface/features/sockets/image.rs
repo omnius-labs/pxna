@@ -33,7 +33,7 @@ mod tests {
         service::{
             storage::ArchiveOptions,
             thumbnail::ThumbnailOptions,
-            work::{WorkClass, WorkPermit},
+            work::{WorkClass, WorkPermit, WorkScope},
         },
     };
 
@@ -189,10 +189,16 @@ mod tests {
             count(&self.fixture._dir.path().join("state/thumbnail/files"))
         }
 
+        /// A scope that a permit can borrow for the rest of the test. It has no size, so nothing is leaked.
+        #[allow(clippy::disallowed_methods)]
+        fn scope() -> &'static mut WorkScope {
+            Box::leak(Box::new(WorkScope::new()))
+        }
+
         /// Takes every slot of the image pool, so that the jobs that ask for it wait. The shared slots go first, because Foreground
         /// does not start while Interactive runs.
         fn hold_all(&self) -> ImageSlots {
-            let take = |class| std::iter::from_fn(|| self.pool().try_acquire(class)).collect();
+            let take = |class| std::iter::from_fn(|| self.pool().try_acquire(Self::scope(), class)).collect();
             ImageSlots {
                 shared: take(WorkClass::Foreground),
                 interactive: take(WorkClass::Interactive),
@@ -202,8 +208,8 @@ mod tests {
 
     /// The slots of the image pool that a test has taken.
     struct ImageSlots {
-        shared: Vec<WorkPermit>,
-        interactive: Vec<WorkPermit>,
+        shared: Vec<WorkPermit<'static>>,
+        interactive: Vec<WorkPermit<'static>>,
     }
 
     /// An image the client has put together from its chunks.
@@ -681,7 +687,7 @@ mod tests {
         let (images, _) = Wire::read_images(&mut socket, 1).await?;
         assert_eq!(images[0].header.id, 0);
         // Background starts only when nothing above it runs or waits.
-        Wire::until(|| harness.pool().try_acquire(WorkClass::Background).is_some()).await;
+        Wire::until(|| harness.pool().try_acquire(Harness::scope(), WorkClass::Background).is_some()).await;
         assert_eq!(harness.cached_files(), 2 * one_job, "only one more job ran than the warm-up");
         Wire::expect_nothing_more(&mut socket, 10, "/photos/5.png").await?;
         Ok(())
