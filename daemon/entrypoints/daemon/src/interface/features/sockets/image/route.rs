@@ -42,7 +42,7 @@ impl ImageSocketRoute {
 
         let upgrade = match upgrade {
             Ok(upgrade) => upgrade,
-            Err(rejection) => return ApiError::from(Error::new(ErrorKind::InvalidInput).with_message(rejection.body_text())).into_response(),
+            Err(rejection) => return ApiError::from(Error::new(ErrorKind::InvalidInput).with_public_message(rejection.body_text())).into_response(),
         };
 
         let Some(slot) = state.image_sockets.open(&claims.session.id) else {

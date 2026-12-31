@@ -26,7 +26,7 @@ impl EntryKind {
             "image" => Ok(Self::Image),
             "video" => Ok(Self::Video),
             "other" => Ok(Self::Other),
-            _ => Err(Error::new(ErrorKind::InvalidInput).with_message(format!("kind must be folder, archive, image, video or other: {value}"))),
+            _ => Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("kind must be folder, archive, image, video or other: {value}"))),
         }
     }
 

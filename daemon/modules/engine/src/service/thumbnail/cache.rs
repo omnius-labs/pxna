@@ -9,23 +9,23 @@ use std::{
     time::Duration,
 };
 
-use sqlx::sqlite::SqlitePool;
 use tokio_util::bytes::Bytes;
 use tracing::Instrument as _;
 
-use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
-
 use crate::{perf_span, prelude::*};
+use repo::{ImageEntry, ThumbnailCacheRepo};
 
 use super::key::ThumbnailKey;
+
+mod repo;
 
 const DATABASE_FILE_NAME: &str = "cache.sqlite3";
 const FILES_DIR_NAME: &str = "files";
 const STAGING_DIR_NAME: &str = "staging";
-/// 利用順の更新を溜めてから索引へ書くまでの待ち時間。
+/// How long updates of the recency are collected before they are written to the index.
 const TOUCH_FLUSH_DELAY: Duration = Duration::from_millis(500);
 
-/// キャッシュの容量枠。サムネイルとスプライトシートは小さく、表示用画像は 1 桁大きいため、枠を分けて互いを追い出さないようにする。
+/// A share of the capacity. Images for display are ten times larger than thumbnails and sprite sheets, so each kind has its own share and does not evict the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheBucket {
     Thumbnail,
@@ -57,31 +57,31 @@ impl ThumbnailCacheOptions {
 
     fn validate(&self) -> Result<()> {
         if self.thumbnail_capacity_bytes == 0 || self.display_capacity_bytes == 0 {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("thumbnail cache capacities must be greater than zero"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("thumbnail cache capacities must be greater than zero"));
         }
         Ok(())
     }
 }
 
-/// キャッシュから読み出した画像。スプライトシートだけが `frame_count` を持つ。
+/// An image of the cache. Only a sprite sheet has a `frame_count`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedImage {
     pub bytes: Bytes,
     pub frame_count: Option<u32>,
 }
 
-/// 生成したサムネイルを再起動後も再利用するための永続 LRU キャッシュ。
+/// A persistent LRU cache of the generated thumbnails, so that a restart can reuse them.
 ///
-/// 索引は SQLite に、画像の実体は `files/<先頭 2 hex>/<key>` に置く。
-/// 古いものは容量枠ごとに `last_accessed` の小さい順に削除し、TTL は持たない。
+/// The index is in SQLite, and each image is at `files/<first 2 hex digits>/<key>`.
+/// Each bucket evicts the images used longest ago. There is no TTL.
 pub struct ThumbnailCache {
     root: PathBuf,
-    db: SqlitePool,
+    repo: ThumbnailCacheRepo,
     options: ThumbnailCacheOptions,
-    // 書き込みと eviction を直列にし、索引と実ファイルの食い違いを作らない。
+    // Writes and evictions run one at a time, so that the index and the files stay in step.
     lock: Arc<TokioMutex<()>>,
     last_accessed: AtomicI64,
-    // 読み出しの利用順は応答を待たせず、まとめて索引へ反映する。
+    // A read does not wait for its recency to be written: several are written to the index together.
     pending_touches: Arc<PendingTouches>,
 }
 
@@ -92,9 +92,9 @@ struct PendingTouches {
 }
 
 impl ThumbnailCache {
-    /// 初期化に失敗したら `root` を作り直してもう一度だけ試し、それでも失敗したら `DatabaseError` を返す。
+    /// When the initialization fails, recreates `root` and tries once more, and returns `DatabaseError` when that fails too.
     ///
-    /// キャッシュの中身は再生成できるため、破損で起動できなくなるより作り直すほうを選ぶ。
+    /// The contents can be generated again, so losing them is better than a daemon that a damaged cache keeps from starting.
     pub async fn open(root: &Path, options: ThumbnailCacheOptions) -> Result<Self> {
         options.validate()?;
 
@@ -113,37 +113,24 @@ impl ThumbnailCache {
     }
 
     pub async fn get(&self, key: &ThumbnailKey) -> Result<Option<CachedImage>> {
-        let row: Option<(Option<i64>,)> = sqlx::query_as("SELECT frame_count FROM entries WHERE key = ?1")
-            .bind(key.hex())
-            .fetch_optional(&self.db)
-            .instrument(perf_span!("thumbnail_cache_lookup"))
-            .await?;
-        let Some((frame_count,)) = row else {
+        let Some(frame_count) = self.repo.frame_count(key.hex()).instrument(perf_span!("thumbnail_cache_lookup")).await? else {
             return Ok(None);
         };
 
         let bytes = match tokio::fs::read(self.file_path(key)).instrument(perf_span!("thumbnail_cache_read")).await {
             Ok(bytes) => Bytes::from(bytes),
-            // eviction と競合して実ファイルが先に消えた場合は、ない扱いにする。
+            // An eviction can remove the file in between, which counts as a miss.
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
 
         self.touch_later(key);
-        Ok(Some(CachedImage {
-            bytes,
-            frame_count: frame_count.map(|count| count as u32),
-        }))
+        Ok(Some(CachedImage { bytes, frame_count }))
     }
 
     /// Whether the index has the key. It does not read the file or update the recency, so a caller can skip work that is already cached.
     pub async fn contains(&self, key: &ThumbnailKey) -> Result<bool> {
-        let row: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM entries WHERE key = ?1")
-            .bind(key.hex())
-            .fetch_optional(&self.db)
-            .instrument(perf_span!("thumbnail_cache_contains"))
-            .await?;
-        Ok(row.is_some())
+        self.repo.contains(key.hex()).instrument(perf_span!("thumbnail_cache_contains")).await
     }
 
     /// Stores several entries with one lock, one recency flush, one transaction, and one eviction per bucket.
@@ -157,7 +144,7 @@ impl ThumbnailCache {
             .map(|(_, bucket, image)| image.bytes.len() as u64 <= self.options.capacity(*bucket))
             .collect();
 
-        // 実ファイルは lock の外で staging に書き、公開と索引の更新だけを lock の中で行う。
+        // The files are written to staging outside the lock, which covers only their publication and the update of the index.
         let mut staged = Vec::new();
         for ((_, _, image), storable) in entries.iter().zip(&storable) {
             if !storable {
@@ -190,8 +177,8 @@ impl ThumbnailCache {
 
     async fn publish_staged(&self, entries: &[(&ThumbnailKey, CacheBucket, &CachedImage)], storable: &[bool], staged: &[PathBuf]) -> Result<()> {
         let _guard = self.lock.lock().await;
-        // eviction が最新の利用順で選ぶよう、溜めた更新を先に反映する。
-        Self::flush_touches(&self.db, &self.pending_touches).await?;
+        // The collected updates go first, so that the eviction sees the latest recency.
+        Self::flush_touches(&self.repo, &self.pending_touches).await?;
 
         let stored = entries.iter().zip(storable).filter(|(_, storable)| **storable).map(|(entry, _)| entry);
         for ((key, _, _), staged) in stored.clone().zip(staged) {
@@ -202,25 +189,21 @@ impl ThumbnailCache {
             tokio::fs::rename(staged, &published).await?;
         }
 
-        let mut transaction = self.db.begin().await?;
+        let mut rows = Vec::new();
         let mut buckets = Vec::new();
         for (key, bucket, image) in stored {
-            sqlx::query(
-                "INSERT INTO entries (key, bucket, size, frame_count, last_accessed) VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(key) DO UPDATE SET bucket = ?2, size = ?3, frame_count = ?4, last_accessed = ?5",
-            )
-            .bind(key.hex())
-            .bind(bucket.as_str())
-            .bind(image.bytes.len() as i64)
-            .bind(image.frame_count.map(i64::from))
-            .bind(self.next_access())
-            .execute(&mut *transaction)
-            .await?;
+            rows.push(ImageEntry {
+                key: key.hex(),
+                bucket: *bucket,
+                size: image.bytes.len() as u64,
+                frame_count: image.frame_count,
+                last_accessed: self.next_access(),
+            });
             if !buckets.contains(bucket) {
                 buckets.push(*bucket);
             }
         }
-        transaction.commit().await?;
+        self.repo.put_many(&rows).await?;
 
         for bucket in buckets {
             self.evict(bucket).await?;
@@ -233,52 +216,22 @@ impl ThumbnailCache {
     async fn try_open(root: &Path, options: ThumbnailCacheOptions) -> Result<Self> {
         tokio::fs::create_dir_all(root.join(FILES_DIR_NAME)).await?;
 
-        let connect_options = sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(root.join(DATABASE_FILE_NAME))
-            .create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            // The cache is regenerable, so a power loss may lose the latest entries; reconcile drops the rows whose files are gone.
-            .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
-            .busy_timeout(std::time::Duration::from_secs(10));
-        let db = SqlitePool::connect_with(connect_options).await?;
-        Self::migrate(&db).await?;
+        let repo = ThumbnailCacheRepo::open(&root.join(DATABASE_FILE_NAME)).await?;
+        let latest = repo.latest_access().await?;
 
         let cache = Self {
             root: root.to_path_buf(),
-            db,
+            repo,
             options,
             lock: Arc::new(TokioMutex::new(())),
-            last_accessed: AtomicI64::new(0),
+            last_accessed: AtomicI64::new(latest),
             pending_touches: Arc::default(),
         };
         cache.reconcile().await?;
-
-        let latest: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(last_accessed), 0) FROM entries").fetch_one(&cache.db).await?;
-        cache.last_accessed.store(latest, Ordering::SeqCst);
-
         Ok(cache)
     }
 
-    async fn migrate(db: &SqlitePool) -> Result<()> {
-        let requests = vec![MigrationRequest {
-            name: "2026-10-01_thumbnail_cache_init".to_string(),
-            queries: r#"
-CREATE TABLE IF NOT EXISTS entries (
-    key TEXT NOT NULL PRIMARY KEY,
-    bucket TEXT NOT NULL CHECK (bucket IN ('thumbnail', 'display')),
-    size INTEGER NOT NULL,
-    frame_count INTEGER,
-    last_accessed INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS index_entries_bucket_last_accessed ON entries(bucket, last_accessed);
-"#
-            .to_string(),
-        }];
-        SqliteMigrator::migrate(db, requests).await?;
-        Ok(())
-    }
-
-    /// rename と SQLite 更新をまたぐ atomicity がないため、片側だけ残った状態を起動時に回収する。
+    /// A rename and an update of SQLite are not atomic together, so an interrupted run can leave one without the other. Removes what is left.
     async fn reconcile(&self) -> Result<()> {
         let staging = self.root.join(STAGING_DIR_NAME);
         if let Err(error) = tokio::fs::remove_dir_all(&staging).await
@@ -288,9 +241,8 @@ CREATE INDEX IF NOT EXISTS index_entries_bucket_last_accessed ON entries(bucket,
         }
         tokio::fs::create_dir_all(&staging).await?;
 
-        let rows: Vec<String> = sqlx::query_scalar("SELECT key FROM entries").fetch_all(&self.db).await?;
         let mut known = HashSet::new();
-        for hex in rows {
+        for hex in self.repo.keys().await? {
             let file_exists = match ThumbnailKey::from_hex(&hex) {
                 Some(key) => tokio::fs::try_exists(self.file_path(&key)).await?,
                 None => false,
@@ -298,7 +250,7 @@ CREATE INDEX IF NOT EXISTS index_entries_bucket_last_accessed ON entries(bucket,
             if file_exists {
                 known.insert(hex);
             } else {
-                sqlx::query("DELETE FROM entries WHERE key = ?1").bind(&hex).execute(&self.db).await?;
+                self.repo.delete(&hex).await?;
             }
         }
 
@@ -320,25 +272,18 @@ CREATE INDEX IF NOT EXISTS index_entries_bucket_last_accessed ON entries(bucket,
         Ok(())
     }
 
-    /// 枠の合計が容量に収まるまで、その枠の古いものから削除する。呼び出し元が `lock` を持つ。
+    /// Deletes the images of the bucket used longest ago until the bucket fits its capacity. The caller holds `lock`.
     async fn evict(&self, bucket: CacheBucket) -> Result<()> {
-        let capacity = self.options.capacity(bucket) as i64;
+        let capacity = self.options.capacity(bucket);
         // The total is read once, and the size of each deleted entry is subtracted from it.
-        let mut total: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(size), 0) FROM entries WHERE bucket = ?1")
-            .bind(bucket.as_str())
-            .fetch_one(&self.db)
-            .await?;
+        let mut total = self.repo.total_size(bucket).await?;
         while total > capacity {
-            let oldest: Option<(String, i64)> = sqlx::query_as("SELECT key, size FROM entries WHERE bucket = ?1 ORDER BY last_accessed ASC LIMIT 1")
-                .bind(bucket.as_str())
-                .fetch_optional(&self.db)
-                .await?;
-            let Some((hex, size)) = oldest else {
+            let Some((hex, size)) = self.repo.oldest(bucket).await? else {
                 return Ok(());
             };
 
-            sqlx::query("DELETE FROM entries WHERE key = ?1").bind(&hex).execute(&self.db).await?;
-            total -= size;
+            self.repo.delete(&hex).await?;
+            total = total.saturating_sub(size);
             if let Some(key) = ThumbnailKey::from_hex(&hex)
                 && let Err(error) = tokio::fs::remove_file(self.file_path(&key)).await
                 && error.kind() != io::ErrorKind::NotFound
@@ -353,7 +298,7 @@ CREATE INDEX IF NOT EXISTS index_entries_bucket_last_accessed ON entries(bucket,
         self.root.join(FILES_DIR_NAME).join(&key.hex()[..2]).join(key.hex())
     }
 
-    /// 利用順の更新を溜め、遅延後にまとめて書く。応答はこの SQLite 書き込みを待たない。
+    /// Collects the update of the recency, and writes the collected ones together after a delay. The caller does not wait for the write.
     fn touch_later(&self, key: &ThumbnailKey) {
         self.pending_touches
             .entries
@@ -364,36 +309,27 @@ CREATE INDEX IF NOT EXISTS index_entries_bucket_last_accessed ON entries(bucket,
             return;
         }
 
-        let db = self.db.clone();
+        let repo = self.repo.clone();
         let lock = self.lock.clone();
         let pending = self.pending_touches.clone();
         tokio::spawn(async move {
             tokio::time::sleep(TOUCH_FLUSH_DELAY).await;
             let _guard = lock.lock().await;
             pending.scheduled.store(false, Ordering::SeqCst);
-            if let Err(error) = Self::flush_touches(&db, &pending).await {
+            if let Err(error) = Self::flush_touches(&repo, &pending).await {
                 warn!(error = ?error, "failed to update thumbnail cache recency");
             }
         });
     }
 
-    /// 溜めた利用順を 1 つのトランザクションで反映する。呼び出し元が `lock` を持つ。
-    async fn flush_touches(db: &SqlitePool, pending: &PendingTouches) -> Result<()> {
+    /// Writes the collected updates of the recency. The caller holds `lock`.
+    async fn flush_touches(repo: &ThumbnailCacheRepo, pending: &PendingTouches) -> Result<()> {
         let touches = std::mem::take(&mut *pending.entries.lock().unwrap_or_else(|e| e.into_inner()));
         if touches.is_empty() {
             return Ok(());
         }
 
-        let mut transaction = db.begin().await?;
-        for (hex, access) in &touches {
-            sqlx::query("UPDATE entries SET last_accessed = MAX(last_accessed, ?2) WHERE key = ?1")
-                .bind(hex)
-                .bind(access)
-                .execute(&mut *transaction)
-                .await?;
-        }
-        transaction.commit().await?;
-        Ok(())
+        repo.touch_many(&touches).await
     }
 
     fn next_access(&self) -> i64 {
@@ -401,7 +337,7 @@ CREATE INDEX IF NOT EXISTS index_entries_bucket_last_accessed ON entries(bucket,
     }
 
     fn init_error(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
-        Error::from_error(error, ErrorKind::DatabaseError).with_internal_message("failed to initialize the thumbnail cache")
+        Error::from_error(error, ErrorKind::DatabaseError).with_message("failed to initialize the thumbnail cache")
     }
 }
 
@@ -595,14 +531,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let cache = ThumbnailCache::open(dir.path(), OPTIONS).await?;
         put(&cache, 1, CacheBucket::Thumbnail, image(4, None)).await?;
-        let before: i64 = sqlx::query_scalar("SELECT last_accessed FROM entries").fetch_one(&cache.db).await?;
+        let before = cache.repo.latest_access().await?;
 
         assert!(cache.get(&key(1)).await?.is_some());
-        let immediately: i64 = sqlx::query_scalar("SELECT last_accessed FROM entries").fetch_one(&cache.db).await?;
-        assert_eq!(immediately, before, "a read does not wait for the index to be written");
+        assert_eq!(cache.repo.latest_access().await?, before, "a read does not wait for the index to be written");
 
         let flushed = async {
-            while sqlx::query_scalar::<_, i64>("SELECT last_accessed FROM entries").fetch_one(&cache.db).await? <= before {
+            while cache.repo.latest_access().await? <= before {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             TestResult::Ok(())

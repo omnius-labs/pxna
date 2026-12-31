@@ -9,36 +9,35 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use sqlx::{Row as _, sqlite::SqlitePool};
-
-use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
-
 use crate::{core::nfs::MaterializedFile, prelude::*};
+use repo::{ExtractedEntry, ExtractionCacheRepo};
 
 use super::identity::{ArchiveIdentity, EntryCacheKey};
+
+mod repo;
 
 const DATABASE_FILE_NAME: &str = "cache.sqlite3";
 const FILES_DIR_NAME: &str = "files";
 const STAGING_DIR_NAME: &str = "staging";
 
-/// archive から取り出した entry を daemon の再起動後も再利用するための永続 LRU cache。
+/// A persistent LRU cache of the Entries extracted from archives, so that a restart of the daemon can reuse them.
 ///
-/// metadata は SQLite に、file の実体は `files/<先頭 2 hex>/<key>` に置く。
-/// `MaterializedFile` の clone が生存している entry は eviction の対象から外す。
+/// The metadata is in SQLite, and each file is at `files/<first 2 hex digits>/<key>`.
+/// An entry is not evicted while a clone of its `MaterializedFile` is alive.
 pub struct ExtractionCache {
     root: PathBuf,
-    db: SqlitePool,
+    repo: ExtractionCacheRepo,
     capacity_bytes: u64,
     leases: Arc<CacheLeaseTable>,
-    // lookup、publish、eviction を直列にし、lease を取る前に file が消える競合を防ぐ。
+    // Lookups, publications and evictions run one at a time, so that a file does not disappear before its lease is taken.
     lock: TokioMutex<()>,
     last_accessed: AtomicI64,
 }
 
 impl ExtractionCache {
-    /// 初期化に失敗したら `root` を作り直してもう一度だけ試し、それでも失敗したら `DatabaseError` を返す。
+    /// When the initialization fails, recreates `root` and tries once more, and returns `DatabaseError` when that fails too.
     ///
-    /// cache の中身は再生成できるため、corruption で起動できなくなるより作り直すほうを選ぶ。
+    /// The contents can be extracted again, so losing them is better than a daemon that a damaged cache keeps from starting.
     pub async fn open(root: &Path, capacity_bytes: u64) -> Result<Self> {
         let first = match Self::try_open(root, capacity_bytes).await {
             Ok(cache) => return Ok(cache),
@@ -58,16 +57,16 @@ impl ExtractionCache {
         self.root.join(STAGING_DIR_NAME)
     }
 
-    /// cache hit なら lease 付きの file を返し、`last_accessed` を更新する。
+    /// Returns the cached file with a lease and updates its last access, or `None` when it is not cached.
     pub async fn lookup(&self, key: &EntryCacheKey, archive: &ArchiveIdentity, inner_path: &str) -> Result<Option<MaterializedFile>> {
         let _lock = self.lock.lock().await;
         self.lookup_locked(key, archive, inner_path).await
     }
 
-    /// 検証済みの staging file を cache へ登録し、lease 付きの file を返す。
+    /// Registers a verified staging file, and returns it with a lease.
     ///
-    /// 容量が足りない場合や登録に失敗した場合も、staging file を lease 専用 temp として返し、
-    /// 呼び出し元の読み取りは成功させる。
+    /// When there is no room or the registration fails, the file is returned as a temporary one of its own lease,
+    /// so that the caller can still read it.
     pub async fn publish(&self, key: &EntryCacheKey, archive: &ArchiveIdentity, inner_path: &str, staged: PathBuf, size: u64) -> MaterializedFile {
         if size > self.capacity_bytes {
             return MaterializedFile::owned_temp(staged);
@@ -108,8 +107,8 @@ impl ExtractionCache {
             return MaterializedFile::owned_temp(staged);
         }
 
-        if let Err(error) = self.insert_row(key, archive, inner_path, size).await {
-            // row のない file は次の起動時の reconciliation でも回収されるが、ここで lease 専用 temp にして即座に消す。
+        if let Err(error) = self.register(key, archive, inner_path, size).await {
+            // The next open would remove a file without a row too, but as a temporary file it goes as soon as its lease ends.
             warn!(error = ?error, "failed to register archive extraction cache entry");
             return MaterializedFile::owned_temp(path);
         }
@@ -122,50 +121,22 @@ impl ExtractionCache {
     async fn try_open(root: &Path, capacity_bytes: u64) -> Result<Self> {
         tokio::fs::create_dir_all(root.join(FILES_DIR_NAME)).await?;
 
-        let options = sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(root.join(DATABASE_FILE_NAME))
-            .create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .busy_timeout(std::time::Duration::from_secs(10));
-        let db = SqlitePool::connect_with(options).await?;
-        Self::migrate(&db).await?;
+        let repo = ExtractionCacheRepo::open(&root.join(DATABASE_FILE_NAME)).await?;
+        let latest = repo.latest_access().await?;
 
         let cache = Self {
             root: root.to_path_buf(),
-            db,
+            repo,
             capacity_bytes,
             leases: Arc::new(CacheLeaseTable::default()),
             lock: TokioMutex::new(()),
-            last_accessed: AtomicI64::new(0),
+            last_accessed: AtomicI64::new(latest),
         };
         cache.reconcile().await?;
-
-        let latest: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(last_accessed), 0) FROM entries").fetch_one(&cache.db).await?;
-        cache.last_accessed.store(latest, Ordering::SeqCst);
-
         Ok(cache)
     }
 
-    async fn migrate(db: &SqlitePool) -> Result<()> {
-        let requests = vec![MigrationRequest {
-            name: "2026-09-23_archive_extraction_cache_init".to_string(),
-            queries: r#"
-CREATE TABLE IF NOT EXISTS entries (
-    key TEXT NOT NULL PRIMARY KEY,
-    archive_identity TEXT NOT NULL,
-    inner_path TEXT NOT NULL,
-    size INTEGER NOT NULL,
-    last_accessed INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS index_entries_last_accessed ON entries(last_accessed);
-"#
-            .to_string(),
-        }];
-        SqliteMigrator::migrate(db, requests).await?;
-        Ok(())
-    }
-
-    /// rename と SQLite 更新をまたぐ atomicity がないため、片側だけ残った状態を起動時に回収する。
+    /// A rename and an update of SQLite are not atomic together, so an interrupted run can leave one without the other. Removes what is left.
     async fn reconcile(&self) -> Result<()> {
         let staging = self.staging_dir();
         if let Err(error) = tokio::fs::remove_dir_all(&staging).await
@@ -175,9 +146,8 @@ CREATE INDEX IF NOT EXISTS index_entries_last_accessed ON entries(last_accessed)
         }
         tokio::fs::create_dir_all(&staging).await?;
 
-        let rows: Vec<String> = sqlx::query_scalar("SELECT key FROM entries").fetch_all(&self.db).await?;
         let mut known = HashSet::new();
-        for hex in rows {
+        for hex in self.repo.keys().await? {
             let file_exists = match EntryCacheKey::from_hex(&hex) {
                 Some(key) => tokio::fs::try_exists(self.file_path(&key)).await?,
                 None => false,
@@ -185,7 +155,7 @@ CREATE INDEX IF NOT EXISTS index_entries_last_accessed ON entries(last_accessed)
             if file_exists {
                 known.insert(hex);
             } else {
-                sqlx::query("DELETE FROM entries WHERE key = ?1").bind(&hex).execute(&self.db).await?;
+                self.repo.delete(&hex).await?;
             }
         }
 
@@ -211,48 +181,35 @@ CREATE INDEX IF NOT EXISTS index_entries_last_accessed ON entries(last_accessed)
     }
 
     async fn lookup_locked(&self, key: &EntryCacheKey, archive: &ArchiveIdentity, inner_path: &str) -> Result<Option<MaterializedFile>> {
-        let row = sqlx::query("SELECT archive_identity, inner_path FROM entries WHERE key = ?1")
-            .bind(key.to_hex())
-            .fetch_optional(&self.db)
-            .await?;
-        let Some(row) = row else {
+        let hex = key.to_hex();
+        let Some((stored_archive, stored_inner_path)) = self.repo.origin(&hex).await? else {
             return Ok(None);
         };
-        let stored_archive: String = row.try_get("archive_identity")?;
-        let stored_inner_path: String = row.try_get("inner_path")?;
         if stored_archive != archive.to_hex() || stored_inner_path != inner_path {
             return Ok(None);
         }
 
         let path = self.file_path(key);
         if !tokio::fs::try_exists(&path).await? {
-            sqlx::query("DELETE FROM entries WHERE key = ?1").bind(key.to_hex()).execute(&self.db).await?;
+            self.repo.delete(&hex).await?;
             return Ok(None);
         }
 
-        sqlx::query("UPDATE entries SET last_accessed = ?2 WHERE key = ?1")
-            .bind(key.to_hex())
-            .bind(self.next_access())
-            .execute(&self.db)
-            .await?;
+        self.repo.set_last_accessed(&hex, self.next_access()).await?;
 
         Ok(Some(self.lease(key, path)))
     }
 
-    /// `incoming` を加えても容量に収まるまで、lease のない古い entry から削除する。
+    /// Deletes the entries without a lease, the one used longest ago first, until `incoming` more bytes fit.
     ///
-    /// lease 中の entry しか残らず収まらない場合は `false` を返す。
+    /// Returns `false` when they do not fit even though only leased entries are left.
     async fn make_room(&self, incoming: u64) -> Result<bool> {
-        let used: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(size), 0) FROM entries").fetch_one(&self.db).await?;
-        let mut used = used as u64;
+        let mut used = self.repo.total_size().await?;
         if used + incoming <= self.capacity_bytes {
             return Ok(true);
         }
 
-        let rows = sqlx::query("SELECT key, size FROM entries ORDER BY last_accessed ASC").fetch_all(&self.db).await?;
-        for row in rows {
-            let hex: String = row.try_get("key")?;
-            let size: i64 = row.try_get("size")?;
+        for (hex, size) in self.repo.sizes_by_last_access().await? {
             let Some(key) = EntryCacheKey::from_hex(&hex) else {
                 continue;
             };
@@ -260,10 +217,10 @@ CREATE INDEX IF NOT EXISTS index_entries_last_accessed ON entries(last_accessed)
                 continue;
             }
 
-            // file を先に消す。row だけ残っても lookup と reconciliation が miss として扱う。
+            // The file goes first: a row that is left alone counts as a miss, and is removed later.
             Self::remove_path(&self.file_path(&key)).await?;
-            sqlx::query("DELETE FROM entries WHERE key = ?1").bind(&hex).execute(&self.db).await?;
-            used = used.saturating_sub(size as u64);
+            self.repo.delete(&hex).await?;
+            used = used.saturating_sub(size);
             if used + incoming <= self.capacity_bytes {
                 return Ok(true);
             }
@@ -272,21 +229,16 @@ CREATE INDEX IF NOT EXISTS index_entries_last_accessed ON entries(last_accessed)
         Ok(false)
     }
 
-    async fn insert_row(&self, key: &EntryCacheKey, archive: &ArchiveIdentity, inner_path: &str, size: u64) -> Result<()> {
-        sqlx::query(
-            r#"
-INSERT OR REPLACE INTO entries (key, archive_identity, inner_path, size, last_accessed)
-VALUES (?1, ?2, ?3, ?4, ?5)
-"#,
-        )
-        .bind(key.to_hex())
-        .bind(archive.to_hex())
-        .bind(inner_path)
-        .bind(size as i64)
-        .bind(self.next_access())
-        .execute(&self.db)
-        .await?;
-        Ok(())
+    async fn register(&self, key: &EntryCacheKey, archive: &ArchiveIdentity, inner_path: &str, size: u64) -> Result<()> {
+        self.repo
+            .put(ExtractedEntry {
+                key: &key.to_hex(),
+                archive_identity: &archive.to_hex(),
+                inner_path,
+                size,
+                last_accessed: self.next_access(),
+            })
+            .await
     }
 
     fn lease(&self, key: &EntryCacheKey, path: PathBuf) -> MaterializedFile {
@@ -298,7 +250,7 @@ VALUES (?1, ?2, ?3, ?4, ?5)
         self.root.join(FILES_DIR_NAME).join(&hex[..2]).join(hex)
     }
 
-    /// 壁時計が戻っても LRU の順序が崩れないよう、単調増加させる。
+    /// Always increases, so that the LRU order holds even when the wall clock goes back.
     fn next_access(&self) -> i64 {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|duration| duration.as_nanos() as i64).unwrap_or(0);
         let mut current = self.last_accessed.load(Ordering::SeqCst);
@@ -333,11 +285,11 @@ VALUES (?1, ?2, ?3, ?4, ?5)
     where
         E: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        Error::from_error(error, ErrorKind::DatabaseError).with_internal_message("failed to initialize archive extraction cache")
+        Error::from_error(error, ErrorKind::DatabaseError).with_message("failed to initialize archive extraction cache")
     }
 }
 
-/// cache entry ごとに生存している lease の数を数える。
+/// Counts the live leases of each cache entry.
 #[derive(Default)]
 struct CacheLeaseTable {
     counts: Mutex<HashMap<EntryCacheKey, usize>>,
@@ -349,7 +301,7 @@ impl CacheLeaseTable {
     }
 }
 
-/// `MaterializedFile` の lease として保持され、drop されると lease を返す。
+/// Held by a `MaterializedFile`, and gives the lease back when it is dropped.
 struct CacheLease {
     table: Arc<CacheLeaseTable>,
     key: EntryCacheKey,
@@ -399,8 +351,8 @@ mod tests {
         Ok(cache.publish(&key, &archive(), inner_path, staged, content.len() as u64).await)
     }
 
-    async fn row_count(cache: &ExtractionCache) -> TestResult<i64> {
-        Ok(sqlx::query_scalar("SELECT COUNT(*) FROM entries").fetch_one(&cache.db).await?)
+    async fn row_count(cache: &ExtractionCache) -> TestResult<usize> {
+        Ok(cache.repo.keys().await?.len())
     }
 
     #[tokio::test]
@@ -482,7 +434,7 @@ mod tests {
         {
             let cache = ExtractionCache::open(&root, 1024).await?;
             drop(publish(&cache, "a.txt", b"alpha").await?);
-            cache.db.close().await;
+            cache.repo.db.close().await;
         }
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(root.join(format!("{DATABASE_FILE_NAME}{suffix}")));
@@ -516,7 +468,7 @@ mod tests {
             std::fs::write(&file_only, b"file")?;
 
             let staged = stage(&cache, b"staged").await?;
-            cache.db.close().await;
+            cache.repo.db.close().await;
             (row_only, file_only, staged)
         };
 

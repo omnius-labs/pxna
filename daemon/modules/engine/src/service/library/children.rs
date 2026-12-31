@@ -130,7 +130,7 @@ impl LibraryBrowser {
     {
         let unknown = || ChildProbe::unknown();
         let deadline = Instant::now() + Duration::from_millis(50);
-        let Some(probe) = self.budget.try_probe() else {
+        let Some(probe) = self.io_pools.try_probe() else {
             return unknown();
         };
         let WorkProbe { worker, stream } = probe;
@@ -158,7 +158,7 @@ mod tests {
     use crate::{
         core::{
             nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
-            work::{WorkBudget, WorkClass},
+            work::{IoPools, IoScope, WorkClass},
         },
         service::storage::StorageService,
     };
@@ -169,11 +169,11 @@ mod tests {
     /// A browser of the Library at `root`, and the directory of its state.
     pub(super) async fn browser(root: &Path) -> (tempfile::TempDir, LibraryBrowser) {
         let (state, snapshots) = snapshots(Default::default(), Arc::new(ClockUtc)).await;
-        let budget = Arc::new(WorkBudget::default());
+        let io_pools = Arc::new(IoPools::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let storage = Arc::new(StorageService::new(
-            Arc::new(FileStorageLocal::new(tsid, budget.clone())),
-            Arc::new(ArchiveRuntime::new(Default::default(), budget.clone()).unwrap()),
+            Arc::new(FileStorageLocal::new(tsid, io_pools.clone())),
+            Arc::new(ArchiveRuntime::new(Default::default(), io_pools.clone()).unwrap()),
         ));
         let browser = LibraryBrowser::new(
             &[LibraryConfig {
@@ -186,7 +186,7 @@ mod tests {
             4,
             snapshots,
             Arc::new(NameIndex::disabled()),
-            budget,
+            io_pools,
         );
         (state, browser)
     }
@@ -267,7 +267,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let (_state, browser) = browser(dir.path()).await;
-        let budget = browser.budget.clone();
+        let io_pools = browser.io_pools.clone();
         let (release, wait) = std::sync::mpsc::channel();
         let (started, ready) = tokio::sync::oneshot::channel();
         let (stopped, ended) = tokio::sync::oneshot::channel();
@@ -281,12 +281,12 @@ mod tests {
         tokio::pin!(probe);
         tokio::select! { _ = ready => {}, _ = &mut probe => panic!("worker must start") }
         assert_eq!(probe.await.has_children, None);
-        assert!(budget.try_probe().is_none());
-        let foreground = tokio::time::timeout(HANG, budget.io().ticket(WorkClass::Foreground).acquire()).await??;
+        assert!(io_pools.try_probe().is_none());
+        let foreground = tokio::time::timeout(HANG, io_pools.files().acquire(IoScope::detached(WorkClass::Foreground))).await??;
         release.send(())?;
         tokio::time::timeout(HANG, ended).await??;
         drop(foreground);
-        let _next = tokio::time::timeout(HANG, budget.io().ticket(WorkClass::Background).acquire()).await??;
+        let _next = tokio::time::timeout(HANG, io_pools.files().acquire(IoScope::detached(WorkClass::Background))).await??;
         Ok(())
     }
 }

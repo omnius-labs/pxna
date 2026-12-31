@@ -240,8 +240,8 @@ impl ListingSnapshots {
         self.summaries.invalidate(invalidation).await;
     }
 
-    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &std::path::Path, budget: Arc<crate::core::work::WorkBudget>) -> Arc<Self> {
-        let summaries = SummaryIndex::open(config.clone(), clock.clone(), dir, budget).await;
+    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &std::path::Path, io_pools: Arc<crate::core::work::IoPools>) -> Arc<Self> {
+        let summaries = SummaryIndex::open(config.clone(), clock.clone(), dir, io_pools).await;
         Self::from_parts(config, clock, summaries)
     }
 

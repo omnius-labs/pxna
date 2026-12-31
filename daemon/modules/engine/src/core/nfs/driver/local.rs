@@ -1,7 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Instant, SystemTime},
+    time::Instant,
 };
 
 use async_trait::async_trait;
@@ -15,10 +15,10 @@ use omnius_core_base::tsid::TsidProvider;
 use crate::{
     core::{
         nfs::{
-            ConflictPolicy, LiveStagingSet, MaterializedFile, Publish, STAGING_MAX_AGE, StagingFile, StagingPublisher, StagingSweeper,
+            ConflictPolicy, ConflictRename, DiskSync, MaterializedFile, Publish, StagingArea, StagingFile, SymlinkPolicy,
             driver::{FileStorageDriver, FsEntryStream, FsEntrySummaryStream},
         },
-        work::{WorkBudget, WorkClass},
+        work::{IoPools, IoScope},
     },
     model::{FsEntry, FsEntryDetail, FsMetadata},
     perf_span,
@@ -35,35 +35,32 @@ use listing::LocalListingRuntime;
 /// 受け取る path は UTF-8 の absolute path であり、`canonicalize` は要求しない。
 /// source がまだ存在しない copy destination も同じ表現で扱う。
 pub struct FileStorageLocal {
-    tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
-    live_staging: LiveStagingSet,
+    staging: StagingArea,
     listing: Arc<LocalListingRuntime>,
 }
 
 impl FileStorageLocal {
-    pub fn new(tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>, budget: Arc<WorkBudget>) -> Self {
+    pub fn new(tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>, io_pools: Arc<IoPools>) -> Self {
         Self {
-            tsid_provider,
-            live_staging: Arc::new(Mutex::new(Default::default())),
-            listing: Arc::new(LocalListingRuntime::new(budget)),
+            staging: StagingArea::new(tsid_provider),
+            listing: Arc::new(LocalListingRuntime::new(io_pools)),
         }
     }
 
-    /// `dir` に残った孤児 staging を回収する。
-    ///
-    /// staging を作るたびではなく、ツリー copy や upload といった Operation が destination
-    /// directory ごとに 1 回だけ呼ぶ。1 file ごとに走査すると、entry 数の多いフォルダで
-    /// 走査回数が file 数に比例して増えるためである。
-    pub async fn sweep_staging(&self, dir: &str) -> Result<u64> {
-        let older_than = SystemTime::now().checked_sub(STAGING_MAX_AGE).unwrap_or(SystemTime::UNIX_EPOCH);
-        StagingSweeper::sweep(Path::new(dir), &self.live_staging, older_than).await
+    /// Forces the name of the entry at `path` to the disk, where the OS can.
+    pub async fn sync_name(&self, path: &str) -> Result<()> {
+        let dir = Path::new(path)
+            .parent()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("path has no parent: {path}")))?
+            .to_path_buf();
+        tokio::task::spawn_blocking(move || DiskSync::dir(&dir)).await?.map_err(|e| Self::io_error(e, path))
     }
 
     fn to_utf8(path: &Path) -> Result<String> {
         // lossy にすると表示名が実体と一致せず、正規化後の path が衝突し得る。
         path.to_str()
             .map(str::to_string)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("path is not valid UTF-8: {}", path.to_string_lossy())))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("path is not valid UTF-8: {}", path.to_string_lossy())))
     }
 
     fn to_fs_metadata(meta: &std::fs::Metadata) -> FsMetadata {
@@ -85,7 +82,7 @@ impl FileStorageLocal {
                 archive: ArchiveFormat::supports_path(path),
             })
         } else {
-            Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("unsupported entry: {path}")))
+            Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("unsupported entry: {path}")))
         }
     }
 
@@ -95,36 +92,29 @@ impl FileStorageLocal {
             std::io::ErrorKind::AlreadyExists => ErrorKind::AlreadyExists,
             _ => ErrorKind::IoError,
         };
-        Error::from_error(error, kind).with_internal_message(format!("io operation failed: {path}"))
+        Error::from_error(error, kind).with_message(format!("io operation failed: {path}"))
     }
 }
 
 #[async_trait]
 impl FileStorageDriver for FileStorageLocal {
-    async fn get_entry(&self, path: &str, _class: WorkClass) -> Result<FsEntry> {
-        // 操作対象として直接指名された path なので symlink を追跡する。
-        let meta = tokio::fs::metadata(path).await.map_err(|e| Self::io_error(e, path))?;
-
-        Ok(FsEntry {
-            path: path.to_string(),
-            meta: Self::to_fs_metadata(&meta),
-            detail: Self::to_file_or_dir_detail(&meta, path)?,
-        })
+    async fn get_entry(&self, path: &str, symlink: SymlinkPolicy, io: IoScope<'_>) -> Result<FsEntry> {
+        self.listing.read_entry(path, symlink, io).await
     }
 
-    async fn find_entries(&self, path: &str, recursive: bool, class: WorkClass) -> Result<FsEntryStream> {
+    async fn find_entries<'a>(&self, path: &str, recursive: bool, io: IoScope<'a>) -> Result<FsEntryStream<'a>> {
         let root = PathBuf::from(path);
 
         let meta = tokio::fs::metadata(&root).await.map_err(|e| Self::io_error(e, path))?;
         if !meta.is_dir() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a directory: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a directory: {path}")));
         }
 
         let runtime = self.listing.clone();
         Ok(Box::pin(async_stream::try_stream! {
             let cancellation = CancellationToken::new();
             let _cancel_on_drop = cancellation.clone().drop_guard();
-            let _scan_permit = runtime.enter(class).await?;
+            let _scan_permit = runtime.enter(io).await?;
             let span = perf_span!("local_listing", recursive, entry_count = Empty, enumeration_sec = Empty, metadata_sec = Empty);
             let mut enumeration_sec = 0.0;
             let mut metadata_sec = 0.0;
@@ -132,13 +122,13 @@ impl FileStorageDriver for FileStorageLocal {
             let mut stack = vec![root];
             while let Some(dir) = stack.pop() {
                 let enumeration_started = Instant::now();
-                let read_dir = runtime.open_directory(dir, cancellation.clone(), class).await?;
+                let read_dir = runtime.open_directory(dir, cancellation.clone(), io).await?;
                 enumeration_sec += enumeration_started.elapsed().as_secs_f64();
                 loop {
                     let mut paths = Vec::with_capacity(LocalListingRuntime::BATCH_SIZE * LocalListingRuntime::PARALLEL_BATCHES);
                     let enumeration_started = Instant::now();
                     for _ in 0..LocalListingRuntime::PARALLEL_BATCHES {
-                        let batch = runtime.read_paths(read_dir.clone(), cancellation.clone(), class).await?;
+                        let batch = runtime.read_paths(read_dir.clone(), cancellation.clone(), io).await?;
                         let count = batch.len();
                         paths.extend(batch);
                         if count < LocalListingRuntime::BATCH_SIZE { break; }
@@ -147,7 +137,7 @@ impl FileStorageDriver for FileStorageLocal {
                     if paths.is_empty() { break; }
                     let chunks: Vec<_> = paths.chunks(LocalListingRuntime::BATCH_SIZE).map(|chunk| chunk.to_vec()).collect();
                     let mut batches = futures::stream::iter(chunks)
-                        .map(|paths| runtime.read_batch(paths, cancellation.clone(), class))
+                        .map(|paths| runtime.read_batch(paths, cancellation.clone(), io))
                         .buffered(LocalListingRuntime::PARALLEL_BATCHES);
                     while let Some(batch) = batches.next().await {
                         let batch = batch?;
@@ -167,26 +157,22 @@ impl FileStorageDriver for FileStorageLocal {
         }))
     }
 
-    async fn get_listing_entry(&self, path: &str, class: WorkClass) -> Result<FsEntry> {
-        self.listing.read_entry(path, class).await
-    }
-
-    async fn find_entry_summaries(&self, path: &str, class: WorkClass) -> Result<FsEntrySummaryStream> {
+    async fn find_entry_summaries<'a>(&self, path: &str, io: IoScope<'a>) -> Result<FsEntrySummaryStream<'a>> {
         let root = PathBuf::from(path);
         let meta = tokio::fs::metadata(&root).await.map_err(|error| Self::io_error(error, path))?;
         if !meta.is_dir() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a directory: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a directory: {path}")));
         }
         let runtime = self.listing.clone();
         Ok(Box::pin(async_stream::try_stream! {
             let cancellation = CancellationToken::new();
             let _cancel_on_drop = cancellation.clone().drop_guard();
-            let _scan_permit = runtime.enter(class).await?;
+            let _scan_permit = runtime.enter(io).await?;
             let span = perf_span!("local_summary_listing", entry_count = Empty);
-            let directory = runtime.open_directory(root, cancellation.clone(), class).await?;
+            let directory = runtime.open_directory(root, cancellation.clone(), io).await?;
             let mut entry_count = 0_u64;
             loop {
-                let batch = runtime.read_summaries(directory.clone(), cancellation.clone(), class).await?;
+                let batch = runtime.read_summaries(directory.clone(), cancellation.clone(), io).await?;
                 if batch.is_empty() { break; }
                 entry_count += batch.len() as u64;
                 for entry in batch { yield entry; }
@@ -195,7 +181,7 @@ impl FileStorageDriver for FileStorageLocal {
         }))
     }
 
-    async fn exists_file(&self, path: &str, _class: WorkClass) -> Result<bool> {
+    async fn exists_file(&self, path: &str, _io: IoScope<'_>) -> Result<bool> {
         match tokio::fs::metadata(path).await {
             Ok(meta) => Ok(meta.is_file()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -203,7 +189,7 @@ impl FileStorageDriver for FileStorageLocal {
         }
     }
 
-    async fn exists_dir(&self, path: &str, _class: WorkClass) -> Result<bool> {
+    async fn exists_dir(&self, path: &str, _io: IoScope<'_>) -> Result<bool> {
         match tokio::fs::metadata(path).await {
             Ok(meta) => Ok(meta.is_dir()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -211,19 +197,18 @@ impl FileStorageDriver for FileStorageLocal {
         }
     }
 
-    async fn materialize_file(&self, path: &str, _class: WorkClass) -> Result<MaterializedFile> {
+    async fn materialize_file(&self, path: &str, _io: IoScope<'_>) -> Result<MaterializedFile> {
         let meta = tokio::fs::metadata(path).await.map_err(|e| Self::io_error(e, path))?;
         if !meta.is_file() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a file: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a file: {path}")));
         }
 
         // local file はすでに物理 file なので、lease は何もしない。
         Ok(MaterializedFile::borrowed(path))
     }
 
-    async fn create_staging(&self, dst_dir: &str) -> Result<StagingFile> {
-        let tsid = self.tsid_provider.lock().create().to_string();
-        StagingFile::create(Path::new(dst_dir), &tsid, self.live_staging.clone()).await
+    async fn create_staging(&self, dst: &str) -> Result<StagingFile> {
+        self.staging.create(Path::new(dst)).await
     }
 
     async fn make_dir(&self, path: &str) -> Result<()> {
@@ -240,7 +225,7 @@ impl FileStorageDriver for FileStorageLocal {
     }
 
     async fn rename(&self, src: &str, dst: &str, conflict: ConflictPolicy) -> Result<Publish> {
-        StagingPublisher::apply(Path::new(src).to_path_buf(), Path::new(dst).to_path_buf(), conflict).await
+        ConflictRename::apply(Path::new(src).to_path_buf(), Path::new(dst).to_path_buf(), conflict).await
     }
 }
 
@@ -252,7 +237,7 @@ mod tests {
     use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
 
     use crate::{
-        core::nfs::{ConflictPolicy, STAGING_PREFIX},
+        core::{nfs::ConflictPolicy, work::WorkClass},
         model::FsEntryKind,
     };
 
@@ -260,14 +245,14 @@ mod tests {
 
     fn driver() -> FileStorageLocal {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        FileStorageLocal::new(tsid_provider, Arc::new(WorkBudget::default()))
+        FileStorageLocal::new(tsid_provider, Arc::new(IoPools::default()))
     }
 
     fn s(path: &Path) -> String {
         path.to_str().unwrap().to_string()
     }
 
-    async fn collect(stream: FsEntryStream) -> Result<Vec<FsEntry>> {
+    async fn collect(stream: FsEntryStream<'_>) -> Result<Vec<FsEntry>> {
         let mut entries: Vec<FsEntry> = stream.collect::<Vec<_>>().await.into_iter().collect::<Result<Vec<_>>>()?;
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
@@ -310,7 +295,7 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("missing"), dir.path().join("link.zip"))?;
         let driver = driver();
         let summaries = driver
-            .find_entry_summaries(&s(dir.path()), WorkClass::Foreground)
+            .find_entry_summaries(&s(dir.path()), IoScope::detached(WorkClass::Foreground))
             .await?
             .collect::<Vec<_>>()
             .await
@@ -321,9 +306,9 @@ mod tests {
         assert_eq!(link.kind, FsEntryKind::Link);
         assert!(!link.archive);
         assert!(summaries.iter().any(|entry| entry.path.ends_with("image.zip") && entry.archive));
-        let detail = driver.get_listing_entry(&link.path, WorkClass::Foreground).await?;
+        let detail = driver.get_entry(&link.path, SymlinkPolicy::NoFollow, IoScope::detached(WorkClass::Foreground)).await?;
         assert!(matches!(detail.detail, FsEntryDetail::Link { target_kind: None, .. }));
-        assert!(driver.get_entry(&link.path, WorkClass::Foreground).await.is_err());
+        assert!(driver.get_entry(&link.path, SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await.is_err());
         Ok(())
     }
 
@@ -336,39 +321,10 @@ mod tests {
         let driver = driver();
         let name = std::ffi::OsString::from_vec(vec![0xff]);
         std::fs::write(dir.path().join(&name), b"")?;
-        let mut stream = driver.find_entry_summaries(&s(dir.path()), WorkClass::Foreground).await?;
+        let mut stream = driver.find_entry_summaries(&s(dir.path()), IoScope::detached(WorkClass::Foreground)).await?;
         assert!(stream.next().await.unwrap().is_err());
         drop(stream);
         std::fs::remove_file(dir.path().join(name))?;
-        Ok(())
-    }
-
-    /// Data loss: the driver passes the sweep its own set of files in use, and the age that an orphan has to reach.
-    #[tokio::test]
-    async fn a_sweep_of_the_driver_removes_only_old_orphans() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let driver = driver();
-        let old_time = SystemTime::now() - STAGING_MAX_AGE - std::time::Duration::from_secs(60);
-        let age = |path: &Path| std::fs::File::options().write(true).open(path)?.set_modified(old_time);
-
-        let old = dir.path().join(format!("{STAGING_PREFIX}old"));
-        tokio::fs::write(&old, b"x").await?;
-        age(&old)?;
-        let fresh = dir.path().join(format!("{STAGING_PREFIX}fresh"));
-        tokio::fs::write(&fresh, b"x").await?;
-        let normal = dir.path().join("photo.jpg");
-        tokio::fs::write(&normal, b"x").await?;
-        age(&normal)?;
-
-        let live = driver.create_staging(&s(dir.path())).await?;
-        assert_eq!(live.path().parent(), Some(dir.path()), "made in the folder that is named");
-        age(live.path())?;
-
-        assert_eq!(driver.sweep_staging(&s(dir.path())).await?, 1);
-        assert!(!old.exists());
-        assert!(fresh.exists(), "a fresh orphan stays");
-        assert!(live.path().exists(), "a staging file in use stays");
-        assert!(normal.exists(), "a file that is not a staging file stays");
         Ok(())
     }
 
@@ -385,14 +341,14 @@ mod tests {
         let driver = driver();
 
         // A link that is named directly is followed.
-        let entry = driver.get_entry(&s(&link), WorkClass::Foreground).await?;
+        let entry = driver.get_entry(&s(&link), SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?;
         assert_eq!(entry.detail, FsEntryDetail::File { archive: false });
         assert_eq!(entry.meta.len, 5);
-        assert!(driver.exists_file(&s(&link), WorkClass::Foreground).await?);
-        assert_eq!(&driver.read_file(&s(&link), 0, 5, WorkClass::Foreground).await?[..], b"hello");
+        assert!(driver.exists_file(&s(&link), IoScope::detached(WorkClass::Foreground)).await?);
+        assert_eq!(&driver.read_file(&s(&link), 0, 5, IoScope::detached(WorkClass::Foreground)).await?[..], b"hello");
 
         // A link that a traversal finds is returned as a link and not followed.
-        let entries = collect(driver.find_entries(&s(dir.path()), false, WorkClass::Foreground).await?).await?;
+        let entries = collect(driver.find_entries(&s(dir.path()), false, IoScope::detached(WorkClass::Foreground)).await?).await?;
         let found = entries.iter().find(|n| n.path == s(&link)).unwrap();
         assert_eq!(
             found.detail,
@@ -417,7 +373,7 @@ mod tests {
         std::os::unix::fs::symlink(&sub, &link)?;
 
         let driver = driver();
-        let entries = collect(driver.find_entries(&s(dir.path()), true, WorkClass::Foreground).await?).await?;
+        let entries = collect(driver.find_entries(&s(dir.path()), true, IoScope::detached(WorkClass::Foreground)).await?).await?;
 
         let paths: Vec<&str> = entries.iter().map(|n| n.path.as_str()).collect();
         assert!(paths.contains(&s(&link).as_str()));
@@ -435,11 +391,11 @@ mod tests {
 
         let driver = driver();
 
-        let entries = collect(driver.find_entries(&s(dir.path()), false, WorkClass::Foreground).await?).await?;
+        let entries = collect(driver.find_entries(&s(dir.path()), false, IoScope::detached(WorkClass::Foreground)).await?).await?;
         assert_eq!(entries.len(), 1, "a broken link is not left out");
         assert!(matches!(entries[0].detail, FsEntryDetail::Link { target_kind: None, .. }));
 
-        assert!(!driver.exists_file(&s(&link), WorkClass::Foreground).await?);
+        assert!(!driver.exists_file(&s(&link), IoScope::detached(WorkClass::Foreground)).await?);
 
         Ok(())
     }

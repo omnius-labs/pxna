@@ -9,9 +9,9 @@ use tokio::sync::Semaphore;
 
 use crate::model::{Entry, EntryView};
 use crate::{
-    core::work::{WorkBudget, WorkClass},
+    core::work::{IoPools, IoScope, WorkClass},
     model::FsEntryDetail,
-    service::storage::{NestedFsEntry, ResolvedStoragePath, StorageService},
+    service::storage::{NestedFsEntry, ResolvedStoragePath, StorageService, SymlinkPolicy},
 };
 use crate::{
     prelude::*,
@@ -41,7 +41,7 @@ pub struct LibraryBrowser {
     /// 一覧で返す順序を保つため、設定に書いた順のまま持つ。
     libraries: Vec<LibraryConfig>,
     storage: Arc<StorageService>,
-    budget: Arc<WorkBudget>,
+    io_pools: Arc<IoPools>,
     resolver: Arc<LibraryPathResolver>,
     snapshots: Arc<ListingSnapshots>,
     details: Arc<Semaphore>,
@@ -55,7 +55,7 @@ impl LibraryBrowser {
         max_nested_depth: usize,
         snapshots: Arc<ListingSnapshots>,
         names: Arc<NameIndex>,
-        budget: Arc<WorkBudget>,
+        io_pools: Arc<IoPools>,
     ) -> Self {
         let resolver = Arc::new(LibraryPathResolver::new(storage.clone(), max_nested_depth));
         let details = Arc::new(Semaphore::new(4));
@@ -64,7 +64,7 @@ impl LibraryBrowser {
             indexed: Arc::new(IndexedListing::new(names, resolver.clone(), details.clone())),
             resolver,
             storage,
-            budget,
+            io_pools,
             snapshots,
             details,
         }
@@ -103,7 +103,7 @@ impl LibraryBrowser {
         self.scope_results(scope, selections, options)
             .await?
             .locate(options, library_id, path)
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message(format!("entry not found in the listing: {library_id}{path}")))
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message(format!("entry not found in the listing: {library_id}{path}")))
     }
 
     /// Builds the listing of each location that adds Entries, from the snapshot of that location with the rating and tag selection of its Library.
@@ -143,7 +143,7 @@ impl LibraryBrowser {
         self.summary_snapshot(library_id, path, options)
             .await?
             .locate(options, entry)
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message(format!("entry not found in the listing: {entry}")))
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message(format!("entry not found in the listing: {entry}")))
     }
 
     async fn summary_snapshot(&self, library_id: &str, path: &str, options: &SummaryOptions) -> Result<Arc<SummarySnapshot>> {
@@ -153,17 +153,17 @@ impl LibraryBrowser {
         let version = SnapshotVersion::for_folder(&folder, &entry, false);
         let root = library.path.clone();
         let include_hidden = options.include_hidden();
-        let budget = self.budget.clone();
+        let io_pools = self.io_pools.clone();
         self.snapshots
             .summaries()
-            .get_or_scan(key, version, move || async move { SummaryData::scan(&folder, &root, include_hidden, &budget).await })
+            .get_or_scan(key, version, move || async move { SummaryData::scan(&folder, &root, include_hidden, &io_pools).await })
             .await
     }
 
     pub async fn entry_details(&self, library_id: &str, paths: &[String]) -> Result<Vec<EntryDetail>> {
         let library = self.library(library_id)?;
         if paths.is_empty() || paths.len() > 200 {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("paths must contain 1-200 entries"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("paths must contain 1-200 entries"));
         }
         let mut seen = HashSet::new();
         let paths = paths
@@ -172,7 +172,7 @@ impl LibraryBrowser {
                 let relative = LibraryRelativePath::parse(path)?;
                 let path = format!("/{}", relative.segments().join("/"));
                 if !seen.insert(path.clone()) {
-                    return Err(Error::new(ErrorKind::InvalidInput).with_message("duplicate normalized paths"));
+                    return Err(Error::new(ErrorKind::InvalidInput).with_public_message("duplicate normalized paths"));
                 }
                 Ok((path, relative))
             })
@@ -181,8 +181,8 @@ impl LibraryBrowser {
             .map(|(path, relative)| async move {
                 let result = async {
                     let _permit = self.details.acquire().await.map_err(|_| Error::new(ErrorKind::Cancelled))?;
-                    let resolved = self.resolver.resolve_listing_entry(&library.path, &relative).await?;
-                    let entry = resolved.get_listing_entry(WorkClass::Foreground).await?;
+                    let resolved = self.resolver.resolve_entry(&library.path, &relative, SymlinkPolicy::NoFollow).await?;
+                    let entry = resolved.get_entry(SymlinkPolicy::NoFollow, IoScope::detached(WorkClass::Foreground)).await?;
                     EntryConverter::new(&library.path).convert(&entry)
                 }
                 .await;
@@ -211,7 +211,11 @@ impl LibraryBrowser {
             Some(view) => view,
             None => {
                 let library = self.library(library_id)?;
-                let entry = self.resolve(library, path).await?.get_entry(WorkClass::Foreground).await?;
+                let entry = self
+                    .resolve(library, path)
+                    .await?
+                    .get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground))
+                    .await?;
                 match entry.detail {
                     FsEntryDetail::Dir { .. } => EntryView::Folder,
                     _ => EntryView::File,
@@ -236,7 +240,7 @@ impl LibraryBrowser {
         let library = self.library(library_id)?;
         let (nested, _) = self.resolve_file(library, path).await?;
 
-        let mut opened = nested.open_file(WorkClass::Foreground).await?;
+        let mut opened = nested.open_file(IoScope::detached(WorkClass::Foreground)).await?;
         let total_len = opened.len().await?;
         let (start, end_exclusive) = range.resolve(total_len)?;
 
@@ -304,20 +308,20 @@ impl LibraryBrowser {
         self.libraries
             .iter()
             .find(|library| library.id == library_id)
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message(format!("library not found: {library_id}")))
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message(format!("library not found: {library_id}")))
     }
 
     async fn resolve(&self, library: &LibraryConfig, path: &str) -> Result<ResolvedStoragePath> {
         let relative = LibraryRelativePath::parse(path)?;
-        self.resolver.resolve_entry(&library.path, &relative).await
+        self.resolver.resolve_entry(&library.path, &relative, SymlinkPolicy::Follow).await
     }
 
     /// file 系の endpoint では、archive file を指す path を archive file 自体として解釈する。
     async fn resolve_file(&self, library: &LibraryConfig, path: &str) -> Result<(ResolvedStoragePath, NestedFsEntry)> {
         let nested = self.resolve(library, path).await?;
-        let entry = nested.get_entry(WorkClass::Foreground).await?;
+        let entry = nested.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?;
         if !matches!(entry.detail, FsEntryDetail::File { .. }) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("not a file: {path}")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("not a file: {path}")));
         }
         Ok((nested, entry))
     }
@@ -326,20 +330,20 @@ impl LibraryBrowser {
     async fn resolve_folder(&self, library: &LibraryConfig, path: &str) -> Result<(ResolvedStoragePath, NestedFsEntry)> {
         self.locate_folder(library, path)
             .await?
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("not a folder: {path}")))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message(format!("not a folder: {path}")))
     }
 
     /// Resolves `path` as `resolve_folder` does, and tells a file that is neither a folder nor an archive, which is `None`, from an error.
     async fn locate_folder(&self, library: &LibraryConfig, path: &str) -> Result<Option<(ResolvedStoragePath, NestedFsEntry)>> {
         let nested = self.resolve(library, path).await?;
-        let entry = nested.get_entry(WorkClass::Foreground).await?;
+        let entry = nested.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?;
         match entry.detail {
             FsEntryDetail::Dir { .. } => Ok(Some((nested, entry))),
             FsEntryDetail::File { archive: true } => {
                 let mut path = nested.path().to_nested_path_buf();
                 path.push_archive_root().map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
-                let nested = self.storage.resolve_entry(&path, WorkClass::Foreground).await?;
-                let mut root = nested.get_entry(WorkClass::Foreground).await?;
+                let nested = self.storage.resolve_entry(&path, IoScope::detached(WorkClass::Foreground)).await?;
+                let mut root = nested.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?;
                 // archive の root は file 自体の path と名前で見せ、metadata だけを root のものにする。
                 root.path = entry.path;
                 Ok(Some((nested, root)))
@@ -358,7 +362,11 @@ impl LibraryBrowser {
             let Ok(nested) = self.resolve(library, &ancestor).await else {
                 return false;
             };
-            match nested.get_entry(WorkClass::Foreground).await.map(|entry| entry.detail) {
+            match nested
+                .get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground))
+                .await
+                .map(|entry| entry.detail)
+            {
                 Ok(FsEntryDetail::Dir { .. }) => {}
                 Ok(FsEntryDetail::File { archive: false }) => return true,
                 _ => return false,

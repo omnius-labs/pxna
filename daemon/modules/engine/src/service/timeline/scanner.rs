@@ -15,7 +15,7 @@ use crate::{
     core::{
         media::{ImageInspector, MediaKind, ffprobe::Ffprobe},
         nfs::driver::archive::{ArchiveIdentity, FileStorageArchive, SourceFingerprint},
-        work::{WorkBudget, WorkClass},
+        work::{IoPools, IoScope, WorkClass},
     },
     model::{FsEntry, FsEntryDetail, NestedPathBuf},
     service::storage::StorageService,
@@ -28,39 +28,39 @@ use crate::{
 
 use super::{DateRules, TimelineBatch, TimelineDate, TimelineFileVersion, TimelineIndex, TimelineKind, TimelineRow, TimelineZone};
 
-/// 1 回の書き込みにまとめるファイルと行の数。
+/// How many files and rows one write holds at most.
 const BATCH_SIZE: usize = 200;
 
-/// 同じディレクトリの local の画像と動画の日時を、同時に読む数。
+/// How many local images and videos of one directory have their dates read at once.
 const LOCAL_READS: usize = 4;
 
 /// Shared resources used to enumerate files and read media metadata.
 pub struct ScanResources {
     pub storage: Arc<StorageService>,
     pub ffprobe: Ffprobe,
-    pub budget: Arc<WorkBudget>,
+    pub io_pools: Arc<IoPools>,
 }
 
-/// 集計の extraction と ffprobe の同時実行数。ブラウズの枠とは別に持つ。
+/// How many extractions and ffprobe processes aggregation runs at once, apart from the limits of browsing.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScanLimits {
     pub extractions: usize,
     pub probes: usize,
 }
 
-/// 集計する範囲と、記録する世代。
+/// The range to aggregate and the generation to record.
 pub struct TimelineScan<'a> {
     pub library: &'a LibraryConfig,
-    /// 走査を始める Library 相対パス。Library のルートは `/` である。
+    /// The Library-relative path to scan from. The root of the Library is `/`.
     pub scope: &'a str,
     pub generation: i64,
-    /// 変更した範囲だけの集計か。全体の集計は、集計の最中に付け替えた行を掃除で消さない。
+    /// Whether only a changed range is aggregated. The sweep of a full aggregation keeps the rows moved while it runs.
     pub scoped: bool,
-    /// 処理したファイルと archive の中の Entry の数。
+    /// The number of files and of Entries inside archives that were processed.
     pub progress: &'a AtomicU64,
 }
 
-/// 走査で見つけた、読み直すかを決める前の local のファイル。
+/// A local file that the scan found, before it is decided whether to read it again.
 struct Candidate {
     local: PathBuf,
     relative: String,
@@ -114,7 +114,7 @@ impl ArchiveNames {
     }
 }
 
-/// 開いている archive と、その中の Entry の Library 相対パスの接頭辞、日時の最後の手がかり。
+/// An archive that is open, the prefix of the Library-relative paths of its Entries, and the last resort for their dates.
 struct OpenArchive {
     archive: FileStorageArchive,
     prefix: String,
@@ -122,13 +122,13 @@ struct OpenArchive {
     depth: usize,
 }
 
-/// Library を走査し、画像と動画の並びの日時を読んでタイムラインの索引へ書き込む。
+/// Scans a Library, reads the timeline dates of its images and videos, and writes them to the timeline index.
 ///
-/// 書き込む直前に、行が属するファイルが読んだときから変わっていないかを Library ごとの排他の中で確かめる。
-/// daemon 自身の変更の反映も同じ排他の中で行うので、変更の前に読んだ結果は書き込まれない。
+/// Right before it writes, it checks, holding the lock of the Library, that the file the rows belong to has not changed since it was read.
+/// The daemon's own changes are applied under the same lock, so nothing that was read before a change is written after it.
 pub(crate) struct TimelineScanner {
     storage: Arc<StorageService>,
-    budget: Arc<WorkBudget>,
+    io_pools: Arc<IoPools>,
     index: Arc<TimelineIndex>,
     names: Arc<NameIndex>,
     ffprobe: Ffprobe,
@@ -144,7 +144,7 @@ impl TimelineScanner {
     pub fn new(resources: ScanResources, index: Arc<TimelineIndex>, names: Arc<NameIndex>, zone: TimelineZone, rules: DateRules, limits: ScanLimits) -> Self {
         Self {
             storage: resources.storage,
-            budget: resources.budget,
+            io_pools: resources.io_pools,
             index,
             names,
             ffprobe: resources.ffprobe,
@@ -157,12 +157,12 @@ impl TimelineScanner {
         }
     }
 
-    /// Library ごとの排他。集計の書き込みと、daemon 自身の変更の反映が使う。
+    /// The lock of a Library, which the writes of aggregation and the daemon's own changes take.
     pub fn lock(&self, library: &str) -> Arc<TokioMutex<()>> {
         self.locks.lock().entry(library.to_string()).or_default().clone()
     }
 
-    /// 同じ Library で走る集計の順番。集計はフォルダ 1 つを読み終えるごとに手放し、待っている集計へ譲る。
+    /// The turns of the aggregations that run in the same Library. An aggregation gives up its turn after each folder, to let a waiting one go on.
     fn slot(&self, library: &str) -> Arc<TokioMutex<()>> {
         self.slots.lock().entry(library.to_string()).or_default().clone()
     }
@@ -252,10 +252,15 @@ impl TimelineScanner {
         Ok(())
     }
 
-    /// local のフォルダの直下。storage の local driver を通し、走査中の symlink を追跡しない規則にそろえる。
+    /// The direct children of a local folder. They are read through the storage's local driver, so that symbolic links are not followed, as elsewhere in the scan.
     async fn entries(&self, folder: &Path) -> Result<Vec<FsEntry>> {
         let nested = Self::nested(folder)?;
-        let entries = self.storage.find_entries(&nested, false, WorkClass::Background).await?.try_collect::<Vec<_>>().await?;
+        let entries = self
+            .storage
+            .find_entries(&nested, false, IoScope::detached(WorkClass::Background))
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
         Ok(entries
             .into_iter()
             .map(|entry| FsEntry {
@@ -307,7 +312,7 @@ impl TimelineScanner {
         })
     }
 
-    /// ディレクトリの候補を、読み直すものと世代だけを記録するものに分け、`BATCH_SIZE` 件ずつ書き込む。
+    /// Divides the candidates of a directory into those to read again and those whose generation alone is recorded, and writes `BATCH_SIZE` at a time.
     async fn process(&self, target: &TimelineScan<'_>, candidates: Vec<Candidate>) -> Result<()> {
         for chunk in candidates.chunks(BATCH_SIZE) {
             let paths = chunk.iter().map(|candidate| candidate.relative.clone()).collect::<Vec<_>>();
@@ -344,7 +349,7 @@ impl TimelineScanner {
             let lock = self.lock(&target.library.id);
             let _guard = lock.lock().await;
             for (candidate, version, row) in rows {
-                // 読んでいる間に変わったファイルは書き込まない。変更の反映か、次の集計が扱う。
+                // A file that changed while it was read is not written. The change itself, or the next aggregation, takes care of it.
                 if Self::version(candidate).await.as_ref() != Some(&version) {
                     continue;
                 }
@@ -360,7 +365,7 @@ impl TimelineScanner {
         Ok(())
     }
 
-    /// local の画像か動画から並びの日時を読み、Entry の行を作る。
+    /// Reads the timeline date of a local image or video and makes the row of its Entry.
     async fn read_media<'a>(
         &self,
         library: &LibraryConfig,
@@ -400,10 +405,10 @@ impl TimelineScanner {
         self.read_archive(target, candidate, identity.to_string(), ArchiveRead::NamesOnly).await
     }
 
-    /// archive を開き、中と入れ子の archive の画像と動画を block ごとに読んで、その archive の行を置き換える。
+    /// Opens an archive, reads the images and videos in it and in its nested archives block by block, and replaces the rows of the archive.
     /// It also replaces the rows of the archive in the name index with the folders and Entries inside it that are not hidden.
     ///
-    /// 開けない archive は、中の Entry を持たない archive として記録し、変わるまで読み直さない。
+    /// An archive that cannot be opened is recorded as one without Entries, and is not read again until it changes.
     ///
     /// For `ArchiveRead::NamesOnly`, only the nested archives down to `max_nested_depth` are extracted, and the timeline's rows are not touched.
     async fn read_archive(&self, target: &TimelineScan<'_>, candidate: &Candidate, identity: String, read: ArchiveRead) -> Result<()> {
@@ -411,7 +416,7 @@ impl TimelineScanner {
         let file = (candidate.relative.clone(), TimelineFileVersion::Archive(identity.clone()));
         let local = candidate.local.to_string_lossy().into_owned();
         let mut names = ArchiveNames::default();
-        let archive = match self.storage.open_archive(&local, WorkClass::Background).await {
+        let archive = match self.storage.open_archive(&local, IoScope::detached(WorkClass::Background)).await {
             Ok(archive) => archive,
             Err(error) => {
                 debug!(archive = %local, ?error, "timeline: cannot open archive");
@@ -459,7 +464,7 @@ impl TimelineScanner {
                 .map(|entry| entry.path.clone())
                 .collect::<Vec<_>>();
             for group in open.archive.block_groups(wanted) {
-                let files = match open.archive.extract_group(&group, self.extractions.clone(), WorkClass::Background).await {
+                let files = match open.archive.extract_group(&group, self.extractions.clone(), IoScope::detached(WorkClass::Background)).await {
                     Ok(files) => files,
                     Err(error) if *error.kind() == crate::ErrorKind::SourceChanged => {
                         debug!(archive = %local, "timeline: archive changed while reading");
@@ -494,7 +499,7 @@ impl TimelineScanner {
                         }
                         target.progress.fetch_add(1, Ordering::Relaxed);
                     } else if let Some(source) = files.get(path) {
-                        match open.archive.open_inner(path, source.clone(), WorkClass::Background).await {
+                        match open.archive.open_inner(path, source.clone(), IoScope::detached(WorkClass::Background)).await {
                             Ok(inner) => stack.push(OpenArchive {
                                 archive: inner,
                                 prefix: relative,
@@ -506,9 +511,9 @@ impl TimelineScanner {
                     }
                 }
                 if batch.rows.len() >= BATCH_SIZE {
-                    // 途中で公開する行も、ファイルの行（読み終えていないことを示す、どの identity にも一致しない値）に属させる。
-                    // 中断しても、次の集計の読み直しと掃除の対象になる。
-                    batch.files.push((candidate.relative.clone(), TimelineFileVersion::Archive(String::new())));
+                    // The rows published on the way belong to a file row too, which says that the archive is unfinished.
+                    // After an interruption, the next aggregation therefore reads the archive again or sweeps its rows.
+                    batch.files.push((candidate.relative.clone(), TimelineFileVersion::UnfinishedArchive));
                     if !self.commit_archive(target, candidate, &identity, &batch).await? {
                         return Ok(());
                     }
@@ -539,7 +544,7 @@ impl TimelineScanner {
         Ok(())
     }
 
-    /// archive の行を書き込む。archive が読み始めたときから変わっていれば書き込まず、`false` を返す。
+    /// Writes the rows of an archive. It writes nothing and returns `false` when the archive has changed since its reading began.
     async fn commit_archive(&self, target: &TimelineScan<'_>, candidate: &Candidate, identity: &str, batch: &TimelineBatch) -> Result<bool> {
         let lock = self.lock(&target.library.id);
         let _guard = lock.lock().await;
@@ -550,16 +555,15 @@ impl TimelineScanner {
         Ok(true)
     }
 
-    /// 中身から読む撮影日時か `creation_time`。読めなければ `None` にする。
+    /// The date the image was taken at or the `creation_time`, read from the contents, or `None` when it cannot be read.
     async fn content_date(&self, kind: MediaKind, file: &Path) -> Option<TimelineDate> {
         match kind {
             MediaKind::Image | MediaKind::FfmpegImage | MediaKind::HeifImage => {
                 let path = file.to_path_buf();
                 let exif = self
-                    .budget
-                    .io()
-                    .ticket(WorkClass::Background)
-                    .acquire()
+                    .io_pools
+                    .files()
+                    .acquire(IoScope::detached(WorkClass::Background))
                     .await
                     .ok()?
                     .run_blocking(move || ImageInspector::read_exif(&path))
@@ -568,7 +572,7 @@ impl TimelineScanner {
                 exif.taken_at.as_deref().and_then(TimelineDate::from_exif)
             }
             MediaKind::Video => {
-                let background = self.budget.io().ticket(WorkClass::Background).acquire().await.ok()?;
+                let background = self.io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await.ok()?;
                 let permit = self.probes.clone().acquire_owned().await.ok()?;
                 let ffprobe = self.ffprobe.clone();
                 let path = file.to_path_buf();
@@ -587,7 +591,7 @@ impl TimelineScanner {
         }
     }
 
-    /// 走査で得た値から決める、読み直しを省く判定に使う値。archive は `ArchiveIdentity` を計算するために stat し直す。
+    /// The version of a file from what the scan found. An archive is examined again to compute its `ArchiveIdentity`.
     async fn listed_version(candidate: &Candidate) -> Option<TimelineFileVersion> {
         match candidate.content {
             CandidateKind::Media(_) => Some(TimelineFileVersion::Media {
@@ -598,7 +602,7 @@ impl TimelineScanner {
         }
     }
 
-    /// 今のファイルの、読み直しを省く判定に使う値。ファイルがなくなっていれば `None` にする。
+    /// The version of the file as it is now, or `None` when the file is gone.
     async fn version(candidate: &Candidate) -> Option<TimelineFileVersion> {
         Self::file_version(&candidate.local, matches!(candidate.content, CandidateKind::Archive)).await
     }
@@ -618,7 +622,7 @@ impl TimelineScanner {
         })
     }
 
-    /// 更新時刻を持たない filesystem では 0 にする。
+    /// A filesystem without modification times gives 0.
     fn nanos(time: Option<Timestamp>) -> i64 {
         time.and_then(|time| i64::try_from(time.as_nanosecond()).ok()).unwrap_or(0)
     }
@@ -641,12 +645,12 @@ impl TimelineScanner {
         }
     }
 
-    /// path の最後の segment。
+    /// The last segment of the path.
     fn name(path: &str) -> &str {
         path.rsplit(['/', '\\']).next().unwrap_or_default()
     }
 
-    /// 名前が `.` で始まる segment を含むか。
+    /// Whether a segment of the path begins with `.`.
     fn is_hidden(path: &str) -> bool {
         path.split('/').any(|segment| segment.starts_with('.') && segment != "." && segment != "..")
     }
@@ -693,7 +697,13 @@ mod tests {
     async fn assert_waits<T>(storage: &StorageService, folder: &Path, mut work: impl Future<Output = T> + Unpin) -> TestResult {
         let nested = TimelineScanner::nested(folder)?;
         for _ in 0..50 {
-            let listing = async { storage.find_entries(&nested, false, WorkClass::Foreground).await?.try_collect::<Vec<_>>().await };
+            let listing = async {
+                storage
+                    .find_entries(&nested, false, IoScope::detached(WorkClass::Foreground))
+                    .await?
+                    .try_collect::<Vec<_>>()
+                    .await
+            };
             tokio::select! {
                 biased;
                 _ = &mut work => return Err("the work ended without the slot".into()),
@@ -703,15 +713,15 @@ mod tests {
         Ok(())
     }
 
-    /// Concurrency: scans must not take the slots of requests in the foreground. The test holds a slot of the budget.
+    /// Concurrency: scans must not take the slots of requests in the foreground. The test holds a slot of the I/O pools.
     #[tokio::test]
     async fn exif_reads_and_probes_share_the_background_budget() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let budget = Arc::new(WorkBudget::default());
+        let io_pools = Arc::new(IoPools::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let storage = Arc::new(StorageService::new(
-            Arc::new(FileStorageLocal::new(tsid, budget.clone())),
-            Arc::new(ArchiveRuntime::new(Default::default(), budget.clone())?),
+            Arc::new(FileStorageLocal::new(tsid, io_pools.clone())),
+            Arc::new(ArchiveRuntime::new(Default::default(), io_pools.clone())?),
         ));
         let index = Arc::new(TimelineIndex::open(&dir.path().join("timeline")).await?);
         let scanner = TimelineScanner::new(
@@ -719,7 +729,7 @@ mod tests {
                 storage: storage.clone(),
                 // A missing executable is a deterministic failed probe after admission.
                 ffprobe: Ffprobe::new(dir.path().join("absent-ffprobe"), std::time::Duration::from_secs(1)),
-                budget: budget.clone(),
+                io_pools: io_pools.clone(),
             },
             index,
             Arc::new(NameIndex::disabled()),
@@ -729,7 +739,7 @@ mod tests {
         );
         let file = dir.path().join("image.jpg");
         std::fs::write(&file, b"invalid image")?;
-        let held = budget.io().ticket(WorkClass::Background).acquire().await?;
+        let held = io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await?;
         let exif = scanner.content_date(MediaKind::Image, &file);
         tokio::pin!(exif);
         assert_waits(&storage, dir.path(), &mut exif).await?;
@@ -739,7 +749,7 @@ mod tests {
         let probe = scanner.content_date(MediaKind::Video, &file);
         tokio::pin!(probe);
         assert_waits(&storage, dir.path(), &mut probe).await?;
-        assert!(budget.try_probe().is_none());
+        assert!(io_pools.try_probe().is_none());
         drop(probe_slot);
         assert!(tokio::time::timeout(HANG, probe).await?.is_none());
         Ok(())
@@ -752,18 +762,18 @@ mod tests {
         let folder = dir.path().join("photos");
         std::fs::create_dir(&folder)?;
         std::fs::write(folder.join("a.jpg"), b"")?;
-        let budget = Arc::new(WorkBudget::default());
+        let io_pools = Arc::new(IoPools::default());
         let tsid = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
         let storage = Arc::new(StorageService::new(
-            Arc::new(FileStorageLocal::new(tsid, budget.clone())),
-            Arc::new(ArchiveRuntime::new(Default::default(), budget.clone())?),
+            Arc::new(FileStorageLocal::new(tsid, io_pools.clone())),
+            Arc::new(ArchiveRuntime::new(Default::default(), io_pools.clone())?),
         ));
         let index = Arc::new(TimelineIndex::open(&dir.path().join("timeline")).await?);
         let scanner = TimelineScanner::new(
             ScanResources {
                 storage: storage.clone(),
                 ffprobe: Ffprobe::new("ffprobe".into(), std::time::Duration::from_secs(1)),
-                budget: budget.clone(),
+                io_pools: io_pools.clone(),
             },
             index,
             Arc::new(NameIndex::disabled()),
@@ -772,7 +782,7 @@ mod tests {
             ScanLimits { extractions: 1, probes: 1 },
         );
 
-        let held = budget.io().ticket(WorkClass::Background).acquire().await?;
+        let held = io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await?;
         let entries = scanner.entries(&folder);
         tokio::pin!(entries);
         assert_waits(&storage, &folder, &mut entries).await?;

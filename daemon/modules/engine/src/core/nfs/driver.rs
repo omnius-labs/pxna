@@ -7,8 +7,8 @@ use tokio_util::bytes::{Bytes, BytesMut};
 
 use crate::{
     core::{
-        nfs::{ConflictPolicy, MaterializedFile, OpenedFile, Publish, StagingFile},
-        work::WorkClass,
+        nfs::{ConflictPolicy, MaterializedFile, OpenedFile, Publish, StagingFile, SymlinkPolicy},
+        work::IoScope,
     },
     model::{FsEntry, FsEntrySummary},
     prelude::*,
@@ -17,9 +17,9 @@ use crate::{
 pub mod archive;
 pub mod local;
 
-pub type FsEntrySummaryStream = Pin<Box<dyn Stream<Item = Result<FsEntrySummary>> + Send + 'static>>;
+pub type FsEntrySummaryStream<'a> = Pin<Box<dyn Stream<Item = Result<FsEntrySummary>> + Send + 'a>>;
 
-pub type FsEntryStream = Pin<Box<dyn Stream<Item = Result<FsEntry>> + Send + 'static>>;
+pub type FsEntryStream<'a> = Pin<Box<dyn Stream<Item = Result<FsEntry>> + Send + 'a>>;
 
 /// `read_file` の 1 call 上限。protocol limit であり設定化しない。
 ///
@@ -32,45 +32,40 @@ pub const MAX_READ_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// 入れ子の解決は `StorageService` の責務である。
 #[async_trait]
 pub trait FileStorageDriver: Send + Sync {
-    async fn get_entry(&self, path: &str, class: WorkClass) -> Result<FsEntry>;
+    async fn get_entry(&self, path: &str, symlink: SymlinkPolicy, io: IoScope<'_>) -> Result<FsEntry>;
 
     /// `recursive` が `false` なら直下だけ、`true` なら全 descendant を返す。
     /// 順序は contract に含めない。
-    async fn find_entries(&self, path: &str, recursive: bool, class: WorkClass) -> Result<FsEntryStream>;
-
-    /// 一覧の leaf と同じく symlink を追わない詳細。archive は索引の Entry をそのまま返す。
-    async fn get_listing_entry(&self, path: &str, class: WorkClass) -> Result<FsEntry> {
-        self.get_entry(path, class).await
-    }
+    async fn find_entries<'a>(&self, path: &str, recursive: bool, io: IoScope<'a>) -> Result<FsEntryStream<'a>>;
 
     /// 直下の名前と種別。属性が既にある namespace は既存の一覧から写せる。
-    async fn find_entry_summaries(&self, path: &str, class: WorkClass) -> Result<FsEntrySummaryStream> {
-        let entries = self.find_entries(path, false, class).await?;
+    async fn find_entry_summaries<'a>(&self, path: &str, io: IoScope<'a>) -> Result<FsEntrySummaryStream<'a>> {
+        let entries = self.find_entries(path, false, io).await?;
         Ok(Box::pin(entries.map(|entry| entry.map(FsEntrySummary::from_entry))))
     }
 
-    async fn exists_file(&self, path: &str, class: WorkClass) -> Result<bool>;
-    async fn exists_dir(&self, path: &str, class: WorkClass) -> Result<bool>;
+    async fn exists_file(&self, path: &str, io: IoScope<'_>) -> Result<bool>;
+    async fn exists_dir(&self, path: &str, io: IoScope<'_>) -> Result<bool>;
 
     /// 対象 entry を物理 file として取り出す。driver が実装する中心操作である。
-    async fn materialize_file(&self, path: &str, class: WorkClass) -> Result<MaterializedFile>;
+    async fn materialize_file(&self, path: &str, io: IoScope<'_>) -> Result<MaterializedFile>;
 
-    async fn open_file(&self, path: &str, class: WorkClass) -> Result<OpenedFile> {
-        self.materialize_file(path, class).await?.open().await
+    async fn open_file(&self, path: &str, io: IoScope<'_>) -> Result<OpenedFile> {
+        self.materialize_file(path, io).await?.open().await
     }
 
     /// engine 内部の小さな読み取りのためにある。
     ///
     /// HTTP の content 応答はこれを経由せず、`open_file` を stream として消費する。
-    async fn read_file(&self, path: &str, offset: u64, limit: u64, class: WorkClass) -> Result<Bytes> {
+    async fn read_file(&self, path: &str, offset: u64, limit: u64, io: IoScope<'_>) -> Result<Bytes> {
         if limit > MAX_READ_FILE_BYTES {
-            return Err(Error::new(ErrorKind::LimitExceeded).with_internal_message(format!("read_file limit {limit} exceeds {MAX_READ_FILE_BYTES}")));
+            return Err(Error::new(ErrorKind::LimitExceeded).with_message(format!("read_file limit {limit} exceeds {MAX_READ_FILE_BYTES}")));
         }
         if limit == 0 {
             return Ok(Bytes::new());
         }
 
-        let mut opened = self.open_file(path, class).await?;
+        let mut opened = self.open_file(path, io).await?;
         let len = opened.len().await?;
         if offset >= len {
             return Ok(Bytes::new());
@@ -92,11 +87,11 @@ pub trait FileStorageDriver: Send + Sync {
         Ok(buf.freeze())
     }
 
-    /// destination と同じ directory に未公開の書き込み先を作る。
+    /// `dst` へ公開する未公開の書き込み先を、同じ directory に作る。
     ///
     /// upload session が「staging を作る」「追記する」「publish する」の 3 段をリクエストをまたいで
     /// 行うため、これを primitive にしている。
-    async fn create_staging(&self, dst_dir: &str) -> Result<StagingFile>;
+    async fn create_staging(&self, dst: &str) -> Result<StagingFile>;
 
     /// 1 段のみ。`create_parents` は持たない。
     async fn make_dir(&self, path: &str) -> Result<()>;

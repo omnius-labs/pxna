@@ -1,96 +1,17 @@
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{path::Path, sync::Arc};
 
-use futures::TryStreamExt as _;
-use sqlx::{
-    Row as _, Sqlite, SqlitePool, Transaction,
-    query::Query,
-    sqlite::{SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
-};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::mpsc;
 
 use crate::prelude::*;
+use health::{BROKEN_MARKER_NAME, Health};
+use repo::{ArchiveContents, FolderChildren, NameRepo};
+use writer::{Change, NameWriter};
 
 use super::{EntryKind, EntryKinds, NameFilter};
 
-const DATABASE_FILE_NAME: &str = "names.db";
-/// Left next to the database when it failed while running, so that the next startup discards it.
-const BROKEN_MARKER_NAME: &str = "names.db.broken";
-/// Bump this when the schema changes. A file with another version is derived state and is discarded.
-const FORMAT_VERSION: i64 = 2;
-/// The number of stale Entries a sweep deletes in one transaction.
-const SWEEP_BATCH: i64 = 2000;
-/// How many queued changes wait for the writer. Aggregation waits when the queue is full, so memory stays bounded.
-const QUEUE: usize = 64;
-/// How many queued changes the writer takes in one pass. The folders among them share one transaction.
-const BATCH_OPS: usize = 256;
-/// How many new Entries one multi-row INSERT carries.
-const INSERT_CHUNK: usize = 100;
-/// How many matches a search hands over at once.
-const SEARCH_BATCH: usize = 64;
-/// How many ids one UPDATE carries.
-const ID_CHUNK: usize = 500;
-
-type SqliteQuery<'q> = Query<'q, Sqlite, SqliteArguments>;
-
-/// The tables of the name index.
-///
-/// `name_entries` holds every Entry by its parent folder's id and its own name, and `name_folders` holds the path of each folder once,
-/// so a path is not repeated for every Entry under it. A folder's id in `name_folders` is the id of its own row in `name_entries`.
-/// A Library's root has a row of its own with parent 0 and the Library's id as its name.
-/// An archive keeps its kind as an Entry and also has a folder row, under which its folders and Entries are held. `name_folders.archive` is 1 for the
-/// folder row of an archive and of every folder under one, so a query that does not read the insides of archives can leave them out.
-/// `name_archives` records the `ArchiveIdentity` of each archive file whose insides the index holds, apart from the timeline index.
-/// `norm` is the normalized name, or NULL when it equals `name`. The trigram table is contentless: it holds only the trigrams of the normalized names.
-const SCHEMA: &[&str] = &[
-    r#"
-CREATE TABLE IF NOT EXISTS name_entries (
-    id INTEGER PRIMARY KEY,
-    parent_id INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    norm TEXT,
-    kind INTEGER NOT NULL,
-    generation INTEGER NOT NULL
-)
-"#,
-    "CREATE UNIQUE INDEX IF NOT EXISTS name_entries_key ON name_entries (parent_id, name)",
-    r#"
-CREATE TABLE IF NOT EXISTS name_folders (
-    id INTEGER PRIMARY KEY,
-    library_id TEXT NOT NULL,
-    path TEXT NOT NULL,
-    archive INTEGER NOT NULL DEFAULT 0
-)
-"#,
-    "CREATE UNIQUE INDEX IF NOT EXISTS name_folders_path ON name_folders (library_id, path)",
-    r#"
-CREATE TABLE IF NOT EXISTS name_archives (
-    library_id TEXT NOT NULL,
-    path TEXT NOT NULL,
-    identity TEXT NOT NULL,
-    PRIMARY KEY (library_id, path)
-) WITHOUT ROWID
-"#,
-    r#"
-CREATE TABLE IF NOT EXISTS name_libraries (
-    library_id TEXT NOT NULL PRIMARY KEY,
-    usable_generation INTEGER NOT NULL
-) WITHOUT ROWID
-"#,
-    r#"
-CREATE TABLE IF NOT EXISTS name_scans (
-    library_id TEXT NOT NULL PRIMARY KEY,
-    generation INTEGER NOT NULL
-) WITHOUT ROWID
-"#,
-    "CREATE VIRTUAL TABLE IF NOT EXISTS name_fts USING fts5(norm, content='', contentless_delete=1, tokenize='trigram case_sensitive 1')",
-];
+mod health;
+mod repo;
+mod writer;
 
 /// What an Entry outside archives is, as far as the name index tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,44 +78,6 @@ impl NameRow {
         let normalized = NameFilter::normalize(&self.name);
         let stored = (normalized != self.name).then(|| normalized.clone());
         (normalized, stored)
-    }
-}
-
-/// A folder and everything under it, as a range of `name_folders.path`. The Library's root has no range: it is everything.
-struct FolderRange {
-    exact: String,
-    lower: String,
-    upper: String,
-}
-
-impl FolderRange {
-    fn of(path: &str) -> Option<Self> {
-        let path = path.trim_end_matches('/');
-        if path.is_empty() {
-            return None;
-        }
-        // The character after `/` is `0`, so every path that starts with `path/` is at least `path/` and below `path0`.
-        Some(Self {
-            exact: path.to_string(),
-            lower: format!("{path}/"),
-            upper: format!("{path}0"),
-        })
-    }
-
-    /// The condition on `name_folders` for the Library and, unless it is the root, the range. Bind `library`, then the range with `bind`.
-    fn condition(range: &Option<Self>) -> &'static str {
-        match range {
-            Some(_) => "library_id = ? AND (path = ? OR (path >= ? AND path < ?))",
-            None => "library_id = ?",
-        }
-    }
-
-    fn bind<'q>(range: &'q Option<Self>, library: &'q str, query: SqliteQuery<'q>) -> SqliteQuery<'q> {
-        let query = query.bind(library);
-        match range {
-            Some(range) => query.bind(range.exact.as_str()).bind(range.lower.as_str()).bind(range.upper.as_str()),
-            None => query,
-        }
     }
 }
 
@@ -281,117 +164,6 @@ impl EntryPath {
     }
 }
 
-/// Whether the index can be trusted. The writer task and the integrity check share it with the index.
-struct Health {
-    disabled: AtomicBool,
-    /// The integrity check of the file has passed. Until it has, the index answers nothing.
-    verified: AtomicBool,
-    /// Whether the integrity check has finished, passed or not.
-    checked: watch::Sender<bool>,
-    directory: PathBuf,
-}
-
-impl Health {
-    fn new(disabled: bool, directory: PathBuf) -> Self {
-        Self {
-            disabled: AtomicBool::new(disabled),
-            verified: AtomicBool::new(false),
-            // An index that was never opened has nothing to check.
-            checked: watch::Sender::new(disabled),
-            directory,
-        }
-    }
-
-    fn is_disabled(&self) -> bool {
-        self.disabled.load(Ordering::Acquire)
-    }
-
-    fn is_serving(&self) -> bool {
-        !self.is_disabled() && self.verified.load(Ordering::Acquire)
-    }
-
-    /// Stops using the index for the process on an error, and marks the file so that the next startup discards it.
-    fn settle<T>(&self, result: Result<T>) -> Option<T> {
-        match result {
-            Ok(value) => Some(value),
-            Err(error) => {
-                if !self.disabled.swap(true, Ordering::AcqRel) {
-                    warn!(?error, "name index failed; searching by walking until the next startup");
-                    if !self.directory.as_os_str().is_empty() {
-                        let _ = std::fs::write(self.directory.join(BROKEN_MARKER_NAME), b"");
-                    }
-                }
-                None
-            }
-        }
-    }
-}
-
-/// A change to the index. The writer applies them in the order they were queued.
-enum Work {
-    Children {
-        library: String,
-        parent: String,
-        rows: Vec<NameRow>,
-        generation: i64,
-    },
-    Entry {
-        library: String,
-        path: String,
-        kind: NameKind,
-        generation: i64,
-    },
-    Keep {
-        library: String,
-        folder: String,
-        generation: i64,
-    },
-    Sweep {
-        library: String,
-        scope: String,
-        generation: i64,
-    },
-    Remove {
-        library: String,
-        path: String,
-    },
-    Rename {
-        library: String,
-        src: String,
-        dst: String,
-    },
-    Archive {
-        library: String,
-        path: String,
-        identity: String,
-        folders: Vec<(String, Vec<NameRow>)>,
-        generation: i64,
-    },
-    ArchiveIdentity {
-        library: String,
-        path: String,
-        identity: String,
-    },
-    ForgetArchive {
-        library: String,
-        path: String,
-    },
-    Usable {
-        library: String,
-        generation: i64,
-    },
-    Begin {
-        library: String,
-        generation: i64,
-    },
-}
-
-struct Write {
-    work: Work,
-    /// Told when the change has been applied, for a caller that waits for it.
-    done: Option<oneshot::Sender<()>>,
-}
-
 /// The index of the names of every Entry outside archives, one SQLite file under the listing state directory.
 ///
 /// It is derived state. Any error while running makes the process stop using it, and the next startup discards the file.
@@ -399,194 +171,126 @@ struct Write {
 /// Changes go through one writer task in the order they are made. Aggregation does not wait for its folders to be written, which lets
 /// the writer batch them and lets writing overlap with walking, while the daemon's own changes and the end of a scan wait for theirs.
 pub struct NameIndex {
-    db: Option<SqlitePool>,
-    writer: Option<mpsc::Sender<Write>>,
+    /// The open file with its writer, or none when it could not be opened.
+    opened: Option<OpenedIndex>,
     health: Arc<Health>,
+}
+
+struct OpenedIndex {
+    repo: NameRepo,
+    writer: NameWriter,
 }
 
 impl NameIndex {
     /// An index that holds nothing and is never usable, for when the file cannot be opened.
     pub fn disabled() -> Self {
         Self {
-            db: None,
-            writer: None,
-            health: Arc::new(Health::new(true, PathBuf::new())),
+            opened: None,
+            health: Arc::new(Health::disabled()),
         }
     }
 
     /// Opens the file under `dir`. A file that is corrupt, of another format, or marked broken is discarded first.
     /// If it still cannot be opened, the returned index is disabled so that everything else can start.
     pub(crate) async fn open(dir: &Path) -> Self {
-        if let Err(error) = tokio::fs::create_dir_all(dir).await {
-            warn!(?error, "name index unavailable; searching by walking");
-            return Self::disabled();
-        }
-        if dir.join(BROKEN_MARKER_NAME).exists() {
-            warn!("name index was marked broken; discarding it");
-            Self::discard(dir).await;
-        }
-        let pool = match Self::connect(dir).await {
-            Ok(pool) => pool,
+        let repo = match Self::open_repo(dir).await {
+            Ok(repo) => repo,
             Err(error) => {
-                warn!(?error, "name index is corrupt or of another format; discarding it");
-                Self::discard(dir).await;
-                match Self::connect(dir).await {
-                    Ok(pool) => pool,
-                    Err(error) => {
-                        warn!(?error, "name index unavailable; searching by walking");
-                        return Self::disabled();
-                    }
-                }
+                warn!(?error, "name index unavailable; searching by walking");
+                return Self::disabled();
             }
         };
-        let health = Arc::new(Health::new(false, dir.to_path_buf()));
-        let (writer, receiver) = mpsc::channel(QUEUE);
-        tokio::spawn(Self::write_loop(pool.clone(), health.clone(), receiver));
+        let health = Arc::new(Health::unchecked(dir.to_path_buf()));
+        let writer = NameWriter::start(repo.clone(), health.clone());
         // Reading every page of a large file takes a while, so the file is checked in the background and the index answers nothing until it
         // has passed. A file that fails stops the index for the process, and the next startup discards it.
-        tokio::spawn(Self::verify(pool.clone(), health.clone()));
+        let (checked, checker) = (repo.clone(), health.clone());
+        tokio::spawn(async move { checker.finish_check(checked.check_integrity().await) });
         Self {
-            db: Some(pool),
-            writer: Some(writer),
+            opened: Some(OpenedIndex { repo, writer }),
             health,
         }
     }
 
-    /// Runs SQLite's quick integrity check over the whole file.
-    async fn verify(db: SqlitePool, health: Arc<Health>) {
-        let checked = async {
-            let verdict: String = sqlx::query_scalar("PRAGMA quick_check(1)").fetch_one(&db).await?;
-            if verdict == "ok" {
-                Ok(())
-            } else {
-                Err(Error::new(ErrorKind::InvalidFormat).with_message(format!("the name index failed its integrity check: {verdict}")))
+    async fn open_repo(dir: &Path) -> Result<NameRepo> {
+        tokio::fs::create_dir_all(dir).await?;
+        if dir.join(BROKEN_MARKER_NAME).exists() {
+            warn!("name index was marked broken; discarding it");
+            Self::discard(dir).await;
+        }
+        match NameRepo::open(dir).await {
+            Ok(repo) => Ok(repo),
+            Err(error) => {
+                warn!(?error, "name index is corrupt or of another format; discarding it");
+                Self::discard(dir).await;
+                NameRepo::open(dir).await
             }
         }
-        .await;
-        if health.settle(checked).is_some() {
-            health.verified.store(true, Ordering::Release);
-        }
-        health.checked.send_replace(true);
     }
 
     async fn discard(dir: &Path) {
-        for name in [DATABASE_FILE_NAME, "names.db-wal", "names.db-shm", BROKEN_MARKER_NAME] {
-            let _ = tokio::fs::remove_file(dir.join(name)).await;
+        NameRepo::delete_file(dir).await;
+        let _ = tokio::fs::remove_file(dir.join(BROKEN_MARKER_NAME)).await;
+    }
+
+    /// The tables, unless the index cannot answer.
+    fn live(&self) -> Option<&NameRepo> {
+        self.opened.as_ref().filter(|_| self.is_serving()).map(|opened| &opened.repo)
+    }
+
+    /// Queues a change and returns without waiting for it to be applied.
+    async fn queue(&self, change: Change) {
+        if let Some(opened) = &self.opened {
+            opened.writer.queue(change).await;
         }
     }
 
-    async fn connect(dir: &Path) -> Result<SqlitePool> {
-        let options = SqliteConnectOptions::new()
-            .filename(dir.join(DATABASE_FILE_NAME))
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            // The index is rebuilt by aggregation, so a lost tail after a crash costs nothing.
-            .synchronous(SqliteSynchronous::Normal)
-            .busy_timeout(std::time::Duration::from_secs(30));
-        let db = SqlitePool::connect_with(options).await?;
-        match Self::prepare(&db).await {
-            Ok(()) => Ok(db),
-            Err(error) => {
-                db.close().await;
-                Err(error)
-            }
+    /// Queues a change and waits until it has been applied.
+    async fn apply(&self, change: Change) {
+        if let Some(opened) = &self.opened {
+            opened.writer.apply(change).await;
         }
     }
 
-    /// Creates the tables of a new file, and rejects a file of another version or one whose schema cannot be read.
-    async fn prepare(db: &SqlitePool) -> Result<()> {
-        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(db).await?;
-        let tables: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master").fetch_one(db).await?;
-        if tables > 0 && version != FORMAT_VERSION {
-            return Err(Error::new(ErrorKind::InvalidFormat).with_message("unknown name index format"));
-        }
-        for statement in SCHEMA {
-            sqlx::query(*statement).execute(db).await?;
-        }
-        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {FORMAT_VERSION}"))).execute(db).await?;
-        // Reads a row of each table, so a file that opens but is damaged fails here and not in the middle of aggregation.
-        sqlx::query("SELECT 1 FROM name_entries LIMIT 1").fetch_optional(db).await?;
-        sqlx::query("SELECT 1 FROM name_folders LIMIT 1").fetch_optional(db).await?;
-        sqlx::query("SELECT 1 FROM name_libraries LIMIT 1").fetch_optional(db).await?;
-        sqlx::query("SELECT 1 FROM name_archives LIMIT 1").fetch_optional(db).await?;
-        Ok(())
-    }
-
-    /// The database, unless the index is disabled.
-    fn live(&self) -> Option<&SqlitePool> {
-        if self.health.is_serving() { self.db.as_ref() } else { None }
-    }
+    // ---- State ----
 
     /// Whether the index can answer: it has passed its integrity check and has not failed since.
     pub fn is_serving(&self) -> bool {
         self.health.is_serving()
     }
 
+    /// Whether a full aggregation of the Library has finished with this index once, and the index has not failed since.
+    pub async fn is_usable(&self, library: &str) -> bool {
+        let Some(repo) = self.live() else {
+            return false;
+        };
+        self.health.settle_read(repo.is_usable(library).await).unwrap_or(false)
+    }
+
     /// Like `is_usable`, but waits for the integrity check that startup began, so that a Library is not taken for unaggregated only because the file
     /// has not been checked yet.
     pub async fn is_usable_checked(&self, library: &str) -> bool {
-        let mut checked = self.health.checked.subscribe();
-        let _ = checked.wait_for(|done| *done).await;
+        self.health.wait_checked().await;
         self.is_usable(library).await
-    }
-
-    /// Like `settle` for a read: the answer is not trusted either when the index failed while the read was running, such as in the writer.
-    fn settle_read<T>(&self, result: Result<T>) -> Option<T> {
-        self.health.settle(result).filter(|_| !self.health.is_disabled())
-    }
-
-    /// Queues a change, and waits until it has been applied when `wait` is set.
-    async fn queue(&self, work: Work, wait: bool) {
-        let Some(writer) = &self.writer else {
-            return;
-        };
-        if self.health.is_disabled() {
-            return;
-        }
-        if wait {
-            let (done, finished) = oneshot::channel();
-            if writer.send(Write { work, done: Some(done) }).await.is_ok() {
-                let _ = finished.await;
-            }
-        } else {
-            let _ = writer.send(Write { work, done: None }).await;
-        }
-    }
-
-    // ---- State ----
-
-    /// Whether a full aggregation of the Library has finished with this index once, and the index has not failed since.
-    pub async fn is_usable(&self, library: &str) -> bool {
-        let Some(db) = self.live() else {
-            return false;
-        };
-        let found = sqlx::query_scalar::<_, i64>("SELECT 1 FROM name_libraries WHERE library_id = ?")
-            .bind(library)
-            .fetch_optional(db)
-            .await
-            .map_err(Error::from);
-        self.settle_read(found).flatten().is_some()
     }
 
     /// Records that a full aggregation of `generation` has finished, so the Library's index can answer.
     pub(crate) async fn mark_usable(&self, library: &str, generation: i64) {
-        let work = Work::Usable {
+        self.apply(Change::Usable {
             library: library.to_string(),
             generation,
-        };
-        self.queue(work, true).await;
+        })
+        .await;
     }
 
     // ---- Reading ----
 
     /// Starts a search of the Entries under `query.location`. `None` means the index cannot answer.
-    ///
-    /// Terms of 3 or more characters go to the trigram table as quoted phrases, and shorter ones are compared with `instr` on the normalized name.
     pub fn search(&self, query: NameQuery) -> Option<NameCursor> {
-        let db = self.live()?.clone();
+        let repo = self.live()?.clone();
         let (sender, receiver) = mpsc::channel(2);
         let task = tokio::spawn(async move {
-            if let Err(error) = Self::run_search(&db, query, &sender).await {
+            if let Err(error) = repo.search(&query, &sender).await {
                 let _ = sender.send(Err(error)).await;
             }
         });
@@ -599,98 +303,14 @@ impl NameIndex {
 
     /// Of `paths`, those the index holds as one of `kinds`, outside archives unless `inside_archives`, whose names contain all the terms.
     pub async fn lookup(&self, library: &str, paths: &[String], terms: &[String], kinds: EntryKinds, inside_archives: bool) -> Option<Vec<NameHit>> {
-        let db = self.live()?;
-        let result = Self::run_lookup(db, library, paths, terms, kinds, inside_archives).await;
-        self.settle_read(result)
+        let found = self.live()?.lookup(library, paths, terms, kinds, inside_archives).await;
+        self.health.settle_read(found)
     }
 
-    /// The condition on the kind of an Entry `e`, which is every kind when `kinds` holds them all and none when it is empty.
-    fn kind_condition(kinds: EntryKinds) -> String {
-        if kinds == EntryKinds::all() {
-            return "1".to_string();
-        }
-        let codes = kinds.iter().map(|kind| NameKind::of(kind).code().to_string()).collect::<Vec<_>>();
-        if codes.is_empty() {
-            "0".to_string()
-        } else {
-            format!("e.kind IN ({})", codes.join(", "))
-        }
-    }
-
-    /// The condition that leaves out the Entries inside archives, for a query over `name_entries e` joined with its folder `f`: those whose folder row
-    /// is an archive or inside one. Every query of the index takes it from here, and a query for a Scope that reads the insides of archives leaves it out.
-    fn archive_condition(inside_archives: bool) -> &'static str {
-        if inside_archives { "1" } else { "f.archive = 0" }
-    }
-
-    async fn run_search(db: &SqlitePool, query: NameQuery, sender: &mpsc::Sender<Result<Vec<NameHit>>>) -> Result<()> {
-        let location = EntryPath::clean(&query.location);
-        let range = FolderRange::of(&location);
-        let (long, short): (Vec<&String>, Vec<&String>) = query.terms.iter().partition(|term| term.chars().count() >= 3);
-        let mut sql = if long.is_empty() {
-            "SELECT f.path AS folder, e.name AS name, e.kind AS kind FROM name_entries e JOIN name_folders f ON f.id = e.parent_id WHERE ".to_string()
-        } else {
-            "SELECT f.path AS folder, e.name AS name, e.kind AS kind FROM name_fts t JOIN name_entries e ON e.id = t.rowid JOIN name_folders f ON f.id = e.parent_id WHERE name_fts MATCH ? AND ".to_string()
-        };
-        sql.push_str(&FolderRange::condition(&range).replace("library_id", "f.library_id").replace("path", "f.path"));
-        sql.push_str(" AND ");
-        sql.push_str(Self::archive_condition(query.inside_archives));
-        for _ in &short {
-            sql.push_str(" AND instr(COALESCE(e.norm, e.name), ?) > 0");
-        }
-        sql.push_str(" AND ");
-        sql.push_str(&Self::kind_condition(query.kinds));
-        let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
-        if !long.is_empty() {
-            statement = statement.bind(long.iter().map(|term| format!("\"{}\"", term.replace('"', "\"\""))).collect::<Vec<_>>().join(" AND "));
-        }
-        let mut statement = FolderRange::bind(&range, &query.library, statement);
-        for term in &short {
-            statement = statement.bind(term.as_str());
-        }
-        let mut rows = statement.fetch(db);
-        let mut batch = Vec::with_capacity(SEARCH_BATCH);
-        while let Some(row) = rows.try_next().await? {
-            batch.push(NameHit {
-                path: EntryPath::join(&row.try_get::<String, _>("folder")?, &row.try_get::<String, _>("name")?),
-                kind: NameKind::from_code(row.try_get("kind")?),
-            });
-            if batch.len() >= SEARCH_BATCH && sender.send(Ok(std::mem::take(&mut batch))).await.is_err() {
-                return Ok(());
-            }
-        }
-        if !batch.is_empty() {
-            let _ = sender.send(Ok(batch)).await;
-        }
-        Ok(())
-    }
-
-    async fn run_lookup(db: &SqlitePool, library: &str, paths: &[String], terms: &[String], kinds: EntryKinds, inside_archives: bool) -> Result<Vec<NameHit>> {
-        let mut sql = "SELECT e.kind AS kind FROM name_entries e JOIN name_folders f ON f.id = e.parent_id WHERE f.library_id = ? AND f.path = ? AND e.name = ?".to_string();
-        sql.push_str(" AND ");
-        sql.push_str(Self::archive_condition(inside_archives));
-        for _ in terms {
-            sql.push_str(" AND instr(COALESCE(e.norm, e.name), ?) > 0");
-        }
-        sql.push_str(" AND ");
-        sql.push_str(&Self::kind_condition(kinds));
-        let mut hits = Vec::new();
-        for path in paths {
-            let Some((parent, name)) = EntryPath::split(path) else {
-                continue;
-            };
-            let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql.clone())).bind(library).bind(parent).bind(name);
-            for term in terms {
-                statement = statement.bind(term.as_str());
-            }
-            if let Some(row) = statement.fetch_optional(db).await? {
-                hits.push(NameHit {
-                    path: EntryPath::clean(path),
-                    kind: NameKind::from_code(row.try_get("kind")?),
-                });
-            }
-        }
-        Ok(hits)
+    /// The `ArchiveIdentity` the index holds the insides of the archive at `path` for, if any.
+    pub(crate) async fn archive_identity(&self, library: &str, path: &str) -> Option<String> {
+        let found = self.live()?.archive_identity(library, &EntryPath::clean(path)).await;
+        self.health.settle_read(found).flatten()
     }
 
     // ---- Writing ----
@@ -701,76 +321,76 @@ impl NameIndex {
     /// so an Entry that appeared after this folder was enumerated is not lost.
     /// This returns when the change is queued; `sweep` waits for it to be applied.
     pub(crate) async fn replace_children(&self, library: &str, parent: &str, children: &[NameRow], generation: i64) {
-        let work = Work::Children {
+        self.queue(Change::Children(FolderChildren {
             library: library.to_string(),
             parent: EntryPath::clean(parent),
             rows: children.to_vec(),
             generation,
-        };
-        self.queue(work, false).await;
+        }))
+        .await;
     }
 
     /// Records that a full aggregation of `generation` begins. A generation that is not above the last one means the aggregation records
     /// restarted, such as when only the timeline index was recreated, so the rows are no longer comparable with it. They are deleted and the
     /// Library is not usable until this aggregation finishes.
     pub(crate) async fn begin_scan(&self, library: &str, generation: i64) {
-        let work = Work::Begin {
+        self.apply(Change::Begin {
             library: library.to_string(),
             generation,
-        };
-        self.queue(work, true).await;
+        })
+        .await;
     }
 
     /// Records one Entry, such as the start of a range aggregation, with the folders above it.
     pub(crate) async fn upsert(&self, library: &str, path: &str, kind: NameKind, generation: i64) {
-        let work = Work::Entry {
+        self.apply(Change::Entry {
             library: library.to_string(),
             path: EntryPath::clean(path),
             kind,
             generation,
-        };
-        self.queue(work, true).await;
+        })
+        .await;
     }
 
     /// Stamps the Entries under the folder with `generation` without enumerating it, for a folder aggregation could not read
     /// and for an archive it skips because its record is unchanged, so that the sweep does not delete what is probably still there.
     pub(crate) async fn keep(&self, library: &str, folder: &str, generation: i64) {
-        let work = Work::Keep {
+        self.apply(Change::Keep {
             library: library.to_string(),
             folder: EntryPath::clean(folder),
             generation,
-        };
-        self.queue(work, true).await;
+        })
+        .await;
     }
 
     /// Deletes, in the scanned range, the Entries and folders that no aggregation of `generation` or later has seen.
     pub(crate) async fn sweep(&self, library: &str, scope: &str, generation: i64) {
-        let work = Work::Sweep {
+        self.apply(Change::Sweep {
             library: library.to_string(),
             scope: EntryPath::clean(scope),
             generation,
-        };
-        self.queue(work, true).await;
+        })
+        .await;
     }
 
     /// Deletes the Entry at `path` and everything under it. It returns after the deletion.
     pub(crate) async fn remove(&self, library: &str, path: &str) {
-        let work = Work::Remove {
+        self.apply(Change::Remove {
             library: library.to_string(),
             path: EntryPath::clean(path),
-        };
-        self.queue(work, true).await;
+        })
+        .await;
     }
 
     /// Moves the Entry at `src`, with everything under it, to `dst`. What was at `dst` is deleted first. It returns after the move.
     /// An Entry the index does not hold is left to the range aggregation of the destination, and a Library's root is not moved.
     pub(crate) async fn rename(&self, library: &str, src: &str, dst: &str) {
-        let work = Work::Rename {
+        self.apply(Change::Rename {
             library: library.to_string(),
             src: EntryPath::clean(src),
             dst: EntryPath::clean(dst),
-        };
-        self.queue(work, true).await;
+        })
+        .await;
     }
 
     /// Replaces everything the index holds under the archive at `path` with `folders`, each a Library-relative folder path under the archive
@@ -778,663 +398,34 @@ impl NameIndex {
     /// The archive's own folder row exists afterwards even when `folders` is empty, as for an archive that cannot be opened.
     /// This returns after the change is applied.
     pub(crate) async fn replace_archive(&self, library: &str, path: &str, identity: &str, folders: &[(String, Vec<NameRow>)], generation: i64) {
-        let work = Work::Archive {
+        self.apply(Change::Archive(ArchiveContents {
             library: library.to_string(),
             path: EntryPath::clean(path),
             identity: identity.to_string(),
             folders: folders.iter().map(|(folder, rows)| (EntryPath::clean(folder), rows.clone())).collect(),
             generation,
-        };
-        self.queue(work, true).await;
-    }
-
-    /// The `ArchiveIdentity` the index holds the insides of the archive at `path` for, if any.
-    pub(crate) async fn archive_identity(&self, library: &str, path: &str) -> Option<String> {
-        let db = self.live()?;
-        let found = sqlx::query_scalar::<_, String>("SELECT identity FROM name_archives WHERE library_id = ? AND path = ?")
-            .bind(library)
-            .bind(EntryPath::clean(path))
-            .fetch_optional(db)
-            .await
-            .map_err(Error::from);
-        self.settle_read(found).flatten()
+        }))
+        .await;
     }
 
     /// Updates the record of the archive at `path` to `identity` when a record exists at that path, as after a rename,
     /// and does nothing when none exists, so that an archive whose insides the index does not hold is still read.
     pub(crate) async fn set_archive_identity(&self, library: &str, path: &str, identity: &str) {
-        let work = Work::ArchiveIdentity {
+        self.apply(Change::ArchiveIdentity {
             library: library.to_string(),
             path: EntryPath::clean(path),
             identity: identity.to_string(),
-        };
-        self.queue(work, true).await;
+        })
+        .await;
     }
 
     /// Removes the record of the archive at `path`, leaving its rows, so the next aggregation reads it again.
     pub(crate) async fn forget_archive(&self, library: &str, path: &str) {
-        let work = Work::ForgetArchive {
+        self.apply(Change::ForgetArchive {
             library: library.to_string(),
             path: EntryPath::clean(path),
-        };
-        self.queue(work, true).await;
-    }
-
-    async fn begin(db: &SqlitePool) -> Result<Transaction<'static, Sqlite>> {
-        // Several Libraries write at once, so take the write lock from the start and wait for the others instead of failing.
-        Ok(db.begin_with("BEGIN IMMEDIATE").await?)
-    }
-
-    /// Applies the queued changes. The folders that follow each other share one transaction, and any other change commits it first.
-    async fn write_loop(db: SqlitePool, health: Arc<Health>, mut receiver: mpsc::Receiver<Write>) {
-        let mut open: Option<Transaction<'static, Sqlite>> = None;
-        while let Some(first) = receiver.recv().await {
-            let mut batch = vec![first];
-            while batch.len() < BATCH_OPS {
-                match receiver.try_recv() {
-                    Ok(next) => batch.push(next),
-                    Err(_) => break,
-                }
-            }
-            for Write { work, done } in batch {
-                if !health.is_disabled() {
-                    let result = Self::apply(&db, &mut open, work).await;
-                    health.settle(result);
-                }
-                if let Some(done) = done {
-                    let _ = done.send(());
-                }
-            }
-            // Commit what the batch left open, so that it is visible as soon as the queue is idle.
-            if let Some(transaction) = open.take() {
-                health.settle(transaction.commit().await.map_err(Error::from));
-            }
-        }
-    }
-
-    async fn apply(db: &SqlitePool, open: &mut Option<Transaction<'static, Sqlite>>, work: Work) -> Result<()> {
-        if let Work::Children {
-            library,
-            parent,
-            rows,
-            generation,
-        } = work
-        {
-            if open.is_none() {
-                *open = Some(Self::begin(db).await?);
-            }
-            let transaction = open.as_mut().expect("a transaction was opened above");
-            let result = Self::write_children(transaction, &library, &parent, &rows, generation).await;
-            if result.is_err() {
-                // Dropping the transaction rolls it back.
-                open.take();
-            }
-            return result;
-        }
-        if let Some(transaction) = open.take() {
-            transaction.commit().await?;
-        }
-        match work {
-            Work::Entry { library, path, kind, generation } => Self::write_entry(db, &library, &path, kind, generation).await,
-            Work::Keep { library, folder, generation } => Self::stamp(db, &library, &folder, generation).await,
-            Work::Sweep { library, scope, generation } => Self::delete_stale(db, &library, &scope, generation).await,
-            Work::Remove { library, path } => Self::delete_path(db, &library, &path).await,
-            Work::Rename { library, src, dst } => Self::move_path(db, &library, &src, &dst).await,
-            Work::Archive {
-                library,
-                path,
-                identity,
-                folders,
-                generation,
-            } => Self::write_archive(db, &library, &path, &identity, folders, generation).await,
-            Work::ArchiveIdentity { library, path, identity } => Self::write_archive_identity(db, &library, &path, &identity).await,
-            Work::ForgetArchive { library, path } => Self::write_forget_archive(db, &library, &path).await,
-            Work::Usable { library, generation } => Self::write_usable(db, &library, generation).await,
-            Work::Begin { library, generation } => Self::write_begin(db, &library, generation).await,
-            Work::Children { .. } => Ok(()),
-        }
-    }
-
-    /// Replaces what is under the archive at `path` and sets its record, in one transaction.
-    async fn write_archive(db: &SqlitePool, library: &str, path: &str, identity: &str, mut folders: Vec<(String, Vec<NameRow>)>, generation: i64) -> Result<()> {
-        // A Library's root is not an archive.
-        let Some((parent, name)) = EntryPath::split(path) else {
-            return Ok(());
-        };
-        // A folder's path starts with its parent's, so sorting writes every folder after the one it is in.
-        folders.sort_by(|a, b| a.0.cmp(&b.0));
-        let inside = format!("{path}/");
-        let mut tx = Self::begin(db).await?;
-        let parent_id = Self::ensure_folder(&mut tx, library, &parent, generation).await?;
-        let row = NameRow::new(&name, NameKind::Archive);
-        let existing: Option<(i64, i64)> = sqlx::query_as("SELECT id, kind FROM name_entries WHERE parent_id = ? AND name = ?")
-            .bind(parent_id)
-            .bind(&name)
-            .fetch_optional(&mut *tx)
-            .await?;
-        match existing {
-            None => {
-                Self::insert_entry(&mut tx, library, parent_id, &parent, &row, generation).await?;
-            }
-            Some((id, old)) => {
-                let old = NameKind::from_code(old);
-                if old == NameKind::Archive {
-                    Self::delete_inside(&mut tx, library, path).await?;
-                    Self::insert_folder_row(&mut tx, library, id, path, true).await?;
-                } else {
-                    Self::change_kind(&mut tx, library, id, old, &parent, &row).await?;
-                }
-                sqlx::query("UPDATE name_entries SET generation = MAX(generation, ?) WHERE id = ?")
-                    .bind(generation)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-        for (folder, rows) in &folders {
-            if folder == path || folder.starts_with(&inside) {
-                Self::write_children(&mut tx, library, folder, rows, generation).await?;
-            }
-        }
-        sqlx::query("INSERT INTO name_archives (library_id, path, identity) VALUES (?, ?, ?) ON CONFLICT (library_id, path) DO UPDATE SET identity = excluded.identity")
-            .bind(library)
-            .bind(path)
-            .bind(identity)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    async fn write_archive_identity(db: &SqlitePool, library: &str, path: &str, identity: &str) -> Result<()> {
-        sqlx::query("UPDATE name_archives SET identity = ? WHERE library_id = ? AND path = ?")
-            .bind(identity)
-            .bind(library)
-            .bind(path)
-            .execute(db)
-            .await?;
-        Ok(())
-    }
-
-    async fn write_forget_archive(db: &SqlitePool, library: &str, path: &str) -> Result<()> {
-        sqlx::query("DELETE FROM name_archives WHERE library_id = ? AND path = ?")
-            .bind(library)
-            .bind(path)
-            .execute(db)
-            .await?;
-        Ok(())
-    }
-
-    async fn write_usable(db: &SqlitePool, library: &str, generation: i64) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO name_libraries (library_id, usable_generation) VALUES (?, ?) ON CONFLICT (library_id) DO UPDATE SET usable_generation = MAX(usable_generation, excluded.usable_generation)",
-        )
-        .bind(library)
-        .bind(generation)
-        .execute(db)
-        .await?;
-        Ok(())
-    }
-
-    async fn write_begin(db: &SqlitePool, library: &str, generation: i64) -> Result<()> {
-        let mut tx = Self::begin(db).await?;
-        let previous: Option<i64> = sqlx::query_scalar("SELECT generation FROM name_scans WHERE library_id = ?")
-            .bind(library)
-            .fetch_optional(&mut *tx)
-            .await?;
-        if previous.is_some_and(|previous| previous >= generation) {
-            Self::delete_inside(&mut tx, library, "/").await?;
-            sqlx::query("DELETE FROM name_libraries WHERE library_id = ?").bind(library).execute(&mut *tx).await?;
-        }
-        sqlx::query("INSERT INTO name_scans (library_id, generation) VALUES (?, ?) ON CONFLICT (library_id) DO UPDATE SET generation = excluded.generation")
-            .bind(library)
-            .bind(generation)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Writes the children of one folder into the open transaction. New ones go in with multi-row INSERTs.
-    async fn write_children(tx: &mut Transaction<'_, Sqlite>, library: &str, parent: &str, children: &[NameRow], generation: i64) -> Result<()> {
-        let parent_id = Self::ensure_folder(tx, library, parent, generation).await?;
-        let existing: Vec<(i64, String, i64, i64)> = sqlx::query_as("SELECT id, name, kind, generation FROM name_entries WHERE parent_id = ?")
-            .bind(parent_id)
-            .fetch_all(&mut **tx)
-            .await?;
-        let existing = existing
-            .into_iter()
-            .map(|(id, name, kind, stamped)| (name, (id, NameKind::from_code(kind), stamped)))
-            .collect::<HashMap<_, _>>();
-        let mut seen = HashSet::new();
-        let mut fresh = Vec::new();
-        let mut restamp = Vec::new();
-        for child in children {
-            if !seen.insert(child.name.as_str()) {
-                continue;
-            }
-            match existing.get(&child.name) {
-                None => fresh.push(child),
-                Some((id, kind, stamped)) => {
-                    if *kind != child.kind {
-                        Self::change_kind(tx, library, *id, *kind, parent, child).await?;
-                    }
-                    if *stamped < generation {
-                        restamp.push(*id);
-                    }
-                }
-            }
-        }
-        for ids in restamp.chunks(ID_CHUNK) {
-            let sql = format!("UPDATE name_entries SET generation = ? WHERE id IN ({})", vec!["?"; ids.len()].join(", "));
-            let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(generation);
-            for id in ids {
-                statement = statement.bind(*id);
-            }
-            statement.execute(&mut **tx).await?;
-        }
-        for rows in fresh.chunks(INSERT_CHUNK) {
-            Self::insert_entries(tx, library, parent_id, parent, rows, generation).await?;
-        }
-        Ok(())
-    }
-
-    /// Adds Entries that are not in the index with three multi-row INSERTs: the Entries, their trigrams, and the folder rows of the folders and archives among them.
-    async fn insert_entries(tx: &mut Transaction<'_, Sqlite>, library: &str, parent_id: i64, parent: &str, rows: &[&NameRow], generation: i64) -> Result<()> {
-        let normalized = rows.iter().map(|row| row.normalized()).collect::<Vec<_>>();
-        let sql = format!(
-            "INSERT INTO name_entries (parent_id, name, norm, kind, generation) VALUES {} RETURNING id, name",
-            vec!["(?, ?, ?, ?, ?)"; rows.len()].join(", ")
-        );
-        let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
-        for (row, (_, stored)) in rows.iter().zip(&normalized) {
-            statement = statement
-                .bind(parent_id)
-                .bind(row.name.as_str())
-                .bind(stored.as_deref())
-                .bind(row.kind.code())
-                .bind(generation);
-        }
-        let mut ids = HashMap::with_capacity(rows.len());
-        for inserted in statement.fetch_all(&mut **tx).await? {
-            ids.insert(inserted.try_get::<String, _>("name")?, inserted.try_get::<i64, _>("id")?);
-        }
-        let sql = format!("INSERT INTO name_fts (rowid, norm) VALUES {}", vec!["(?, ?)"; rows.len()].join(", "));
-        let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
-        for (row, (text, _)) in rows.iter().zip(&normalized) {
-            let id = ids
-                .get(&row.name)
-                .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_message("an inserted name index row was not returned"))?;
-            statement = statement.bind(*id).bind(text.as_str());
-        }
-        statement.execute(&mut **tx).await?;
-        let folders = rows.iter().filter(|row| row.kind.has_contents()).collect::<Vec<_>>();
-        if !folders.is_empty() {
-            let inside_archive = Self::folder_marked(tx, parent_id).await?;
-            let sql = format!(
-                "INSERT INTO name_folders (id, library_id, path, archive) VALUES {}",
-                vec!["(?, ?, ?, ?)"; folders.len()].join(", ")
-            );
-            let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for folder in folders {
-                let id = ids
-                    .get(&folder.name)
-                    .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_message("an inserted name index row was not returned"))?;
-                statement = statement
-                    .bind(*id)
-                    .bind(library)
-                    .bind(EntryPath::join(parent, &folder.name))
-                    .bind(inside_archive || folder.kind == NameKind::Archive);
-            }
-            statement.execute(&mut **tx).await?;
-        }
-        Ok(())
-    }
-
-    async fn write_entry(db: &SqlitePool, library: &str, path: &str, kind: NameKind, generation: i64) -> Result<()> {
-        let path = EntryPath::clean(path);
-        let Some((parent, name)) = EntryPath::split(&path) else {
-            let mut tx = Self::begin(db).await?;
-            Self::ensure_folder(&mut tx, library, "/", generation).await?;
-            tx.commit().await?;
-            return Ok(());
-        };
-        let mut tx = Self::begin(db).await?;
-        let parent_id = Self::ensure_folder(&mut tx, library, &parent, generation).await?;
-        let row = NameRow::new(&name, kind);
-        let existing: Option<(i64, i64)> = sqlx::query_as("SELECT id, kind FROM name_entries WHERE parent_id = ? AND name = ?")
-            .bind(parent_id)
-            .bind(&name)
-            .fetch_optional(&mut *tx)
-            .await?;
-        match existing {
-            None => {
-                Self::insert_entry(&mut tx, library, parent_id, &parent, &row, generation).await?;
-            }
-            Some((id, old)) => {
-                let old = NameKind::from_code(old);
-                if old != kind {
-                    Self::change_kind(&mut tx, library, id, old, &parent, &row).await?;
-                }
-                sqlx::query("UPDATE name_entries SET generation = MAX(generation, ?) WHERE id = ?")
-                    .bind(generation)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// The id of the folder at `path`, creating it and the folders above it when the index does not know them yet.
-    async fn ensure_folder(tx: &mut Transaction<'_, Sqlite>, library: &str, path: &str, generation: i64) -> Result<i64> {
-        if let Some(id) = Self::folder_id(tx, library, path).await? {
-            return Ok(id);
-        }
-        let mut parent_id = match Self::folder_id(tx, library, "/").await? {
-            Some(id) => id,
-            None => {
-                // A Library's root is a row of its own, so that folder ids and Entry ids are one sequence.
-                let id: i64 = sqlx::query_scalar(
-                    "INSERT INTO name_entries (parent_id, name, norm, kind, generation) VALUES (0, ?, NULL, ?, 0) ON CONFLICT (parent_id, name) DO UPDATE SET kind = excluded.kind RETURNING id",
-                )
-                .bind(library)
-                .bind(NameKind::Folder.code())
-                .fetch_one(&mut **tx)
-                .await?;
-                Self::insert_folder_row(tx, library, id, "/", false).await?;
-                id
-            }
-        };
-        let mut folder = "/".to_string();
-        for name in path.split('/').filter(|segment| !segment.is_empty()) {
-            let child = EntryPath::join(&folder, name);
-            parent_id = match Self::folder_id(tx, library, &child).await? {
-                Some(id) => id,
-                None => {
-                    let row = NameRow::new(name, NameKind::Folder);
-                    let existing: Option<(i64, i64)> = sqlx::query_as("SELECT id, kind FROM name_entries WHERE parent_id = ? AND name = ?")
-                        .bind(parent_id)
-                        .bind(name)
-                        .fetch_optional(&mut **tx)
-                        .await?;
-                    match existing {
-                        None => Self::insert_entry(tx, library, parent_id, &folder, &row, generation).await?,
-                        // An archive on the path is the folder it is, and keeps its kind.
-                        Some((id, old)) if NameKind::from_code(old) == NameKind::Archive => {
-                            Self::insert_folder_row(tx, library, id, &child, true).await?;
-                            id
-                        }
-                        Some((id, old)) => {
-                            Self::change_kind(tx, library, id, NameKind::from_code(old), &folder, &row).await?;
-                            id
-                        }
-                    }
-                }
-            };
-            folder = child;
-        }
-        Ok(parent_id)
-    }
-
-    async fn folder_id(tx: &mut Transaction<'_, Sqlite>, library: &str, path: &str) -> Result<Option<i64>> {
-        Ok(sqlx::query_scalar("SELECT id FROM name_folders WHERE library_id = ? AND path = ?")
-            .bind(library)
-            .bind(path)
-            .fetch_optional(&mut **tx)
-            .await?)
-    }
-
-    /// Writes the folder row of the Entry `id`. `archive` is whether it is an archive or inside one.
-    async fn insert_folder_row(tx: &mut Transaction<'_, Sqlite>, library: &str, id: i64, path: &str, archive: bool) -> Result<()> {
-        sqlx::query("INSERT OR REPLACE INTO name_folders (id, library_id, path, archive) VALUES (?, ?, ?, ?)")
-            .bind(id)
-            .bind(library)
-            .bind(path)
-            .bind(archive)
-            .execute(&mut **tx)
-            .await?;
-        Ok(())
-    }
-
-    /// Whether the folder with this id is an archive or inside one. A folder the index does not hold is not.
-    async fn folder_marked(tx: &mut Transaction<'_, Sqlite>, id: i64) -> Result<bool> {
-        let marked: Option<i64> = sqlx::query_scalar("SELECT archive FROM name_folders WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await?;
-        Ok(marked.is_some_and(|marked| marked != 0))
-    }
-
-    /// Like `folder_marked`, for the folder at `path`.
-    async fn path_marked(tx: &mut Transaction<'_, Sqlite>, library: &str, path: &str) -> Result<bool> {
-        let marked: Option<i64> = sqlx::query_scalar("SELECT archive FROM name_folders WHERE library_id = ? AND path = ?")
-            .bind(library)
-            .bind(path)
-            .fetch_optional(&mut **tx)
-            .await?;
-        Ok(marked.is_some_and(|marked| marked != 0))
-    }
-
-    /// Adds an Entry that is not in the index, with its trigrams, and with its folder row when it is a folder or an archive.
-    async fn insert_entry(tx: &mut Transaction<'_, Sqlite>, library: &str, parent_id: i64, parent: &str, row: &NameRow, generation: i64) -> Result<i64> {
-        let (normalized, stored) = row.normalized();
-        let id: i64 = sqlx::query_scalar("INSERT INTO name_entries (parent_id, name, norm, kind, generation) VALUES (?, ?, ?, ?, ?) RETURNING id")
-            .bind(parent_id)
-            .bind(&row.name)
-            .bind(stored)
-            .bind(row.kind.code())
-            .bind(generation)
-            .fetch_one(&mut **tx)
-            .await?;
-        sqlx::query("INSERT INTO name_fts (rowid, norm) VALUES (?, ?)")
-            .bind(id)
-            .bind(normalized)
-            .execute(&mut **tx)
-            .await?;
-        if row.kind.has_contents() {
-            let inside_archive = row.kind == NameKind::Archive || Self::folder_marked(tx, parent_id).await?;
-            Self::insert_folder_row(tx, library, id, &EntryPath::join(parent, &row.name), inside_archive).await?;
-        }
-        Ok(id)
-    }
-
-    /// An Entry of the same name became another kind, such as a file replaced by a folder: what was under the old folder or archive is gone,
-    /// and so are the records of the archives under it.
-    async fn change_kind(tx: &mut Transaction<'_, Sqlite>, library: &str, id: i64, old: NameKind, parent: &str, row: &NameRow) -> Result<()> {
-        if old.has_contents()
-            && let Some(path) = Self::folder_path(tx, id).await?
-        {
-            Self::delete_inside(tx, library, &path).await?;
-        }
-        if row.kind.has_contents() {
-            let inside_archive = row.kind == NameKind::Archive || Self::path_marked(tx, library, parent).await?;
-            Self::insert_folder_row(tx, library, id, &EntryPath::join(parent, &row.name), inside_archive).await?;
-        }
-        sqlx::query("UPDATE name_entries SET kind = ? WHERE id = ?")
-            .bind(row.kind.code())
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
-        Ok(())
-    }
-
-    async fn folder_path(tx: &mut Transaction<'_, Sqlite>, id: i64) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar("SELECT path FROM name_folders WHERE id = ?").bind(id).fetch_optional(&mut **tx).await?)
-    }
-
-    async fn stamp(db: &SqlitePool, library: &str, folder: &str, generation: i64) -> Result<()> {
-        let mut tx = Self::begin(db).await?;
-        Self::stamp_in(&mut tx, library, folder, generation).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Stamps the Entries under the folder, and nothing else, with `generation` unless they have a later one.
-    async fn stamp_in(tx: &mut Transaction<'_, Sqlite>, library: &str, folder: &str, generation: i64) -> Result<()> {
-        let range = FolderRange::of(folder);
-        let sql = format!(
-            "UPDATE name_entries SET generation = ? WHERE generation < ? AND parent_id IN (SELECT id FROM name_folders WHERE {})",
-            FolderRange::condition(&range)
-        );
-        let query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(generation).bind(generation);
-        FolderRange::bind(&range, library, query).execute(&mut **tx).await?;
-        Ok(())
-    }
-
-    async fn delete_stale(db: &SqlitePool, library: &str, scope: &str, generation: i64) -> Result<()> {
-        let range = FolderRange::of(scope);
-        let sql = format!(
-            "SELECT id, kind FROM name_entries WHERE generation < ? AND parent_id IN (SELECT id FROM name_folders WHERE {}) LIMIT {SWEEP_BATCH}",
-            FolderRange::condition(&range)
-        );
-        loop {
-            let query = sqlx::query(sqlx::AssertSqlSafe(sql.clone())).bind(generation);
-            let stale = FolderRange::bind(&range, library, query).fetch_all(db).await?;
-            if stale.is_empty() {
-                return Ok(());
-            }
-            let mut tx = Self::begin(db).await?;
-            for row in stale {
-                Self::delete_entry(&mut tx, library, row.try_get("id")?, NameKind::from_code(row.try_get("kind")?)).await?;
-            }
-            tx.commit().await?;
-        }
-    }
-
-    async fn delete_path(db: &SqlitePool, library: &str, path: &str) -> Result<()> {
-        let mut tx = Self::begin(db).await?;
-        if let Some((id, kind)) = Self::entry_at(&mut tx, library, path).await? {
-            Self::delete_entry(&mut tx, library, id, kind).await?;
-        } else if EntryPath::split(path).is_none() {
-            // The Library's root: everything.
-            Self::delete_inside(&mut tx, library, "/").await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// The id and kind of the Entry at `path`, if the index holds it.
-    async fn entry_at(tx: &mut Transaction<'_, Sqlite>, library: &str, path: &str) -> Result<Option<(i64, NameKind)>> {
-        let Some((parent, name)) = EntryPath::split(path) else {
-            return Ok(None);
-        };
-        let Some(parent_id) = Self::folder_id(tx, library, &parent).await? else {
-            return Ok(None);
-        };
-        let found: Option<(i64, i64)> = sqlx::query_as("SELECT id, kind FROM name_entries WHERE parent_id = ? AND name = ?")
-            .bind(parent_id)
-            .bind(name)
-            .fetch_optional(&mut **tx)
-            .await?;
-        Ok(found.map(|(id, kind)| (id, NameKind::from_code(kind))))
-    }
-
-    async fn move_path(db: &SqlitePool, library: &str, src: &str, dst: &str) -> Result<()> {
-        // A Library's root cannot be moved, and nothing asks for it, so it is not worth stopping the index for.
-        let (Some(_), Some((dst_parent, dst_name))) = (EntryPath::split(src), EntryPath::split(dst)) else {
-            return Ok(());
-        };
-        let mut tx = Self::begin(db).await?;
-        if let Some((id, kind)) = Self::entry_at(&mut tx, library, dst).await? {
-            Self::delete_entry(&mut tx, library, id, kind).await?;
-        }
-        if EntryPath::is_hidden(dst) {
-            // Moved out of sight: the index holds no hidden Entries, and aggregation does not look at the destination.
-            if let Some((id, kind)) = Self::entry_at(&mut tx, library, src).await? {
-                Self::delete_entry(&mut tx, library, id, kind).await?;
-            }
-            tx.commit().await?;
-            return Ok(());
-        }
-        let Some((id, kind)) = Self::entry_at(&mut tx, library, src).await? else {
-            tx.commit().await?;
-            return Ok(());
-        };
-        let generation: i64 = sqlx::query_scalar("SELECT generation FROM name_entries WHERE id = ?").bind(id).fetch_one(&mut *tx).await?;
-        // A full aggregation in progress may already have listed the destination's folder and not the source's, and its sweep would delete what
-        // it did not see. What is moved exists, and so does any folder made for it, so they carry the generation of the aggregation that is running.
-        let running: Option<i64> = sqlx::query_scalar("SELECT generation FROM name_scans WHERE library_id = ?")
-            .bind(library)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let parent_id = Self::ensure_folder(&mut tx, library, &dst_parent, generation.max(running.unwrap_or(0))).await?;
-        let (normalized, stored) = NameRow::new(&dst_name, kind).normalized();
-        sqlx::query("UPDATE name_entries SET parent_id = ?, name = ?, norm = ? WHERE id = ?")
-            .bind(parent_id)
-            .bind(&dst_name)
-            .bind(stored)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM name_fts WHERE rowid = ?").bind(id).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO name_fts (rowid, norm) VALUES (?, ?)")
-            .bind(id)
-            .bind(normalized)
-            .execute(&mut *tx)
-            .await?;
-        if kind.has_contents() {
-            let range = FolderRange::of(src);
-            let offset = i64::try_from(src.chars().count() + 1)?;
-            let sql = format!("UPDATE name_folders SET path = ? || substr(path, ?) WHERE {}", FolderRange::condition(&range));
-            let query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(dst).bind(offset);
-            FolderRange::bind(&range, library, query).execute(&mut *tx).await?;
-            // The records at or under the source follow the rows. Nothing is left at the destination, since what was there is deleted above.
-            Self::delete_records(&mut tx, library, dst).await?;
-            let sql = format!("UPDATE name_archives SET path = ? || substr(path, ?) WHERE {}", FolderRange::condition(&range));
-            let query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(dst).bind(offset);
-            FolderRange::bind(&range, library, query).execute(&mut *tx).await?;
-        }
-        if let Some(running) = running {
-            sqlx::query("UPDATE name_entries SET generation = ? WHERE id = ? AND generation < ?")
-                .bind(running)
-                .bind(id)
-                .bind(running)
-                .execute(&mut *tx)
-                .await?;
-            if kind.has_contents() {
-                Self::stamp_in(&mut tx, library, dst, running).await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Deletes an Entry and, for a folder or an archive, everything inside it and the records of the archives at or under it.
-    async fn delete_entry(tx: &mut Transaction<'_, Sqlite>, library: &str, id: i64, kind: NameKind) -> Result<()> {
-        if kind.has_contents()
-            && let Some(path) = Self::folder_path(tx, id).await?
-        {
-            Self::delete_inside(tx, library, &path).await?;
-        }
-        sqlx::query("DELETE FROM name_fts WHERE rowid = ?").bind(id).execute(&mut **tx).await?;
-        sqlx::query("DELETE FROM name_entries WHERE id = ?").bind(id).execute(&mut **tx).await?;
-        Ok(())
-    }
-
-    /// Deletes everything inside the folder at `path`, the folder rows of that range, including the folder's own row, and the records of the archives
-    /// at or under `path`. The folder's own Entry is not deleted.
-    async fn delete_inside(tx: &mut Transaction<'_, Sqlite>, library: &str, path: &str) -> Result<()> {
-        let range = FolderRange::of(path);
-        let condition = FolderRange::condition(&range);
-        for sql in [
-            format!("DELETE FROM name_fts WHERE rowid IN (SELECT id FROM name_entries WHERE parent_id IN (SELECT id FROM name_folders WHERE {condition}))"),
-            format!("DELETE FROM name_entries WHERE parent_id IN (SELECT id FROM name_folders WHERE {condition})"),
-        ] {
-            FolderRange::bind(&range, library, sqlx::query(sqlx::AssertSqlSafe(sql))).execute(&mut **tx).await?;
-        }
-        let sql = format!("DELETE FROM name_folders WHERE {condition}");
-        FolderRange::bind(&range, library, sqlx::query(sqlx::AssertSqlSafe(sql))).execute(&mut **tx).await?;
-        Self::delete_records(tx, library, path).await
-    }
-
-    /// Deletes the records of the archives at or under `path`.
-    async fn delete_records(tx: &mut Transaction<'_, Sqlite>, library: &str, path: &str) -> Result<()> {
-        let range = FolderRange::of(path);
-        let sql = format!("DELETE FROM name_archives WHERE {}", FolderRange::condition(&range));
-        FolderRange::bind(&range, library, sqlx::query(sqlx::AssertSqlSafe(sql))).execute(&mut **tx).await?;
-        Ok(())
+        })
+        .await;
     }
 }
 
@@ -1442,9 +433,13 @@ impl NameIndex {
 mod tests {
     use std::collections::BTreeSet;
 
+    use sqlx::{Row as _, SqlitePool};
     use testresult::TestResult;
 
-    use super::*;
+    use super::{
+        repo::{DATABASE_FILE_NAME, SEARCH_BATCH},
+        *,
+    };
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: std::time::Duration = std::time::Duration::from_secs(30);
@@ -1466,7 +461,7 @@ mod tests {
     }
 
     fn pool(index: &NameIndex) -> &SqlitePool {
-        index.db.as_ref().expect("the index is open")
+        &index.opened.as_ref().expect("the index is open").repo.db
     }
 
     /// Waits until the changes queued so far are applied. Removing from a Library that the index does not know changes nothing.

@@ -73,7 +73,7 @@ A change that touches no scope, such as a documentation-only change, runs `chang
 | --- | --- | --- | --- |
 | `changes` | always | Linux | Decides the scopes of §3.2 |
 | `daemon-lint` | daemon | Linux | `cargo make lint` |
-| `daemon-test` | daemon | §5 | The daemon tests with all features |
+| `daemon-test` | daemon | §5 | `cargo make test` |
 | `ui` | ui | Linux | The client's lint, typecheck, build, unit tests, and regenerated API and socket types |
 | `interface` | interface | Linux | The generated Rust interface equals the regeneration of `openapi.yaml` |
 | `scripts` | scripts | Linux | The unit tests of the scripts that the `release` workflow runs and of `pxna.sh` |
@@ -81,7 +81,8 @@ A change that touches no scope, such as a documentation-only change, runs `chang
 
 ### 4.1 Daemon
 
-`daemon-test` calls `cargo nextest` directly and does not go through `cargo make test`, because that task depends on the lint and `daemon-lint` already runs it.
+`daemon-test` calls `cargo make test`, so CI and a local run check the same things: the doctests of the engine, which nextest does not run, and then every other test with nextest.
+That task does not run the lint, which `daemon-lint` runs on its own. Arguments after the task name go to nextest, and the workflow uses them to leave out tests per operating system.
 The run uses the `ci` nextest profile, which does not stop at the first failure, so one run lists every failing test ([nextest.toml](../../daemon/.config/nextest.toml)).
 The matrix does not cancel the other operating systems when one fails.
 

@@ -16,7 +16,8 @@ use tokio_util::io::ReaderStream;
 use validator::Validate as _;
 
 use omnius_pxna_engine::service::library::ReadRange;
-use omnius_pxna_engine::service::work::WorkClass;
+use omnius_pxna_engine::service::storage::SymlinkPolicy;
+use omnius_pxna_engine::service::work::{IoScope, WorkClass};
 use omnius_pxna_engine::{
     model::{Entry, FsEntryDetail},
     service::{
@@ -52,14 +53,19 @@ impl FileContentRoute {
             return ApiError::unauthorized().into_response();
         }
         let result = async {
-            let Query(query) = query.map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.body_text()))?;
-            query.validate().map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.to_string()))?;
+            let Query(query) = query.map_err(|error| Error::new(ErrorKind::InvalidInput).with_public_message(error.body_text()))?;
+            query
+                .validate()
+                .map_err(|error| Error::new(ErrorKind::InvalidInput).with_public_message(error.to_string()))?;
             let range = ReadRange::parse(headers.get(RANGE).and_then(|value| value.to_str().ok()), query.offset, query.limit)?;
             let source = state.library.thumbnail_source(&library_id, &query.path).await?;
-            if !matches!(source.get_entry(WorkClass::Foreground).await?.detail, FsEntryDetail::File { .. }) {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("not a file"));
+            if !matches!(
+                source.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?.detail,
+                FsEntryDetail::File { .. }
+            ) {
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("not a file"));
             }
-            let mut file = source.open_file(WorkClass::Foreground).await?;
+            let mut file = source.open_file(IoScope::detached(WorkClass::Foreground)).await?;
             let fingerprint = file.fingerprint().await?;
             let len = fingerprint.size;
             let (start, end) = match range.resolve(len) {
@@ -117,8 +123,10 @@ impl FileContentRoute {
             return ApiError::unauthorized().into_response();
         }
         let result = async {
-            let Query(params) = query.map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.body_text()))?;
-            params.validate().map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.to_string()))?;
+            let Query(params) = query.map_err(|error| Error::new(ErrorKind::InvalidInput).with_public_message(error.body_text()))?;
+            params
+                .validate()
+                .map_err(|error| Error::new(ErrorKind::InvalidInput).with_public_message(error.to_string()))?;
             let bytes = BinaryBody::read(request, ErrorKind::PayloadTooLarge, "use an upload session for files larger than 32 MiB").await?;
             state.mutation.write(&library_id, &params.path, &bytes, FromWire::write_conflict(params.conflict)).await
         }
@@ -139,8 +147,10 @@ impl FileContentRoute {
             return ApiError::unauthorized().into_response();
         }
         let result = async {
-            let Query(params) = query.map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.body_text()))?;
-            params.validate().map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.to_string()))?;
+            let Query(params) = query.map_err(|error| Error::new(ErrorKind::InvalidInput).with_public_message(error.body_text()))?;
+            params
+                .validate()
+                .map_err(|error| Error::new(ErrorKind::InvalidInput).with_public_message(error.to_string()))?;
             let bytes = BinaryBody::read(request, ErrorKind::PayloadTooLarge, "use an upload session for files larger than 32 MiB").await?;
             state.mutation.write(&library_id, &params.path, &bytes, ConflictPolicy::Rename).await
         }

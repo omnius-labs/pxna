@@ -1,8 +1,8 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use jiff::Timestamp;
@@ -11,261 +11,87 @@ use tokio::{
     io::{AsyncWriteExt as _, BufWriter},
 };
 
+use omnius_core_base::tsid::TsidProvider;
+
 use crate::{
-    core::nfs::rename::{RenameOutcome, rename_no_replace},
+    core::nfs::{ConflictPolicy, ConflictRename, DiskSync, Publish},
     prelude::*,
 };
 
 /// staging file の名前の接頭辞。先頭がドットであり、`includeHidden=false` の既定では listing に現れない。
-pub const STAGING_PREFIX: &str = ".pxna-tmp-";
+const STAGING_PREFIX: &str = ".pxna-tmp-";
 
 /// 孤児と見なすまでの経過時間。
-pub const STAGING_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// 候補名の上限。これを超えたら `LimitExceeded` とする。
-const MAX_RENAME_CANDIDATES: u32 = 10_000;
-
-/// このプロセスが保持している生存 staging の集合。
+/// How long a directory is not swept again.
 ///
-/// 孤児回収は、この集合に無いものだけを対象にする。
-pub type LiveStagingSet = Arc<Mutex<HashSet<PathBuf>>>;
+/// A sweep reads the whole directory, so one for every file would make a copy of many files into a large folder slow.
+const SWEEP_INTERVAL: Duration = STAGING_MAX_AGE;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConflictPolicy {
-    Fail,
-    Skip,
-    Overwrite,
-    Rename,
+/// The paths of the staging files that this process has in use.
+type LivePaths = Arc<Mutex<HashSet<PathBuf>>>;
+
+/// Makes the staging files of this process, and removes the ones that a stopped process left behind.
+pub struct StagingArea {
+    tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>,
+    live: LivePaths,
+    sweeps: Mutex<SweepSchedule>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Publish {
-    /// `replaced` tells whether an existing entry at `dst` was replaced. Only `Overwrite` can replace one.
-    Published {
-        dst: String,
-        replaced: bool,
-    },
-    Skipped,
-}
+impl StagingArea {
+    pub fn new(tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>>) -> Self {
+        Self {
+            tsid_provider,
+            live: Default::default(),
+            sweeps: Default::default(),
+        }
+    }
 
-/// destination と同じ directory に作られた未公開の書き込み先。
-///
-/// 同じ directory に置くのは、Library 内部に別 filesystem の mount があっても rename が
-/// 同一 filesystem 内で完結するためである。drop で削除されるため、`publish` を通らなかった
-/// 内容が destination に現れることはない。
-pub struct StagingFile {
-    path: PathBuf,
-    dir: PathBuf,
-    file: Option<BufWriter<TokioFile>>,
-    len: u64,
-    live: LiveStagingSet,
-    published: bool,
-}
-
-impl StagingFile {
+    /// Makes an empty staging file that can be published at `dst`.
+    ///
+    /// The file is in the directory of `dst`, so the rename that publishes it stays within one filesystem even if a mount is inside the Library.
+    ///
+    /// The first creation in a directory, and one after each [`SWEEP_INTERVAL`], also removes the orphans there.
+    /// That is housekeeping, so its failure is only logged.
+    ///
     /// The blocking task that creates the file also makes its owner and returns it.
     /// If the caller is dropped while the file is being created, the task still finishes, and the runtime drops the owner it returns,
     /// which removes the file. Opening the file and making the owner in two steps would leave a file without an owner in that case.
-    pub async fn create(dir: &Path, tsid: &str, live: LiveStagingSet) -> Result<Self> {
-        let path = dir.join(format!("{STAGING_PREFIX}{tsid}"));
-        let dir = dir.to_path_buf();
+    pub async fn create(&self, dst: &Path) -> Result<StagingFile> {
+        let (Some(dir), Some(_)) = (dst.parent(), dst.file_name()) else {
+            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("destination names no file: {}", dst.display())));
+        };
+        if self.sweeps.lock().take_due(dir, Instant::now())
+            && let Err(e) = self.sweep(dir).await
+        {
+            warn!(dir = ?dir, error = ?e, "failed to sweep orphaned staging files");
+        }
 
-        tokio::task::spawn_blocking(move || -> Result<Self> {
+        let path = dir.join(format!("{STAGING_PREFIX}{}", self.tsid_provider.lock().create()));
+        let dst = dst.to_path_buf();
+        let live = self.live.clone();
+
+        tokio::task::spawn_blocking(move || -> Result<StagingFile> {
             let file = std::fs::File::options().write(true).create_new(true).open(&path)?;
-            live.lock().insert(path.clone());
-
-            Ok(Self {
-                path,
-                dir,
-                file: Some(BufWriter::new(TokioFile::from_std(file))),
-                len: 0,
-                live,
-                published: false,
+            Ok(StagingFile {
+                file: BufWriter::new(TokioFile::from_std(file)),
+                path: StagingPath::register(path, live),
+                dst,
             })
         })
         .await?
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn len(&self) -> u64 {
-        self.len
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// 追記のみ。offset 指定のランダム書き込みは持たない。
-    pub async fn write_all(&mut self, buf: &[u8]) -> Result<()> {
-        let file = self
-            .file
-            .as_mut()
-            .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_internal_message("staging file is closed"))?;
-        file.write_all(buf).await?;
-        self.len += buf.len() as u64;
-        Ok(())
-    }
-
-    pub async fn set_modified(&mut self, t: Timestamp) -> Result<()> {
-        let file = self
-            .file
-            .as_mut()
-            .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_internal_message("staging file is closed"))?;
-        file.flush().await?;
-
-        let path = self.path.clone();
-        let time = SystemTime::try_from(t).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError))?;
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> { std::fs::File::options().write(true).open(&path)?.set_modified(time) }).await??;
-
-        Ok(())
-    }
-
-    /// conflict policy を適用して destination へ移す唯一の経路。
-    pub async fn publish(mut self, dst: &str, conflict: ConflictPolicy) -> Result<Publish> {
-        let dst_path = PathBuf::from(dst);
-        if dst_path.parent() != Some(self.dir.as_path()) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination is outside of the staging directory: {dst}")));
-        }
-
-        self.close().await?;
-
-        let src = self.path.clone();
-        let result = StagingPublisher::apply(src, dst_path, conflict).await?;
-
-        // rename が成功した時点で staging file は存在しない。drop による削除を止める。
-        if !matches!(result, Publish::Skipped) {
-            self.published = true;
-        }
-
-        Ok(result)
-    }
-
-    async fn close(&mut self) -> Result<()> {
-        let Some(mut file) = self.file.take() else {
-            return Ok(());
-        };
-        file.flush().await?;
-        Ok(())
-    }
-}
-
-impl Drop for StagingFile {
-    fn drop(&mut self) {
-        // Windows では open な handle が残っていると削除できないため、先に閉じる。
-        drop(self.file.take());
-
-        if !self.published
-            && let Err(e) = std::fs::remove_file(&self.path)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            warn!(path = ?self.path, error = ?e, "failed to remove staging file");
-        }
-
-        self.live.lock().remove(&self.path);
-    }
-}
-
-/// conflict policy に従って staging または同一 filesystem 内の file を公開する。
-pub struct StagingPublisher;
-
-impl StagingPublisher {
-    pub async fn apply(src: PathBuf, dst: PathBuf, conflict: ConflictPolicy) -> Result<Publish> {
-        tokio::task::spawn_blocking(move || Self::apply_blocking(&src, &dst, conflict)).await?
-    }
-
-    fn apply_blocking(src: &Path, dst: &Path, conflict: ConflictPolicy) -> Result<Publish> {
-        match conflict {
-            ConflictPolicy::Fail => match rename_no_replace(src, dst)? {
-                RenameOutcome::Renamed => Self::created(dst),
-                RenameOutcome::AlreadyExists => Err(Error::new(ErrorKind::AlreadyExists).with_internal_message(format!("destination already exists: {}", dst.display()))),
-            },
-            ConflictPolicy::Skip => match rename_no_replace(src, dst)? {
-                RenameOutcome::Renamed => Self::created(dst),
-                RenameOutcome::AlreadyExists => Ok(Publish::Skipped),
-            },
-            ConflictPolicy::Overwrite => {
-                // Inspect the final entry without following a link. The answer is exact only while no other writer
-                // touches `dst` before the rename, which the caller must guarantee for its own writes.
-                let replaced = match std::fs::symlink_metadata(dst) {
-                    Ok(_) => true,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-                    Err(e) => return Err(e.into()),
-                };
-                // 既存 destination を先に削除せず、OS の atomic replace に任せる。
-                std::fs::rename(src, dst)?;
-                Ok(Publish::Published {
-                    dst: Self::to_string(dst)?,
-                    replaced,
-                })
-            }
-            ConflictPolicy::Rename => Self::publish_with_rename(src, dst),
-        }
-    }
-
-    fn publish_with_rename(src: &Path, dst: &Path) -> Result<Publish> {
-        if rename_no_replace(src, dst)? == RenameOutcome::Renamed {
-            return Self::created(dst);
-        }
-
-        let dir = dst
-            .parent()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no parent: {}", dst.display())))?;
-        let name = dst
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no file name: {}", dst.display())))?;
-
-        for n in 1..=MAX_RENAME_CANDIDATES {
-            let candidate = dir.join(Self::candidate_name(name, n));
-            if rename_no_replace(src, &candidate)? == RenameOutcome::Renamed {
-                return Self::created(&candidate);
-            }
-        }
-
-        Err(Error::new(ErrorKind::LimitExceeded).with_internal_message(format!("exhausted {MAX_RENAME_CANDIDATES} rename candidates for {}", dst.display())))
-    }
-
-    /// A publication that took a vacant name.
-    fn created(dst: &Path) -> Result<Publish> {
-        Ok(Publish::Published {
-            dst: Self::to_string(dst)?,
-            replaced: false,
-        })
-    }
-
-    /// `photo.jpg` から `photo (1).jpg` を作る。
-    fn candidate_name(name: &str, n: u32) -> String {
-        match name.rfind('.').filter(|&i| i > 0) {
-            Some(i) => format!("{} ({}){}", &name[..i], n, &name[i..]),
-            None => format!("{name} ({n})"),
-        }
-    }
-
-    fn to_string(path: &Path) -> Result<String> {
-        path.to_str()
-            .map(str::to_string)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("path is not valid UTF-8: {}", path.display())))
-    }
-}
-
-/// `dir` に残った孤児 staging を削除する。
-///
-/// このプロセスが保持している staging と、`older_than` より新しいものは対象にしない。
-/// 走査は 1 directory につき 1 回であり、staging を作るたびには行わない。
-pub struct StagingSweeper;
-
-impl StagingSweeper {
-    pub async fn sweep(dir: &Path, live: &LiveStagingSet, older_than: SystemTime) -> Result<u64> {
+    /// Removes the staging files in `dir` that this process does not use and that are older than [`STAGING_MAX_AGE`].
+    async fn sweep(&self, dir: &Path) -> Result<()> {
+        let older_than = SystemTime::now().checked_sub(STAGING_MAX_AGE).unwrap_or(SystemTime::UNIX_EPOCH);
         let mut read_dir = match tokio::fs::read_dir(dir).await {
             Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         };
 
-        let mut removed = 0;
         while let Some(entry) = read_dir.next_entry().await? {
             let path = entry.path();
 
@@ -275,7 +101,7 @@ impl StagingSweeper {
             if !name.starts_with(STAGING_PREFIX) {
                 continue;
             }
-            if live.lock().contains(&path) {
+            if self.live.lock().contains(&path) {
                 continue;
             }
 
@@ -292,125 +118,136 @@ impl StagingSweeper {
             }
 
             match tokio::fs::remove_file(&path).await {
-                Ok(()) => removed += 1,
+                Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
         }
 
-        Ok(removed)
+        Ok(())
+    }
+}
+
+/// When each directory was swept last.
+#[derive(Default)]
+struct SweepSchedule(HashMap<PathBuf, Instant>);
+
+impl SweepSchedule {
+    /// Whether `dir` is due for a sweep at `now`. If it is, this counts as the sweep, so a concurrent caller does not start another.
+    fn take_due(&mut self, dir: &Path, now: Instant) -> bool {
+        let recent = |at: &Instant| now.saturating_duration_since(*at) < SWEEP_INTERVAL;
+        if self.0.get(dir).is_some_and(recent) {
+            return false;
+        }
+        // Forget the directories that are due anyway, so that the map holds only those written to lately.
+        self.0.retain(|_, at| recent(at));
+        self.0.insert(dir.to_path_buf(), now);
+        true
+    }
+}
+
+/// An unpublished file that takes the name of its destination when it is published.
+///
+/// Dropping it removes the file, so content that did not go through [`publish`](Self::publish) never appears at the destination.
+pub struct StagingFile {
+    // Fields drop in this order. Windows cannot remove a file while a handle to it is open, so the handle goes first.
+    file: BufWriter<TokioFile>,
+    path: StagingPath,
+    dst: PathBuf,
+}
+
+impl StagingFile {
+    /// The destination it was made for. A conflict can still give the published file another name.
+    pub fn dst(&self) -> &Path {
+        &self.dst
+    }
+
+    /// 追記のみ。offset 指定のランダム書き込みは持たない。
+    pub async fn write_all(&mut self, buf: &[u8]) -> Result<()> {
+        self.file.write_all(buf).await?;
+        Ok(())
+    }
+
+    /// Sets the modification time. A later write changes it again.
+    pub async fn set_modified(&mut self, t: Timestamp) -> Result<()> {
+        self.file.flush().await?;
+
+        let path = self.path.0.clone();
+        let time = SystemTime::try_from(t).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError))?;
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> { std::fs::File::options().write(true).open(&path)?.set_modified(time) }).await??;
+
+        Ok(())
+    }
+
+    /// Forces the content and the modification time to the disk.
+    ///
+    /// A publication does not do this by itself. A power failure soon after one can lose the new content.
+    pub async fn sync(&mut self) -> Result<()> {
+        self.file.flush().await?;
+        let file = self.file.get_ref().try_clone().await?.into_std().await;
+        tokio::task::spawn_blocking(move || DiskSync::file(&file)).await??;
+        Ok(())
+    }
+
+    /// Renames the file to its destination, following `conflict` where something is already there.
+    pub async fn publish(mut self, conflict: ConflictPolicy) -> Result<Publish> {
+        self.file.flush().await?;
+
+        let Self { file, path, dst } = self;
+        drop(file);
+        // `path` is dropped after the rename. It removes a file that was not published, and finds nothing where one was.
+        ConflictRename::apply(path.0.clone(), dst, conflict).await
+    }
+}
+
+/// The path of a staging file in use. Dropping it removes the file, if it is still there, and ends the use.
+struct StagingPath(PathBuf, LivePaths);
+
+impl StagingPath {
+    fn register(path: PathBuf, live: LivePaths) -> Self {
+        live.lock().insert(path.clone());
+        Self(path, live)
+    }
+}
+
+impl Drop for StagingPath {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!(path = ?self.0, error = ?e, "failed to remove staging file");
+        }
+        self.1.lock().remove(&self.0);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
     use testresult::TestResult;
+
+    use omnius_core_base::{clock::ClockUtc, tsid::TsidProviderImpl};
 
     use super::*;
 
-    fn live() -> LiveStagingSet {
-        Arc::new(Mutex::new(HashSet::new()))
+    fn area() -> StagingArea {
+        StagingArea::new(Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16))))
     }
 
-    async fn staged(dir: &Path, content: &[u8]) -> Result<StagingFile> {
-        let mut staging = StagingFile::create(dir, "0001", live()).await?;
-        staging.write_all(content).await?;
-        Ok(staging)
-    }
-
-    fn published(dst: &Path, replaced: bool) -> Publish {
-        Publish::Published {
-            dst: dst.to_str().unwrap().to_string(),
-            replaced,
-        }
-    }
-
-    /// The name and the content of every file in `dir`, in name order.
-    fn files(dir: &Path) -> TestResult<Vec<(String, Vec<u8>)>> {
-        let mut files = Vec::new();
+    /// The names of the files in `dir`, in order.
+    fn names(dir: &Path) -> TestResult<Vec<String>> {
+        let mut names = Vec::new();
         for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            files.push((entry.file_name().to_string_lossy().into_owned(), std::fs::read(entry.path())?));
+            names.push(entry?.file_name().to_string_lossy().into_owned());
         }
-        files.sort();
-        Ok(files)
+        names.sort();
+        Ok(names)
     }
 
-    fn file(name: &str, content: &[u8]) -> (String, Vec<u8>) {
-        (name.to_string(), content.to_vec())
-    }
-
-    /// Data loss: publishing is how staged content reaches a file of the user.
-    #[tokio::test]
-    async fn a_publication_to_a_free_name_takes_it() -> TestResult {
-        for policy in [ConflictPolicy::Fail, ConflictPolicy::Skip, ConflictPolicy::Overwrite, ConflictPolicy::Rename] {
-            let dir = tempfile::tempdir()?;
-            let dst = dir.path().join("photo.jpg");
-
-            let staging = staged(dir.path(), b"new").await?;
-            assert_eq!(staging.publish(dst.to_str().unwrap(), policy).await?, published(&dst, false), "{policy:?}");
-            assert_eq!(files(dir.path())?, [file("photo.jpg", b"new")], "{policy:?}");
-        }
-        Ok(())
-    }
-
-    /// Data loss: only `Overwrite` may change the file that is there.
-    #[tokio::test]
-    async fn a_publication_onto_an_existing_file_follows_the_conflict_policy() -> TestResult {
-        for (policy, expected, left) in [
-            (ConflictPolicy::Fail, Err(ErrorKind::AlreadyExists), vec![file("photo.jpg", b"old")]),
-            (ConflictPolicy::Skip, Ok(None), vec![file("photo.jpg", b"old")]),
-            (ConflictPolicy::Overwrite, Ok(Some(("photo.jpg", true))), vec![file("photo.jpg", b"new")]),
-            (
-                ConflictPolicy::Rename,
-                Ok(Some(("photo (1).jpg", false))),
-                vec![file("photo (1).jpg", b"new"), file("photo.jpg", b"old")],
-            ),
-        ] {
-            let dir = tempfile::tempdir()?;
-            let expected = expected.map(|taken: Option<(&str, bool)>| taken.map_or(Publish::Skipped, |(name, replaced)| published(&dir.path().join(name), replaced)));
-            let dst = dir.path().join("photo.jpg");
-            std::fs::write(&dst, b"old")?;
-
-            let staging = staged(dir.path(), b"new").await?;
-            let outcome = staging.publish(dst.to_str().unwrap(), policy).await.map_err(|error| error.kind().clone());
-            assert_eq!(outcome, expected, "{policy:?}");
-            assert_eq!(files(dir.path())?, left, "{policy:?}");
-        }
-        Ok(())
-    }
-
-    /// Data loss: a number that is taken belongs to another file.
-    #[tokio::test]
-    async fn a_renamed_publication_takes_the_next_free_number() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let dst = dir.path().join("photo.jpg");
-        std::fs::write(&dst, b"a")?;
-        std::fs::write(dir.path().join("photo (1).jpg"), b"b")?;
-
-        let staging = staged(dir.path(), b"c").await?;
-        assert_eq!(
-            staging.publish(dst.to_str().unwrap(), ConflictPolicy::Rename).await?,
-            published(&dir.path().join("photo (2).jpg"), false)
-        );
-        assert_eq!(files(dir.path())?, [file("photo (1).jpg", b"b"), file("photo (2).jpg", b"c"), file("photo.jpg", b"a")]);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_overwrite_replaces_a_link_itself_and_not_its_target() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let target = dir.path().join("target.jpg");
-        let dst = dir.path().join("photo.jpg");
-        tokio::fs::write(&target, b"target").await?;
-        std::os::unix::fs::symlink(&target, &dst)?;
-
-        let staging = staged(dir.path(), b"new").await?;
-        assert_eq!(staging.publish(dst.to_str().unwrap(), ConflictPolicy::Overwrite).await?, published(&dst, true));
-        assert!(!tokio::fs::symlink_metadata(&dst).await?.is_symlink(), "the link entry itself is replaced");
-        assert_eq!(tokio::fs::read(&dst).await?, b"new");
-        assert_eq!(tokio::fs::read(&target).await?, b"target", "the link target is untouched");
+    /// Makes a file look as if it was left there longer ago than an orphan has to be.
+    fn age(path: &Path) -> TestResult {
+        let old = SystemTime::now() - STAGING_MAX_AGE - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(path)?.set_modified(old)?;
         Ok(())
     }
 
@@ -419,24 +256,32 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("photo.jpg");
 
-        let staging = staged(dir.path(), b"new").await?;
-        assert_eq!(staging.len(), 3);
-        assert_eq!(staging.path().parent(), Some(dir.path()), "in the directory of the destination");
-        assert!(staging.path().file_name().and_then(|n| n.to_str()).unwrap().starts_with(STAGING_PREFIX));
-        assert!(!dst.exists(), "nothing appears at the destination before the publication");
+        let mut staging = area().create(&dst).await?;
+        staging.write_all(b"new").await?;
+        let staged = names(dir.path())?;
+        assert!(matches!(&staged[..], [name] if name.starts_with(STAGING_PREFIX)), "only the staging file: {staged:?}");
+
+        staging.publish(ConflictPolicy::Fail).await?;
+        assert_eq!(names(dir.path())?, ["photo.jpg"]);
+        assert_eq!(std::fs::read(&dst)?, b"new");
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_dropped_staging_file_is_removed() -> TestResult {
+    async fn a_staging_file_that_is_not_published_is_removed() -> TestResult {
         let dir = tempfile::tempdir()?;
+        let dst = dir.path().join("photo.jpg");
+        std::fs::write(&dst, b"old")?;
+        let area = area();
 
-        let staging = staged(dir.path(), b"new").await?;
-        let staging_path = staging.path().to_path_buf();
-        assert!(staging_path.exists());
+        drop(area.create(&dst).await?);
+        assert_eq!(names(dir.path())?, ["photo.jpg"], "dropped");
 
-        drop(staging);
-        assert!(!staging_path.exists());
+        for policy in [ConflictPolicy::Fail, ConflictPolicy::Skip] {
+            let _ = area.create(&dst).await?.publish(policy).await;
+            assert_eq!(names(dir.path())?, ["photo.jpg"], "{policy:?}");
+        }
+        assert_eq!(std::fs::read(&dst)?, b"old");
         Ok(())
     }
 
@@ -444,32 +289,89 @@ mod tests {
     #[test]
     fn dropping_the_creation_of_a_staging_file_removes_it() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let live = live();
+        let area = area();
+        let dst = dir.path().join("photo.jpg");
 
         // Polls the creation once, which starts the blocking open, and drops it, nearly always before the open returns.
         // Dropping the runtime waits for the blocking task, so the file must be gone by then.
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         runtime.block_on(async {
-            let mut creation = std::pin::pin!(StagingFile::create(dir.path(), "dropped", live.clone()));
+            // The first creation sweeps the directory, so that the next one starts with the open.
+            drop(area.create(&dst).await?);
+            let mut creation = std::pin::pin!(area.create(&dst));
             let _ = futures::poll!(creation.as_mut());
-        });
+            Ok::<_, Error>(())
+        })?;
         drop(runtime);
 
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
-        assert!(live.lock().is_empty());
+        assert!(area.live.lock().is_empty());
         Ok(())
     }
 
+    /// Data loss: a sweep must leave files in use, recent orphans and the files of the user alone.
     #[tokio::test]
-    async fn a_destination_outside_the_staging_directory_is_refused() -> TestResult {
+    async fn a_creation_removes_only_old_orphans() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let other = dir.path().join("sub");
-        tokio::fs::create_dir(&other).await?;
+        let area = area();
+        let dst = dir.path().join("a.jpg");
 
-        let staging = staged(dir.path(), b"new").await?;
-        let dst = other.join("photo.jpg");
-        let error = staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await.unwrap_err();
-        assert_eq!(*error.kind(), ErrorKind::InvalidInput);
+        let used = area.create(&dst).await?;
+        let used_name = names(dir.path())?.remove(0);
+        age(&dir.path().join(&used_name))?;
+
+        let old = format!("{STAGING_PREFIX}old");
+        let fresh = format!("{STAGING_PREFIX}zfresh");
+        for name in [old.as_str(), fresh.as_str(), "photo.jpg"] {
+            std::fs::write(dir.path().join(name), b"x")?;
+        }
+        age(&dir.path().join(&old))?;
+        age(&dir.path().join("photo.jpg"))?;
+
+        // The creation above has swept the directory, so make it due again.
+        *area.sweeps.lock() = SweepSchedule::default();
+        drop(area.create(&dst).await?);
+        let mut left = [used_name, fresh, "photo.jpg".to_string()];
+        left.sort();
+        assert_eq!(names(dir.path())?, left);
+        drop(used);
+        Ok(())
+    }
+
+    /// Slower work that nobody notices: a sweep for every file makes a copy of many files read the folder as often.
+    /// Without a later sweep, orphans that were too recent for the first one would stay until a restart.
+    #[test]
+    fn a_directory_is_swept_once_per_interval() {
+        let mut schedule = SweepSchedule::default();
+        let start = Instant::now();
+        let (a, b) = (Path::new("/a"), Path::new("/b"));
+
+        for (dir, after, due) in [
+            (a, Duration::ZERO, true),
+            (a, SWEEP_INTERVAL / 2, false),
+            (b, SWEEP_INTERVAL / 2, true),
+            (a, SWEEP_INTERVAL, true),
+            (b, SWEEP_INTERVAL, false),
+        ] {
+            assert_eq!(schedule.take_due(dir, start + after), due, "{dir:?} after {after:?}");
+        }
+    }
+
+    /// A folder that can be written to but not listed cannot be swept.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_sweep_does_not_fail_the_creation() -> TestResult {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir()?;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o300))?;
+        let area = area();
+        let swept = area.sweep(dir.path()).await;
+        let created = area.create(&dir.path().join("photo.jpg")).await;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+
+        assert!(swept.is_err(), "the folder cannot be listed");
+        assert!(created.is_ok());
         Ok(())
     }
 }

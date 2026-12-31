@@ -25,8 +25,10 @@ impl VideoSessionRoute {
         let digits = name
             .strip_suffix(".ts")
             .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("invalid segment name"))?;
-        digits.parse().map_err(|_| Error::new(ErrorKind::InvalidInput).with_message("invalid segment number"))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message("invalid segment name"))?;
+        digits
+            .parse()
+            .map_err(|_| Error::new(ErrorKind::InvalidInput).with_public_message("invalid segment number"))
     }
 
     pub async fn playlist(State(state): State<Arc<DaemonState>>, Path((library, id)): Path<(String, String)>, cookies: CookieJar, headers: HeaderMap) -> Response {

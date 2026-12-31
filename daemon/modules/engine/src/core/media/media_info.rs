@@ -14,7 +14,7 @@ impl MediaInfo {
     pub fn video(&self) -> Result<&VideoInfo> {
         match self {
             Self::Video(info) => Ok(info),
-            Self::Image(_) => Err(Error::new(ErrorKind::UnsupportedType).with_internal_message("not a video")),
+            Self::Image(_) => Err(Error::new(ErrorKind::UnsupportedType).with_message("not a video")),
         }
     }
 }

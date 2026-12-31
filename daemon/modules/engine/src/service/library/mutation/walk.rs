@@ -3,7 +3,6 @@
 //! A caller needs no Operation record. It passes a [`WalkControl`] to stop the walk and to hear of its progress, and the walk returns what it did
 //! ([Library Mutation Design §2](../../../../../../docs/design/library-mutation.md#2-responsibilities-and-boundaries)).
 use std::{
-    collections::HashSet,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -15,8 +14,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     core::{
-        nfs::{ConflictPolicy, Publish},
-        work::WorkClass,
+        nfs::{ConflictPolicy, Publish, SymlinkPolicy},
+        work::{IoScope, WorkClass},
     },
     model::{Entry, EntryView, FsEntryDetail},
     prelude::*,
@@ -175,7 +174,6 @@ struct Transfer {
     pairs: Vec<TransferPair>,
     moving: bool,
     conflict: ConflictPolicy,
-    swept: Mutex<HashSet<PathBuf>>,
 }
 
 /// One source and where it goes. `folder` is the face the source was named with.
@@ -183,6 +181,40 @@ struct TransferPair {
     src: String,
     dst: String,
     folder: bool,
+}
+
+/// One entry that a walk acts on, with its path in the Library and how its read treats a symlink.
+///
+/// An entry that became a symlink after its folder was listed is refused, because what the walk finds is read without following.
+/// The operation after the read resolves the path again, so this narrows the window for a replacement and does not close it.
+struct WalkSource {
+    storage: ResolvedStoragePath,
+    relative: String,
+    symlink: SymlinkPolicy,
+}
+
+impl WalkSource {
+    /// The entry that the request names, whose link is followed.
+    fn named(storage: ResolvedStoragePath, relative: &str) -> Self {
+        Self {
+            storage,
+            relative: relative.to_string(),
+            symlink: SymlinkPolicy::Follow,
+        }
+    }
+
+    /// An entry that the walk finds in a folder.
+    fn found(storage: ResolvedStoragePath, relative: &str) -> Self {
+        Self {
+            storage,
+            relative: relative.to_string(),
+            symlink: SymlinkPolicy::NoFollow,
+        }
+    }
+
+    async fn detail(&self) -> Result<FsEntryDetail> {
+        Ok(self.storage.get_entry(self.symlink, IoScope::detached(WorkClass::Foreground)).await?.detail)
+    }
 }
 
 /// A transfer whose request has been checked, ready to walk.
@@ -242,9 +274,11 @@ impl TreeWalker {
 
     /// The one Library of the given Entries. Sources in several Libraries are not accepted.
     fn one_library(refs: &[EntryRef]) -> Result<&str> {
-        let first = refs.first().ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("name at least one Entry"))?;
+        let first = refs
+            .first()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message("name at least one Entry"))?;
         if refs.iter().any(|entry| entry.library_id != first.library_id) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("the Entries must be in one Library"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("the Entries must be in one Library"));
         }
         Ok(&first.library_id)
     }
@@ -264,8 +298,8 @@ impl TreeWalker {
             let folder = Self::is_folder(target.view);
             let source = self.mutation.source(&library, &target.path, folder, true).await?;
             // A folder that is not empty needs `recursive`, which is checked before anything is deleted.
-            if folder && !recursive && source.find_entries(false, WorkClass::Foreground).await?.next().await.is_some() {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("folder is not empty; recursive=true is required"));
+            if folder && !recursive && source.find_entries(false, IoScope::detached(WorkClass::Foreground)).await?.next().await.is_some() {
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("folder is not empty; recursive=true is required"));
             }
             targets.push((target.path.clone(), folder));
         }
@@ -297,8 +331,14 @@ impl TreeWalker {
                     let result = async {
                         let source = this.mutation.source(&transfer.src_library, &pair.src, pair.folder, transfer.moving).await?;
                         let dst = this.mutation.destination(&transfer.dst_library, &pair.dst).await?;
-                        this.transfer_entry(scope, transfer, source, pair.src.clone(), LibraryMutationService::local(&dst)?.to_path_buf(), progress)
-                            .await
+                        this.transfer_entry(
+                            scope,
+                            transfer,
+                            WalkSource::named(source, &pair.src),
+                            LibraryMutationService::local(&dst)?.to_path_buf(),
+                            progress,
+                        )
+                        .await
                     }
                     .await;
                     match result {
@@ -343,7 +383,7 @@ impl TreeWalker {
                             return Ok(());
                         }
                         let source = this.mutation.source(library, path, *folder, true).await?;
-                        this.delete_tree(scope, library, source, path, progress).await
+                        this.delete_tree(scope, library, WalkSource::named(source, path), progress).await
                     }
                     .await;
                     if let Err(error) = result {
@@ -374,8 +414,7 @@ impl TreeWalker {
                 .transfer_entry(
                     scope,
                     transfer,
-                    source,
-                    pair.src.clone(),
+                    WalkSource::named(source, &pair.src),
                     LibraryMutationService::local(&destination)?.to_path_buf(),
                     progress,
                 )
@@ -424,14 +463,14 @@ impl TreeWalker {
         self.mutation.library(dst_library, true)?;
         let conflict = request.conflict;
         if destination.path.is_some() == destination.folder_path.is_some() || (destination.path.is_some() && request.sources.len() != 1) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("choose path for one source or folderPath"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("choose path for one source or folderPath"));
         }
         let mut pairs = Vec::new();
         for src in &request.sources {
             let folder = Self::is_folder(src.view);
             let relative = LibraryRelativePath::parse(&src.path)?;
             if relative.segments().is_empty() {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("cannot transfer the library root"));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("cannot transfer the library root"));
             }
             let src_path = format!("/{}", relative.segments().join("/"));
             let dst = match &destination.path {
@@ -465,7 +504,7 @@ impl TreeWalker {
                         .map_err(LibraryMutationService::io_error)?
                         .starts_with(&source_canonical);
                 if (same && !duplicate) || (folder && !same && dst_canonical.starts_with(&source_canonical)) || parent_inside_source {
-                    return Err(Error::new(ErrorKind::InvalidInput).with_message("destination cannot be the source or a descendant"));
+                    return Err(Error::new(ErrorKind::InvalidInput).with_public_message("destination cannot be the source or a descendant"));
                 }
             }
             pairs.push(TransferPair {
@@ -480,16 +519,15 @@ impl TreeWalker {
             pairs,
             moving,
             conflict,
-            swept: Mutex::new(HashSet::new()),
         })
     }
 
+    /// Transfers one entry and everything in it.
     fn transfer_entry<'a>(
         &'a self,
         scope: &'a LibraryMutation,
         transfer: &'a Transfer,
-        source: ResolvedStoragePath,
-        relative: String,
+        source: WalkSource,
         destination: PathBuf,
         progress: &'a WalkReport,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Entry>>> + Send + 'a>> {
@@ -498,8 +536,8 @@ impl TreeWalker {
             // 実行中に親が差し替わっても、各エントリを置く前に再度境界を検査する。
             let dst_relative = self.mutation.relative(&transfer.dst_library, &LibraryMutationService::nested(&destination)?)?;
             self.mutation.destination(&transfer.dst_library, &dst_relative).await?;
-            let entry = source.get_entry(WorkClass::Foreground).await?;
-            if matches!(entry.detail, FsEntryDetail::Dir { .. }) {
+            let detail = source.detail().await?;
+            if matches!(detail, FsEntryDetail::Dir { .. }) {
                 // A file in the way of a folder is replaced. A symbolic link is not.
                 if transfer.conflict == ConflictPolicy::Overwrite && tokio::fs::symlink_metadata(&destination).await.is_ok_and(|meta| !meta.is_dir()) {
                     scope.remove_tree(&transfer.dst_library, &destination).await?;
@@ -514,13 +552,13 @@ impl TreeWalker {
                 };
                 let results = vec![self.mutation.entry(&transfer.dst_library, &LibraryMutationService::nested(&destination)?).await?];
                 progress.processed();
-                for (child_relative, child) in self.children(&source, &relative).await? {
+                for (child_relative, child) in self.children(&source.storage, &source.relative).await? {
                     progress.check_cancelled()?;
                     let result = async {
                         let child = child?;
                         let name = child.path().file_name().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
-                        self.transfer_entry(scope, transfer, child.clone(), child_relative.clone(), destination.join(name), progress)
-                            .await
+                        let destination = destination.join(name);
+                        self.transfer_entry(scope, transfer, WalkSource::found(child, &child_relative), destination, progress).await
                     }
                     .await;
                     match result {
@@ -531,12 +569,12 @@ impl TreeWalker {
                 }
                 if transfer.moving {
                     // skip や個別失敗で残ったソースは保持する。
-                    let mut remaining = source.find_entries(false, WorkClass::Foreground).await?;
+                    let mut remaining = source.storage.find_entries(false, IoScope::detached(WorkClass::Foreground)).await?;
                     if remaining.next().await.is_none() {
                         scope
                             .leave_folder(
                                 &transfer.src_library,
-                                LibraryMutationService::local(source.path())?,
+                                LibraryMutationService::local(source.storage.path())?,
                                 &transfer.dst_library,
                                 &destination,
                                 merged,
@@ -545,24 +583,19 @@ impl TreeWalker {
                     }
                 }
                 Ok(results)
-            } else if matches!(entry.detail, FsEntryDetail::File { .. }) {
+            } else if matches!(detail, FsEntryDetail::File { .. }) {
                 // A folder in the way of a file is replaced entry by entry, and the file is published only if nothing took its place meanwhile.
                 let mut conflict = transfer.conflict;
                 if conflict == ConflictPolicy::Overwrite && tokio::fs::symlink_metadata(&destination).await.is_ok_and(|meta| meta.is_dir()) {
                     scope.remove_tree(&transfer.dst_library, &destination).await?;
                     conflict = ConflictPolicy::Fail;
                 }
-                let parent = destination.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
-                let sweep = transfer.swept.lock().insert(parent.to_path_buf());
-                if sweep {
-                    self.mutation.sweep_staging(&LibraryMutationService::nested(parent)?).await?;
-                }
                 progress.check_cancelled()?;
                 let published = if transfer.moving && transfer.src_library == transfer.dst_library {
                     scope
                         .rename(
                             &transfer.src_library,
-                            LibraryMutationService::local(source.path())?,
+                            LibraryMutationService::local(source.storage.path())?,
                             &transfer.dst_library,
                             &destination,
                             conflict,
@@ -573,14 +606,14 @@ impl TreeWalker {
                     scope
                         .move_file(
                             &transfer.src_library,
-                            LibraryMutationService::local(source.path())?,
+                            LibraryMutationService::local(source.storage.path())?,
                             &transfer.dst_library,
                             &destination,
                             conflict,
                         )
                         .await?
                 } else {
-                    scope.copy_file(source.path(), &transfer.dst_library, &destination, conflict).await?
+                    scope.copy_file(source.storage.path(), &transfer.dst_library, &destination, conflict).await?
                 };
                 match published {
                     Publish::Published { dst, .. } => {
@@ -593,7 +626,7 @@ impl TreeWalker {
                     }
                 }
             } else {
-                Err(Error::new(ErrorKind::UnsupportedType).with_message("symbolic links cannot be traversed"))
+                Err(Error::new(ErrorKind::UnsupportedType).with_public_message("symbolic links cannot be traversed"))
             }
         })
     }
@@ -610,12 +643,12 @@ impl TreeWalker {
                     .file_name()
                     .to_str()
                     .map(str::to_string)
-                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("entry name is not UTF-8"))?;
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message("entry name is not UTF-8"))?;
                 let relative = format!("{}/{name}", relative.trim_end_matches('/'));
                 let result = async {
                     let meta = tokio::fs::symlink_metadata(&path).await.map_err(LibraryMutationService::io_error)?;
                     if meta.is_symlink() || (!meta.is_dir() && !meta.is_file()) {
-                        return Err(Error::new(ErrorKind::UnsupportedType).with_message("cannot traverse a symbolic link or special entry"));
+                        return Err(Error::new(ErrorKind::UnsupportedType).with_public_message("cannot traverse a symbolic link or special entry"));
                     }
                     source.at(path.to_str().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?)
                 }
@@ -623,13 +656,13 @@ impl TreeWalker {
                 children.push((relative, result));
             }
         } else {
-            let mut entries = source.find_entries(false, WorkClass::Foreground).await?;
+            let mut entries = source.find_entries(false, IoScope::detached(WorkClass::Foreground)).await?;
             while let Some(entry) = entries.next().await {
                 let entry = entry?;
                 let name = entry.path.file_name().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
                 let relative = format!("{}/{name}", relative.trim_end_matches('/'));
                 let result = if matches!(entry.detail, FsEntryDetail::Link { .. }) {
-                    Err(Error::new(ErrorKind::UnsupportedType).with_message("cannot traverse a symbolic link"))
+                    Err(Error::new(ErrorKind::UnsupportedType).with_public_message("cannot traverse a symbolic link"))
                 } else {
                     Ok(source.at(entry.path.iter().last().unwrap_or_default())?)
                 };
@@ -640,23 +673,23 @@ impl TreeWalker {
         Ok(children)
     }
 
+    /// Deletes one entry and everything in it.
     fn delete_tree<'a>(
         &'a self,
         scope: &'a LibraryMutation,
         library: &'a str,
-        source: ResolvedStoragePath,
-        relative: &'a str,
+        source: WalkSource,
         progress: &'a WalkReport,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
             progress.check_cancelled()?;
-            self.mutation.destination(library, relative).await?;
-            let entry = source.get_entry(WorkClass::Foreground).await?;
-            if matches!(entry.detail, FsEntryDetail::Dir { .. }) {
+            self.mutation.destination(library, &source.relative).await?;
+            let detail = source.detail().await?;
+            if matches!(detail, FsEntryDetail::Dir { .. }) {
                 let mut failed = false;
-                for (relative, child) in self.children(&source, relative).await? {
+                for (relative, child) in self.children(&source.storage, &source.relative).await? {
                     progress.check_cancelled()?;
-                    let result = async { self.delete_tree(scope, library, child?, &relative, progress).await }.await;
+                    let result = async { self.delete_tree(scope, library, WalkSource::found(child?, &relative), progress).await }.await;
                     if let Err(error) = result {
                         if *error.kind() == ErrorKind::Cancelled {
                             return Err(error);
@@ -668,12 +701,162 @@ impl TreeWalker {
                 if failed {
                     return Ok(());
                 }
-                scope.remove_dir(library, LibraryMutationService::local(source.path())?).await?;
+                scope.remove_dir(library, LibraryMutationService::local(source.storage.path())?).await?;
+            } else if matches!(detail, FsEntryDetail::File { .. }) {
+                scope.remove_file(library, LibraryMutationService::local(source.storage.path())?).await?;
             } else {
-                scope.remove_file(library, LibraryMutationService::local(source.path())?).await?;
+                return Err(Error::new(ErrorKind::UnsupportedType).with_public_message("cannot delete a symbolic link found in a folder"));
             }
             progress.processed();
             Ok(())
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use rand::{SeedableRng as _, rngs::ChaCha20Rng};
+    use testresult::TestResult;
+
+    use omnius_core_base::{
+        clock::ClockUtc,
+        tsid::{TsidProvider, TsidProviderImpl},
+    };
+
+    use crate::{
+        core::{
+            nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
+            work::IoPools,
+        },
+        service::{
+            library::{LibraryConfig, mutation::LibraryChangeDispatcher},
+            storage::StorageService,
+        },
+    };
+
+    use super::*;
+
+    /// Two Libraries, `src` and `dst`, with a folder `outside` next to them that belongs to neither.
+    ///
+    /// `src` has a folder `album` with a file `a`, and an entry `b` that is the one to be replaced.
+    struct Fixture {
+        dir: tempfile::TempDir,
+        walker: TreeWalker,
+    }
+
+    impl Fixture {
+        fn new() -> TestResult<Self> {
+            let dir = tempfile::tempdir()?;
+            for folder in ["src/album/b", "dst", "outside"] {
+                std::fs::create_dir_all(dir.path().join(folder))?;
+            }
+            std::fs::write(dir.path().join("src/album/a"), b"a")?;
+            std::fs::write(dir.path().join("outside/secret"), b"secret")?;
+
+            let tsid: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
+            let io_pools = Arc::new(IoPools::default());
+            let storage = Arc::new(StorageService::new(
+                Arc::new(FileStorageLocal::new(tsid, io_pools.clone())),
+                Arc::new(ArchiveRuntime::new(Default::default(), io_pools)?),
+            ));
+            let libraries = ["src", "dst"].map(|id| LibraryConfig {
+                id: id.to_string(),
+                name: id.to_string(),
+                path: dir.path().join(id),
+                readonly: false,
+            });
+            let mutation = LibraryMutationService::new(&libraries, storage, 4, Arc::new(LibraryChangeDispatcher::new()));
+            Ok(Self {
+                dir,
+                walker: TreeWalker::new(mutation),
+            })
+        }
+
+        fn path(&self, relative: &str) -> PathBuf {
+            self.dir.path().join(relative)
+        }
+
+        /// A control that replaces `b` with a link to `target` once the walk has processed `after` entries.
+        ///
+        /// The walk lists `album` before it processes `a`, so the replacement comes after `b` was accepted and before it is reached.
+        fn swap_after(&self, after: u64, target: &str) -> WalkControl {
+            WalkControl::new(CancellationToken::new()).with_listener(Arc::new(Swap {
+                remaining: Mutex::new(after),
+                entry: self.path("src/album/b"),
+                target: self.path(target),
+            }))
+        }
+
+        /// The walk fails on `b` alone, leaves the link where it is, and leaves what is outside as it was.
+        fn assert_refused(&self, outcome: &WalkOutcome) -> TestResult {
+            assert!(self.path("outside/secret").exists(), "what is outside the Library survives");
+            let failures = outcome.failures.iter().map(|failure| (failure.path.as_str(), failure.error.kind())).collect::<Vec<_>>();
+            assert_eq!(failures, [("/album/b", &ErrorKind::UnsupportedType)]);
+            assert!(std::fs::symlink_metadata(self.path("src/album/b"))?.is_symlink());
+            Ok(())
+        }
+    }
+
+    struct Swap {
+        remaining: Mutex<u64>,
+        entry: PathBuf,
+        target: PathBuf,
+    }
+
+    impl WalkListener for Swap {
+        fn processed(&self) {
+            let mut remaining = self.remaining.lock();
+            *remaining = remaining.saturating_sub(1);
+            if *remaining == 0 && !self.entry.is_symlink() {
+                std::fs::remove_dir(&self.entry).unwrap();
+                std::os::unix::fs::symlink(&self.target, &self.entry).unwrap();
+            }
+        }
+    }
+
+    fn album() -> EntryRef {
+        EntryRef {
+            library_id: "src".to_string(),
+            path: "/album".to_string(),
+            view: Some(EntryView::Folder),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deletion_refuses_an_entry_that_became_a_link_after_it_was_listed() -> TestResult {
+        for target in ["outside", "outside/secret"] {
+            let fixture = Fixture::new()?;
+            let request = DeleteRequest {
+                targets: vec![album()],
+                recursive: true,
+            };
+            let walk = fixture.walker.prepare_delete(&request).await?;
+            let outcome = fixture.walker.delete(&walk, fixture.swap_after(1, target)).await;
+            fixture.assert_refused(&outcome)?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_transfer_refuses_an_entry_that_became_a_link_after_it_was_listed() -> TestResult {
+        for moving in [false, true] {
+            for target in ["outside", "outside/secret"] {
+                let fixture = Fixture::new()?;
+                let request = TransferRequest {
+                    sources: vec![album()],
+                    destination: TransferDestination {
+                        library_id: "dst".to_string(),
+                        path: None,
+                        folder_path: Some("/".to_string()),
+                    },
+                    conflict: ConflictPolicy::Fail,
+                };
+                let walk = fixture.walker.prepare_transfer(&request, moving).await?;
+                // The folder itself is processed first, before it is listed.
+                let outcome = fixture.walker.transfer(&walk, fixture.swap_after(2, target)).await;
+                fixture.assert_refused(&outcome)?;
+            }
+        }
+        Ok(())
     }
 }

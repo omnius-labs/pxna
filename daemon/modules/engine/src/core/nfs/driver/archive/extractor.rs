@@ -7,7 +7,7 @@ use std::{
 use tokio::sync::Semaphore;
 
 use crate::{
-    core::{nfs::MaterializedFile, work::WorkClass},
+    core::{nfs::MaterializedFile, work::IoScope},
     prelude::*,
 };
 
@@ -36,7 +36,7 @@ impl ArchiveExtractor {
         runtime: Arc<ArchiveRuntime>,
         inspected: Arc<InspectedArchive>,
         entry: ArchiveEntry,
-        class: WorkClass,
+        io: IoScope<'_>,
     ) -> Result<MaterializedFile> {
         let options = runtime.options();
         if entry.fs_entry.meta.len > options.max_materialized_file_size {
@@ -69,7 +69,9 @@ impl ArchiveExtractor {
             }
         }
 
-        let work = Self::extract_block(identity, source_path, source_check, runtime.clone(), inspected, block_id, target.clone(), class);
+        // The decode is shared by its waiters and outlives this call, so it does not borrow the scope of the caller.
+        let io = IoScope::detached(io.class());
+        let work = Self::extract_block(identity, source_path, source_check, runtime.clone(), inspected, block_id, target.clone(), io);
         let block = runtime.block_flights().run((identity, block_id), work).await?;
         block
             .files
@@ -93,7 +95,7 @@ impl ArchiveExtractor {
         inspected: Arc<InspectedArchive>,
         block_id: ArchiveBlockId,
         requested: String,
-        class: WorkClass,
+        io: IoScope<'_>,
     ) -> Result<ExtractedBlock> {
         if let Some(fingerprint) = &source_check {
             fingerprint.ensure_unchanged(&source_path).await?;
@@ -105,7 +107,7 @@ impl ArchiveExtractor {
         let requested_len = inspected.index.get(&requested).map(|entry| entry.fs_entry.meta.len).unwrap_or(0);
         let requested_path = requested.clone();
         let outputs = runtime
-            .run_blocking(class, move || match (reader, block_id) {
+            .run_blocking(io, move || match (reader, block_id) {
                 (ArchiveReader::Zip(reader), ArchiveBlockId::Zip(index)) => {
                     let output = reader.extract(&source_path, index, requested_len, &staging_dir)?;
                     Ok(vec![(requested_path, output)])
@@ -166,7 +168,7 @@ impl ArchiveExtractor {
         block_id: Option<ArchiveBlockId>,
         wanted: &[String],
         permits: Arc<Semaphore>,
-        class: WorkClass,
+        io: IoScope<'_>,
     ) -> Result<HashMap<String, MaterializedFile>> {
         let options = runtime.options();
         let wanted = wanted
@@ -207,7 +209,7 @@ impl ArchiveExtractor {
         let check_path = source_path.clone();
         let reader = inspected.reader.clone();
         let outputs = runtime
-            .run_blocking_with(class, &permits, move || match (reader, block_id) {
+            .run_blocking_with(io, &permits, move || match (reader, block_id) {
                 (ArchiveReader::Zip(reader), ArchiveBlockId::Zip(index)) => {
                     let output = reader.extract(&source_path, index, block_size, &staging_dir)?;
                     Ok(vec![(first, output)])

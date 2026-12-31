@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use crate::model::Entry;
 use crate::{
     core::{
-        nfs::{ConflictPolicy, StagingFile},
-        work::WorkClass,
+        nfs::{ConflictPolicy, StagingFile, SymlinkPolicy},
+        work::{IoScope, WorkClass},
     },
     model::{FsEntryDetail, NestedPath, NestedPathBuf},
     service::storage::{ResolvedStoragePath, StorageService},
@@ -101,9 +101,9 @@ impl LibraryMutationService {
             .libraries
             .iter()
             .find(|library| library.id == id)
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message("library not found"))?;
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message("library not found"))?;
         if writable && library.readonly {
-            return Err(Error::new(ErrorKind::ReadOnly).with_message("library is readonly"));
+            return Err(Error::new(ErrorKind::ReadOnly).with_public_message("library is readonly"));
         }
         Ok(library)
     }
@@ -113,7 +113,7 @@ impl LibraryMutationService {
     pub async fn destination(&self, id: &str, relative: &str) -> Result<NestedPathBuf> {
         let (path, missing) = self.inspect_destination(id, relative).await?;
         if !missing.is_empty() {
-            return Err(Error::new(ErrorKind::NotFound).with_message("parent folder not found"));
+            return Err(Error::new(ErrorKind::NotFound).with_public_message("parent folder not found"));
         }
         Self::nested(&path)
     }
@@ -123,7 +123,7 @@ impl LibraryMutationService {
         let library = self.library(id, true)?;
         let relative = LibraryRelativePath::parse(relative)?;
         if relative.segments().is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("cannot modify the library root"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("cannot modify the library root"));
         }
         let mut path = library.path.clone();
         let mut missing = Vec::new();
@@ -140,7 +140,7 @@ impl LibraryMutationService {
             }
             match tokio::fs::metadata(&path).await {
                 Ok(meta) if meta.is_dir() => {}
-                Ok(_) => return Err(Error::new(ErrorKind::ReadOnly).with_message("cannot modify inside a file or archive")),
+                Ok(_) => return Err(Error::new(ErrorKind::ReadOnly).with_public_message("cannot modify inside a file or archive")),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(path.clone()),
                 Err(error) => return Err(Self::io_error(error)),
             }
@@ -152,32 +152,32 @@ impl LibraryMutationService {
         let library = self.library(id, writable)?;
         let relative = LibraryRelativePath::parse(path)?;
         if writable && relative.segments().is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("cannot modify the library root"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("cannot modify the library root"));
         }
-        let mut resolved = self.shared.resolver.resolve_entry(&library.path, &relative).await?;
+        let mut resolved = self.shared.resolver.resolve_entry(&library.path, &relative, SymlinkPolicy::Follow).await?;
         if writable {
             if resolved.path().rank() != 0 {
-                return Err(Error::new(ErrorKind::ReadOnly).with_message("archive is readonly"));
+                return Err(Error::new(ErrorKind::ReadOnly).with_public_message("archive is readonly"));
             }
             self.destination(id, path).await?;
         }
-        let entry = resolved.get_entry(WorkClass::Foreground).await?;
+        let entry = resolved.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?;
         if folder && matches!(entry.detail, FsEntryDetail::File { archive: true }) {
             if writable {
-                return Err(Error::new(ErrorKind::ReadOnly).with_message("archive is readonly"));
+                return Err(Error::new(ErrorKind::ReadOnly).with_public_message("archive is readonly"));
             }
             let mut nested = resolved.path().to_nested_path_buf();
             nested.push_archive_root().map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
-            resolved = self.shared.storage.resolve_entry(&nested, WorkClass::Foreground).await?;
+            resolved = self.shared.storage.resolve_entry(&nested, IoScope::detached(WorkClass::Foreground)).await?;
         } else if folder != matches!(entry.detail, FsEntryDetail::Dir { .. }) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("unexpected entry type"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("unexpected entry type"));
         }
         Ok(resolved)
     }
 
     pub async fn entry(&self, id: &str, path: &NestedPathBuf) -> Result<Entry> {
         let library = self.library(id, false)?;
-        EntryConverter::new(&library.path).convert(&self.shared.storage.get_entry(path, WorkClass::Foreground).await?)
+        EntryConverter::new(&library.path).convert(&self.shared.storage.get_entry(path, SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?)
     }
 
     pub fn relative(&self, id: &str, path: &NestedPathBuf) -> Result<String> {
@@ -189,45 +189,37 @@ impl LibraryMutationService {
     // ---- writes that need no more than one scope ----
 
     /// Creates the staging file of a write to `path`, which is not a visible change until it is published.
-    pub async fn staging(&self, id: &str, path: &str, conflict: ConflictPolicy) -> Result<(NestedPathBuf, StagingFile)> {
+    pub async fn staging(&self, id: &str, path: &str, conflict: ConflictPolicy) -> Result<StagingFile> {
         let dst = self.destination(id, path).await?;
         if conflict == ConflictPolicy::Fail && tokio::fs::symlink_metadata(Self::local(&dst)?).await.is_ok() {
-            return Err(Error::new(ErrorKind::AlreadyExists).with_message("destination already exists"));
+            return Err(Error::new(ErrorKind::AlreadyExists).with_public_message("destination already exists"));
         }
-        let parent = Self::local(&dst)?.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
-        let parent = Self::nested(parent)?;
-        self.sweep_staging(&parent).await?;
-        Ok((dst, self.shared.storage.create_staging(&parent).await?))
+        self.shared.storage.create_staging(&dst).await
     }
 
-    /// Removes the staging files that a stopped daemon left in `dir`.
-    pub async fn sweep_staging(&self, dir: &NestedPathBuf) -> Result<u64> {
-        self.shared.storage.sweep_staging(dir).await
-    }
-
-    /// Publishes a staged file at `relative` and returns the entry that now stands there.
-    pub async fn publish(&self, id: &str, relative: &str, staging: StagingFile, conflict: ConflictPolicy) -> Result<Entry> {
-        let dst = self.destination(id, relative).await?;
-        let published = self
-            .execute(&CancellationToken::new(), async |scope| scope.publish(id, Self::local(&dst)?, staging, conflict).await)
-            .await?;
+    /// Publishes a staged file at its destination and returns the entry that now stands there.
+    ///
+    /// The tree can have changed since the file was staged, so the destination is checked again.
+    pub async fn publish(&self, id: &str, staging: StagingFile, conflict: ConflictPolicy) -> Result<Entry> {
+        let dst = self.destination(id, &self.relative(id, &Self::nested(staging.dst())?)?).await?;
+        let published = self.execute(&CancellationToken::new(), async |scope| scope.publish(id, staging, conflict).await).await?;
         match published {
             crate::core::nfs::Publish::Published { dst, .. } => self.entry(id, &Self::nested(Path::new(&dst))?).await,
-            crate::core::nfs::Publish::Skipped => self.entry(id, &self.destination(id, relative).await?).await,
+            crate::core::nfs::Publish::Skipped => self.entry(id, &dst).await,
         }
     }
 
     /// Writes `bytes` to `path` in one request.
     pub async fn write(&self, id: &str, path: &str, bytes: &[u8], conflict: ConflictPolicy) -> Result<Entry> {
-        let (_, mut staging) = self.staging(id, path, conflict).await?;
+        let mut staging = self.staging(id, path, conflict).await?;
         staging.write_all(bytes).await?;
-        self.publish(id, path, staging, conflict).await
+        self.publish(id, staging, conflict).await
     }
 
     pub async fn create_folder(&self, id: &str, path: &str, create_parents: bool) -> Result<Entry> {
         let (path, missing) = self.inspect_destination(id, path).await?;
         if !missing.is_empty() && !create_parents {
-            return Err(Error::new(ErrorKind::NotFound).with_message("parent folder not found"));
+            return Err(Error::new(ErrorKind::NotFound).with_public_message("parent folder not found"));
         }
         let created = Self::nested(&path)?;
         self.execute(&CancellationToken::new(), async |scope| {
@@ -245,14 +237,14 @@ impl LibraryMutationService {
     pub fn nested(path: &Path) -> Result<NestedPathBuf> {
         let mut nested = NestedPathBuf::new();
         nested
-            .push_str(path.to_str().ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("path is not UTF-8"))?)
+            .push_str(path.to_str().ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message("path is not UTF-8"))?)
             .map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
         Ok(nested)
     }
 
     pub fn local(path: &NestedPath) -> Result<&Path> {
         if path.rank() != 0 {
-            return Err(Error::new(ErrorKind::ReadOnly).with_message("archive is readonly"));
+            return Err(Error::new(ErrorKind::ReadOnly).with_public_message("archive is readonly"));
         }
         Ok(Path::new(path.iter().next().unwrap_or_default()))
     }
@@ -263,7 +255,7 @@ impl LibraryMutationService {
             std::io::ErrorKind::AlreadyExists => ErrorKind::AlreadyExists,
             _ => ErrorKind::IoError,
         };
-        Error::from_error(error, kind).with_message("filesystem operation failed")
+        Error::from_error(error, kind).with_public_message("filesystem operation failed")
     }
 }
 
@@ -309,7 +301,7 @@ mod tests {
                 ConflictPolicy, Publish,
                 driver::{archive::ArchiveRuntime, local::FileStorageLocal},
             },
-            work::WorkBudget,
+            work::IoPools,
         },
         service::storage::StorageService,
     };
@@ -367,10 +359,10 @@ mod tests {
             let root = dir.path().join("library");
             std::fs::create_dir(&root)?;
             let tsid: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-            let budget = Arc::new(WorkBudget::default());
+            let io_pools = Arc::new(IoPools::default());
             let storage = Arc::new(StorageService::new(
-                Arc::new(FileStorageLocal::new(tsid, budget.clone())),
-                Arc::new(ArchiveRuntime::new(Default::default(), budget)?),
+                Arc::new(FileStorageLocal::new(tsid, io_pools.clone())),
+                Arc::new(ArchiveRuntime::new(Default::default(), io_pools)?),
             ));
             let library = LibraryConfig {
                 id: LIBRARY.to_string(),
@@ -408,7 +400,7 @@ mod tests {
 
         /// Stages `content` next to `relative`, as a write does before it publishes.
         async fn staged(&self, relative: &str, content: &[u8]) -> Result<StagingFile> {
-            let (_, mut staging) = self.service.staging(LIBRARY, relative, ConflictPolicy::Overwrite).await?;
+            let mut staging = self.service.staging(LIBRARY, relative, ConflictPolicy::Overwrite).await?;
             staging.write_all(content).await?;
             Ok(staging)
         }
@@ -460,7 +452,7 @@ mod tests {
                     .staged("a/f.txt", b"first")
                     .await
                     .map_err(|error| Error::new(ErrorKind::UnexpectedError).with_message(error.to_string()))?;
-                scope.publish(LIBRARY, &fixture.path("a/f.txt"), staging, ConflictPolicy::Fail).await?;
+                scope.publish(LIBRARY, staging, ConflictPolicy::Fail).await?;
                 scope
                     .rename(LIBRARY, &fixture.path("a/f.txt"), LIBRARY, &fixture.path("a/g.txt"), ConflictPolicy::Fail, false)
                     .await?;
@@ -499,9 +491,9 @@ mod tests {
         );
         let published = fixture
             .run(async move |scope| {
-                let a = scope.publish(LIBRARY, &fixture.path("new.txt"), vacant, ConflictPolicy::Overwrite).await?;
-                let b = scope.publish(LIBRARY, &fixture.path("old.txt"), replaced, ConflictPolicy::Overwrite).await?;
-                let c = scope.publish(LIBRARY, &fixture.path("old.txt"), aliased, ConflictPolicy::Rename).await?;
+                let a = scope.publish(LIBRARY, vacant, ConflictPolicy::Overwrite).await?;
+                let b = scope.publish(LIBRARY, replaced, ConflictPolicy::Overwrite).await?;
+                let c = scope.publish(LIBRARY, aliased, ConflictPolicy::Rename).await?;
                 scope
                     .rename(LIBRARY, &fixture.path("new.txt"), LIBRARY, &fixture.path("old.txt"), ConflictPolicy::Overwrite, false)
                     .await?;
@@ -546,7 +538,7 @@ mod tests {
         let skipped = fixture.staged("kept.txt", b"other").await?;
         let outcome = fixture
             .run(async move |scope| {
-                let skip = scope.publish(LIBRARY, &fixture.path("kept.txt"), skipped, ConflictPolicy::Skip).await?;
+                let skip = scope.publish(LIBRARY, skipped, ConflictPolicy::Skip).await?;
                 let not_empty = scope.remove_dir(LIBRARY, &fixture.path("full")).await;
                 let missing = scope.remove_file(LIBRARY, &fixture.path("missing.txt")).await;
                 Ok((skip, not_empty.is_err(), missing.is_err()))

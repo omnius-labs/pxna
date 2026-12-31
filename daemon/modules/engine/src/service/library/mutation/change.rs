@@ -127,7 +127,7 @@ impl LibraryRoots {
             }
         }
         if views.first().is_none_or(|view| view.library != requested || view.covers_root()) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("the path is not inside the requested library"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("the path is not inside the requested library"));
         }
         Ok(ChangeEndpoint { path: path.to_path_buf(), views })
     }
@@ -138,7 +138,7 @@ impl LibraryRoots {
             let segment = component
                 .as_os_str()
                 .to_str()
-                .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("path is not UTF-8"))?;
+                .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message("path is not UTF-8"))?;
             segments.push(segment);
         }
         Ok(format!("/{}", segments.join("/")))

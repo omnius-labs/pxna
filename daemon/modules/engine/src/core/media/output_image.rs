@@ -32,7 +32,7 @@ impl OutputImage {
             Err(error) => return Err(error.into()),
         };
         if bytes.is_empty() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("no image can be read: {}", source.display())));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("no image can be read: {}", source.display())));
         }
         Ok(bytes)
     }

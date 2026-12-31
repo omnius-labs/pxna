@@ -14,14 +14,14 @@ use crate::{
         image::{ImageConvertOptions, ImageConverter, SizeSteps},
         media::{ExternalImageDecoder, ExternalImageFormat, Ffmpeg, FrameSpec, MediaInfo, MediaKind},
         nfs::driver::archive::EntryCacheKey,
-        work::{WorkClass, WorkPermit, WorkPools},
+        work::{IoScope, WorkClass, WorkPermit, WorkPools, WorkScope},
     },
     model::{FsEntryDetail, ImageAnchorPositionType, ImageFormatType, ImageResamplerType, ImageResizeType, NestedPath, NestedPathBuf},
     perf_span,
     prelude::*,
     service::{
         media::MediaInfoService,
-        storage::{NestedFsEntry, ResolvedStoragePath, StorageService},
+        storage::{NestedFsEntry, ResolvedStoragePath, StorageService, SymlinkPolicy},
         thumbnail::{
             Thumbnail, ThumbnailRequest, ThumbnailVariant,
             cache::{CacheBucket, CachedImage, ThumbnailCache, ThumbnailCacheOptions},
@@ -91,13 +91,13 @@ impl ThumbnailOptions {
     fn steps(&self) -> Result<(SizeSteps, SizeSteps)> {
         let positive = self.cache_capacity_bytes > 0 && self.display_cache_capacity_bytes > 0 && !self.video_timeout.is_zero();
         if !positive {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("thumbnail capacities, concurrency, and the timeout must be greater than zero"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("thumbnail capacities, concurrency, and the timeout must be greater than zero"));
         }
         if self.format == ImageFormatType::Unknown {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("thumbnail format must be webp, jpeg, or png"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("thumbnail format must be webp, jpeg, or png"));
         }
         if !(1..=100).contains(&self.quality) || !(1..=100).contains(&self.display_quality) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("thumbnail quality and display_quality must be between 1 and 100"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("thumbnail quality and display_quality must be between 1 and 100"));
         }
         Ok((SizeSteps::new(self.sizes.clone())?, SizeSteps::new(self.display_sizes.clone())?))
     }
@@ -189,10 +189,7 @@ impl JobOutput {
 
     /// `Error` cannot be cloned, so each item gets a copy with the same kind and message.
     fn error_for(&self, key: &ThumbnailKey) -> Option<Error> {
-        self.errors.get(key).map(|error| {
-            let message = error.message().map(str::to_string).unwrap_or_else(|| error.kind().to_string());
-            Error::new(error.kind().clone()).with_internal_message(message)
-        })
+        self.errors.get(key).map(Error::copy_without_source)
     }
 }
 
@@ -234,7 +231,7 @@ impl JobGuard {
 impl Drop for JobGuard {
     fn drop(&mut self) {
         if !self.finished {
-            self.finish(Err(Arc::new(Error::new(ErrorKind::TaskError).with_internal_message("the source job ended unexpectedly"))));
+            self.finish(Err(Arc::new(Error::new(ErrorKind::TaskError).with_message("the source job ended unexpectedly"))));
         }
     }
 }
@@ -310,7 +307,8 @@ impl ThumbnailGenerator {
 
     /// file にはその file のサムネイルを返す。フォルダと archive には、直下の代表の file のサムネイルを返す。
     pub async fn generate(&self, path: &NestedPath, request: &ThumbnailRequest) -> Result<Thumbnail> {
-        self.generate_resolved(self.inner.fs.resolve_entry(path, READ_CLASS).await?, request).await
+        self.generate_resolved(self.inner.fs.resolve_entry(path, IoScope::detached(READ_CLASS)).await?, request)
+            .await
     }
 
     /// daemon の境界探索で得た driver を、そのまま生成に使う。
@@ -371,7 +369,8 @@ impl Inner {
     async fn locate(&self, resolved: ResolvedStoragePath, request: &ThumbnailRequest) -> Result<Located> {
         let inner = self;
         let path = resolved.path().to_nested_path_buf();
-        let entry = resolved.get_entry(READ_CLASS).await?;
+        let io = IoScope::detached(READ_CLASS);
+        let entry = resolved.get_entry(SymlinkPolicy::Follow, io).await?;
         let (target, entry) = match entry.detail.clone() {
             FsEntryDetail::File { archive: false } => (resolved, entry),
             FsEntryDetail::Dir { .. } | FsEntryDetail::File { archive: true } => {
@@ -379,20 +378,20 @@ impl Inner {
                 if matches!(entry.detail, FsEntryDetail::File { .. }) {
                     folder.push_archive_root()?;
                 }
-                let folder = if folder == path { resolved } else { inner.fs.resolve_entry(&folder, READ_CLASS).await? };
-                let mut target = inner.selection.select(&folder, READ_CLASS).await?;
+                let folder = if folder == path { resolved } else { inner.fs.resolve_entry(&folder, io).await? };
+                let mut target = inner.selection.select(&folder, io).await?;
                 let entry = async {
-                    match target.get_listing_entry(READ_CLASS).await {
+                    match target.get_entry(SymlinkPolicy::NoFollow, io).await {
                         Ok(entry) if matches!(entry.detail, FsEntryDetail::File { .. }) => Ok(entry),
                         Ok(_) => {
                             inner.selection.forget_target(&folder.path().to_nested_path_buf());
-                            target = inner.selection.select(&folder, READ_CLASS).await?;
-                            target.get_listing_entry(READ_CLASS).await
+                            target = inner.selection.select(&folder, io).await?;
+                            target.get_entry(SymlinkPolicy::NoFollow, io).await
                         }
                         Err(error) if error.kind() == &ErrorKind::NotFound => {
                             inner.selection.forget_target(&folder.path().to_nested_path_buf());
-                            target = inner.selection.select(&folder, READ_CLASS).await?;
-                            target.get_listing_entry(READ_CLASS).await
+                            target = inner.selection.select(&folder, io).await?;
+                            target.get_entry(SymlinkPolicy::NoFollow, io).await
                         }
                         Err(error) => Err(error),
                     }
@@ -400,18 +399,18 @@ impl Inner {
                 .instrument(perf_span!("representative_metadata"))
                 .await?;
                 if !matches!(entry.detail, FsEntryDetail::File { .. }) {
-                    return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message("representative is no longer a file"));
+                    return Err(Error::new(ErrorKind::UnsupportedType).with_message("representative is no longer a file"));
                 }
                 (target, entry)
             }
-            FsEntryDetail::Link { .. } => return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a file: {path}"))),
+            FsEntryDetail::Link { .. } => return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a file: {path}"))),
         };
 
         let name = Inner::file_name(&entry.path);
-        let kind = MediaKind::of_name(name).ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a supported image or video: {name}")))?;
+        let kind = MediaKind::of_name(name).ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_message(format!("not a supported image or video: {name}")))?;
         Span::current().record("name", name).record("kind", tracing::field::debug(kind));
         if request.variant == ThumbnailVariant::Sprite && kind != MediaKind::Video {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("the sprite variant requires a video"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("the sprite variant requires a video"));
         }
 
         let plan = inner.plan(request)?;
@@ -630,7 +629,7 @@ impl Inner {
                 return Ok(image);
             }
         }
-        Err(Error::new(ErrorKind::UnexpectedError).with_internal_message("the image was not produced"))
+        Err(Error::new(ErrorKind::UnexpectedError).with_message("the image was not produced"))
     }
 
     /// Runs a source job in a task of its own, so that it runs to the end once it has started, whatever happens to its items.
@@ -646,7 +645,7 @@ impl Inner {
     }
 
     async fn wait_and_produce(self: &Arc<Self>, context: &SourceContext, source_key: &ThumbnailKey, created: &Created<JobOutput>) -> Outcome<JobOutput> {
-        let discarded = || Arc::new(Error::new(ErrorKind::UnexpectedError).with_internal_message("the source job was discarded"));
+        let discarded = || Arc::new(Error::new(ErrorKind::UnexpectedError).with_message("the source job was discarded"));
 
         // The next job of a source starts waiting for its slot when the job decoding the source ends.
         if let Some(previous) = &created.previous {
@@ -665,8 +664,11 @@ impl Inner {
             return Err(discarded());
         };
         handle.raise(class);
+        // A job runs in a task of its own and has read nothing yet, so it holds no I/O slot.
+        #[allow(clippy::disallowed_methods)]
+        let mut scope = WorkScope::new();
         let permit = ticket
-            .acquire()
+            .acquire(&mut scope)
             .instrument(perf_span!("thumbnail_permit_wait", class = ?class))
             .await
             .map_err(|_| discarded())?;
@@ -682,7 +684,7 @@ impl Inner {
     }
 
     /// Makes the images of a job and puts them in the cache.
-    async fn produce(self: &Arc<Self>, context: &SourceContext, specs: Vec<OutputSpec>, permit: WorkPermit) -> Result<JobOutput> {
+    async fn produce(self: &Arc<Self>, context: &SourceContext, specs: Vec<OutputSpec>, permit: WorkPermit<'_>) -> Result<JobOutput> {
         // The images that another job stored meanwhile are not made again. Their items read them from the cache.
         let specs = self.missing_outputs(specs).await;
         if specs.is_empty() {
@@ -696,7 +698,10 @@ impl Inner {
 
     /// Gets the image of a file that cannot be cached, for its request alone. If the request is dropped, the generation stops.
     async fn generate_alone(self: &Arc<Self>, target: &ResolvedStoragePath, kind: MediaKind, plan: &Plan, class: WorkClass) -> Result<CachedImage> {
-        let permit = self.pool_for(kind).ticket(class).acquire().await?;
+        // The reads that located the file have ended, and the caller keeps only the resolved path, which holds no I/O slot.
+        #[allow(clippy::disallowed_methods)]
+        let mut scope = WorkScope::new();
+        let permit = self.pool_for(kind).ticket(class).acquire(&mut scope).await?;
         let specs = self.requested_specs(plan, kind, None);
         let results = self.convert_outputs(target, kind, &specs, permit).instrument(perf_span!("thumbnail_production")).await?;
         let wanted = if plan.variant == ThumbnailVariant::Sprite {
@@ -708,14 +713,14 @@ impl Inner {
             .iter()
             .zip(results)
             .find_map(|(spec, result)| (spec.shape == wanted).then_some(result))
-            .unwrap_or_else(|| Err(Error::new(ErrorKind::UnexpectedError).with_internal_message("the image was not produced")))
+            .unwrap_or_else(|| Err(Error::new(ErrorKind::UnexpectedError).with_message("the image was not produced")))
     }
 
     /// Decodes the file once and makes every image of `specs` from it. The results are aligned with `specs`.
     /// An error is a failure of the file, not of one image: the file could not be read or decoded.
-    async fn convert_outputs(&self, target: &ResolvedStoragePath, kind: MediaKind, specs: &[OutputSpec], permit: WorkPermit) -> Result<Vec<Result<CachedImage>>> {
+    async fn convert_outputs(&self, target: &ResolvedStoragePath, kind: MediaKind, specs: &[OutputSpec], permit: WorkPermit<'_>) -> Result<Vec<Result<CachedImage>>> {
         // 変換が終わるまで、archive 内の file の lease を保つ。
-        let file = target.materialize_file(READ_CLASS).instrument(perf_span!("thumbnail_materialize")).await?;
+        let file = target.materialize_file(permit.io(READ_CLASS)).instrument(perf_span!("thumbnail_materialize")).await?;
         let results = async {
             Ok::<_, Error>(match kind {
                 MediaKind::Image => {
@@ -726,7 +731,10 @@ impl Inner {
                 }
                 MediaKind::FfmpegImage | MediaKind::HeifImage => {
                     let decode = perf_span!("thumbnail_external_decode", bytes = Empty);
-                    let input = self.decode_external_image(target, file.path(), kind, READ_CLASS).instrument(decode.clone()).await?;
+                    let input = self
+                        .decode_external_image(target, file.path(), kind, permit.io(READ_CLASS))
+                        .instrument(decode.clone())
+                        .await?;
                     decode.record("bytes", input.len());
                     self.convert_many(permit, input, specs.to_vec()).await?
                 }
@@ -769,7 +777,7 @@ impl Inner {
 
     /// Decodes the input once, then resizes and encodes every image of `specs` from that one decoded image.
     /// The results are aligned with `specs`. A decode failure fails the whole call.
-    async fn convert_many(&self, permit: WorkPermit, input: Vec<u8>, specs: Vec<OutputSpec>) -> Result<Vec<Result<CachedImage>>> {
+    async fn convert_many(&self, permit: WorkPermit<'_>, input: Vec<u8>, specs: Vec<OutputSpec>) -> Result<Vec<Result<CachedImage>>> {
         permit
             .run_blocking(move || -> Result<Vec<Result<CachedImage>>> {
                 let image = ImageConverter::decode(&input).map_err(Self::decode_error)?;
@@ -777,7 +785,7 @@ impl Inner {
                     .iter()
                     .map(|spec| match spec.shape {
                         OutputShape::Single => Self::convert_decoded(&image, &spec.convert).map_err(Self::decode_error),
-                        OutputShape::Sprite => Err(Error::new(ErrorKind::InvalidInput).with_internal_message("a sprite sheet requires a video")),
+                        OutputShape::Sprite => Err(Error::new(ErrorKind::InvalidInput).with_message("a sprite sheet requires a video")),
                     })
                     .collect())
             })
@@ -797,8 +805,8 @@ impl Inner {
     /// スプライトシートがなければ、最初のフレームだけを取り出す。
     ///
     /// Only the first frame is kept at full size, for the single images and the heads of the sprite sheets. The other frames are decoded, resized, and dropped one at a time.
-    async fn produce_video(&self, permit: WorkPermit, file: &Path, source: &ResolvedStoragePath, specs: Vec<OutputSpec>) -> Result<Vec<Result<CachedImage>>> {
-        let duration = self.media_info.probe_video(source, READ_CLASS).await?.duration_secs;
+    async fn produce_video(&self, permit: WorkPermit<'_>, file: &Path, source: &ResolvedStoragePath, specs: Vec<OutputSpec>) -> Result<Vec<Result<CachedImage>>> {
+        let duration = self.media_info.probe_video(source, permit.io(READ_CLASS)).await?.duration_secs;
         let mut positions = FRAME_SPEC.positions(duration);
         if !specs.iter().any(|spec| spec.shape == OutputShape::Sprite) {
             positions.truncate(1);
@@ -809,7 +817,7 @@ impl Inner {
             .run_blocking(move || -> Result<Vec<Result<CachedImage>>> {
                 let first = frames
                     .first()
-                    .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_internal_message("no frame was extracted from the video"))
+                    .ok_or_else(|| Error::new(ErrorKind::UnexpectedError).with_message("no frame was extracted from the video"))
                     .and_then(|frame| ImageConverter::decode(frame))
                     .map_err(Self::decode_error)?;
 
@@ -871,15 +879,15 @@ impl Inner {
     }
 
     /// Decodes an image that the `image` crate does not read. The alpha is looked up only when the decoder needs it.
-    async fn decode_external_image(&self, source: &ResolvedStoragePath, file: &Path, kind: MediaKind, class: WorkClass) -> Result<Vec<u8>> {
+    async fn decode_external_image(&self, source: &ResolvedStoragePath, file: &Path, kind: MediaKind, io: IoScope<'_>) -> Result<Vec<u8>> {
         let format = ExternalImageFormat::new(kind, Self::file_name(&source.path().to_nested_path_buf()));
-        let has_alpha = format.needs_alpha() && self.has_alpha(source, class).await?;
-        self.external_images.decode(file, format, has_alpha, class).await
+        let has_alpha = format.needs_alpha() && self.has_alpha(source, io).await?;
+        self.external_images.decode(file, format, has_alpha, io.class()).await
     }
 
     /// 画像がアルファの補助画像を持つか。probe に失敗したときは、アルファを見落とさないよう heif-dec に回す。
-    async fn has_alpha(&self, source: &ResolvedStoragePath, class: WorkClass) -> Result<bool> {
-        match self.media_info.probe(source, class).await {
+    async fn has_alpha(&self, source: &ResolvedStoragePath, io: IoScope<'_>) -> Result<bool> {
+        match self.media_info.probe(source, io).await {
             Ok(MediaInfo::Image(info)) => Ok(info.has_alpha),
             Ok(_) => Ok(false),
             Err(error) => {
@@ -892,7 +900,7 @@ impl Inner {
     /// 拡張子が合っていても中身が読めない file は、`UnsupportedType` にする。
     fn decode_error(error: Error) -> Error {
         match error.kind() {
-            ErrorKind::ImageError => Error::from_error(error, ErrorKind::UnsupportedType).with_internal_message("the file cannot be decoded as an image"),
+            ErrorKind::ImageError => Error::from_error(error, ErrorKind::UnsupportedType).with_message("the file cannot be decoded as an image"),
             _ => error,
         }
     }
@@ -970,7 +978,7 @@ mod tests {
             archive::{ArchiveOptions, ArchiveRuntime},
             local::FileStorageLocal,
         },
-        work::{WorkBudget, WorkClass, WorkOptions, WorkScheduler},
+        work::{IoPools, WorkClass, WorkOptions, WorkScheduler},
     };
 
     use super::*;
@@ -998,12 +1006,12 @@ mod tests {
             let tsid_provider: Arc<Mutex<dyn omnius_core_base::tsid::TsidProvider + Send + Sync>> =
                 Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
             let scheduler = Arc::new(WorkScheduler::default());
-            let budget = Arc::new(WorkBudget::new(&scheduler));
+            let io_pools = Arc::new(IoPools::new(&scheduler));
             let pools = WorkPools::new(&scheduler, &WorkOptions::default());
-            let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &dir.path().join("archive-cache"), budget.clone()).await?);
-            let fs = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget.clone())), runtime));
+            let runtime = Arc::new(ArchiveRuntime::open(ArchiveOptions::default(), &dir.path().join("archive-cache"), io_pools.clone()).await?);
+            let fs = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, io_pools.clone())), runtime));
             let timeout = options.video_timeout;
-            let media_info = Arc::new(MediaInfoService::new(Ffprobe::new(media.ffprobe_path, timeout), budget));
+            let media_info = Arc::new(MediaInfoService::new(Ffprobe::new(media.ffprobe_path, timeout), io_pools));
             let ffmpeg = Ffmpeg::new(media.ffmpeg_path, timeout);
             let external_images = ExternalImageDecoder::new(ffmpeg.clone(), HeifDec::new(media.heif_dec_path, timeout));
             let generator = ThumbnailGenerator::open(fs, &dir.path().join("thumbnail"), options, ffmpeg, external_images, media_info, pools).await?;
@@ -1026,18 +1034,18 @@ mod tests {
         }
 
         async fn resolve(&self, path: &NestedPath) -> Result<ResolvedStoragePath> {
-            self.generator.inner.fs.resolve_entry(path, WorkClass::Foreground).await
+            self.generator.inner.fs.resolve_entry(path, IoScope::detached(WorkClass::Foreground)).await
         }
 
         async fn source_of(&self, path: &NestedPath) -> TestResult<SourceId> {
             let resolved = self.resolve(path).await?;
-            let entry = resolved.get_entry(WorkClass::Foreground).await?;
+            let entry = resolved.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?;
             Ok(self.generator.inner.source_id(&resolved, &entry).ok_or("the file has no cache key")?)
         }
 
         async fn image_info(&self, path: &NestedPath) -> TestResult<crate::core::media::ImageInfo> {
             let source = self.resolve(path).await?;
-            match self.generator.inner.media_info.probe(&source, WorkClass::Foreground).await? {
+            match self.generator.inner.media_info.probe(&source, IoScope::detached(WorkClass::Foreground)).await? {
                 MediaInfo::Image(info) => Ok(info),
                 MediaInfo::Video(_) => Err("an image should give image information".into()),
             }
@@ -1716,13 +1724,17 @@ mod tests {
         let media = &fixture.generator.inner.media_info;
         write_mp4(&video, 3)?;
         let source = fixture.resolve(&nested(&video)).await?;
-        assert_eq!(media.probe_video(&source, WorkClass::Foreground).await?.duration_secs, 3.0);
+        assert_eq!(media.probe_video(&source, IoScope::detached(WorkClass::Foreground)).await?.duration_secs, 3.0);
 
         make_undecodable(&video)?;
-        assert_eq!(media.probe_video(&source, WorkClass::Foreground).await?.duration_secs, 3.0, "ffprobe does not run again");
+        assert_eq!(
+            media.probe_video(&source, IoScope::detached(WorkClass::Foreground)).await?.duration_secs,
+            3.0,
+            "ffprobe does not run again"
+        );
 
         write_mp4(&video, 4)?;
-        assert_eq!(media.probe_video(&source, WorkClass::Foreground).await?.duration_secs, 4.0);
+        assert_eq!(media.probe_video(&source, IoScope::detached(WorkClass::Foreground)).await?.duration_secs, 4.0);
         Ok(())
     }
 
@@ -1748,10 +1760,16 @@ mod tests {
         let broken = fixture.path("broken.png");
         std::fs::write(&broken, b"not an image")?;
         let broken = fixture.resolve(&nested(&broken)).await?;
-        assert_eq!(*media.probe(&broken, WorkClass::Foreground).await.unwrap_err().kind(), ErrorKind::UnsupportedType);
+        assert_eq!(
+            *media.probe(&broken, IoScope::detached(WorkClass::Foreground)).await.unwrap_err().kind(),
+            ErrorKind::UnsupportedType
+        );
 
         let png = fixture.resolve(&nested(&fixture.png("a.png", 40, 20)?)).await?;
-        assert_eq!(*media.probe_video(&png, WorkClass::Foreground).await.unwrap_err().kind(), ErrorKind::UnsupportedType);
+        assert_eq!(
+            *media.probe_video(&png, IoScope::detached(WorkClass::Foreground)).await.unwrap_err().kind(),
+            ErrorKind::UnsupportedType
+        );
         Ok(())
     }
 
@@ -1975,13 +1993,16 @@ mod tests {
     async fn videos_and_images_use_separate_external_process_pools() -> TestResult {
         let fixture = Fixture::new().await?;
         let inner = &fixture.generator.inner;
-        let _held = inner.pools.process_video.ticket(WorkClass::Foreground).acquire().await;
+        // The pools are only filled here, so no I/O slot is held.
+        #[allow(clippy::disallowed_methods)]
+        let (mut holder, mut other) = (WorkScope::new(), WorkScope::new());
+        let _held = inner.pools.process_video.ticket(WorkClass::Foreground).acquire(&mut holder).await;
         assert!(
-            inner.pool_for(MediaKind::Video).try_acquire(WorkClass::Foreground).is_none(),
+            inner.pool_for(MediaKind::Video).try_acquire(&mut other, WorkClass::Foreground).is_none(),
             "the video pool has one shared slot"
         );
         for kind in [MediaKind::FfmpegImage, MediaKind::HeifImage, MediaKind::Image] {
-            assert!(inner.pool_for(kind).try_acquire(WorkClass::Foreground).is_some(), "{kind:?}");
+            assert!(inner.pool_for(kind).try_acquire(&mut other, WorkClass::Foreground).is_some(), "{kind:?}");
         }
         Ok(())
     }

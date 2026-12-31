@@ -60,10 +60,10 @@ impl LibraryMutation {
                 (Some(false), ConflictPolicy::Overwrite) => return Ok(NewFolder::Merged(candidate)),
                 (_, ConflictPolicy::Skip) => return Ok(NewFolder::Skipped),
                 (_, ConflictPolicy::Rename) => continue,
-                _ => return Err(Error::new(ErrorKind::AlreadyExists).with_message("destination already exists")),
+                _ => return Err(Error::new(ErrorKind::AlreadyExists).with_public_message("destination already exists")),
             }
         }
-        Err(Error::new(ErrorKind::LimitExceeded).with_message("no available destination name"))
+        Err(Error::new(ErrorKind::LimitExceeded).with_public_message("no available destination name"))
     }
 
     /// Removes one file, link or archive.
@@ -118,7 +118,7 @@ impl LibraryMutation {
             self.check_cancelled()?;
             let meta = tokio::fs::symlink_metadata(&path).await.map_err(LibraryMutationService::io_error)?;
             if meta.is_symlink() {
-                return Err(Error::new(ErrorKind::ReadOnly).with_message("cannot overwrite a symbolic link"));
+                return Err(Error::new(ErrorKind::ReadOnly).with_public_message("cannot overwrite a symbolic link"));
             }
             if !meta.is_dir() {
                 self.remove_file(library, &path).await?;

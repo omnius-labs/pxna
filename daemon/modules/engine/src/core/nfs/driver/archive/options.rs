@@ -8,7 +8,7 @@ use tokio::{sync::Semaphore, time::Instant};
 
 use crate::{
     base::util::SingleFlight,
-    core::work::{WorkBudget, WorkClass, WorkScheduler},
+    core::work::{IoPools, IoScope, WorkScheduler},
     prelude::*,
 };
 
@@ -85,7 +85,7 @@ impl ArchiveOptions {
 
 /// archive reader が process 全体で共有する制限値、同時展開数の semaphore、cache。
 pub struct ArchiveRuntime {
-    budget: Arc<WorkBudget>,
+    io_pools: Arc<IoPools>,
     options: ArchiveOptions,
     semaphore: Arc<Semaphore>,
     index_cache: IndexCache<InspectedArchive>,
@@ -95,23 +95,23 @@ pub struct ArchiveRuntime {
 
 impl ArchiveRuntime {
     /// 永続 extraction cache を持たず、取り出した file を lease 専用 temp として返す。
-    pub fn new(options: ArchiveOptions, budget: Arc<WorkBudget>) -> Result<Self> {
+    pub fn new(options: ArchiveOptions, io_pools: Arc<IoPools>) -> Result<Self> {
         options.validate()?;
-        Ok(Self::build(options, None, budget))
+        Ok(Self::build(options, None, io_pools))
     }
 
     /// `cache_dir` に永続 extraction cache を開く。起動時の reconciliation もここで行う。
-    pub async fn open(options: ArchiveOptions, cache_dir: &Path, budget: Arc<WorkBudget>) -> Result<Self> {
+    pub async fn open(options: ArchiveOptions, cache_dir: &Path, io_pools: Arc<IoPools>) -> Result<Self> {
         options.validate()?;
         let cache = ExtractionCache::open(cache_dir, options.cache_capacity_bytes).await?;
-        Ok(Self::build(options, Some(cache), budget))
+        Ok(Self::build(options, Some(cache), io_pools))
     }
 
-    fn build(options: ArchiveOptions, extraction_cache: Option<ExtractionCache>, budget: Arc<WorkBudget>) -> Self {
+    fn build(options: ArchiveOptions, extraction_cache: Option<ExtractionCache>, io_pools: Arc<IoPools>) -> Self {
         let semaphore = Arc::new(Semaphore::new(options.max_concurrent_extractions));
         let index_cache = IndexCache::new(options.index_cache_capacity_bytes);
         Self {
-            budget,
+            io_pools,
             options,
             semaphore,
             index_cache,
@@ -120,8 +120,8 @@ impl ArchiveRuntime {
         }
     }
 
-    pub(super) fn work_budget(&self) -> &Arc<WorkBudget> {
-        &self.budget
+    pub(super) fn io_pools(&self) -> &Arc<IoPools> {
+        &self.io_pools
     }
 
     pub fn options(&self) -> &ArchiveOptions {
@@ -148,35 +148,35 @@ impl ArchiveRuntime {
         }
     }
 
-    pub(super) async fn run_blocking<T, F>(&self, class: WorkClass, task: F) -> Result<T>
+    pub(super) async fn run_blocking<T, F>(&self, io: IoScope<'_>, task: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
-        self.run_blocking_with(class, &self.semaphore, task).await
+        self.run_blocking_with(io, &self.semaphore, task).await
     }
 
     /// `semaphore` の permit を持って decoder を動かす。期限は閲覧と同じ `extract_timeout` である。
-    pub(super) async fn run_blocking_with<T, F>(&self, class: WorkClass, semaphore: &Arc<Semaphore>, task: F) -> Result<T>
+    pub(super) async fn run_blocking_with<T, F>(&self, io: IoScope<'_>, semaphore: &Arc<Semaphore>, task: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
         let deadline = Instant::now() + self.options.extract_timeout;
-        let background = tokio::time::timeout_at(deadline, self.budget.background(class))
+        let background = tokio::time::timeout_at(deadline, self.io_pools.background(io))
             .await
             .map_err(|_| Error::new(ErrorKind::Timeout))??;
         let permit = tokio::time::timeout_at(deadline, semaphore.clone().acquire_owned())
             .await
-            .map_err(|_| Error::new(ErrorKind::Timeout).with_internal_message("archive extraction timed out while waiting for a worker"))?
-            .map_err(|_| Error::new(ErrorKind::Cancelled).with_internal_message("archive extraction runtime is shutting down"))?;
+            .map_err(|_| Error::new(ErrorKind::Timeout).with_message("archive extraction timed out while waiting for a worker"))?
+            .map_err(|_| Error::new(ErrorKind::Cancelled).with_message("archive extraction runtime is shutting down"))?;
 
-        let worker = WorkScheduler::run_blocking_with((background, permit), task);
+        let worker = WorkScheduler::run_blocking_with(background, permit, task);
 
         tokio::time::timeout_at(deadline, worker)
             .await
-            .map_err(|_| Error::new(ErrorKind::Timeout).with_internal_message("archive extraction timed out"))?
-            .map_err(|error| error.with_internal_message("join failed"))?
+            .map_err(|_| Error::new(ErrorKind::Timeout).with_message("archive extraction timed out"))?
+            .map_err(|error| error.with_message("join failed"))?
     }
 }
 
@@ -190,7 +190,7 @@ impl std::fmt::Debug for ArchiveRuntime {
 mod tests {
     use testresult::TestResult;
 
-    use crate::core::nfs::MaterializedFile;
+    use crate::core::{nfs::MaterializedFile, work::WorkClass};
 
     use super::*;
 
@@ -200,27 +200,30 @@ mod tests {
     /// Concurrency: the slots must not be released while the decoder of a cancelled request still runs.
     #[tokio::test]
     async fn a_background_extraction_holds_its_slot_until_the_worker_ends() -> TestResult {
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = ArchiveRuntime::new(ArchiveOptions::default(), budget.clone())?;
+        let io_pools = Arc::new(IoPools::default());
+        let runtime = ArchiveRuntime::new(ArchiveOptions::default(), io_pools.clone())?;
         let permits = u32::try_from(runtime.options.max_concurrent_extractions)?;
         let held = runtime.semaphore.clone().acquire_many_owned(permits).await?;
 
         let (started, mut ready) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();
-        let mut extraction = Box::pin(runtime.run_blocking(WorkClass::Background, move || {
+        let mut extraction = Box::pin(runtime.run_blocking(IoScope::detached(WorkClass::Background), move || {
             let _ = started.send(());
             let _ = wait.recv();
             Ok(())
         }));
         assert!(futures::poll!(&mut extraction).is_pending());
 
-        let next = budget.io().ticket(WorkClass::Background).acquire();
+        let next = io_pools.files().acquire(IoScope::detached(WorkClass::Background));
         tokio::pin!(next);
         assert!(
             futures::poll!(&mut next).is_pending(),
             "the extraction takes the background slot before it waits for a decoder"
         );
-        assert!(budget.io().try_acquire(WorkClass::Foreground).is_some(), "the slots of the foreground stay free");
+        assert!(
+            io_pools.files().try_acquire(IoScope::detached(WorkClass::Foreground)).is_some(),
+            "the slots of the foreground stay free"
+        );
 
         drop(held);
         tokio::select! {
@@ -244,11 +247,11 @@ mod tests {
                 max_concurrent_extractions: 1,
                 ..ArchiveOptions::default()
             },
-            Arc::new(WorkBudget::default()),
+            Arc::new(IoPools::default()),
         )?;
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let error = runtime
-            .run_blocking(WorkClass::Foreground, move || {
+            .run_blocking(IoScope::detached(WorkClass::Foreground), move || {
                 let _ = wait.recv();
                 Ok(())
             })
@@ -257,7 +260,7 @@ mod tests {
         assert_eq!(error.kind(), &ErrorKind::Timeout);
 
         let error = runtime
-            .run_blocking(WorkClass::Foreground, || -> Result<()> { panic!("a second decoder started") })
+            .run_blocking(IoScope::detached(WorkClass::Foreground), || -> Result<()> { panic!("a second decoder started") })
             .await
             .unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::Timeout);
@@ -275,13 +278,13 @@ mod tests {
                 extract_timeout: Duration::from_millis(20),
                 ..ArchiveOptions::default()
             },
-            Arc::new(WorkBudget::default()),
+            Arc::new(IoPools::default()),
         )?;
         let path = tempfile::NamedTempFile::new()?.into_temp_path().keep()?;
         let worker_path = path.clone();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let error = runtime
-            .run_blocking(WorkClass::Foreground, move || {
+            .run_blocking(IoScope::detached(WorkClass::Foreground), move || {
                 let _ = wait.recv();
                 Ok(MaterializedFile::owned_temp(worker_path))
             })

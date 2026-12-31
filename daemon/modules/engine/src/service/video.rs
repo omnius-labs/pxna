@@ -22,7 +22,7 @@ use crate::{
     core::{
         media::MediaOptions,
         nfs::MaterializedFile,
-        work::{WorkClass, WorkPriorityPool},
+        work::{IoScope, WorkClass, WorkPriorityPool},
     },
     perf_span,
     service::media::MediaInfoService,
@@ -265,12 +265,19 @@ impl VideoService {
 
     async fn create_traced(&self, library: &str, path: &str) -> Result<VideoSessionInfo> {
         let source = self.mutation.source(library, path, false, false).await?;
-        let media = self.media.probe_video(&source, WorkClass::Foreground).instrument(perf_span!("video_probe")).await?;
+        let media = self
+            .media
+            .probe_video(&source, IoScope::detached(WorkClass::Foreground))
+            .instrument(perf_span!("video_probe"))
+            .await?;
         let count = (media.duration_secs / f64::from(self.options.segment_secs)).ceil();
         if !(1.0..=100_000.0).contains(&count) || media.width < 2 || media.height < 2 {
-            return Err(Error::new(ErrorKind::LimitExceeded).with_message("video has no playable segments or exceeds 100000 segments"));
+            return Err(Error::new(ErrorKind::LimitExceeded).with_public_message("video has no playable segments or exceeds 100000 segments"));
         }
-        let file = source.materialize_file(WorkClass::Foreground).instrument(perf_span!("video_materialize")).await?;
+        let file = source
+            .materialize_file(IoScope::detached(WorkClass::Foreground))
+            .instrument(perf_span!("video_materialize"))
+            .await?;
         let id = format!("vid_{}", self.ids.lock().create());
         let info = VideoSessionInfo {
             playlist_url: format!("/api/v1/libraries/{library}/video/sessions/{id}/playlist.m3u8"),
@@ -348,7 +355,7 @@ impl VideoService {
         let session = self.session(library, id).await?;
         span.record("path", session.info.path.as_str());
         if index >= session.count {
-            return Err(Error::new(ErrorKind::NotFound).with_message("segment not found"));
+            return Err(Error::new(ErrorKind::NotFound).with_public_message("segment not found"));
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         let mut generation = None;
@@ -374,7 +381,7 @@ impl VideoService {
                     return Err(self.missing(library, id));
                 }
                 if generation.is_some_and(|generation| generation != process.generation) {
-                    return Err(Error::new(ErrorKind::AlreadyExists).with_message("segment request was superseded by a seek"));
+                    return Err(Error::new(ErrorKind::AlreadyExists).with_public_message("segment request was superseded by a seek"));
                 }
                 while process.frontier < session.count && tokio::fs::metadata(session.segment(process.frontier)).await.is_ok() {
                     process.frontier += 1;
@@ -389,11 +396,11 @@ impl VideoService {
                     && let Some(status) = child.try_wait()?
                     && (!status.success() || tokio::fs::metadata(session.segment(index)).await.is_err())
                 {
-                    return Err(Error::new(ErrorKind::UnsupportedType).with_message("video conversion did not produce the requested segment"));
+                    return Err(Error::new(ErrorKind::UnsupportedType).with_public_message("video conversion did not produce the requested segment"));
                 }
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(Error::new(ErrorKind::Timeout).with_message("video segment generation timed out"));
+                return Err(Error::new(ErrorKind::Timeout).with_public_message("video segment generation timed out"));
             }
             tokio::select! { _ = tokio::time::sleep(Duration::from_millis(50)) => {}, _ = session.cancel.cancelled() => return Err(self.missing(library, id)) }
         }
@@ -429,9 +436,9 @@ impl VideoService {
             .get(&(library.to_string(), id.to_string()))
             .is_some_and(|ended| ended.elapsed() < timeout);
         if evicted {
-            Error::new(ErrorKind::Gone).with_message("the video session was ended to make way for a newer one")
+            Error::new(ErrorKind::Gone).with_public_message("the video session was ended to make way for a newer one")
         } else {
-            Error::new(ErrorKind::NotFound).with_message("video session not found")
+            Error::new(ErrorKind::NotFound).with_public_message("video session not found")
         }
     }
 

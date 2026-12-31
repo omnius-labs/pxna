@@ -10,10 +10,10 @@ use tokio::{io::AsyncReadExt as _, sync::Semaphore};
 use crate::{
     core::{
         nfs::{
-            MaterializedFile, StagingFile,
+            MaterializedFile, StagingFile, SymlinkPolicy,
             driver::{FileStorageDriver, FsEntryStream},
         },
-        work::{WorkBudget, WorkClass, WorkScheduler},
+        work::{IoPools, IoScope, WorkScheduler},
     },
     model::{FsEntry, FsEntryDetail},
     prelude::*,
@@ -52,8 +52,8 @@ pub(super) struct InspectedArchive {
 }
 
 impl InspectedArchive {
-    async fn inspect(path: PathBuf, name: String, options: ArchiveOptions, budget: Arc<WorkBudget>, class: WorkClass) -> Result<Self> {
-        let background = budget.background(class).await?;
+    async fn inspect(path: PathBuf, name: String, options: ArchiveOptions, io_pools: Arc<IoPools>, io: IoScope<'_>) -> Result<Self> {
+        let background = io_pools.background(io).await?;
         let mut file = tokio::fs::File::open(&path).await?;
         let mut head = [0_u8; 6];
         let read = file.read(&mut head).await?;
@@ -69,9 +69,9 @@ impl InspectedArchive {
                 })
             }
             ArchiveFormat::SevenZip => {
-                let (reader, index) = WorkScheduler::run_blocking_with(background, move || sevenz::SevenZipArchive::inspect(&path, &options))
+                let (reader, index) = WorkScheduler::run_blocking_with(background, (), move || sevenz::SevenZipArchive::inspect(&path, &options))
                     .await
-                    .map_err(|error| error.with_internal_message("join failed"))??;
+                    .map_err(|error| error.with_message("join failed"))??;
                 Ok(Self {
                     reader: ArchiveReader::SevenZip(reader),
                     index,
@@ -181,14 +181,16 @@ impl FileStorageArchive {
     ///
     /// `name` は拡張子と signature の照合に使う論理 path である。
     /// 内側の archive の実体は extraction cache 上の拡張子のない file なので、`source` の path では照合できない。
-    pub async fn open(source: MaterializedFile, name: &str, identity: ArchiveIdentity, runtime: Arc<ArchiveRuntime>, class: WorkClass) -> Result<Self> {
+    pub async fn open(source: MaterializedFile, name: &str, identity: ArchiveIdentity, runtime: Arc<ArchiveRuntime>, io: IoScope<'_>) -> Result<Self> {
         let path = source.path().to_path_buf();
         let name = name.to_string();
         let options = runtime.options().clone();
-        let budget = runtime.work_budget().clone();
+        let io_pools = runtime.io_pools().clone();
+        // The inspection is shared by its waiters and outlives this call, so it does not borrow the scope of the caller.
+        let io = IoScope::detached(io.class());
         let inspected = runtime
             .index_cache()
-            .get_or_inspect(identity, move || InspectedArchive::inspect(path, name, options, budget, class))
+            .get_or_inspect(identity, move || InspectedArchive::inspect(path, name, options, io_pools, io))
             .await?;
 
         Ok(Self {
@@ -249,7 +251,7 @@ impl FileStorageArchive {
     /// 組の block を 1 回だけ展開し、組の file を一時 file として返す。
     ///
     /// extraction cache を引かず登録もせず、`permits` の上限で decoder を動かす。1 つの file の上限を超える file は返さない。
-    pub async fn extract_group(&self, group: &ArchiveBlockGroup, permits: Arc<Semaphore>, class: WorkClass) -> Result<HashMap<String, MaterializedFile>> {
+    pub async fn extract_group(&self, group: &ArchiveBlockGroup, permits: Arc<Semaphore>, io: IoScope<'_>) -> Result<HashMap<String, MaterializedFile>> {
         ArchiveExtractor::extract_uncached(
             self.source.path().to_path_buf(),
             self.source_check,
@@ -258,55 +260,55 @@ impl FileStorageArchive {
             group.block_id,
             &group.paths,
             permits,
-            class,
+            io,
         )
         .await
     }
 
     /// 中の `path` の archive を、取り出した `source` から開く。identity は自身の identity と `path` から導く。
-    pub async fn open_inner(&self, path: &str, source: MaterializedFile, class: WorkClass) -> Result<Self> {
-        Self::open(source, path, ArchiveIdentity::from_parent(&self.identity, path), self.runtime.clone(), class).await
+    pub async fn open_inner(&self, path: &str, source: MaterializedFile, io: IoScope<'_>) -> Result<Self> {
+        Self::open(source, path, ArchiveIdentity::from_parent(&self.identity, path), self.runtime.clone(), io).await
     }
 
     fn not_found(path: &str) -> Error {
-        Error::new(ErrorKind::NotFound).with_internal_message(format!("archive entry not found: {path}"))
+        Error::new(ErrorKind::NotFound).with_message(format!("archive entry not found: {path}"))
     }
 
     fn read_only() -> Error {
-        Error::new(ErrorKind::ReadOnly).with_internal_message("archive storage is read-only")
+        Error::new(ErrorKind::ReadOnly).with_message("archive storage is read-only")
     }
 }
 
 #[async_trait]
 impl FileStorageDriver for FileStorageArchive {
-    async fn get_entry(&self, path: &str, _class: WorkClass) -> Result<FsEntry> {
+    async fn get_entry(&self, path: &str, _symlink: SymlinkPolicy, _io: IoScope<'_>) -> Result<FsEntry> {
         self.inspected.index.get(path).map(|entry| entry.fs_entry.clone()).ok_or_else(|| Self::not_found(path))
     }
 
-    async fn find_entries(&self, path: &str, recursive: bool, _class: WorkClass) -> Result<FsEntryStream> {
+    async fn find_entries<'a>(&self, path: &str, recursive: bool, _io: IoScope<'a>) -> Result<FsEntryStream<'a>> {
         let entry = self.inspected.index.get(path).ok_or_else(|| Self::not_found(path))?;
         if !entry.fs_entry.is_dir() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a directory: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a directory: {path}")));
         }
         let entries = self.inspected.index.descendants(path, recursive).map(|entry| entry.fs_entry.clone()).collect::<Vec<_>>();
         Ok(Box::pin(futures::stream::iter(entries.into_iter().map(Ok))))
     }
 
-    async fn exists_file(&self, path: &str, _class: WorkClass) -> Result<bool> {
+    async fn exists_file(&self, path: &str, _io: IoScope<'_>) -> Result<bool> {
         Ok(self.inspected.index.get(path).is_some_and(|entry| entry.fs_entry.is_file()))
     }
 
-    async fn exists_dir(&self, path: &str, _class: WorkClass) -> Result<bool> {
+    async fn exists_dir(&self, path: &str, _io: IoScope<'_>) -> Result<bool> {
         Ok(self.inspected.index.get(path).is_some_and(|entry| entry.fs_entry.is_dir()))
     }
 
-    async fn materialize_file(&self, path: &str, class: WorkClass) -> Result<MaterializedFile> {
+    async fn materialize_file(&self, path: &str, io: IoScope<'_>) -> Result<MaterializedFile> {
         let entry = self.inspected.index.get(path).ok_or_else(|| Self::not_found(path))?;
         if entry.fs_entry.is_symlink() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("archive symlink cannot be materialized: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("archive symlink cannot be materialized: {path}")));
         }
         if !entry.fs_entry.is_file() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a file: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a file: {path}")));
         }
         ArchiveExtractor::materialize(
             self.identity,
@@ -315,12 +317,12 @@ impl FileStorageDriver for FileStorageArchive {
             self.runtime.clone(),
             self.inspected.clone(),
             entry.clone(),
-            class,
+            io,
         )
         .await
     }
 
-    async fn create_staging(&self, _dst_dir: &str) -> Result<StagingFile> {
+    async fn create_staging(&self, _dst: &str) -> Result<StagingFile> {
         Err(Self::read_only())
     }
 
@@ -345,7 +347,7 @@ pub(super) struct ArchiveError;
 
 impl ArchiveError {
     pub(super) fn invalid_format(message: impl Into<String>) -> Error {
-        Error::new(ErrorKind::InvalidFormat).with_internal_message(message.into())
+        Error::new(ErrorKind::InvalidFormat).with_message(message.into())
     }
 
     pub(super) fn invalid_format_from<E>(error: E) -> Error
@@ -356,7 +358,7 @@ impl ArchiveError {
     }
 
     pub(super) fn limit_exceeded(message: impl Into<String>) -> Error {
-        Error::new(ErrorKind::LimitExceeded).with_internal_message(message.into())
+        Error::new(ErrorKind::LimitExceeded).with_message(message.into())
     }
 
     pub(super) fn limit_exceeded_from<E>(error: E) -> Error
@@ -367,7 +369,7 @@ impl ArchiveError {
     }
 
     pub(super) fn source_path(path: PathBuf, error: std::io::Error) -> Error {
-        Error::from_error(error, ErrorKind::IoError).with_internal_message(path.display().to_string())
+        Error::from_error(error, ErrorKind::IoError).with_message(path.display().to_string())
     }
 }
 
@@ -384,6 +386,8 @@ mod tests {
     use testresult::TestResult;
     use tokio::io::AsyncWriteExt as _;
     use tokio_util::compat::TokioAsyncWriteCompatExt as _;
+
+    use crate::core::work::WorkClass;
 
     use super::*;
 
@@ -449,14 +453,14 @@ mod tests {
             MaterializedFile::borrowed(path),
             &path.to_string_lossy(),
             identity,
-            Arc::new(ArchiveRuntime::new(options, Arc::new(WorkBudget::default()))?),
-            WorkClass::Foreground,
+            Arc::new(ArchiveRuntime::new(options, Arc::new(IoPools::default()))?),
+            IoScope::detached(WorkClass::Foreground),
         )
         .await
     }
 
     async fn cached_runtime(dir: &std::path::Path, options: ArchiveOptions) -> Result<Arc<ArchiveRuntime>> {
-        Ok(Arc::new(ArchiveRuntime::open(options, dir, Arc::new(WorkBudget::default())).await?))
+        Ok(Arc::new(ArchiveRuntime::open(options, dir, Arc::new(IoPools::default())).await?))
     }
 
     async fn open_with(path: &std::path::Path, runtime: &Arc<ArchiveRuntime>) -> Result<FileStorageArchive> {
@@ -465,7 +469,7 @@ mod tests {
             &path.to_string_lossy(),
             identity(path).await?,
             runtime.clone(),
-            WorkClass::Foreground,
+            IoScope::detached(WorkClass::Foreground),
         )
         .await
     }
@@ -501,22 +505,37 @@ mod tests {
         write_zip(&path, vec![zip_file("a/b.txt", b"hello".to_vec()), zip_file("root.txt", b"root".to_vec())]).await?;
         let driver = open(&path, ArchiveOptions::default()).await?;
 
-        assert!(driver.exists_dir("", WorkClass::Foreground).await?);
-        assert!(driver.exists_dir("a", WorkClass::Foreground).await?);
-        assert!(driver.exists_file("a/b.txt", WorkClass::Foreground).await?);
-        let root = driver.find_entries("", false, WorkClass::Foreground).await?.try_collect::<Vec<_>>().await?;
+        assert!(driver.exists_dir("", IoScope::detached(WorkClass::Foreground)).await?);
+        assert!(driver.exists_dir("a", IoScope::detached(WorkClass::Foreground)).await?);
+        assert!(driver.exists_file("a/b.txt", IoScope::detached(WorkClass::Foreground)).await?);
+        let root = driver
+            .find_entries("", false, IoScope::detached(WorkClass::Foreground))
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
         assert_eq!(root.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["a", "root.txt"]);
-        let recursive = driver.find_entries("", true, WorkClass::Foreground).await?.try_collect::<Vec<_>>().await?;
+        let recursive = driver
+            .find_entries("", true, IoScope::detached(WorkClass::Foreground))
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
         assert_eq!(recursive.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["a", "a/b.txt", "root.txt"]);
 
-        let materialized = driver.materialize_file("a/b.txt", WorkClass::Foreground).await?;
+        let materialized = driver.materialize_file("a/b.txt", IoScope::detached(WorkClass::Foreground)).await?;
         let target_path = materialized.path().to_path_buf();
         assert_eq!(tokio::fs::read(&target_path).await?, b"hello");
         assert!(target_path.exists());
         drop(materialized);
         assert!(!target_path.exists());
 
-        assert_eq!(driver.get_entry("missing", WorkClass::Foreground).await.unwrap_err().kind(), &ErrorKind::NotFound);
+        assert_eq!(
+            driver
+                .get_entry("missing", SymlinkPolicy::NoFollow, IoScope::detached(WorkClass::Foreground))
+                .await
+                .unwrap_err()
+                .kind(),
+            &ErrorKind::NotFound
+        );
         assert_eq!(driver.create_staging("").await.err().unwrap().kind(), &ErrorKind::ReadOnly);
         assert_eq!(driver.make_dir("x").await.unwrap_err().kind(), &ErrorKind::ReadOnly);
         assert_eq!(driver.remove_file("x").await.unwrap_err().kind(), &ErrorKind::ReadOnly);
@@ -536,7 +555,7 @@ mod tests {
         write_zip(&path, vec![zip_file(ZipString::new(name.into_owned(), StringEncoding::Raw), b"cat".to_vec())]).await?;
 
         let driver = open(&path, ArchiveOptions::default()).await?;
-        assert!(driver.exists_file("画像/猫.txt", WorkClass::Foreground).await?);
+        assert!(driver.exists_file("画像/猫.txt", IoScope::detached(WorkClass::Foreground)).await?);
 
         let error = open(
             &path,
@@ -567,11 +586,11 @@ mod tests {
         .await?;
         let driver = open(&path, ArchiveOptions::default()).await?;
         assert_eq!(
-            driver.get_entry("link", WorkClass::Foreground).await?.detail,
+            driver.get_entry("link", SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?.detail,
             FsEntryDetail::Link { target: None, target_kind: None }
         );
         assert_eq!(
-            driver.materialize_file("link", WorkClass::Foreground).await.unwrap_err().kind(),
+            driver.materialize_file("link", IoScope::detached(WorkClass::Foreground)).await.unwrap_err().kind(),
             &ErrorKind::UnsupportedType
         );
         Ok(())
@@ -597,7 +616,10 @@ mod tests {
         write_zip(&corrupt, vec![zip_file("a.txt", b"alpha".to_vec())]).await?;
         patch_first_central_directory(&corrupt, 16, |bytes| bytes[..4].copy_from_slice(&0_u32.to_le_bytes()))?;
         let driver = open(&corrupt, ArchiveOptions::default()).await?;
-        assert_eq!(driver.materialize_file("a.txt", WorkClass::Foreground).await.unwrap_err().kind(), &ErrorKind::InvalidFormat);
+        assert_eq!(
+            driver.materialize_file("a.txt", IoScope::detached(WorkClass::Foreground)).await.unwrap_err().kind(),
+            &ErrorKind::InvalidFormat
+        );
 
         let mismatch = temp.path().join("mismatch.7z");
         write_zip(&mismatch, vec![zip_file("a.txt", b"alpha".to_vec())]).await?;
@@ -639,7 +661,10 @@ mod tests {
             },
         )
         .await?;
-        assert_eq!(driver.materialize_file("a.txt", WorkClass::Foreground).await.unwrap_err().kind(), &ErrorKind::LimitExceeded);
+        assert_eq!(
+            driver.materialize_file("a.txt", IoScope::detached(WorkClass::Foreground)).await.unwrap_err().kind(),
+            &ErrorKind::LimitExceeded
+        );
 
         let driver = open(
             &zip,
@@ -649,7 +674,10 @@ mod tests {
             },
         )
         .await?;
-        assert_eq!(driver.materialize_file("a.txt", WorkClass::Foreground).await.unwrap_err().kind(), &ErrorKind::LimitExceeded);
+        assert_eq!(
+            driver.materialize_file("a.txt", IoScope::detached(WorkClass::Foreground)).await.unwrap_err().kind(),
+            &ErrorKind::LimitExceeded
+        );
         Ok(())
     }
 
@@ -694,11 +722,11 @@ mod tests {
         writer.finish()?;
         let driver = open(&symlink, ArchiveOptions::default()).await?;
         assert_eq!(
-            driver.get_entry("link", WorkClass::Foreground).await?.detail,
+            driver.get_entry("link", SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?.detail,
             FsEntryDetail::Link { target: None, target_kind: None }
         );
         assert_eq!(
-            driver.materialize_file("link", WorkClass::Foreground).await.unwrap_err().kind(),
+            driver.materialize_file("link", IoScope::detached(WorkClass::Foreground)).await.unwrap_err().kind(),
             &ErrorKind::UnsupportedType
         );
         Ok(())
@@ -714,8 +742,8 @@ mod tests {
             source.clone(),
             &path.to_string_lossy(),
             identity(&path).await?,
-            Arc::new(ArchiveRuntime::new(ArchiveOptions::default(), Arc::new(WorkBudget::default()))?),
-            WorkClass::Foreground,
+            Arc::new(ArchiveRuntime::new(ArchiveOptions::default(), Arc::new(IoPools::default()))?),
+            IoScope::detached(WorkClass::Foreground),
         )
         .await?;
         drop(source);
@@ -745,7 +773,7 @@ mod tests {
         let viewer_runtime = runtime.clone();
         let viewer = tokio::spawn(async move {
             viewer_runtime
-                .run_blocking(WorkClass::Foreground, move || {
+                .run_blocking(IoScope::detached(WorkClass::Foreground), move || {
                     let _ = started.send(());
                     let _ = wait.recv();
                     Ok(())
@@ -753,7 +781,7 @@ mod tests {
                 .await
         });
         tokio::time::timeout(HANG, ready).await??;
-        let extraction = driver.extract_group(&groups[0], Arc::new(Semaphore::new(1)), WorkClass::Foreground);
+        let extraction = driver.extract_group(&groups[0], Arc::new(Semaphore::new(1)), IoScope::detached(WorkClass::Foreground));
         let files = tokio::time::timeout(HANG, extraction).await??;
         release.send(())?;
         tokio::time::timeout(HANG, viewer).await???;
@@ -776,7 +804,9 @@ mod tests {
         let groups = driver.block_groups(driver.files().into_iter().map(|entry| entry.path));
         assert_eq!(groups.iter().map(|group| group.paths().to_vec()).collect::<Vec<_>>(), [vec!["a.jpg"], vec!["dir/b.jpg"]]);
 
-        let files = driver.extract_group(&groups[1], Arc::new(Semaphore::new(1)), WorkClass::Foreground).await?;
+        let files = driver
+            .extract_group(&groups[1], Arc::new(Semaphore::new(1)), IoScope::detached(WorkClass::Foreground))
+            .await?;
         assert_eq!(files.len(), 1);
         assert_eq!(std::fs::read(files["dir/b.jpg"].path())?, b"bravo");
         Ok(())
@@ -789,12 +819,12 @@ mod tests {
         write_7z(&path, ENTRIES, true)?;
         let runtime = cached_runtime(&temp.path().join("cache"), ArchiveOptions::default()).await?;
         let driver = open_with(&path, &runtime).await?;
-        drop(driver.materialize_file("a.txt", WorkClass::Foreground).await?);
+        drop(driver.materialize_file("a.txt", IoScope::detached(WorkClass::Foreground)).await?);
 
         // Without the source, only the cache can return a file.
         std::fs::remove_file(&path)?;
         for (name, content) in ENTRIES {
-            let cached = driver.materialize_file(name, WorkClass::Foreground).await?;
+            let cached = driver.materialize_file(name, IoScope::detached(WorkClass::Foreground)).await?;
             assert_eq!(std::fs::read(cached.path())?, *content, "{name}");
         }
         Ok(())
@@ -809,13 +839,19 @@ mod tests {
         let cache_dir = temp.path().join("cache");
         {
             let runtime = cached_runtime(&cache_dir, ArchiveOptions::default()).await?;
-            let extracted = open_with(&path, &runtime).await?.materialize_file("a.txt", WorkClass::Foreground).await?;
+            let extracted = open_with(&path, &runtime)
+                .await?
+                .materialize_file("a.txt", IoScope::detached(WorkClass::Foreground))
+                .await?;
             // Only the cache can return this content.
             std::fs::write(extracted.path(), b"cache")?;
         }
 
         let runtime = cached_runtime(&cache_dir, ArchiveOptions::default()).await?;
-        let cached = open_with(&path, &runtime).await?.materialize_file("a.txt", WorkClass::Foreground).await?;
+        let cached = open_with(&path, &runtime)
+            .await?
+            .materialize_file("a.txt", IoScope::detached(WorkClass::Foreground))
+            .await?;
         assert_eq!(std::fs::read(cached.path())?, b"cache");
         Ok(())
     }
@@ -830,7 +866,10 @@ mod tests {
         for (change, content, modified) in [("first", "alpha", time), ("modification time", "bravo", later), ("size", "a longer content", later)] {
             write_7z(&path, &[("a.txt", content.as_bytes())], false)?;
             std::fs::File::options().write(true).open(&path)?.set_modified(modified)?;
-            let extracted = open_with(&path, &runtime).await?.materialize_file("a.txt", WorkClass::Foreground).await?;
+            let extracted = open_with(&path, &runtime)
+                .await?
+                .materialize_file("a.txt", IoScope::detached(WorkClass::Foreground))
+                .await?;
             assert_eq!(std::fs::read(extracted.path())?, content.as_bytes(), "{change}");
         }
         Ok(())
@@ -849,7 +888,7 @@ mod tests {
         let modified = std::fs::metadata(&path)?.modified()? + std::time::Duration::from_secs(3600);
         std::fs::File::options().write(true).open(&path)?.set_modified(modified)?;
 
-        let error = driver.materialize_file("a.txt", WorkClass::Foreground).await.unwrap_err();
+        let error = driver.materialize_file("a.txt", IoScope::detached(WorkClass::Foreground)).await.unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::SourceChanged);
         assert_eq!(count_files(&cache_dir.join("staging"))?, 0, "staging");
         assert_eq!(count_files(&cache_dir.join("files"))?, 0, "files");

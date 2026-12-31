@@ -14,7 +14,7 @@ use crate::{
             archive::{ArchiveOptions, ArchiveRuntime},
             local::FileStorageLocal,
         },
-        work::{WorkBudget, WorkOptions, WorkPools, WorkScheduler},
+        work::{IoPools, WorkOptions, WorkPools, WorkScheduler},
     },
     prelude::*,
     service::{
@@ -96,16 +96,16 @@ impl Engine {
 
         // 一覧、背景処理、サムネイルの生成の枠は、1 つの scheduler で優先度をそろえる。
         let scheduler = Arc::new(WorkScheduler::default());
-        let budget = Arc::new(WorkBudget::new(&scheduler));
+        let io_pools = Arc::new(IoPools::new(&scheduler));
         let pools = WorkPools::new(&scheduler, &conf.scheduler);
 
         // HTTP サーバを開く前に extraction cache を開き、前回の残骸を回収しておく。
-        let archive = Arc::new(ArchiveRuntime::open(conf.archive.clone(), &Self::archive_cache_dir(&state_dir), budget.clone()).await?);
+        let archive = Arc::new(ArchiveRuntime::open(conf.archive.clone(), &Self::archive_cache_dir(&state_dir), io_pools.clone()).await?);
 
         let rng = ChaCha20Rng::try_from_rng(&mut rand::rngs::SysRng).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError))?;
         let tsid_provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, rng, TSID_RANDOM_BYTE_COUNT)));
-        let storage = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider.clone(), budget.clone())), archive));
-        let snapshots = ListingSnapshots::open(conf.listing.clone(), clock.clone(), &state_dir.join("listing"), budget.clone()).await;
+        let storage = Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider.clone(), io_pools.clone())), archive));
+        let snapshots = ListingSnapshots::open(conf.listing.clone(), clock.clone(), &state_dir.join("listing"), io_pools.clone()).await;
         let names = Arc::new(NameIndex::open(&state_dir.join("listing")).await);
         let library = Arc::new(LibraryBrowser::new(
             &conf.libraries,
@@ -113,7 +113,7 @@ impl Engine {
             conf.archive.max_nested_depth,
             snapshots.clone(),
             names.clone(),
-            budget.clone(),
+            io_pools.clone(),
         ));
         let db = DatabaseBootstrap::connect(&state_dir).await?;
         let rating_tags = Arc::new(RatingTagService::new(db.clone()).await?);
@@ -125,7 +125,7 @@ impl Engine {
             ScanResources {
                 storage: storage.clone(),
                 ffprobe: ffprobe.clone(),
-                budget: budget.clone(),
+                io_pools: io_pools.clone(),
             },
             names.clone(),
             &Self::timeline_dir(&state_dir),
@@ -137,7 +137,7 @@ impl Engine {
         let shelves = Arc::new(ShelfService::new(db.clone(), clock.clone(), tsid_provider.clone()).await?);
         // The order of the observers is the fixed order in which every commit reserves its queue slots.
         let changes = Arc::new(LibraryChangeDispatcher::new());
-        let media_info = Arc::new(MediaInfoService::new(ffprobe, budget));
+        let media_info = Arc::new(MediaInfoService::new(ffprobe, io_pools));
         let ffmpeg = Ffmpeg::new(conf.media.ffmpeg_path.clone(), media_timeout);
         let external_images = ExternalImageDecoder::new(ffmpeg.clone(), HeifDec::new(conf.media.heif_dec_path.clone(), media_timeout));
         let thumbnails = ThumbnailGenerator::open(

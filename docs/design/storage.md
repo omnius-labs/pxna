@@ -103,15 +103,15 @@ sequenceDiagram
     participant F as FileStorageArchive::open
     participant A as Archive driver
 
-    S->>L: materialize_file("/data/outer.zip", class)
+    S->>L: materialize_file("/data/outer.zip", io)
     L-->>S: MaterializedFile
-    S->>F: open(source, name, identity, class)
+    S->>F: open(source, name, identity, io)
     F-->>S: outer archive driver
-    S->>A: materialize_file("inner.7z", class)
+    S->>A: materialize_file("inner.7z", io)
     A-->>S: leased cached file
-    S->>F: open(source, name, identity, class)
+    S->>F: open(source, name, identity, io)
     F-->>S: inner archive driver
-    S->>A: final operation("image.jpg", class)
+    S->>A: final operation("image.jpg", io)
 ```
 
 The next driver holds the intermediate archive's `MaterializedFile`, so entries being resolved or in use are not deleted by LRU eviction.
@@ -182,7 +182,11 @@ How a symlink is handled depends on who placed it.
 The reason for drawing the line by origin and the rejected alternative are recorded in §9.1.
 
 **What is followed is only a path directly named as the operation target.**
-`get_entry`, `exists_file`, `exists_dir`, `open_file`, `read_file`, `materialize_file`, and a symlink given as the copy source look at the target.
+`get_entry` takes a `SymlinkPolicy` from its caller: `Follow` looks at the target, and `NoFollow` returns the link entry itself, as a listing does.
+The policy has no default, so every caller states which one it means.
+A recursive copy, move or delete reads the entry that the request names with `Follow` and every entry it finds below with `NoFollow`, and refuses a link among them without touching it.
+It applies to the last segment on the local filesystem, and a symlink inside an archive is returned as a link entry with either value.
+`exists_file`, `exists_dir`, `open_file`, `read_file`, `materialize_file`, and a symlink given as the copy source look at the target.
 On the other hand, a symlink found during the walk of `find_entries` is not followed and is returned as is as a link entry.
 `find_entries(path, true)` also does not descend through links.
 Descending would cause loops and duplicates, and the termination of the walk could not be guaranteed.
@@ -218,15 +222,16 @@ Whether it can actually be opened is decided when it is opened (§6.1).
 
 | Operation | local | archive |
 | --- | --- | --- |
-| `get_entry` | Returns OS metadata | Searches the validated index |
+| `get_entry` | Returns OS metadata of the link or its target by `SymlinkPolicy` (§4.4) | Searches the validated index |
 | `find_entries` | Walks the filesystem as a stream | Returns the prefix range of the index as a stream |
+| `find_entry_summaries` | Streams the names and kinds of the direct children without reading their metadata | Common default implementation |
 | `exists_file` / `exists_dir` | Determines the kind of the final entry | Determines the kind from the index |
 | `materialize_file` | Returns a lease handle of the original file | Extracts the target entry or hits the cache |
 | `open_file` | Common default implementation | Common default implementation |
 | `read_file` | Common default implementation | Common default implementation |
 
-`find_entries(path, false, class)` returns only direct children, and `find_entries(path, true, class)` returns all descendants.
-Every read operation takes the class the work runs as (§9.1), after its path arguments.
+`find_entries(path, false, io)` returns only direct children, and `find_entries(path, true, io)` returns all descendants.
+Every read operation takes an `IoScope`, which carries the class the work runs as (§9.1), after its path arguments. The stream borrows that scope until it is dropped.
 Order is not part of the contract, and sorting is done by the display layer above the service.
 
 `exists_file` and `exists_dir` return `false` only for non-existence, kind mismatch, and special entries.
@@ -234,7 +239,7 @@ Permission errors, I/O errors, archive anomalies, and source changes are returne
 
 ### 5.2 Default Implementations Centered on materialize
 
-The central operation a driver implements is `materialize_file(&str, WorkClass) -> MaterializedFile`.
+The central operation a driver implements is `materialize_file(&str, IoScope<'_>) -> Result<MaterializedFile>`.
 The trait's `open_file` opens the physical file after materialization to make an `OpenedFile`, and `read_file` seeks the `OpenedFile` and reads in pieces.
 
 `read_file` exists for small reads inside the engine.
@@ -261,7 +266,7 @@ No capability API for readonly determination is provided.
 The write primitives a driver has are as follows.
 
 ```rust
-async fn create_staging(&self, dst_dir: &str) -> Result<StagingFile>;
+async fn create_staging(&self, dst: &str) -> Result<StagingFile>;
 async fn make_dir(&self, path: &str) -> Result<()>;          // one level only
 async fn remove_file(&self, path: &str) -> Result<()>;
 async fn remove_dir(&self, path: &str) -> Result<()>;        // empty only
@@ -269,9 +274,9 @@ async fn rename(&self, src: &str, dst: &str, conflict: ConflictPolicy) -> Result
 
 impl StagingFile {
     async fn write_all(&mut self, buf: &[u8]) -> Result<()>; // append only
-    fn len(&self) -> u64;
-    async fn set_modified(&mut self, t: DateTime<Utc>) -> Result<()>;
-    async fn publish(self, dst: &str, conflict: ConflictPolicy) -> Result<Publish>;
+    fn dst(&self) -> &Path;
+    async fn set_modified(&mut self, t: Timestamp) -> Result<()>;
+    async fn publish(self, conflict: ConflictPolicy) -> Result<Publish>;
 }
 
 enum Publish {
@@ -287,6 +292,9 @@ The result is exact only while no other writer touches the destination between i
 We chose `create_staging` as a primitive because an upload session performs the three stages of "create staging", "append", and "publish" across requests.
 An `import_file` that composes them cannot represent a session's intermediate state.
 
+A staging file is made for one destination and is published only there, so a caller cannot publish it into another directory.
+A `Rename` conflict changes only the name within that directory.
+
 Directory creation with `create_parents`, recursive deletion, and tree copy are not given to the driver.
 The engine's Library service reports progress and checks cancellation between entries (§8.2).
 
@@ -298,18 +306,22 @@ This is so that a rename completes within the same filesystem even if a mount of
 The name starts with a dot, and with the default `includeHidden=false` it does not appear in listings.
 
 Reclaiming orphaned staging is opportunistic.
-It deletes `.pxna-tmp-*` files that are not in the process's set of live staging and whose modification time is older than 24 hours.
+`StagingArea` makes the staging files and knows which ones the process has in use.
+It deletes `.pxna-tmp-*` files that are not in use and whose modification time is older than 24 hours.
 
-The trigger for reclaiming is per Operation, and a tree copy or upload scans once per destination directory.
+`StagingArea` reclaims as part of making a staging file, so no caller has to ask for it.
+It scans a directory at most once in 24 hours, before the first staging file it makes there.
 If it scanned every time a staging was created, then when copying many files into a folder with many entries, the number of scans would grow in proportion to the number of files.
 It does not scan the whole Library at startup.
 This is because startup would become slow on large trees.
 
-Orphans left after a crash are reclaimed when the next Operation writes into that directory.
+Orphans left after a crash are reclaimed when something is next written into that directory.
+One that is not yet 24 hours old at that scan waits for the next one, so in a daemon that keeps running it can stay for up to about 48 hours.
+Reclaiming is housekeeping, so a failure of the scan is logged and the write goes on.
 
 A `StagingFile` owns its file from the moment the file is created.
 `create_staging` creates the file and its owner in one blocking task, so when the caller is dropped during the creation, the owner the task returns is dropped and removes the file.
-If the file were created first and given an owner after the wait, a caller dropped in between would leave a file that no live set holds, and it would stay until the 24-hour reclaim.
+If the file were created first and given an owner after the wait, a caller dropped in between would leave a file that nothing in the process uses, and it would stay until the 24-hour reclaim.
 
 ### 5.4 Error Model
 
@@ -349,7 +361,7 @@ The hint is a clue for display, not a contract.
 
 ### 6.2 The Eager Archive Driver
 
-`FileStorageArchive::open(source, name, identity, runtime, class)` looks up `ArchiveRuntime`'s index cache by identity, and merges the inspect on a cache miss and concurrent requests into a single-flight.
+`FileStorageArchive::open(source, name, identity, runtime, io)` looks up `ArchiveRuntime`'s index cache by identity, and merges the inspect on a cache miss and concurrent requests into a single-flight.
 The driver it returns holds the validated `ArchiveIndex` and the source lease.
 `name` is the logical path used to check the extension and signature, and for an inner archive, the inner path is passed, not the extensionless file in the extraction cache.
 
@@ -601,6 +613,11 @@ On failure, timeout, and cancellation, the staging is deleted.
 Even with `Overwrite`, the existing destination is not deleted first, so no gap is created in which half-finished contents are visible.
 If the OS cannot complete the atomic replacement of an existing destination, the existing destination is kept and it becomes an error.
 
+A publication does not wait for the disk.
+The rename protects against a crash of the daemon, but after a power failure or a crash of the OS, a file published shortly before can be missing or incomplete, and with `Overwrite` the replaced content is gone too.
+Waiting for every file would make a copy or an upload of many small files much slower, and a copy keeps its source.
+A move across filesystems does wait, because it removes the source (§8.4).
+
 Permissions, created/accessed timestamps, owner, ACL, xattr, and resource forks are not carried over.
 An archive's readonly metadata is also not carried over to the destination.
 
@@ -613,6 +630,15 @@ A move between locals first tries the OS rename.
 Only when the rename fails with something equivalent to `EXDEV` does it fall back to the method of deleting the source after the copy completes.
 `StorageService` makes this decision and reports a rename across filesystems as a distinct error, so that the caller can prepare the copy without holding its lock.
 The prepared move stages the copy, and committing it publishes the destination and then removes the source as one call.
+
+The source is the only other copy, so it is removed only after the new one is on the disk.
+Preparing the move syncs the content of the staging file, outside the caller's lock, and the commit syncs the directory of the destination before it removes the source.
+If either sync fails, the source is kept.
+The guarantee has three limits.
+
+- Windows has no standard way to sync a directory, so only the content is synced there
+- A filesystem that does not support a sync, such as some network mounts, is treated as synced, because otherwise no move to it could finish
+- Only the directory that holds the file is synced. Whether a parent folder made just before also survives depends on the filesystem
 
 If the file copy fails, the source is kept.
 If deleting the source after a successful publication fails, both the source and the destination are left and no rollback of the destination is done.
@@ -837,22 +863,28 @@ A method that creates tasks for all Entries first. It increases unfinished work 
 
 **Decision**
 Work belongs to one of three classes: Interactive (the one item the user waits for now, such as the display image shown in the viewer), Foreground (listings, search, and grid thumbnails), and Background (the timeline and child probes).
-The class is passed explicitly by the caller: the scheduler keeps no task-local state. Every storage read that takes a slot, and every external process call, takes the class it runs as, and a stream keeps the class it was created with.
+The class is passed explicitly by the caller: the scheduler keeps no task-local state. Every storage read takes an `IoScope`, which carries the class it runs as, every external process call takes the class itself, and a stream keeps the scope it was created with.
 Each resource is one pool of a single scheduler. A pool has shared slots for Interactive and Foreground, slots only Interactive uses, and slots only Background uses.
 Foreground does not start while Interactive runs or waits in the same pool. Background does not start while Interactive or Foreground runs or waits in any pool. Work that started is not stopped, and within a class work starts in arrival order.
 Interactive and Foreground never wait for a Background slot, so Background work that holds one pool while it waits for another does not stall them.
-The pools are the listing workers and the listing streams below, image conversion, and ffmpeg and heif-dec runs ([Thumbnail Design §7](./thumbnail.md#7-order-and-concurrency-of-generation)).
+The pools are the listing workers, the reads of one entry and the listing streams below, image conversion, and ffmpeg and heif-dec runs ([Thumbnail Design §7](./thumbnail.md#7-order-and-concurrency-of-generation)).
 While a video segment the player waits for is not yet written, and while the media info of an opened file is read, the video pool (`video_slots`) counts Interactive work for a video or a file of unknown type, and the image process pool (`process_slots`) counts it for an image, without using a slot.
 The child processes that Background work starts run with nice 10.
 
-Across all Libraries and all requests of the same local driver, the attribute-fetch batches of listings, the batches of name enumeration, and the leaf attribute fetches of detail fetching are summed. 3 shared slots and 1 Background slot are reserved, for a total of at most 4 slots.
+Across all Libraries and all requests of the same local driver, the attribute-fetch batches of listings, and the batches of name enumeration are summed. 3 shared slots and 1 Background slot are reserved, for a total of at most 4 slots.
 The background slot is also shared with the timeline's local enumeration, fetching dates and probes from contents, background extraction of archives, and serialization and persistent writes of the browse index. The same slot is not acquired in a nested way, and is returned at the boundaries of enumeration, extraction, and content reading.
-The maximum of 4 items of a detail batch is the number of items admitted including boundary resolution, and is not a slot that adds 4 more local attribute workers. A leaf's attribute fetch is included in the same 3 foreground slots as an ordinary listing, and resolution processing that took an item slot does not preempt the foreground attribute slot, and acquires it only for the leaf's processing.
+The maximum of 4 items of a detail batch is the number of items admitted including boundary resolution, and is not a slot that adds 4 more workers for listings. Resolution processing that took an item slot acquires a slot for the read of one entry only for the leaf's processing.
+Every `get_entry` on the local filesystem, whichever `SymlinkPolicy` it takes, uses a pool of its own with 4 shared slots and 1 Background slot. A batch of a listing holds its slot for up to 64 reads, and one entry that waited behind such batches would take as long as they do on slow storage.
 A batch is at most 64 Entries, the stream admission slots are reserved as 12 shared and 4 Background for a total of 16, and each stream's prefetch is at most 128 items. Background admission waits do not fill the shared stream slots. Background processing yields at the boundary of a batch or of one file or one block.
+Conversion slots (`WorkPools`) and I/O slots (`IoPools`) nest in one order: work that holds a conversion slot may take I/O slots, and work that holds an I/O slot never waits for a conversion slot. Two pieces of work that nested them in opposite orders could wait for each other forever.
+The compiler checks the order. Taking a conversion slot borrows a `WorkScope` mutably, and an I/O slot or a listing stream borrows the same scope through an `IoScope` until it is dropped, so the reverse order is a borrow error.
+Work that takes no conversion slot, and a shared task that outlives its caller, uses `IoScope::detached`, which cannot give a conversion slot.
+The compiler cannot see a second `WorkScope`, or a detached slot, that the same work holds. `daemon/clippy.toml` therefore disallows `WorkScope::new`, and each place in production code that allows it states why no I/O slot is held there.
+Passing only the class and stating the order in a comment was dropped, because reads inside conversions are expected to grow and a reversed order would show only as a rare hang.
 The background acquisition order is the shared background slot, then the processing's existing probe, extraction, and DB-write exclusion. It does not hold in the reverse order and wait for the background slot. Before moving to the next processing unit, both are returned, and the same background slot is not reacquired internally while held.
 Probing for whether there are children tries the background slot and the background stream slot only when neither the normal background workers nor streams have waiters, and returns unconfirmed if it cannot get them.
 
-What this budget limits is the processing units above, and it does not limit HTTP acceptance, admission-waiting futures, stat of the root, search targets of recursion, or all I/O of writes and file delivery to 4.
+What this budget limits is the processing units above, and it does not limit HTTP acceptance, admission-waiting futures, the stat that resolves a path in a Library, the check of the root of a listing, search targets of recursion, or all I/O of writes and file delivery to 4.
 The archive's process-wide extraction slot and the slots of video transcoding keep their existing separate budgets. Limits on different resources are not reported as the same counter.
 max_concurrent_probes and max_concurrent_extractions are additional limits on the background side and do not increase the shared background slot. Even with multiple Libraries, heavy background processing is limited to 1 unit at a time.
 It does not forcibly stop blocking processing that has started, and even after cancellation it holds the slot until actual termination. That waiters alone do not keep increasing is verified together with the existing stream admission slots.
@@ -928,22 +960,23 @@ When memory pressure on the daemon from the number of active archives is observe
 
 ### 10.1 Current Code
 
-[DaemonState](../../daemon/entrypoints/daemon/src/state.rs) creates one `WorkScheduler` for both `WorkBudget` and `WorkPools` so that priority decisions cover I/O, CPU work, and external processes.
-The local driver, archive runtime, library browser, listing snapshots, timeline scanner, and media information service all receive the same `Arc<WorkBudget>` at construction.
-`StorageService` resolves paths and delegates operations to drivers. Callers that schedule their own work receive the budget independently of the storage driver.
+[DaemonState](../../daemon/entrypoints/daemon/src/state.rs) creates one `WorkScheduler` for both `IoPools` and `WorkPools` so that priority decisions cover I/O, CPU work, and external processes.
+The local driver, archive runtime, library browser, listing snapshots, timeline scanner, and media information service all receive the same `Arc<IoPools>` at construction.
+`StorageService` resolves paths and delegates operations to drivers. Callers that schedule their own work receive the I/O pools independently of the storage driver.
 `ThumbnailGenerator` receives the shared media information service and `WorkPools`.
-`Publish` in [staging.rs](../../daemon/modules/engine/src/core/nfs/staging.rs) reports the actual destination and whether `Overwrite` replaced an entry.
+`Publish` in [rename.rs](../../daemon/modules/engine/src/core/nfs/rename.rs) reports the actual destination and whether `Overwrite` replaced an entry.
 `StorageService` stages a copy with `stage_copy` and a cross-filesystem move with `stage_move`, whose commit returns the publication with the result of removing the source. `copy_file` and `move_file` compose them for callers that need no separate commit, and `is_cross_device` identifies a rename that must fall back to a staged move.
 
 [core/work.rs](../../daemon/modules/engine/src/core/work.rs) defines the priority rules and [service/work.rs](../../daemon/modules/engine/src/service/work.rs) exports the scheduling types.
-The caller passes the class of a read or an external process explicitly. `ticket(class)` queues the work, `counted(kind)` attaches the kind, and `acquire()` waits for a slot.
-`WorkBudget` holds the I/O pool with 3 shared slots and 1 Background slot, and the stream pool with 12 shared slots and 4 Background slots.
+The caller passes the scope of a read and the class of an external process explicitly. For a conversion, `ticket(class)` queues the work and `acquire(&mut scope)` waits for a slot. For a read, `acquire(io)` does both.
+`IoPools` holds the file pool with 3 shared slots and 1 Background slot, the pool for the reads of one entry with 4 shared slots and 1 Background slot, and the stream pool with 12 shared slots and 4 Background slots.
 Name enumeration and attribute fetching acquire slots 64 items at a time and hold them until the blocking worker actually finishes. Child probes try both slots only when neither the normal background workers nor streams have waiters.
 
 The driver contract has the shape of §5.
 `FileStorageDriver` receives a `&str` within the bound namespace in all methods, and `FsEntry.path` is a `String`.
 `FsEntryDetail::Link.target` is an `Option<String>`, and the local driver returns the target it could read as `Some`, and the archive driver returns the target it does not fetch as `None`.
 For reading, `get_entry`, `find_entries`, `exists_file`, `exists_dir`, and `materialize_file` are required, and `open_file` and `read_file` are default implementations on top of `materialize_file`.
+`find_entry_summaries` has a default implementation on top of `find_entries`, which the local driver replaces to avoid reading metadata.
 Writing is only the 5 operations `create_staging`, `make_dir`, `remove_file`, `remove_dir`, and `rename`.
 
 `MaterializedFile`, `OpenedFile`, `ConflictPolicy`, and `StagingFile` are implemented.
@@ -955,8 +988,7 @@ The `FileStorage` dispatcher has been deleted, and `StorageService` is exposed f
 The outermost archive checks the source's fingerprint before extract and before registering into the cache, and returns `SourceChanged` if it changed.
 `ThumbnailGenerator` reads images and videos from `StorageService` and points to entries in archives by `EntryCacheKey` ([Thumbnail Design](./thumbnail.md#83-keys)).
 
-Orphaned staging is reclaimed by `sweep_staging`.
-Single-file writes and Uploads call it before creating staging, and Operations call it once per destination directory.
+`StagingArea` in [staging.rs](../../daemon/modules/engine/src/core/nfs/staging.rs) reclaims orphaned staging when it makes a staging file.
 
 `ArchiveOptions`, `ArchiveRuntime`, and the readonly `FileStorageArchive` are implemented.
 ZIP and 7z eagerly build a validated index and answer metadata, listing, and existence determination from the index alone.

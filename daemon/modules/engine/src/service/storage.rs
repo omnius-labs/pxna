@@ -17,7 +17,7 @@ use crate::{
             },
             is_cross_device,
         },
-        work::WorkClass,
+        work::{IoScope, WorkClass},
     },
     model::{FsEntryDetail, FsEntryKind, FsMetadata, NestedPath, NestedPathBuf},
     prelude::*,
@@ -26,7 +26,7 @@ pub use probe::*;
 pub(crate) use transfer::*;
 // storage の primitive は engine の公開 API に現れるため、service 層から名前を出す。
 pub use crate::core::nfs::{
-    ConflictPolicy,
+    ConflictPolicy, SymlinkPolicy,
     driver::archive::{ArchiveIdentity, ArchiveOptions, ZipLegacyEncoding},
 };
 
@@ -67,8 +67,8 @@ impl ResolvedStoragePath {
         self.archive_identity.map(|identity| EntryCacheKey::new(&identity, &self.inner))
     }
 
-    pub async fn get_entry(&self, class: WorkClass) -> Result<NestedFsEntry> {
-        let entry = self.driver.get_entry(&self.inner, class).await?;
+    pub async fn get_entry(&self, symlink: SymlinkPolicy, io: IoScope<'_>) -> Result<NestedFsEntry> {
+        let entry = self.driver.get_entry(&self.inner, symlink, io).await?;
         Ok(NestedFsEntry {
             path: NestedPathBuf::compose(&self.path.outer_segments(), &entry.path)?,
             meta: entry.meta,
@@ -76,18 +76,9 @@ impl ResolvedStoragePath {
         })
     }
 
-    pub async fn get_listing_entry(&self, class: WorkClass) -> Result<NestedFsEntry> {
-        let entry = self.driver.get_listing_entry(&self.inner, class).await?;
-        Ok(NestedFsEntry {
-            path: NestedPathBuf::compose(&self.path.outer_segments(), &entry.path)?,
-            meta: entry.meta,
-            detail: entry.detail,
-        })
-    }
-
-    pub async fn find_entry_summaries(&self, class: WorkClass) -> Result<NestedFsEntrySummaryStream> {
+    pub async fn find_entry_summaries<'a>(&self, io: IoScope<'a>) -> Result<NestedFsEntrySummaryStream<'a>> {
         let outer = self.path.outer_segments();
-        let stream = self.driver.find_entry_summaries(&self.inner, class).await?;
+        let stream = self.driver.find_entry_summaries(&self.inner, io).await?;
         Ok(Box::pin(stream.map(move |entry| {
             let entry = entry?;
             Ok(NestedFsEntrySummary {
@@ -98,9 +89,9 @@ impl ResolvedStoragePath {
         })))
     }
 
-    pub async fn find_entries(&self, recursive: bool, class: WorkClass) -> Result<NestedFsEntryStream> {
+    pub async fn find_entries<'a>(&self, recursive: bool, io: IoScope<'a>) -> Result<NestedFsEntryStream<'a>> {
         let outer = self.path.outer_segments();
-        let stream = self.driver.find_entries(&self.inner, recursive, class).await?;
+        let stream = self.driver.find_entries(&self.inner, recursive, io).await?;
         Ok(Box::pin(stream.map(move |entry| {
             let entry = entry?;
             Ok(NestedFsEntry {
@@ -111,11 +102,11 @@ impl ResolvedStoragePath {
         })))
     }
 
-    pub async fn materialize_file(&self, class: WorkClass) -> Result<MaterializedFile> {
-        self.driver.materialize_file(&self.inner, class).await
+    pub async fn materialize_file(&self, io: IoScope<'_>) -> Result<MaterializedFile> {
+        self.driver.materialize_file(&self.inner, io).await
     }
-    pub async fn open_file(&self, class: WorkClass) -> Result<OpenedFile> {
-        self.driver.open_file(&self.inner, class).await
+    pub async fn open_file(&self, io: IoScope<'_>) -> Result<OpenedFile> {
+        self.driver.open_file(&self.inner, io).await
     }
 }
 
@@ -139,9 +130,9 @@ pub struct NestedFsEntrySummary {
     pub archive: bool,
 }
 
-pub type NestedFsEntrySummaryStream = Pin<Box<dyn Stream<Item = Result<NestedFsEntrySummary>> + Send + 'static>>;
+pub type NestedFsEntrySummaryStream<'a> = Pin<Box<dyn Stream<Item = Result<NestedFsEntrySummary>> + Send + 'a>>;
 
-pub type NestedFsEntryStream = Pin<Box<dyn Stream<Item = Result<NestedFsEntry>> + Send + 'static>>;
+pub type NestedFsEntryStream<'a> = Pin<Box<dyn Stream<Item = Result<NestedFsEntry>> + Send + 'a>>;
 
 /// engine 内で `NestedPath` を知る唯一の storage component。
 ///
@@ -159,22 +150,22 @@ impl StorageService {
 
     // ---- 読み取り ----
 
-    pub async fn get_entry(&self, path: &NestedPath, class: WorkClass) -> Result<NestedFsEntry> {
-        self.resolve_entry(path, class).await?.get_entry(class).await
+    pub async fn get_entry(&self, path: &NestedPath, symlink: SymlinkPolicy, io: IoScope<'_>) -> Result<NestedFsEntry> {
+        self.resolve_entry(path, io).await?.get_entry(symlink, io).await
     }
 
-    pub async fn find_entries(&self, path: &NestedPath, recursive: bool, class: WorkClass) -> Result<NestedFsEntryStream> {
-        self.resolve_entry(path, class).await?.find_entries(recursive, class).await
+    pub async fn find_entries<'a>(&self, path: &NestedPath, recursive: bool, io: IoScope<'a>) -> Result<NestedFsEntryStream<'a>> {
+        self.resolve_entry(path, io).await?.find_entries(recursive, io).await
     }
 
-    pub async fn exists_file(&self, path: &NestedPath, class: WorkClass) -> Result<bool> {
-        let ResolvedStoragePath { driver, inner, .. } = self.resolve_entry(path, class).await?;
-        driver.exists_file(&inner, class).await
+    pub async fn exists_file(&self, path: &NestedPath, io: IoScope<'_>) -> Result<bool> {
+        let ResolvedStoragePath { driver, inner, .. } = self.resolve_entry(path, io).await?;
+        driver.exists_file(&inner, io).await
     }
 
-    pub async fn exists_dir(&self, path: &NestedPath, class: WorkClass) -> Result<bool> {
-        let ResolvedStoragePath { driver, inner, .. } = self.resolve_entry(path, class).await?;
-        driver.exists_dir(&inner, class).await
+    pub async fn exists_dir(&self, path: &NestedPath, io: IoScope<'_>) -> Result<bool> {
+        let ResolvedStoragePath { driver, inner, .. } = self.resolve_entry(path, io).await?;
+        driver.exists_dir(&inner, io).await
     }
 
     /// archive 内の entry を指す `EntryCacheKey` を返す。archive を含まない local の path には `None` を返す。
@@ -184,7 +175,7 @@ impl StorageService {
     pub async fn entry_cache_key(&self, path: &NestedPath) -> Result<Option<EntryCacheKey>> {
         let segments = path.iter().collect::<Vec<_>>();
         let Some((last, outer)) = segments.split_last() else {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("empty nested path"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("empty nested path"));
         };
         let Some((local_path, inner_archives)) = outer.split_first() else {
             return Ok(None);
@@ -198,25 +189,25 @@ impl StorageService {
         Ok(Some(EntryCacheKey::new(&identity, last)))
     }
 
-    pub async fn materialize_file(&self, path: &NestedPath, class: WorkClass) -> Result<MaterializedFile> {
-        let ResolvedStoragePath { driver, inner, .. } = self.resolve_entry(path, class).await?;
-        driver.materialize_file(&inner, class).await
+    pub async fn materialize_file(&self, path: &NestedPath, io: IoScope<'_>) -> Result<MaterializedFile> {
+        let ResolvedStoragePath { driver, inner, .. } = self.resolve_entry(path, io).await?;
+        driver.materialize_file(&inner, io).await
     }
 
-    pub async fn open_file(&self, path: &NestedPath, class: WorkClass) -> Result<OpenedFile> {
-        let ResolvedStoragePath { driver, inner, .. } = self.resolve_entry(path, class).await?;
-        driver.open_file(&inner, class).await
+    pub async fn open_file(&self, path: &NestedPath, io: IoScope<'_>) -> Result<OpenedFile> {
+        let ResolvedStoragePath { driver, inner, .. } = self.resolve_entry(path, io).await?;
+        driver.open_file(&inner, io).await
     }
 
-    pub async fn read_file(&self, path: &NestedPath, offset: u64, limit: u64, class: WorkClass) -> Result<Bytes> {
-        let ResolvedStoragePath { driver, inner, .. } = self.resolve_entry(path, class).await?;
-        driver.read_file(&inner, offset, limit, class).await
+    pub async fn read_file(&self, path: &NestedPath, offset: u64, limit: u64, io: IoScope<'_>) -> Result<Bytes> {
+        let ResolvedStoragePath { driver, inner, .. } = self.resolve_entry(path, io).await?;
+        driver.read_file(&inner, offset, limit, io).await
     }
 
     // ---- 書き込み ----
 
-    pub(crate) async fn create_staging(&self, dst_dir: &NestedPath) -> Result<StagingFile> {
-        let (driver, inner) = self.resolve_writable(dst_dir)?;
+    pub(crate) async fn create_staging(&self, dst: &NestedPath) -> Result<StagingFile> {
+        let (driver, inner) = self.resolve_writable(dst)?;
         driver.create_staging(inner).await
     }
 
@@ -241,35 +232,27 @@ impl StorageService {
         driver.rename(src_inner, dst_inner, conflict).await
     }
 
-    /// destination directory に残った孤児 staging を回収する。
-    ///
-    /// 1 file ごとではなく、Operation が directory ごとに 1 回だけ呼ぶ。
-    pub(crate) async fn sweep_staging(&self, dir: &NestedPath) -> Result<u64> {
-        let (_, inner) = self.resolve_writable(dir)?;
-        self.local.sweep_staging(inner).await
-    }
-
     // ---- 合成 ----
 
     /// Copies one file into a staging file next to `dst`, with its contents and `modified`, without publishing it.
     ///
     /// The source can be local or inside an archive. The copy can be cancelled, and dropping the staging file removes it.
-    /// The caller publishes it with `StagingFile::publish` at the driver-local path of `dst`.
     pub(crate) async fn stage_copy(&self, src: &NestedPath, dst: &NestedPath) -> Result<StagingFile> {
         let ResolvedStoragePath {
             driver: src_driver,
             inner: src_inner,
             ..
-        } = self.resolve_entry(src, WorkClass::Foreground).await?;
-        let (dst_driver, _) = self.resolve_writable(dst)?;
-        let dst_dir = dst
-            .parent()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no parent directory: {dst}")))?;
+        } = self.resolve_entry(src, IoScope::detached(WorkClass::Foreground)).await?;
+        let (dst_driver, dst_inner) = self.resolve_writable(dst)?;
 
-        let modified = src_driver.get_entry(&src_inner, WorkClass::Foreground).await?.meta.modified;
-        let mut opened = src_driver.open_file(&src_inner, WorkClass::Foreground).await?;
+        let modified = src_driver
+            .get_entry(&src_inner, SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground))
+            .await?
+            .meta
+            .modified;
+        let mut opened = src_driver.open_file(&src_inner, IoScope::detached(WorkClass::Foreground)).await?;
 
-        let mut staging = dst_driver.create_staging(&dst_dir).await?;
+        let mut staging = dst_driver.create_staging(dst_inner).await?;
         let mut buf = vec![0u8; COPY_CHUNK_BYTES];
         loop {
             let read = opened.read(&mut buf).await?;
@@ -285,15 +268,14 @@ impl StorageService {
         Ok(staging)
     }
 
-    /// Stages the copy for a move across filesystems. Committing it publishes the destination and removes the source.
+    /// Stages the copy for a move across filesystems, and forces it to the disk. Committing it publishes the destination and removes the source.
     pub(crate) async fn stage_move(&self, src: &NestedPath, dst: &NestedPath) -> Result<PreparedMove> {
         let (_, src_inner) = self.resolve_writable(src)?;
-        let (_, dst_inner) = self.resolve_writable(dst)?;
-        let staging = self.stage_copy(src, dst).await?;
+        let mut staging = self.stage_copy(src, dst).await?;
+        staging.sync().await?;
         Ok(PreparedMove {
             staging,
             src: src_inner.to_string(),
-            dst: dst_inner.to_string(),
             driver: self.local.clone(),
         })
     }
@@ -311,10 +293,10 @@ impl StorageService {
     /// 外側の segment から順に archive を開く。最外の identity は local file の path と fingerprint から、
     /// 内側の identity は親の identity と内側 path から導く。中間 archive の `MaterializedFile` は
     /// 次の driver が保持するため、利用中に消えない。
-    pub async fn resolve_entry(&self, path: &NestedPath, class: WorkClass) -> Result<ResolvedStoragePath> {
+    pub async fn resolve_entry(&self, path: &NestedPath, io: IoScope<'_>) -> Result<ResolvedStoragePath> {
         let segments = path.iter().collect::<Vec<_>>();
         let Some((last, outer)) = segments.split_last() else {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("empty nested path"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("empty nested path"));
         };
         let Some((local_path, inner_archives)) = outer.split_first() else {
             return Ok(ResolvedStoragePath {
@@ -327,15 +309,15 @@ impl StorageService {
 
         let max_nested_depth = self.archive.options().max_nested_depth;
         if outer.len() > max_nested_depth {
-            return Err(Error::new(ErrorKind::LimitExceeded).with_internal_message(format!("archive nesting exceeds {max_nested_depth}: {path}")));
+            return Err(Error::new(ErrorKind::LimitExceeded).with_message(format!("archive nesting exceeds {max_nested_depth}: {path}")));
         }
 
-        let mut driver = self.open_archive(local_path, class).await?;
+        let mut driver = self.open_archive(local_path, io).await?;
         let mut identity = driver.identity();
         for inner in inner_archives {
-            let source = driver.materialize_file(inner, class).await?;
+            let source = driver.materialize_file(inner, io).await?;
             identity = ArchiveIdentity::from_parent(&identity, inner);
-            driver = FileStorageArchive::open(source, inner, identity, self.archive.clone(), class)
+            driver = FileStorageArchive::open(source, inner, identity, self.archive.clone(), io)
                 .await
                 .map_err(|error| Self::archive_open_error(error, inner))?;
         }
@@ -349,15 +331,15 @@ impl StorageService {
     }
 
     /// 最外の local の archive を開く。返す driver は、extract の前に source の fingerprint を照合する。
-    pub async fn open_archive(&self, local_path: &str, class: WorkClass) -> Result<FileStorageArchive> {
-        let source_entry = self.local.get_entry(local_path, class).await?;
+    pub async fn open_archive(&self, local_path: &str, io: IoScope<'_>) -> Result<FileStorageArchive> {
+        let source_entry = self.local.get_entry(local_path, SymlinkPolicy::Follow, io).await?;
         if !source_entry.is_file() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not an archive file: {local_path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not an archive file: {local_path}")));
         }
         let fingerprint = SourceFingerprint::read(Path::new(local_path)).await?;
         let identity = ArchiveIdentity::from_local(local_path, &fingerprint);
-        let source = self.local.materialize_file(local_path, class).await?;
-        Ok(FileStorageArchive::open(source, local_path, identity, self.archive.clone(), class)
+        let source = self.local.materialize_file(local_path, io).await?;
+        Ok(FileStorageArchive::open(source, local_path, identity, self.archive.clone(), io)
             .await
             .map_err(|error| Self::archive_open_error(error, local_path))?
             .verify_source(fingerprint))
@@ -371,13 +353,13 @@ impl StorageService {
     fn archive_open_error(error: Error, segment: &str) -> Error {
         let message = format!("cannot open as archive: {segment}: {}", error.message().unwrap_or_default());
         let kind = error.kind().clone();
-        Error::from_error(error, kind).with_internal_message(message)
+        Error::from_error(error, kind).with_message(message)
     }
 
     /// 変更系のための解決。archive の内側は書き込めない。
     fn resolve_writable<'a>(&'a self, path: &'a NestedPath) -> Result<(&'a dyn FileStorageDriver, &'a str)> {
         if path.rank() != 0 {
-            return Err(Error::new(ErrorKind::ReadOnly).with_internal_message(format!("path is inside an archive: {path}")));
+            return Err(Error::new(ErrorKind::ReadOnly).with_message(format!("path is inside an archive: {path}")));
         }
         Ok((self.local.as_ref(), path.as_str()))
     }
@@ -393,28 +375,28 @@ mod tests {
         tsid::{TsidProvider, TsidProviderImpl},
     };
 
-    use crate::core::work::WorkBudget;
+    use crate::core::work::IoPools;
 
     use super::*;
 
     /// Turns a wait that would never end into a failure of the test.
     const HANG: std::time::Duration = std::time::Duration::from_secs(30);
 
-    fn service_with(budget: Arc<WorkBudget>, runtime: ArchiveRuntime) -> StorageService {
+    fn service_with(io_pools: Arc<IoPools>, runtime: ArchiveRuntime) -> StorageService {
         let tsid_provider: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-        StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, budget)), Arc::new(runtime))
+        StorageService::new(Arc::new(FileStorageLocal::new(tsid_provider, io_pools)), Arc::new(runtime))
     }
 
     fn service() -> StorageService {
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = ArchiveRuntime::new(ArchiveOptions::default(), budget.clone()).unwrap();
-        service_with(budget, runtime)
+        let io_pools = Arc::new(IoPools::default());
+        let runtime = ArchiveRuntime::new(ArchiveOptions::default(), io_pools.clone()).unwrap();
+        service_with(io_pools, runtime)
     }
 
     async fn cached_service(cache_dir: &Path) -> TestResult<StorageService> {
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = ArchiveRuntime::open(ArchiveOptions::default(), cache_dir, budget.clone()).await?;
-        Ok(service_with(budget, runtime))
+        let io_pools = Arc::new(IoPools::default());
+        let runtime = ArchiveRuntime::open(ArchiveOptions::default(), cache_dir, io_pools.clone()).await?;
+        Ok(service_with(io_pools, runtime))
     }
 
     fn nested(path: &Path) -> NestedPathBuf {
@@ -430,7 +412,7 @@ mod tests {
 
         let staging = service().stage_copy(&nested(&src), &nested(&dst)).await?;
         assert!(!dst.exists(), "the destination appears only when the copy is published");
-        staging.publish(dst.to_str().unwrap(), ConflictPolicy::Fail).await?;
+        staging.publish(ConflictPolicy::Fail).await?;
         assert_eq!(tokio::fs::read(&dst).await?, b"hello");
         assert_eq!(tokio::fs::read(&src).await?, b"hello");
         assert_eq!(std::fs::metadata(&dst)?.modified()?, std::fs::metadata(&src)?.modified()?);
@@ -480,6 +462,36 @@ mod tests {
         Ok(())
     }
 
+    /// Data loss: a source that is removed before its copy is safe on the disk can be lost to a power failure.
+    /// The folder of the destination can be written to but not opened, so the published name cannot be synced.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_move_that_cannot_sync_its_destination_keeps_the_source() -> TestResult {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir()?;
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out)?;
+        let src = dir.path().join("a.txt");
+        let dst = out.join("a.txt");
+        std::fs::write(&src, b"source")?;
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o300))?;
+
+        let service = service();
+        let outcome = match service.stage_move(&nested(&src), &nested(&dst)).await {
+            Ok(prepared) => prepared.commit(ConflictPolicy::Fail).await,
+            Err(error) => Err(error),
+        };
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o700))?;
+        let outcome = outcome?;
+
+        assert!(matches!(outcome.publish, Publish::Published { .. }));
+        assert!(outcome.source_removal.is_err());
+        assert_eq!(std::fs::read(&src)?, b"source", "the source remains");
+        assert_eq!(std::fs::read(&dst)?, b"source");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_committed_move_removes_its_source_unless_it_is_skipped() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -518,7 +530,7 @@ mod tests {
 
         let service = service();
 
-        let e = service.get_entry(&path, WorkClass::Foreground).await.unwrap_err();
+        let e = service.get_entry(&path, SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await.unwrap_err();
         assert_eq!(*e.kind(), ErrorKind::NotFound, "inside a missing archive");
 
         let e = service.make_dir(&path).await.unwrap_err();
@@ -544,19 +556,19 @@ mod tests {
         let service = service();
         let mut root = nested(&archive);
         root.push_archive_root()?;
-        let namespace = service.resolve_entry(&root, WorkClass::Foreground).await?;
+        let namespace = service.resolve_entry(&root, IoScope::detached(WorkClass::Foreground)).await?;
         let x = namespace.at("x.txt")?;
         let y = namespace.at("dir/y.txt")?;
         assert!(Arc::ptr_eq(&x.driver, &y.driver));
-        let x_entry = x.get_entry(WorkClass::Foreground).await?;
+        let x_entry = x.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?;
         assert_eq!(x_entry.path, x.path);
         assert_eq!(x.entry_cache_key(), service.entry_cache_key(x.path()).await?);
         assert_ne!(x.entry_cache_key(), y.entry_cache_key());
-        let mut file = y.open_file(WorkClass::Foreground).await?;
+        let mut file = y.open_file(IoScope::detached(WorkClass::Foreground)).await?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).await?;
         assert_eq!(bytes, b"two");
-        let mut entries = namespace.find_entries(true, WorkClass::Foreground).await?;
+        let mut entries = namespace.find_entries(true, IoScope::detached(WorkClass::Foreground)).await?;
         while let Some(entry) = entries.next().await {
             assert_eq!(entry?.path.outer_segments(), root.outer_segments());
         }
@@ -576,7 +588,7 @@ mod tests {
         let mut path = nested(&outer);
         path.push_str("inner.7z")?;
         path.push_str("x.png")?;
-        let extracted = service.materialize_file(&path, WorkClass::Foreground).await?;
+        let extracted = service.materialize_file(&path, IoScope::detached(WorkClass::Foreground)).await?;
         assert_eq!(std::fs::read(extracted.path())?, b"pixel");
 
         // Only the cache can return this content.
@@ -586,7 +598,7 @@ mod tests {
         let key = EntryCacheKey::new(&ArchiveIdentity::from_local(outer.to_str().unwrap(), &fingerprint), "inner.7z").to_hex();
         std::fs::remove_file(cache_dir.join("files").join(&key[..2]).join(&key))?;
 
-        let cached = service.materialize_file(&path, WorkClass::Foreground).await?;
+        let cached = service.materialize_file(&path, IoScope::detached(WorkClass::Foreground)).await?;
         assert_eq!(std::fs::read(cached.path())?, b"cache");
         Ok(())
     }
@@ -596,17 +608,17 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let archive = dir.path().join("a.7z");
         write_7z(&archive, &[("x.txt", b"x")])?;
-        let budget = Arc::new(WorkBudget::default());
+        let io_pools = Arc::new(IoPools::default());
         // Without an extraction cache, each request decodes the block.
-        let service = service_with(budget.clone(), ArchiveRuntime::new(ArchiveOptions::default(), budget.clone())?);
+        let service = service_with(io_pools.clone(), ArchiveRuntime::new(ArchiveOptions::default(), io_pools.clone())?);
         let mut entry = nested(&archive);
         entry.push_str("x.txt")?;
-        let resolved = service.resolve_entry(&entry, WorkClass::Background).await?;
+        let resolved = service.resolve_entry(&entry, IoScope::detached(WorkClass::Background)).await?;
 
-        let held = budget.io().ticket(WorkClass::Background).acquire().await?;
-        let foreground = tokio::time::timeout(HANG, resolved.materialize_file(WorkClass::Foreground)).await??;
+        let held = io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await?;
+        let foreground = tokio::time::timeout(HANG, resolved.materialize_file(IoScope::detached(WorkClass::Foreground))).await??;
         assert!(foreground.path().exists());
-        let background = resolved.materialize_file(WorkClass::Background);
+        let background = resolved.materialize_file(IoScope::detached(WorkClass::Background));
         tokio::pin!(background);
         assert!(futures::poll!(&mut background).is_pending(), "a background extraction waits for the background slot");
         drop(held);
@@ -622,7 +634,7 @@ mod tests {
         for _ in 0..=ArchiveOptions::default().max_nested_depth {
             path.push_str("inner.7z")?;
         }
-        let e = service.get_entry(&path, WorkClass::Foreground).await.unwrap_err();
+        let e = service.get_entry(&path, SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await.unwrap_err();
         assert_eq!(*e.kind(), ErrorKind::LimitExceeded);
         Ok(())
     }

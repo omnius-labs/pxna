@@ -117,7 +117,7 @@ Also check that the time of the observation processing is not the main part of t
 npm --prefix ui-web run test -- src/components/Tree.test.tsx src/library/tree.test.ts src/library/entries.test.ts
 npm --prefix ui-web run typecheck
 npm --prefix ui-web run lint
-cd daemon && RUSTC_WRAPPER= cargo make test
+cd daemon && RUSTC_WRAPPER= cargo make lint && RUSTC_WRAPPER= cargo make test
 ```
 
 Beyond the time comparison, pass the checks of the DOM row count at 22k items, the number of initial requests, page generation changes, key operations on off-screen rows, the number of attributes fetched, the number of batches executed by the shared local driver, the number of admitted streams, the upper bound on each stream's prefetch count, and failure and cancellation.
