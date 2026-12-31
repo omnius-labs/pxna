@@ -472,8 +472,9 @@ impl TimelineSource {
         loop {
             let rows = self.newer_raw(db, cursor, raw_limit).await?;
             let exhausted = rows.len() < raw_limit;
-            let rows = rows.into_iter().filter(|row| !self.is_excluded(row)).take(limit).collect::<Vec<_>>();
+            let mut rows = rows.into_iter().filter(|row| !self.is_excluded(row)).take(limit).collect::<Vec<_>>();
             if rows.len() >= limit || exhausted {
+                rows.reverse();
                 return Ok(rows);
             }
             raw_limit = raw_limit.saturating_mul(2);
@@ -493,9 +494,7 @@ impl TimelineSource {
         );
         let query = TimelineIndex::bind_cursor(self.bind(sqlx::query(sqlx::AssertSqlSafe(sql))), cursor);
         let rows = query.bind(i64::try_from(limit)?).fetch_all(db).await?;
-        let mut rows = rows.iter().map(TimelineListedRow::from_row).collect::<Result<Vec<_>>>()?;
-        rows.reverse();
-        Ok(rows)
+        rows.iter().map(TimelineListedRow::from_row).collect()
     }
 
     /// Whether the source has a row on the side of `cursor` that `than_cursor` names.
@@ -1816,6 +1815,30 @@ END
         }
         let archive = reading(vec![archive_location("a", "/f/pack.zip")], true, false, vec![]);
         assert!(index.row_of(&archive, "a", "/f/pack.zip/nested.7z/n1.jpg").await?.is_some());
+        Ok(())
+    }
+
+    /// Regression: the rows nearest to the cursor were dropped when excluded rows made the reading read more than a page.
+    #[tokio::test]
+    async fn newer_rows_are_the_nearest_ones_when_rows_between_them_are_excluded() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let index = index(&dir).await?;
+        let rows = (1..=6)
+            .map(|day| {
+                let path = if day == 2 { "/skip/2.jpg".to_string() } else { format!("/{day}.jpg") };
+                row(&path, &path, &format!("2024-01-0{day}T00:00:00"))
+            })
+            .collect::<Vec<_>>();
+        insert(&index, &rows).await?;
+        let excludes = HashMap::from([("lib".to_string(), ExcludePatterns::parse(&["skip".to_string()])?)]);
+        let reading = whole_library().with_excludes(excludes);
+        let oldest = TimelineCursor {
+            date: "2024-01-01T00:00:00".to_string(),
+            library: "lib".to_string(),
+            path: "/1.jpg".to_string(),
+        };
+
+        assert_eq!(listed(&index.newer_rows(&reading, &oldest, 2).await?), strings(&["lib:/4.jpg", "lib:/3.jpg"]));
         Ok(())
     }
 }
