@@ -184,7 +184,7 @@ impl<'a> ScopeTimeline<'a> {
                     }
                 }
                 let Some(center) = center else {
-                    return Err(Error::new(ErrorKind::NotFound).with_message(format!("timeline entry not found: {library}{path}")));
+                    return Err(Error::new(ErrorKind::NotFound).with_public_message(format!("timeline entry not found: {library}{path}")));
                 };
                 let cursor = center.cursor();
                 let mut entries = Self::newer(sequences, &cursor, (limit - 1) / 2).await?;
@@ -232,7 +232,7 @@ impl<'a> ScopeTimeline<'a> {
             .map(|kind| match kind {
                 crate::service::listing::EntryKind::Image => Ok(TimelineKind::Image),
                 crate::service::listing::EntryKind::Video => Ok(TimelineKind::Video),
-                _ => Err(Error::new(ErrorKind::InvalidInput).with_message("kind must be image or video in timeline-date order")),
+                _ => Err(Error::new(ErrorKind::InvalidInput).with_public_message("kind must be image or video in timeline-date order")),
             })
             .collect::<Result<Vec<_>>>()?;
         let resolved = self.library.resolve_scope(scope).await?;

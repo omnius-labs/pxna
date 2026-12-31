@@ -274,9 +274,11 @@ impl TreeWalker {
 
     /// The one Library of the given Entries. Sources in several Libraries are not accepted.
     fn one_library(refs: &[EntryRef]) -> Result<&str> {
-        let first = refs.first().ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("name at least one Entry"))?;
+        let first = refs
+            .first()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message("name at least one Entry"))?;
         if refs.iter().any(|entry| entry.library_id != first.library_id) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("the Entries must be in one Library"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("the Entries must be in one Library"));
         }
         Ok(&first.library_id)
     }
@@ -297,7 +299,7 @@ impl TreeWalker {
             let source = self.mutation.source(&library, &target.path, folder, true).await?;
             // A folder that is not empty needs `recursive`, which is checked before anything is deleted.
             if folder && !recursive && source.find_entries(false, IoScope::detached(WorkClass::Foreground)).await?.next().await.is_some() {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("folder is not empty; recursive=true is required"));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("folder is not empty; recursive=true is required"));
             }
             targets.push((target.path.clone(), folder));
         }
@@ -461,14 +463,14 @@ impl TreeWalker {
         self.mutation.library(dst_library, true)?;
         let conflict = request.conflict;
         if destination.path.is_some() == destination.folder_path.is_some() || (destination.path.is_some() && request.sources.len() != 1) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("choose path for one source or folderPath"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("choose path for one source or folderPath"));
         }
         let mut pairs = Vec::new();
         for src in &request.sources {
             let folder = Self::is_folder(src.view);
             let relative = LibraryRelativePath::parse(&src.path)?;
             if relative.segments().is_empty() {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("cannot transfer the library root"));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("cannot transfer the library root"));
             }
             let src_path = format!("/{}", relative.segments().join("/"));
             let dst = match &destination.path {
@@ -502,7 +504,7 @@ impl TreeWalker {
                         .map_err(LibraryMutationService::io_error)?
                         .starts_with(&source_canonical);
                 if (same && !duplicate) || (folder && !same && dst_canonical.starts_with(&source_canonical)) || parent_inside_source {
-                    return Err(Error::new(ErrorKind::InvalidInput).with_message("destination cannot be the source or a descendant"));
+                    return Err(Error::new(ErrorKind::InvalidInput).with_public_message("destination cannot be the source or a descendant"));
                 }
             }
             pairs.push(TransferPair {
@@ -624,7 +626,7 @@ impl TreeWalker {
                     }
                 }
             } else {
-                Err(Error::new(ErrorKind::UnsupportedType).with_message("symbolic links cannot be traversed"))
+                Err(Error::new(ErrorKind::UnsupportedType).with_public_message("symbolic links cannot be traversed"))
             }
         })
     }
@@ -641,12 +643,12 @@ impl TreeWalker {
                     .file_name()
                     .to_str()
                     .map(str::to_string)
-                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("entry name is not UTF-8"))?;
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message("entry name is not UTF-8"))?;
                 let relative = format!("{}/{name}", relative.trim_end_matches('/'));
                 let result = async {
                     let meta = tokio::fs::symlink_metadata(&path).await.map_err(LibraryMutationService::io_error)?;
                     if meta.is_symlink() || (!meta.is_dir() && !meta.is_file()) {
-                        return Err(Error::new(ErrorKind::UnsupportedType).with_message("cannot traverse a symbolic link or special entry"));
+                        return Err(Error::new(ErrorKind::UnsupportedType).with_public_message("cannot traverse a symbolic link or special entry"));
                     }
                     source.at(path.to_str().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?)
                 }
@@ -660,7 +662,7 @@ impl TreeWalker {
                 let name = entry.path.file_name().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
                 let relative = format!("{}/{name}", relative.trim_end_matches('/'));
                 let result = if matches!(entry.detail, FsEntryDetail::Link { .. }) {
-                    Err(Error::new(ErrorKind::UnsupportedType).with_message("cannot traverse a symbolic link"))
+                    Err(Error::new(ErrorKind::UnsupportedType).with_public_message("cannot traverse a symbolic link"))
                 } else {
                     Ok(source.at(entry.path.iter().last().unwrap_or_default())?)
                 };
@@ -703,7 +705,7 @@ impl TreeWalker {
             } else if matches!(detail, FsEntryDetail::File { .. }) {
                 scope.remove_file(library, LibraryMutationService::local(source.storage.path())?).await?;
             } else {
-                return Err(Error::new(ErrorKind::UnsupportedType).with_message("cannot delete a symbolic link found in a folder"));
+                return Err(Error::new(ErrorKind::UnsupportedType).with_public_message("cannot delete a symbolic link found in a folder"));
             }
             progress.processed();
             Ok(())

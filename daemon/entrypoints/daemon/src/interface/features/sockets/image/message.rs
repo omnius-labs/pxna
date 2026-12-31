@@ -56,7 +56,7 @@ impl WantedItem {
 
     /// Checks what the schema checks and a deserializer cannot: the ranges. An item that fails is a break of the contract.
     pub fn validate(&self) -> Result<()> {
-        let invalid = |message: &str| Err(Error::new(ErrorKind::InvalidInput).with_message(format!("item {}: {message}", self.id)));
+        let invalid = |message: &str| Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("item {}: {message}", self.id)));
         if self.id > Self::MAX_ID {
             return invalid("id is out of range");
         }

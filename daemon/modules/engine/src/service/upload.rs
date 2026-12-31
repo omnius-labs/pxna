@@ -107,10 +107,10 @@ impl UploadService {
         Self::validate(&mut session, library_id)?;
         Self::active(&session)?;
         if offset != session.model.committed_size {
-            return Err(Error::new(ErrorKind::AlreadyExists).with_message("offset does not match committedSize"));
+            return Err(Error::new(ErrorKind::AlreadyExists).with_public_message("offset does not match committedSize"));
         }
         if bytes.len() as u64 > session.model.size.saturating_sub(offset) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("chunk exceeds the declared size"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("chunk exceeds the declared size"));
         }
         let result = session.staging.as_mut().ok_or_else(|| Error::new(ErrorKind::AlreadyExists))?.write_all(bytes).await;
         if let Err(error) = result {
@@ -129,7 +129,7 @@ impl UploadService {
         Self::validate(&mut session, library_id)?;
         Self::active(&session)?;
         if session.model.committed_size != session.model.size {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("committedSize does not match size"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("committedSize does not match size"));
         }
         let staging = session.staging.take().ok_or_else(|| Error::new(ErrorKind::AlreadyExists))?;
         let result = self.mutation.publish(library_id, staging, session.conflict).await;
@@ -165,24 +165,24 @@ impl UploadService {
             .lock()
             .get(id)
             .cloned()
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message("upload not found"))
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message("upload not found"))
     }
 
     fn validate(session: &mut UploadSession, library_id: &str) -> Result<()> {
         if session.library_id != library_id {
-            return Err(Error::new(ErrorKind::NotFound).with_message("upload not found"));
+            return Err(Error::new(ErrorKind::NotFound).with_public_message("upload not found"));
         }
         if session.model.expires_at <= Timestamp::now() {
             session.staging.take();
             session.model.status = UploadStatus::Expired;
-            return Err(Error::new(ErrorKind::NotFound).with_message("upload expired"));
+            return Err(Error::new(ErrorKind::NotFound).with_public_message("upload expired"));
         }
         Ok(())
     }
 
     fn active(session: &UploadSession) -> Result<()> {
         if session.model.status != UploadStatus::Active {
-            return Err(Error::new(ErrorKind::AlreadyExists).with_message("upload is not active"));
+            return Err(Error::new(ErrorKind::AlreadyExists).with_public_message("upload is not active"));
         }
         Ok(())
     }

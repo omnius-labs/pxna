@@ -13,6 +13,8 @@ impl BinaryBody {
 
     /// 上限を超えた本文は、呼び出し側が選んだ `kind` と `message` の error にする。
     pub async fn read(request: Request, kind: ErrorKind, message: &'static str) -> Result<Bytes> {
-        to_bytes(request.into_body(), Self::MAX_BYTES).await.map_err(|_| Error::new(kind).with_message(message))
+        to_bytes(request.into_body(), Self::MAX_BYTES)
+            .await
+            .map_err(|_| Error::new(kind).with_public_message(message))
     }
 }

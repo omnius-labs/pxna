@@ -71,7 +71,7 @@ impl InspectedArchive {
             ArchiveFormat::SevenZip => {
                 let (reader, index) = WorkScheduler::run_blocking_with(background, (), move || sevenz::SevenZipArchive::inspect(&path, &options))
                     .await
-                    .map_err(|error| error.with_internal_message("join failed"))??;
+                    .map_err(|error| error.with_message("join failed"))??;
                 Ok(Self {
                     reader: ArchiveReader::SevenZip(reader),
                     index,
@@ -271,11 +271,11 @@ impl FileStorageArchive {
     }
 
     fn not_found(path: &str) -> Error {
-        Error::new(ErrorKind::NotFound).with_internal_message(format!("archive entry not found: {path}"))
+        Error::new(ErrorKind::NotFound).with_message(format!("archive entry not found: {path}"))
     }
 
     fn read_only() -> Error {
-        Error::new(ErrorKind::ReadOnly).with_internal_message("archive storage is read-only")
+        Error::new(ErrorKind::ReadOnly).with_message("archive storage is read-only")
     }
 }
 
@@ -288,7 +288,7 @@ impl FileStorageDriver for FileStorageArchive {
     async fn find_entries<'a>(&self, path: &str, recursive: bool, _io: IoScope<'a>) -> Result<FsEntryStream<'a>> {
         let entry = self.inspected.index.get(path).ok_or_else(|| Self::not_found(path))?;
         if !entry.fs_entry.is_dir() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a directory: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a directory: {path}")));
         }
         let entries = self.inspected.index.descendants(path, recursive).map(|entry| entry.fs_entry.clone()).collect::<Vec<_>>();
         Ok(Box::pin(futures::stream::iter(entries.into_iter().map(Ok))))
@@ -305,10 +305,10 @@ impl FileStorageDriver for FileStorageArchive {
     async fn materialize_file(&self, path: &str, io: IoScope<'_>) -> Result<MaterializedFile> {
         let entry = self.inspected.index.get(path).ok_or_else(|| Self::not_found(path))?;
         if entry.fs_entry.is_symlink() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("archive symlink cannot be materialized: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("archive symlink cannot be materialized: {path}")));
         }
         if !entry.fs_entry.is_file() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a file: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a file: {path}")));
         }
         ArchiveExtractor::materialize(
             self.identity,
@@ -347,7 +347,7 @@ pub(super) struct ArchiveError;
 
 impl ArchiveError {
     pub(super) fn invalid_format(message: impl Into<String>) -> Error {
-        Error::new(ErrorKind::InvalidFormat).with_internal_message(message.into())
+        Error::new(ErrorKind::InvalidFormat).with_message(message.into())
     }
 
     pub(super) fn invalid_format_from<E>(error: E) -> Error
@@ -358,7 +358,7 @@ impl ArchiveError {
     }
 
     pub(super) fn limit_exceeded(message: impl Into<String>) -> Error {
-        Error::new(ErrorKind::LimitExceeded).with_internal_message(message.into())
+        Error::new(ErrorKind::LimitExceeded).with_message(message.into())
     }
 
     pub(super) fn limit_exceeded_from<E>(error: E) -> Error
@@ -369,7 +369,7 @@ impl ArchiveError {
     }
 
     pub(super) fn source_path(path: PathBuf, error: std::io::Error) -> Error {
-        Error::from_error(error, ErrorKind::IoError).with_internal_message(path.display().to_string())
+        Error::from_error(error, ErrorKind::IoError).with_message(path.display().to_string())
     }
 }
 

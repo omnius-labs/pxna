@@ -364,7 +364,8 @@ We do not check for departures from the Library via symlinks on the file system.
 The daemon uses the engine's [Error and ErrorKind](../daemon/modules/engine/src/error.rs).
 The error retains the source chain and backtrace for diagnostics.
 The [HTTP adapter](../daemon/entrypoints/daemon/src/interface/error.rs) uses `public_message()` for a Problem's `detail` and an Operation failure's `message`.
-It omits internal messages and all details for `InternalServerError`.
+A message stays in the logs unless the code sets it with `with_public_message()`, so a forgotten choice hides a detail and does not leak one.
+The adapter also omits all details for `InternalServerError`.
 For example, a folder conflict can explain that the destination exists, while a file publication conflict omits the storage diagnostic.
 The timeline scanner logs the full error and sends only the error kind to callers following the scan.
 

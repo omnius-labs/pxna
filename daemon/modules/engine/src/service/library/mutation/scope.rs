@@ -101,9 +101,9 @@ impl LibraryMutationService {
             .libraries
             .iter()
             .find(|library| library.id == id)
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message("library not found"))?;
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message("library not found"))?;
         if writable && library.readonly {
-            return Err(Error::new(ErrorKind::ReadOnly).with_message("library is readonly"));
+            return Err(Error::new(ErrorKind::ReadOnly).with_public_message("library is readonly"));
         }
         Ok(library)
     }
@@ -113,7 +113,7 @@ impl LibraryMutationService {
     pub async fn destination(&self, id: &str, relative: &str) -> Result<NestedPathBuf> {
         let (path, missing) = self.inspect_destination(id, relative).await?;
         if !missing.is_empty() {
-            return Err(Error::new(ErrorKind::NotFound).with_message("parent folder not found"));
+            return Err(Error::new(ErrorKind::NotFound).with_public_message("parent folder not found"));
         }
         Self::nested(&path)
     }
@@ -123,7 +123,7 @@ impl LibraryMutationService {
         let library = self.library(id, true)?;
         let relative = LibraryRelativePath::parse(relative)?;
         if relative.segments().is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("cannot modify the library root"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("cannot modify the library root"));
         }
         let mut path = library.path.clone();
         let mut missing = Vec::new();
@@ -140,7 +140,7 @@ impl LibraryMutationService {
             }
             match tokio::fs::metadata(&path).await {
                 Ok(meta) if meta.is_dir() => {}
-                Ok(_) => return Err(Error::new(ErrorKind::ReadOnly).with_message("cannot modify inside a file or archive")),
+                Ok(_) => return Err(Error::new(ErrorKind::ReadOnly).with_public_message("cannot modify inside a file or archive")),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(path.clone()),
                 Err(error) => return Err(Self::io_error(error)),
             }
@@ -152,25 +152,25 @@ impl LibraryMutationService {
         let library = self.library(id, writable)?;
         let relative = LibraryRelativePath::parse(path)?;
         if writable && relative.segments().is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("cannot modify the library root"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("cannot modify the library root"));
         }
         let mut resolved = self.shared.resolver.resolve_entry(&library.path, &relative, SymlinkPolicy::Follow).await?;
         if writable {
             if resolved.path().rank() != 0 {
-                return Err(Error::new(ErrorKind::ReadOnly).with_message("archive is readonly"));
+                return Err(Error::new(ErrorKind::ReadOnly).with_public_message("archive is readonly"));
             }
             self.destination(id, path).await?;
         }
         let entry = resolved.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?;
         if folder && matches!(entry.detail, FsEntryDetail::File { archive: true }) {
             if writable {
-                return Err(Error::new(ErrorKind::ReadOnly).with_message("archive is readonly"));
+                return Err(Error::new(ErrorKind::ReadOnly).with_public_message("archive is readonly"));
             }
             let mut nested = resolved.path().to_nested_path_buf();
             nested.push_archive_root().map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
             resolved = self.shared.storage.resolve_entry(&nested, IoScope::detached(WorkClass::Foreground)).await?;
         } else if folder != matches!(entry.detail, FsEntryDetail::Dir { .. }) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("unexpected entry type"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("unexpected entry type"));
         }
         Ok(resolved)
     }
@@ -192,7 +192,7 @@ impl LibraryMutationService {
     pub async fn staging(&self, id: &str, path: &str, conflict: ConflictPolicy) -> Result<StagingFile> {
         let dst = self.destination(id, path).await?;
         if conflict == ConflictPolicy::Fail && tokio::fs::symlink_metadata(Self::local(&dst)?).await.is_ok() {
-            return Err(Error::new(ErrorKind::AlreadyExists).with_message("destination already exists"));
+            return Err(Error::new(ErrorKind::AlreadyExists).with_public_message("destination already exists"));
         }
         self.shared.storage.create_staging(&dst).await
     }
@@ -219,7 +219,7 @@ impl LibraryMutationService {
     pub async fn create_folder(&self, id: &str, path: &str, create_parents: bool) -> Result<Entry> {
         let (path, missing) = self.inspect_destination(id, path).await?;
         if !missing.is_empty() && !create_parents {
-            return Err(Error::new(ErrorKind::NotFound).with_message("parent folder not found"));
+            return Err(Error::new(ErrorKind::NotFound).with_public_message("parent folder not found"));
         }
         let created = Self::nested(&path)?;
         self.execute(&CancellationToken::new(), async |scope| {
@@ -237,14 +237,14 @@ impl LibraryMutationService {
     pub fn nested(path: &Path) -> Result<NestedPathBuf> {
         let mut nested = NestedPathBuf::new();
         nested
-            .push_str(path.to_str().ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("path is not UTF-8"))?)
+            .push_str(path.to_str().ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message("path is not UTF-8"))?)
             .map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
         Ok(nested)
     }
 
     pub fn local(path: &NestedPath) -> Result<&Path> {
         if path.rank() != 0 {
-            return Err(Error::new(ErrorKind::ReadOnly).with_message("archive is readonly"));
+            return Err(Error::new(ErrorKind::ReadOnly).with_public_message("archive is readonly"));
         }
         Ok(Path::new(path.iter().next().unwrap_or_default()))
     }
@@ -255,7 +255,7 @@ impl LibraryMutationService {
             std::io::ErrorKind::AlreadyExists => ErrorKind::AlreadyExists,
             _ => ErrorKind::IoError,
         };
-        Error::from_error(error, kind).with_message("filesystem operation failed")
+        Error::from_error(error, kind).with_public_message("filesystem operation failed")
     }
 }
 

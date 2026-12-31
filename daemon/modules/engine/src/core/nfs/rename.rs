@@ -39,7 +39,7 @@ impl ConflictRename {
         match conflict {
             ConflictPolicy::Fail => match rename_no_replace(src, dst)? {
                 RenameOutcome::Renamed => Self::created(dst),
-                RenameOutcome::AlreadyExists => Err(Error::new(ErrorKind::AlreadyExists).with_internal_message(format!("destination already exists: {}", dst.display()))),
+                RenameOutcome::AlreadyExists => Err(Error::new(ErrorKind::AlreadyExists).with_message(format!("destination already exists: {}", dst.display()))),
             },
             ConflictPolicy::Skip => match rename_no_replace(src, dst)? {
                 RenameOutcome::Renamed => Self::created(dst),
@@ -71,11 +71,11 @@ impl ConflictRename {
 
         let dir = dst
             .parent()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no parent: {}", dst.display())))?;
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("destination has no parent: {}", dst.display())))?;
         let name = dst
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination has no file name: {}", dst.display())))?;
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("destination has no file name: {}", dst.display())))?;
 
         for n in 1..=MAX_RENAME_CANDIDATES {
             let candidate = dir.join(Self::candidate_name(name, n));
@@ -84,7 +84,7 @@ impl ConflictRename {
             }
         }
 
-        Err(Error::new(ErrorKind::LimitExceeded).with_internal_message(format!("exhausted {MAX_RENAME_CANDIDATES} rename candidates for {}", dst.display())))
+        Err(Error::new(ErrorKind::LimitExceeded).with_message(format!("exhausted {MAX_RENAME_CANDIDATES} rename candidates for {}", dst.display())))
     }
 
     /// A publication that took a vacant name.
@@ -106,7 +106,7 @@ impl ConflictRename {
     fn to_string(path: &Path) -> Result<String> {
         path.to_str()
             .map(str::to_string)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("path is not valid UTF-8: {}", path.display())))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("path is not valid UTF-8: {}", path.display())))
     }
 }
 
@@ -181,7 +181,7 @@ mod sys {
             Err(Errno::EXIST) => Some(Ok(RenameOutcome::AlreadyExists)),
             // 古い kernel、no-replace rename に非対応の filesystem、古い macOS。
             Err(Errno::NOSYS) | Err(Errno::INVAL) | Err(Errno::NOTSUP) => None,
-            Err(e) => Some(Err(Error::from_error(std::io::Error::from(e), ErrorKind::IoError).with_internal_message("rename failed"))),
+            Err(e) => Some(Err(Error::from_error(std::io::Error::from(e), ErrorKind::IoError).with_message("rename failed"))),
         }
     }
 }
@@ -221,7 +221,7 @@ mod sys {
         let e = std::io::Error::last_os_error();
         match e.raw_os_error().map(|n| n as u32) {
             Some(ERROR_ALREADY_EXISTS) | Some(ERROR_FILE_EXISTS) => Some(Ok(RenameOutcome::AlreadyExists)),
-            _ => Some(Err(Error::from_error(e, ErrorKind::IoError).with_internal_message("rename failed"))),
+            _ => Some(Err(Error::from_error(e, ErrorKind::IoError).with_message("rename failed"))),
         }
     }
 }

@@ -113,7 +113,7 @@ impl ParsedSideData {
 
 impl ParsedImageProbe {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
-        serde_json::from_slice(bytes).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_internal_message("invalid image information"))
+        serde_json::from_slice(bytes).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_message("invalid image information"))
     }
 
     /// 画像の幅と高さと、回転（反時計回りの 0、90、180、270 度）と、アルファの有無を得る。幅と高さは入れ替えない。
@@ -123,7 +123,7 @@ impl ParsedImageProbe {
             .tile_grid_size()
             .or_else(|| self.first_video_stream_size())
             .filter(|(width, height, _)| *width > 0 && *height > 0)
-            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_internal_message("image size is unavailable"))?;
+            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_message("image size is unavailable"))?;
         Ok(ProbedImageInfo {
             width,
             height,

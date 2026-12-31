@@ -134,10 +134,7 @@ where
 {
     /// Waits for the job to end. `Error` cannot be cloned, so each waiter gets a copy with the same kind and message.
     pub(super) async fn wait(&self) -> Result<Arc<O>> {
-        self.done.wait().await.map_err(|error| {
-            let message = error.message().map(str::to_string).unwrap_or_else(|| error.kind().to_string());
-            Error::new(error.kind().clone()).with_internal_message(message)
-        })
+        self.done.wait().await.map_err(|error| error.copy_without_source())
     }
 }
 
@@ -503,7 +500,7 @@ mod tests {
         let first = jobs.place(&1, &10, 10, WorkClass::Foreground);
         let second = jobs.place(&1, &11, 11, WorkClass::Foreground);
         let id = first.created.as_ref().unwrap().id;
-        jobs.finish(&1, id, Err(Arc::new(Error::new(ErrorKind::TaskError).with_internal_message("died"))));
+        jobs.finish(&1, id, Err(Arc::new(Error::new(ErrorKind::TaskError).with_message("died"))));
         for item in [first, second] {
             assert_eq!(ends(item.handle.wait()).await.unwrap_err().kind(), &ErrorKind::TaskError);
         }

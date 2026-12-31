@@ -277,7 +277,7 @@ impl TimelineService {
         self.libraries
             .iter()
             .find(|library| library.id == library_id)
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message("library not found"))
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message("library not found"))
     }
 
     // ---- The daemon's own changes ----

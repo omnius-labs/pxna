@@ -49,7 +49,7 @@ impl SummaryOptions {
     /// The summary that `listEntries` returns with `fields` of `summary`: the direct children of its one location, in name or kind order, through a name
     /// condition and, for the tree, the kinds of folders and archives. Anything else is `InvalidInput`.
     pub fn from_entries(request: &ListRequest, libraries: &[LibraryConfig]) -> Result<Self> {
-        let invalid = |message: &str| Error::new(ErrorKind::InvalidInput).with_message(message.to_string());
+        let invalid = |message: &str| Error::new(ErrorKind::InvalidInput).with_public_message(message.to_string());
         let [_] = request.scope.locations.as_slice() else {
             return Err(invalid("a summary lists one location"));
         };
@@ -86,7 +86,7 @@ impl SummaryOptions {
         let location = scope
             .locations()
             .first()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message("a summary lists one location"))?;
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message("a summary lists one location"))?;
         summary.0.excludes = scope.excludes_for(location.library_id())?;
         summary.1 = scope.is_excluded(location.library_id(), location.path().segments());
         Ok(summary)
@@ -95,7 +95,7 @@ impl SummaryOptions {
     pub fn from_query(query: &SummaryQuery) -> Result<Self> {
         let sort = ListSort::parse(query.sort.as_deref(), query.order.as_deref(), query.folders_first.unwrap_or(false))?;
         if !matches!(sort.key, ListSortKey::Name | ListSortKey::Kind) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("summary sort must be name or kind"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("summary sort must be name or kind"));
         }
         Ok(Self(
             ListOptions {

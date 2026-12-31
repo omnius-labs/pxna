@@ -91,24 +91,24 @@ impl ListOptions {
         };
         let sort = if timeline {
             if request.order.as_deref().is_some_and(|order| order != "desc") {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("timeline_date is read in descending order only"));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("timeline_date is read in descending order only"));
             }
             if folders_first.is_some() {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("foldersFirst cannot be given with sort=timeline_date"));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("foldersFirst cannot be given with sort=timeline_date"));
             }
             if include_hidden {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("includeHidden cannot be given with sort=timeline_date"));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("includeHidden cannot be given with sort=timeline_date"));
             }
             if !cursor {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("a page in timeline_date order is a cursor page"));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("a page in timeline_date order is a cursor page"));
             }
             if page.is_some_and(|page| page.offset.is_some()) {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("offset cannot be given with sort=timeline_date"));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("offset cannot be given with sort=timeline_date"));
             }
             ListSort::parse(None, None, false)?
         } else {
             if cursor {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("a page is a cursor page only with sort=timeline_date"));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("a page is a cursor page only with sort=timeline_date"));
             }
             ListSort::parse(request.sort.as_deref(), request.order.as_deref(), folders_first.unwrap_or(false))?
         };
@@ -261,7 +261,7 @@ impl ListOptions {
     fn parse_limit(limit: Option<u32>) -> Result<usize> {
         let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT);
         if limit == 0 || limit > MAX_LIST_LIMIT {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("limit must be 1-{MAX_LIST_LIMIT}: {limit}")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("limit must be 1-{MAX_LIST_LIMIT}: {limit}")));
         }
         Ok(limit as usize)
     }
@@ -370,7 +370,7 @@ impl MarkFilter {
             Some("good") => Some(RatingFilter::Rated(Rating::Good)),
             Some("bad") => Some(RatingFilter::Rated(Rating::Bad)),
             Some("none") => Some(RatingFilter::Unrated),
-            Some(other) => return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("rating must be good, bad or none: {other}"))),
+            Some(other) => return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("rating must be good, bad or none: {other}"))),
         };
         let mut parsed = Vec::<String>::new();
         for tag in tags {
@@ -719,12 +719,12 @@ impl ListSort {
             "kind" => ListSortKey::Kind,
             "size" => ListSortKey::Size,
             "modified_at" => ListSortKey::ModifiedAt,
-            other => return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("invalid sort: {other}"))),
+            other => return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("invalid sort: {other}"))),
         };
         let descending = match order.unwrap_or("asc") {
             "asc" => false,
             "desc" => true,
-            other => return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("invalid order: {other}"))),
+            other => return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("invalid order: {other}"))),
         };
         Ok(Self { key, descending, folders_first })
     }

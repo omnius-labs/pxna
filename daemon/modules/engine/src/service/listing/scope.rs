@@ -30,7 +30,7 @@ impl ScopeLocation {
     /// Whether the Library is configured is not checked: a location in a Library that is not is a missing location.
     pub fn new(library_id: &str, path: &str) -> Result<Self> {
         if !LibraryConfig::is_valid_id(library_id) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("location has no valid library id: {library_id:?}")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("location has no valid library id: {library_id:?}")));
         }
         Ok(Self {
             library_id: library_id.to_string(),
@@ -77,7 +77,7 @@ impl Scope {
     /// None and more than `MAX_LOCATIONS` locations are `InvalidInput`.
     pub fn new(locations: Vec<ScopeLocation>, recursive: bool, inside_archives: bool) -> Result<Self> {
         if locations.is_empty() || locations.len() > MAX_LOCATIONS {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("a scope has 1-{MAX_LOCATIONS} locations: {}", locations.len())));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("a scope has 1-{MAX_LOCATIONS} locations: {}", locations.len())));
         }
         Ok(Self {
             locations,

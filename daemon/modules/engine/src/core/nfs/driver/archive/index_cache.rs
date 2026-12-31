@@ -61,10 +61,7 @@ impl<V: EstimatedSize + Send + Sync + 'static> IndexCache<V> {
             }
             Err(error) => {
                 if Self::is_deterministic(error.kind()) {
-                    let cached = CachedIndex::Failed {
-                        kind: error.kind().clone(),
-                        message: error.message().map(str::to_string),
-                    };
+                    let cached = CachedIndex::Failed(error.copy_without_source());
                     self.state.lock().insert(identity, cached, NEGATIVE_ENTRY_SIZE, self.capacity_bytes);
                 }
                 Err(error)
@@ -85,17 +82,14 @@ impl<V: EstimatedSize + Send + Sync + 'static> IndexCache<V> {
 
 enum CachedIndex<V> {
     Inspected(Arc<V>),
-    Failed { kind: ErrorKind, message: Option<String> },
+    Failed(Error),
 }
 
 impl<V> Clone for CachedIndex<V> {
     fn clone(&self) -> Self {
         match self {
             CachedIndex::Inspected(value) => CachedIndex::Inspected(value.clone()),
-            CachedIndex::Failed { kind, message } => CachedIndex::Failed {
-                kind: kind.clone(),
-                message: message.clone(),
-            },
+            CachedIndex::Failed(error) => CachedIndex::Failed(error.copy_without_source()),
         }
     }
 }
@@ -104,13 +98,7 @@ impl<V> CachedIndex<V> {
     fn into_result(self) -> Result<Arc<V>> {
         match self {
             CachedIndex::Inspected(value) => Ok(value),
-            CachedIndex::Failed { kind, message } => {
-                let error = Error::new(kind);
-                Err(match message {
-                    Some(message) => error.with_internal_message(message),
-                    None => error,
-                })
-            }
+            CachedIndex::Failed(error) => Err(error),
         }
     }
 }
@@ -223,7 +211,7 @@ mod tests {
     async fn a_failure_that_would_repeat_is_cached() {
         let cache = IndexCache::new(1024);
         let calls = Arc::new(AtomicUsize::new(0));
-        let broken = || Err(Error::new(ErrorKind::InvalidFormat).with_internal_message("broken"));
+        let broken = || Err(Error::new(ErrorKind::InvalidFormat).with_message("broken"));
         assert_eq!(open(&cache, "a", &calls, broken).await.unwrap_err().kind(), &ErrorKind::InvalidFormat);
         let error = open(&cache, "a", &calls, broken).await.unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::InvalidFormat);

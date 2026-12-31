@@ -263,7 +263,7 @@ impl OperationService {
             .lock()
             .get(id)
             .cloned()
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message("operation not found"))
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message("operation not found"))
     }
 
     /// Moves a pending operation to running, unless it was cancelled while it waited.

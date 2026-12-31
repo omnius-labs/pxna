@@ -36,7 +36,7 @@ impl ParsedStream {
 
 impl ParsedVideoProbe {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
-        serde_json::from_slice(bytes).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_internal_message("invalid media information"))
+        serde_json::from_slice(bytes).map_err(|error| Error::from_error(error, ErrorKind::UnexpectedError).with_message("invalid media information"))
     }
 
     pub(super) fn to_info(&self) -> Result<VideoInfo> {
@@ -44,7 +44,7 @@ impl ParsedVideoProbe {
             .streams
             .iter()
             .find(|stream| stream.codec_type.as_deref() == Some("video"))
-            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_internal_message("no video stream"))?;
+            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_message("no video stream"))?;
         let duration_secs = self
             .format
             .duration
@@ -52,7 +52,7 @@ impl ParsedVideoProbe {
             .or(video.duration.as_ref())
             .and_then(|value| value.parse::<f64>().ok())
             .filter(|duration| duration.is_finite() && *duration >= 0.0)
-            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_internal_message("media duration is unavailable"))?;
+            .ok_or_else(|| Error::new(ErrorKind::UnsupportedType).with_message("media duration is unavailable"))?;
         let video_codec = video.codec_name.clone().ok_or_else(|| Error::new(ErrorKind::UnsupportedType))?;
         let audio = self.streams.iter().find(|stream| stream.codec_type.as_deref() == Some("audio"));
         let audio_codec = audio.and_then(|stream| stream.codec_name.clone());

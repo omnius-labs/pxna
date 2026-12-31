@@ -166,7 +166,7 @@ impl LocalListingRuntime {
                     } else if kind.is_symlink() {
                         FsEntryKind::Link
                     } else {
-                        return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("unsupported entry: {path}")));
+                        return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("unsupported entry: {path}")));
                     };
                     entries.push(FsEntrySummary {
                         archive: kind == FsEntryKind::File && ArchiveFormat::supports_path(&path),

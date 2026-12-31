@@ -28,14 +28,14 @@ impl ExcludePatterns {
     /// Checks and compiles `patterns`. A pattern must be a valid glob, and at most `MAX_EXCLUDE_PATTERNS` are accepted.
     pub fn parse(patterns: &[String]) -> Result<Self> {
         if patterns.len() > MAX_EXCLUDE_PATTERNS {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("a scope has at most {MAX_EXCLUDE_PATTERNS} exclusion patterns: {}", patterns.len())));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("a scope has at most {MAX_EXCLUDE_PATTERNS} exclusion patterns: {}", patterns.len())));
         }
         let mut raw = Vec::with_capacity(patterns.len());
         let mut compiled = Vec::new();
         for pattern in patterns {
             let trimmed = pattern.trim();
             if trimmed.is_empty() || trimmed.chars().count() > MAX_EXCLUDE_PATTERN_LENGTH {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("an exclusion pattern must have 1 to {MAX_EXCLUDE_PATTERN_LENGTH} characters")));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("an exclusion pattern must have 1 to {MAX_EXCLUDE_PATTERN_LENGTH} characters")));
             }
             for expanded in Self::expand_braces(trimmed)? {
                 compiled.push(Self::compile(&expanded)?);
@@ -76,7 +76,7 @@ impl ExcludePatterns {
     }
 
     fn compile(pattern: &str) -> Result<Pattern> {
-        Pattern::new(pattern).map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(format!("invalid exclusion pattern {pattern:?}: {error}")))
+        Pattern::new(pattern).map_err(|error| Error::new(ErrorKind::InvalidInput).with_public_message(format!("invalid exclusion pattern {pattern:?}: {error}")))
     }
 
     /// Expands `{a,b}` alternatives. A brace without a comma still selects its content.
@@ -100,7 +100,7 @@ impl ExcludePatterns {
             }
         }
         let Some(end) = end else {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("unclosed brace in exclusion pattern {pattern:?}")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("unclosed brace in exclusion pattern {pattern:?}")));
         };
         let head = &pattern[..start];
         let body = &pattern[start + 1..end];
@@ -125,7 +125,7 @@ impl ExcludePatterns {
             for value in Self::expand_braces(&format!("{head}{part}{tail}"))? {
                 expanded.push(value);
                 if expanded.len() > 256 {
-                    return Err(Error::new(ErrorKind::InvalidInput).with_message("an exclusion pattern expands to too many patterns"));
+                    return Err(Error::new(ErrorKind::InvalidInput).with_public_message("an exclusion pattern expands to too many patterns"));
                 }
             }
         }

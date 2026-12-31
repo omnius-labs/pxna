@@ -263,7 +263,7 @@ ON CONFLICT (library_id, path) DO UPDATE SET
     pub async fn rename(&self, library: &str, src: &str, dst: &str) -> Result<Vec<String>> {
         let (src_range, dst_range) = (PathRange::of(src), PathRange::of(dst));
         let (Some(src), Some(dst)) = (src_range.path(), dst_range.path()) else {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("cannot rename the library root"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("cannot rename the library root"));
         };
         // The position, counting from 1, where the part of a path after `src` begins.
         let rest = i64::try_from(src.chars().count() + 1)?;

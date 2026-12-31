@@ -171,7 +171,7 @@ UPDATE shelves SET filter = json_remove(filter, '$.query');
     pub async fn create(&self, user_id: &str, id: String, input: ShelfInput, max: usize) -> Result<Shelf> {
         let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
         if Self::count(&mut transaction, user_id).await? >= max {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("a user can have at most {max} shelves")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("a user can have at most {max} shelves")));
         }
         let shelf = Self::insert(&mut transaction, user_id, id, input).await?;
         transaction.commit().await?;
@@ -248,7 +248,7 @@ UPDATE shelves SET filter = json_remove(filter, '$.query');
             .collect::<HashSet<_>>();
         let named = ids.iter().cloned().collect::<HashSet<_>>();
         if ids.len() != held.len() || named != held {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("the order must name every shelf exactly once"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("the order must name every shelf exactly once"));
         }
         for (position, id) in ids.iter().enumerate() {
             sqlx::query("UPDATE shelves SET position = ? WHERE id = ?")
@@ -302,7 +302,7 @@ UPDATE shelves SET filter = json_remove(filter, '$.query');
             .await?
             .rows_affected();
         if deleted == 0 {
-            return Err(Error::new(ErrorKind::NotFound).with_internal_message("the folder has no settings"));
+            return Err(Error::new(ErrorKind::NotFound).with_message("the folder has no settings"));
         }
         Ok(())
     }
@@ -538,10 +538,10 @@ UPDATE shelves SET filter = json_remove(filter, '$.query');
     }
 
     fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
-        serde_json::from_str(value).map_err(|error| Error::from_error(error, ErrorKind::SerdeError).with_internal_message("a stored value is unreadable"))
+        serde_json::from_str(value).map_err(|error| Error::from_error(error, ErrorKind::SerdeError).with_message("a stored value is unreadable"))
     }
 
     fn not_found() -> Error {
-        Error::new(ErrorKind::NotFound).with_internal_message("shelf not found")
+        Error::new(ErrorKind::NotFound).with_message("shelf not found")
     }
 }

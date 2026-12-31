@@ -42,7 +42,7 @@ impl ReadRange {
         }
         let limit = limit.unwrap_or(DEFAULT_READ_BYTES);
         if limit == 0 || limit > MAX_READ_BYTES {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("limit must be 1-{MAX_READ_BYTES}: {limit}")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("limit must be 1-{MAX_READ_BYTES}: {limit}")));
         }
         Ok(Self::Window {
             offset: offset.unwrap_or(0),
@@ -57,7 +57,7 @@ impl ReadRange {
             Self::Bytes(range) => range
                 .resolve(total_len)
                 .map(|(start, end)| (start, end + 1))
-                .ok_or_else(|| Error::new(ErrorKind::RangeNotSatisfiable).with_message(format!("range is outside of {total_len} bytes"))),
+                .ok_or_else(|| Error::new(ErrorKind::RangeNotSatisfiable).with_public_message(format!("range is outside of {total_len} bytes"))),
             Self::Window { offset, limit } => {
                 let start = (*offset).min(total_len);
                 Ok((start, start.saturating_add(*limit).min(total_len)))
