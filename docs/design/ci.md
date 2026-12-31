@@ -152,7 +152,7 @@ A skipped job does not report, and a native `paths:` filter on a workflow skips 
 | Rust cache | Kache 2.6.0 caches compiler outputs and executables on every operating system and C/C++ objects through the action on Linux and macOS per job, saved only on `main`. Windows disables `cache-c-cpp` to keep MSVC because clang-cl fails on `libwebp-sys`; `cc` routes MSVC through `RUSTC_WRAPPER`. `Swatinem/rust-cache` keeps only the Cargo registry, also saved only on `main`. Pull requests read the cache of `main` without crowding the cache quota |
 | Node cache | The npm cache keyed by the lockfile and the mise tool cache |
 | Setup steps | The free-space step, the submodule checkout, the timestamp restore, LLVM 20.1, cargo-make, and nextest stay as the current workflows have them. The client jobs install Node and the client's OpenAPI type generator with mise; the interface job installs Node with mise and downloads the Rust generator with `npx` |
-| Actions | Pinned to a version tag and updated weekly by Dependabot, which also covers the Rust crates and the client's npm packages. `kache-action` is pinned to commit `a4e048218bb20d769640f2620a28987cc2361edd` because `v1` lacks `cache-key-salt`, and returns to `v1` once the tag includes it |
+| Actions | Pinned to a version tag and updated weekly by Dependabot, which also covers the Rust crates and the client's npm packages. Dependabot ignores the `frunk*` crates because only the generated interface crate uses them and `openapi-generator` decides their version. `kache-action` is pinned to commit `a4e048218bb20d769640f2620a28987cc2361edd` because `v1` lacks `cache-key-salt`, and returns to `v1` once the tag includes it |
 
 ## 8. Design Decisions
 
