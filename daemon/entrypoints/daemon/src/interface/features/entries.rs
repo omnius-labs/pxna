@@ -210,7 +210,7 @@ impl apis::entries::Entries for ApiServer {
             let listing = match body.page.as_ref().and_then(|page| page.locate.as_ref()) {
                 Some(locate) => {
                     if body.page.as_ref().is_some_and(|page| page.offset.is_some()) {
-                        return Err(Error::new(ErrorKind::InvalidInput).with_message("locate and offset cannot be given together"));
+                        return Err(Error::new(ErrorKind::InvalidInput).with_public_message("locate and offset cannot be given together"));
                     }
                     let entry = ScopeLocation::from_request(locate)?;
                     self.state
@@ -318,7 +318,7 @@ impl ApiServer {
         match request.options.as_ref().and_then(|options| options.fields.as_deref()) {
             None | Some("full") => Ok(false),
             Some("summary") => Ok(true),
-            Some(other) => Err(Error::new(ErrorKind::InvalidInput).with_message(format!("unknown fields: {other}"))),
+            Some(other) => Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("unknown fields: {other}"))),
         }
     }
 
@@ -326,12 +326,12 @@ impl ApiServer {
     async fn list_summary(&self, request: &ListRequest) -> crate::result::Result<models::EntryPage> {
         let options = SummaryOptions::from_entries(request, &self.state.conf.libraries)?;
         if request.page.as_ref().is_some_and(|page| page.locate.is_some() && page.offset.is_some()) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("locate and offset cannot be given together"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("locate and offset cannot be given together"));
         }
         if options.location_excluded() {
             // An excluded location adds nothing and is not missing, so the summary is empty without resolving it.
             if request.page.as_ref().and_then(|page| page.locate.as_ref()).is_some() {
-                return Err(Error::new(ErrorKind::NotFound).with_message("entry not found in the listing"));
+                return Err(Error::new(ErrorKind::NotFound).with_public_message("entry not found in the listing"));
             }
             let mut info = models::EntryPageInfo::new(models::EntryPageKind::Offset);
             info.offset = Some(request.page.as_ref().and_then(|page| page.offset).unwrap_or(0));
@@ -347,11 +347,11 @@ impl ApiServer {
         let page = match request.page.as_ref().and_then(|page| page.locate.as_ref()) {
             Some(locate) => {
                 if request.page.as_ref().is_some_and(|page| page.offset.is_some()) {
-                    return Err(Error::new(ErrorKind::InvalidInput).with_message("locate and offset cannot be given together"));
+                    return Err(Error::new(ErrorKind::InvalidInput).with_public_message("locate and offset cannot be given together"));
                 }
                 let entry = ScopeLocation::from_request(locate)?;
                 if entry.library_id() != library_id {
-                    return Err(Error::new(ErrorKind::NotFound).with_message("the entry is not in the listing"));
+                    return Err(Error::new(ErrorKind::NotFound).with_public_message("the entry is not in the listing"));
                 }
                 self.state
                     .library
@@ -416,16 +416,16 @@ impl ApiServer {
         let request = request.page.as_ref().unwrap_or(&empty);
         let given = [request.after.is_some(), request.before.is_some(), request.month.is_some(), request.around.is_some()];
         if given.iter().filter(|given| **given).count() > 1 {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("at most one of after, before, month and around can be given"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("at most one of after, before, month and around can be given"));
         }
         if !options.is_timeline() {
             if given.contains(&true) {
-                return Err(Error::new(ErrorKind::InvalidInput).with_message("after, before, month and around can be given only with sort=timeline_date"));
+                return Err(Error::new(ErrorKind::InvalidInput).with_public_message("after, before, month and around can be given only with sort=timeline_date"));
             }
             return Ok(None);
         }
         if request.locate.is_some() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("locate cannot be given with sort=timeline_date"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("locate cannot be given with sort=timeline_date"));
         }
         Ok(Some(if let Some(after) = &request.after {
             TimelineAnchor::After(TimelineCursor::parse(after)?)

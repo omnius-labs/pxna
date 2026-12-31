@@ -19,7 +19,7 @@ impl TimelineCursor {
     ///
     /// A Library id has no `/`, so the path begins at the first `/` after the date.
     pub fn parse(value: &str) -> Result<Self> {
-        let invalid = || Error::new(ErrorKind::InvalidInput).with_message("invalid timeline cursor");
+        let invalid = || Error::new(ErrorKind::InvalidInput).with_public_message("invalid timeline cursor");
         let date = value.get(..Self::DATE_LENGTH).ok_or_else(invalid)?;
         let rest = value.get(Self::DATE_LENGTH..).ok_or_else(invalid)?;
         TimelineDate::parse(date, "exif", None).map_err(|_| invalid())?;

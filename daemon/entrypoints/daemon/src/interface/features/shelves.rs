@@ -332,7 +332,7 @@ impl ShelfModel {
     /// The normal form of the path of a folder of the folder settings.
     fn normal_path(library_id: &str, path: &str) -> Result<String> {
         if !LibraryConfig::is_valid_id(library_id) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("not a valid library id: {library_id:?}")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("not a valid library id: {library_id:?}")));
         }
         Ok(LibraryRelativePath::parse(path)?.absolute())
     }

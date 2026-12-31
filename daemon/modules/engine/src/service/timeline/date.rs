@@ -125,7 +125,7 @@ impl TimelineDate {
 
     /// Midnight of the first day of the month after `YYYY-MM`. Every Entry of the month is dated before it.
     pub fn month_end(month: &str) -> Result<String> {
-        let invalid = || Error::new(ErrorKind::InvalidInput).with_message("month must be YYYY-MM");
+        let invalid = || Error::new(ErrorKind::InvalidInput).with_public_message("month must be YYYY-MM");
         let first = Date::strptime("%Y-%m-%d", format!("{month}-01")).map_err(|_| invalid())?;
         if month.len() != 7 {
             return Err(invalid());

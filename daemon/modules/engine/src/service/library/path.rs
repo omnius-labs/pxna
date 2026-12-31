@@ -64,7 +64,7 @@ impl LibraryRelativePath {
     }
 
     fn invalid(value: &str, reason: &str) -> Error {
-        Error::new(ErrorKind::InvalidInput).with_message(format!("path {reason}: {value:?}"))
+        Error::new(ErrorKind::InvalidInput).with_public_message(format!("path {reason}: {value:?}"))
     }
 }
 
@@ -120,7 +120,7 @@ impl LibraryPathResolver {
         let mut depth = 1;
         loop {
             if depth > self.max_nested_depth {
-                return Err(Error::new(ErrorKind::LimitExceeded).with_message(format!("archive nesting exceeds {}", self.max_nested_depth)));
+                return Err(Error::new(ErrorKind::LimitExceeded).with_public_message(format!("archive nesting exceeds {}", self.max_nested_depth)));
             }
 
             let mut root = outer.clone();
@@ -149,7 +149,7 @@ impl LibraryPathResolver {
             }
 
             let Some((next, index)) = boundary else {
-                return Err(Error::new(ErrorKind::NotFound).with_message(format!("entry not found in archive: {}", rest.join("/"))));
+                return Err(Error::new(ErrorKind::NotFound).with_public_message(format!("entry not found in archive: {}", rest.join("/"))));
             };
             if index + 1 == rest.len() {
                 return Ok(next);
@@ -173,11 +173,11 @@ impl LibraryPathResolver {
     }
 
     fn path_error(error: crate::model::NestedPathError) -> Error {
-        Error::from_error(error, ErrorKind::InvalidInput).with_message("path cannot be represented as a nested path")
+        Error::from_error(error, ErrorKind::InvalidInput).with_public_message("path cannot be represented as a nested path")
     }
 
     fn not_found(relative: &LibraryRelativePath) -> Error {
-        Error::new(ErrorKind::NotFound).with_message(format!("entry not found: /{}", relative.segments().join("/")))
+        Error::new(ErrorKind::NotFound).with_public_message(format!("entry not found: /{}", relative.segments().join("/")))
     }
 }
 

@@ -36,8 +36,10 @@ impl UploadContentRoute {
             return ApiError::unauthorized().into_response();
         }
         let result = async {
-            let Query(params) = query.map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.body_text()))?;
-            params.validate().map_err(|error| Error::new(ErrorKind::InvalidInput).with_message(error.to_string()))?;
+            let Query(params) = query.map_err(|error| Error::new(ErrorKind::InvalidInput).with_public_message(error.body_text()))?;
+            params
+                .validate()
+                .map_err(|error| Error::new(ErrorKind::InvalidInput).with_public_message(error.to_string()))?;
             let bytes = BinaryBody::read(request, ErrorKind::LimitExceeded, "upload chunks must be at most 32 MiB").await?;
             state.uploads.write(&library_id, &upload_id, params.offset, &bytes).await
         }

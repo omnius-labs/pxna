@@ -103,7 +103,7 @@ impl LibraryBrowser {
         self.scope_results(scope, selections, options)
             .await?
             .locate(options, library_id, path)
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message(format!("entry not found in the listing: {library_id}{path}")))
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message(format!("entry not found in the listing: {library_id}{path}")))
     }
 
     /// Builds the listing of each location that adds Entries, from the snapshot of that location with the rating and tag selection of its Library.
@@ -143,7 +143,7 @@ impl LibraryBrowser {
         self.summary_snapshot(library_id, path, options)
             .await?
             .locate(options, entry)
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message(format!("entry not found in the listing: {entry}")))
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message(format!("entry not found in the listing: {entry}")))
     }
 
     async fn summary_snapshot(&self, library_id: &str, path: &str, options: &SummaryOptions) -> Result<Arc<SummarySnapshot>> {
@@ -163,7 +163,7 @@ impl LibraryBrowser {
     pub async fn entry_details(&self, library_id: &str, paths: &[String]) -> Result<Vec<EntryDetail>> {
         let library = self.library(library_id)?;
         if paths.is_empty() || paths.len() > 200 {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("paths must contain 1-200 entries"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("paths must contain 1-200 entries"));
         }
         let mut seen = HashSet::new();
         let paths = paths
@@ -172,7 +172,7 @@ impl LibraryBrowser {
                 let relative = LibraryRelativePath::parse(path)?;
                 let path = format!("/{}", relative.segments().join("/"));
                 if !seen.insert(path.clone()) {
-                    return Err(Error::new(ErrorKind::InvalidInput).with_message("duplicate normalized paths"));
+                    return Err(Error::new(ErrorKind::InvalidInput).with_public_message("duplicate normalized paths"));
                 }
                 Ok((path, relative))
             })
@@ -308,7 +308,7 @@ impl LibraryBrowser {
         self.libraries
             .iter()
             .find(|library| library.id == library_id)
-            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message(format!("library not found: {library_id}")))
+            .ok_or_else(|| Error::new(ErrorKind::NotFound).with_public_message(format!("library not found: {library_id}")))
     }
 
     async fn resolve(&self, library: &LibraryConfig, path: &str) -> Result<ResolvedStoragePath> {
@@ -321,7 +321,7 @@ impl LibraryBrowser {
         let nested = self.resolve(library, path).await?;
         let entry = nested.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?;
         if !matches!(entry.detail, FsEntryDetail::File { .. }) {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("not a file: {path}")));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("not a file: {path}")));
         }
         Ok((nested, entry))
     }
@@ -330,7 +330,7 @@ impl LibraryBrowser {
     async fn resolve_folder(&self, library: &LibraryConfig, path: &str) -> Result<(ResolvedStoragePath, NestedFsEntry)> {
         self.locate_folder(library, path)
             .await?
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("not a folder: {path}")))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_public_message(format!("not a folder: {path}")))
     }
 
     /// Resolves `path` as `resolve_folder` does, and tells a file that is neither a folder nor an archive, which is `None`, from an error.

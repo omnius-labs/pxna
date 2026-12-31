@@ -88,7 +88,7 @@ impl TimelineReading {
     /// A location that is a root reads by the date order only when the descendants are read, since direct children are found by the path.
     pub(super) fn sources(&self) -> Result<Vec<TimelineSource>> {
         if self.locations.is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("at least one location is needed"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message("at least one location is needed"));
         }
         let mut roots = Vec::<String>::new();
         let mut paths = Vec::<&TimelineLocation>::new();

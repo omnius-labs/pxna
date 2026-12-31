@@ -52,17 +52,17 @@ impl MediaCommand {
         let program = self.command.as_std().get_program().to_string_lossy().into_owned();
         let child = self.command.spawn().map_err(|error| {
             // A missing executable is a problem of the daemon's environment, not of the user's file.
-            Error::from_error(error, ErrorKind::UnexpectedError).with_internal_message(format!("failed to start {program}"))
+            Error::from_error(error, ErrorKind::UnexpectedError).with_message(format!("failed to start {program}"))
         })?;
 
         let output = match tokio::time::timeout(self.timeout, child.wait_with_output()).await {
             Ok(output) => output?,
-            Err(_) => return Err(Error::new(ErrorKind::Timeout).with_internal_message(format!("{program} did not finish in {:?}", self.timeout))),
+            Err(_) => return Err(Error::new(ErrorKind::Timeout).with_message(format!("{program} did not finish in {:?}", self.timeout))),
         };
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let detail = stderr.lines().next().unwrap_or_default();
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("{program} failed: {detail}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("{program} failed: {detail}")));
         }
         Ok(output.stdout)
     }

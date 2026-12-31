@@ -51,7 +51,7 @@ impl FileStorageLocal {
     pub async fn sync_name(&self, path: &str) -> Result<()> {
         let dir = Path::new(path)
             .parent()
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("path has no parent: {path}")))?
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("path has no parent: {path}")))?
             .to_path_buf();
         tokio::task::spawn_blocking(move || DiskSync::dir(&dir)).await?.map_err(|e| Self::io_error(e, path))
     }
@@ -60,7 +60,7 @@ impl FileStorageLocal {
         // lossy にすると表示名が実体と一致せず、正規化後の path が衝突し得る。
         path.to_str()
             .map(str::to_string)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_internal_message(format!("path is not valid UTF-8: {}", path.to_string_lossy())))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput).with_message(format!("path is not valid UTF-8: {}", path.to_string_lossy())))
     }
 
     fn to_fs_metadata(meta: &std::fs::Metadata) -> FsMetadata {
@@ -82,7 +82,7 @@ impl FileStorageLocal {
                 archive: ArchiveFormat::supports_path(path),
             })
         } else {
-            Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("unsupported entry: {path}")))
+            Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("unsupported entry: {path}")))
         }
     }
 
@@ -92,7 +92,7 @@ impl FileStorageLocal {
             std::io::ErrorKind::AlreadyExists => ErrorKind::AlreadyExists,
             _ => ErrorKind::IoError,
         };
-        Error::from_error(error, kind).with_internal_message(format!("io operation failed: {path}"))
+        Error::from_error(error, kind).with_message(format!("io operation failed: {path}"))
     }
 }
 
@@ -107,7 +107,7 @@ impl FileStorageDriver for FileStorageLocal {
 
         let meta = tokio::fs::metadata(&root).await.map_err(|e| Self::io_error(e, path))?;
         if !meta.is_dir() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a directory: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a directory: {path}")));
         }
 
         let runtime = self.listing.clone();
@@ -161,7 +161,7 @@ impl FileStorageDriver for FileStorageLocal {
         let root = PathBuf::from(path);
         let meta = tokio::fs::metadata(&root).await.map_err(|error| Self::io_error(error, path))?;
         if !meta.is_dir() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a directory: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a directory: {path}")));
         }
         let runtime = self.listing.clone();
         Ok(Box::pin(async_stream::try_stream! {
@@ -200,7 +200,7 @@ impl FileStorageDriver for FileStorageLocal {
     async fn materialize_file(&self, path: &str, _io: IoScope<'_>) -> Result<MaterializedFile> {
         let meta = tokio::fs::metadata(path).await.map_err(|e| Self::io_error(e, path))?;
         if !meta.is_file() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not a file: {path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not a file: {path}")));
         }
 
         // local file はすでに物理 file なので、lease は何もしない。

@@ -118,7 +118,7 @@ impl ApiServer {
     async fn rating_target(&self, library_id: &str, path: &str) -> Result<String> {
         let entry = self.state.library.get_file(library_id, path).await?;
         if MediaKind::of_name(&entry.name).is_none() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("only an image or a video can be rated or tagged: {}", entry.name)));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("only an image or a video can be rated or tagged: {}", entry.name)));
         }
         Ok(entry.path)
     }

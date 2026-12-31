@@ -92,7 +92,7 @@ impl RatingTagService {
         };
         let entry = library.get_file(library_id, path).await?;
         if MediaKind::of_name(&entry.name).is_none() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("only an image or a video can be rated or tagged: {}", entry.name)));
+            return Err(Error::new(ErrorKind::InvalidInput).with_public_message(format!("only an image or a video can be rated or tagged: {}", entry.name)));
         }
         Ok(entry.path)
     }
@@ -166,7 +166,7 @@ impl RatingTagService {
         tags.sort();
         tags.dedup();
         if tags.len() > Self::MAX_TAGS_PER_ENTRY {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("an entry can have at most {} tags", Self::MAX_TAGS_PER_ENTRY)));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("an entry can have at most {} tags", Self::MAX_TAGS_PER_ENTRY)));
         }
 
         let _write = self.consistency.write().await;

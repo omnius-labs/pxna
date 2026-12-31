@@ -23,7 +23,7 @@ impl PreferencesService {
     pub async fn get(&self) -> Result<Preferences> {
         match self.repo.read().await? {
             None => Ok(Preferences::default()),
-            Some(value) => serde_json::from_str(&value).map_err(|error| Error::from_error(error, ErrorKind::SerdeError).with_internal_message("stored preferences are unreadable")),
+            Some(value) => serde_json::from_str(&value).map_err(|error| Error::from_error(error, ErrorKind::SerdeError).with_message("stored preferences are unreadable")),
         }
     }
 

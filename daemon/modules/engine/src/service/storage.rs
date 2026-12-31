@@ -175,7 +175,7 @@ impl StorageService {
     pub async fn entry_cache_key(&self, path: &NestedPath) -> Result<Option<EntryCacheKey>> {
         let segments = path.iter().collect::<Vec<_>>();
         let Some((last, outer)) = segments.split_last() else {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("empty nested path"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("empty nested path"));
         };
         let Some((local_path, inner_archives)) = outer.split_first() else {
             return Ok(None);
@@ -296,7 +296,7 @@ impl StorageService {
     pub async fn resolve_entry(&self, path: &NestedPath, io: IoScope<'_>) -> Result<ResolvedStoragePath> {
         let segments = path.iter().collect::<Vec<_>>();
         let Some((last, outer)) = segments.split_last() else {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message("empty nested path"));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message("empty nested path"));
         };
         let Some((local_path, inner_archives)) = outer.split_first() else {
             return Ok(ResolvedStoragePath {
@@ -309,7 +309,7 @@ impl StorageService {
 
         let max_nested_depth = self.archive.options().max_nested_depth;
         if outer.len() > max_nested_depth {
-            return Err(Error::new(ErrorKind::LimitExceeded).with_internal_message(format!("archive nesting exceeds {max_nested_depth}: {path}")));
+            return Err(Error::new(ErrorKind::LimitExceeded).with_message(format!("archive nesting exceeds {max_nested_depth}: {path}")));
         }
 
         let mut driver = self.open_archive(local_path, io).await?;
@@ -334,7 +334,7 @@ impl StorageService {
     pub async fn open_archive(&self, local_path: &str, io: IoScope<'_>) -> Result<FileStorageArchive> {
         let source_entry = self.local.get_entry(local_path, SymlinkPolicy::Follow, io).await?;
         if !source_entry.is_file() {
-            return Err(Error::new(ErrorKind::UnsupportedType).with_internal_message(format!("not an archive file: {local_path}")));
+            return Err(Error::new(ErrorKind::UnsupportedType).with_message(format!("not an archive file: {local_path}")));
         }
         let fingerprint = SourceFingerprint::read(Path::new(local_path)).await?;
         let identity = ArchiveIdentity::from_local(local_path, &fingerprint);
@@ -353,13 +353,13 @@ impl StorageService {
     fn archive_open_error(error: Error, segment: &str) -> Error {
         let message = format!("cannot open as archive: {segment}: {}", error.message().unwrap_or_default());
         let kind = error.kind().clone();
-        Error::from_error(error, kind).with_internal_message(message)
+        Error::from_error(error, kind).with_message(message)
     }
 
     /// 変更系のための解決。archive の内側は書き込めない。
     fn resolve_writable<'a>(&'a self, path: &'a NestedPath) -> Result<(&'a dyn FileStorageDriver, &'a str)> {
         if path.rank() != 0 {
-            return Err(Error::new(ErrorKind::ReadOnly).with_internal_message(format!("path is inside an archive: {path}")));
+            return Err(Error::new(ErrorKind::ReadOnly).with_message(format!("path is inside an archive: {path}")));
         }
         Ok((self.local.as_ref(), path.as_str()))
     }

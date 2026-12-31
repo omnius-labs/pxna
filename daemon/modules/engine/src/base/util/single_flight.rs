@@ -131,19 +131,13 @@ where
             }
         };
 
-        shared.await.map_err(|error| Self::clone_error(&error))
+        shared.await.map_err(|error| error.copy_without_source())
     }
 
     /// 条件に合う key の登録を外す。処理は止めず、外した後に来た要求は新しい処理を始める。
     /// 外された処理が終わっても、後から登録された同じ key の処理は残る。
     pub fn forget(&self, matches: impl Fn(&K) -> bool) {
         self.flights.lock().retain(|key, _| !matches(key));
-    }
-
-    /// `Error` は clone できないため、待機者ごとに kind と message を写した値を作る。
-    fn clone_error(error: &Error) -> Error {
-        let message = error.message().map(str::to_string).unwrap_or_else(|| error.kind().to_string());
-        Error::new(error.kind().clone()).with_internal_message(message)
     }
 }
 
@@ -221,7 +215,7 @@ mod tests {
     #[tokio::test]
     async fn every_waiter_receives_the_kind_and_the_message_of_the_error() -> TestResult {
         let flights = flights();
-        let failed = || flights.run(1, async { Err(Error::new(ErrorKind::InvalidFormat).with_internal_message("broken")) });
+        let failed = || flights.run(1, async { Err(Error::new(ErrorKind::InvalidFormat).with_message("broken")) });
         let (first, second) = tokio::time::timeout(HANG, async { tokio::join!(failed(), failed()) }).await?;
         for error in [first.unwrap_err(), second.unwrap_err()] {
             assert_eq!((error.kind(), error.message()), (&ErrorKind::InvalidFormat, Some("broken")));

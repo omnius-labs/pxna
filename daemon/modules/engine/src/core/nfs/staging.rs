@@ -60,7 +60,7 @@ impl StagingArea {
     /// which removes the file. Opening the file and making the owner in two steps would leave a file without an owner in that case.
     pub async fn create(&self, dst: &Path) -> Result<StagingFile> {
         let (Some(dir), Some(_)) = (dst.parent(), dst.file_name()) else {
-            return Err(Error::new(ErrorKind::InvalidInput).with_internal_message(format!("destination names no file: {}", dst.display())));
+            return Err(Error::new(ErrorKind::InvalidInput).with_message(format!("destination names no file: {}", dst.display())));
         };
         if self.sweeps.lock().take_due(dir, Instant::now())
             && let Err(e) = self.sweep(dir).await
