@@ -11,7 +11,7 @@ use omnius_pxna_engine::service::storage::ConflictPolicy;
 use omnius_pxna_engine::service::{
     library::ReadRange,
     listing::{ListOptions, ListRequest, MarkSelection, PageKind, PageRequest, Place, Scope, ScopeEntry, ScopeListing, ScopeLocation, SummaryOptions},
-    timeline::{ScopeTimeline, ScopeTimelinePage, TimelineAnchor, TimelineCursor, TimelineIndex},
+    timeline::{ScopeTimeline, ScopeTimelinePage, TimelineAnchor, TimelineCursor, TimelineDate},
 };
 use omnius_pxna_interface::{apis, models, types::ByteArray};
 
@@ -432,7 +432,7 @@ impl ApiServer {
         } else if let Some(before) = &request.before {
             TimelineAnchor::Before(TimelineCursor::parse(before)?)
         } else if let Some(month) = &request.month {
-            TimelineIndex::month_end(month)?;
+            TimelineDate::month_end(month)?;
             TimelineAnchor::Month(month.clone())
         } else if let Some(around) = &request.around {
             let entry = ScopeLocation::from_request(around)?;

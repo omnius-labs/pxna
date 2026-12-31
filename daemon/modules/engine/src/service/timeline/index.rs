@@ -1,1203 +1,203 @@
-use std::{collections::HashMap, path::Path};
-
-use jiff::{Timestamp, civil::Date};
-use sqlx::{
-    Row as _, Sqlite, SqlitePool, Transaction,
-    query::Query,
-    sqlite::{SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqliteRow},
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
 };
 
-use omnius_core_migration::sqlite::{MigrationRequest, SqliteMigrator};
+use jiff::Timestamp;
 
-use crate::{prelude::*, service::listing::ExcludePatterns};
+use crate::prelude::*;
+use repo::{DatedEntry, RowSide, TimelineRepo};
 
-use super::{TimelineDate, TimelineZone};
+use super::{TimelineBatch, TimelineCursor, TimelineFileVersion, TimelineListedRow, TimelineReading, TimelineRow, TimelineZone, reading::TimelineSource};
 
-const DATABASE_FILE_NAME: &str = "index.db";
+mod repo;
 
-type SqliteQuery<'q> = Query<'q, Sqlite, SqliteArguments>;
+/// How many timeline dates are converted to another time zone in one transaction.
+const REZONE_BATCH: usize = 500;
 
-/// 1 つの問い合わせに並べる値の数。SQLite の上限より十分小さくする。
-const CHUNK: usize = 500;
-
-/// Keep the per-month counts in step with the rows of `timeline_entries` in the same transaction that adds, removes, or changes them.
+/// The timeline index, which holds the Entries of the timeline, the local files they belong to, the counts per month, and the state of aggregation.
 ///
-/// A count is held per Library, month, kind, and whether the Entry is inside an archive, that is, whether its path differs from its
-/// local file's. A count is raised by an upsert, since a conflict clause of a statement that fires a trigger overrides `INSERT OR IGNORE` in its
-/// body, and the upsert of a row is such a statement. The migrator splits statements on `;`, so triggers, whose bodies hold several statements,
-/// are created outside the migrations. They are created with `IF NOT EXISTS` after the migrations, and the migration that changed the key dropped the old ones.
-const TRIGGERS: &[&str] = &[
-    r#"
-CREATE TRIGGER IF NOT EXISTS timeline_entries_insert AFTER INSERT ON timeline_entries BEGIN
-    INSERT INTO timeline_months (library_id, month, kind, inside_archive, count)
-    VALUES (NEW.library_id, substr(NEW.date, 1, 7), NEW.kind, NEW.path <> NEW.file_path, 1)
-    ON CONFLICT (library_id, month, kind, inside_archive) DO UPDATE SET count = count + 1;
-END
-"#,
-    r#"
-CREATE TRIGGER IF NOT EXISTS timeline_entries_delete AFTER DELETE ON timeline_entries BEGIN
-    UPDATE timeline_months SET count = count - 1
-    WHERE library_id = OLD.library_id AND month = substr(OLD.date, 1, 7) AND kind = OLD.kind AND inside_archive = (OLD.path <> OLD.file_path);
-    DELETE FROM timeline_months
-    WHERE library_id = OLD.library_id AND month = substr(OLD.date, 1, 7) AND kind = OLD.kind AND inside_archive = (OLD.path <> OLD.file_path) AND count <= 0;
-END
-"#,
-    r#"
-CREATE TRIGGER IF NOT EXISTS timeline_entries_update AFTER UPDATE OF library_id, path, file_path, kind, date ON timeline_entries
-WHEN OLD.library_id <> NEW.library_id OR substr(OLD.date, 1, 7) <> substr(NEW.date, 1, 7) OR OLD.kind <> NEW.kind
-    OR (OLD.path <> OLD.file_path) <> (NEW.path <> NEW.file_path) BEGIN
-    UPDATE timeline_months SET count = count - 1
-    WHERE library_id = OLD.library_id AND month = substr(OLD.date, 1, 7) AND kind = OLD.kind AND inside_archive = (OLD.path <> OLD.file_path);
-    DELETE FROM timeline_months
-    WHERE library_id = OLD.library_id AND month = substr(OLD.date, 1, 7) AND kind = OLD.kind AND inside_archive = (OLD.path <> OLD.file_path) AND count <= 0;
-    INSERT INTO timeline_months (library_id, month, kind, inside_archive, count)
-    VALUES (NEW.library_id, substr(NEW.date, 1, 7), NEW.kind, NEW.path <> NEW.file_path, 1)
-    ON CONFLICT (library_id, month, kind, inside_archive) DO UPDATE SET count = count + 1;
-END
-"#,
-];
-
-/// タイムラインに並べる Entry の種類。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TimelineKind {
-    Image,
-    Video,
-}
-
-impl TimelineKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Image => "image",
-            Self::Video => "video",
-        }
-    }
-
-    fn parse(value: &str) -> Result<Self> {
-        match value {
-            "image" => Ok(Self::Image),
-            "video" => Ok(Self::Video),
-            _ => Err(Error::new(ErrorKind::InvalidFormat).with_message(format!("unknown timeline kind: {value}"))),
-        }
-    }
-}
-
-/// タイムラインに並べる Entry の行。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TimelineRow {
-    /// Library 相対パス。archive の内側は archive の path に内側の path を連結する。
-    pub path: String,
-    /// 行が属する local ファイル（最外の archive か、Entry 自身）の Library 相対パス。
-    pub file_path: String,
-    pub kind: TimelineKind,
-    pub date: TimelineDate,
-    pub size: u64,
-    pub modified: Option<Timestamp>,
-    pub readonly: bool,
-}
-
-impl TimelineRow {
-    fn from_row(row: &SqliteRow) -> Result<Self> {
-        let date: String = row.try_get("date")?;
-        let source: String = row.try_get("date_source")?;
-        let instant: Option<i64> = row.try_get("date_instant")?;
-        let kind: String = row.try_get("kind")?;
-        let size: i64 = row.try_get("size")?;
-        let modified: Option<i64> = row.try_get("modified_ns")?;
-        Ok(Self {
-            path: row.try_get("path")?,
-            file_path: row.try_get("file_path")?,
-            kind: TimelineKind::parse(&kind)?,
-            date: TimelineDate::parse(&date, &source, instant)?,
-            size: u64::try_from(size)?,
-            modified: modified.and_then(|nanos| Timestamp::from_nanosecond(i128::from(nanos)).ok()),
-            readonly: row.try_get("readonly")?,
-        })
-    }
-}
-
-/// 読み直しを省く判定に使う、local のファイルの値。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TimelineFileVersion {
-    /// 画像と動画のサイズと、更新時刻（UNIX 時刻のナノ秒）。
-    Media { size: u64, modified_ns: i64 },
-    /// archive の `ArchiveIdentity`。
-    Archive(String),
-}
-
-/// 集計が 1 回の書き込みで索引へ反映する内容。上から順に反映する。
-#[derive(Debug, Default)]
-pub(crate) struct TimelineBatch {
-    /// 読み直さなかったファイル。世代だけを記録する。
-    pub touched: Vec<String>,
-    /// 読み直したファイル。属する Entry の行をすべて消す。
-    pub replaced: Vec<String>,
-    /// ファイルの行と、読み直しを省く判定に使う値。今の世代を記録する。
-    pub files: Vec<(String, TimelineFileVersion)>,
-    /// 足す Entry の行。
-    pub rows: Vec<TimelineRow>,
-}
-
-impl TimelineBatch {
-    pub fn is_empty(&self) -> bool {
-        self.touched.is_empty() && self.replaced.is_empty() && self.files.is_empty() && self.rows.is_empty()
-    }
-}
-
-/// ページに並べる Entry の行と、その行の Library。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TimelineListedRow {
-    pub library: String,
-    pub row: TimelineRow,
-}
-
-impl TimelineListedRow {
-    /// Puts `rows` in the order of the sequence, newest timeline date first and then by Library id and path, keeps a row that several sources
-    /// read once, and keeps at most `limit` rows.
-    fn merge(mut rows: Vec<Self>, limit: usize) -> Vec<Self> {
-        rows.sort_by_cached_key(|listed| (std::cmp::Reverse(listed.row.date.text()), listed.library.clone(), listed.row.path.clone()));
-        rows.dedup_by(|later, earlier| later.library == earlier.library && later.row.path == earlier.row.path);
-        rows.truncate(limit);
-        rows
-    }
-
-    fn from_row(row: &SqliteRow) -> Result<Self> {
-        Ok(Self {
-            library: row.try_get("library_id")?,
-            row: TimelineRow::from_row(row)?,
-        })
-    }
-}
-
-/// ページの位置。ページの端の Entry の並びの日時、Library、Library 相対パスの組である。
-///
-/// 並びの日時が同じ Entry は、Library の id、Library 相対パスの順に並べる。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TimelineCursor {
-    pub date: String,
-    pub library: String,
-    pub path: String,
-}
-
-impl TimelineCursor {
-    const DATE_LENGTH: usize = "YYYY-MM-DDTHH:MM:SS".len();
-
-    /// 並びの日時の 19 文字に Library の id と Library 相対パスを続けた文字列から作る。
-    ///
-    /// Library の id は `/` を含まないので、日時の後の最初の `/` から後が Library 相対パスである。
-    pub fn parse(value: &str) -> Result<Self> {
-        let invalid = || Error::new(ErrorKind::InvalidInput).with_message("invalid timeline cursor");
-        let date = value.get(..Self::DATE_LENGTH).ok_or_else(invalid)?;
-        let rest = value.get(Self::DATE_LENGTH..).ok_or_else(invalid)?;
-        TimelineDate::parse(date, "exif", None).map_err(|_| invalid())?;
-        let slash = rest.find('/').ok_or_else(invalid)?;
-        let (library, path) = rest.split_at(slash);
-        if library.is_empty() {
-            return Err(invalid());
-        }
-        Ok(Self {
-            date: date.to_string(),
-            library: library.to_string(),
-            path: path.to_string(),
-        })
-    }
-
-    pub fn encode(&self) -> String {
-        format!("{}{}{}", self.date, self.library, self.path)
-    }
-}
-
-/// どこからページを読むか。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TimelineAnchor {
-    /// 最も新しい Entry から。
-    Newest,
-    /// cursor より古い Entry。
-    After(TimelineCursor),
-    /// cursor より新しい Entry。
-    Before(TimelineCursor),
-    /// `YYYY-MM` の月の、最も新しい Entry から。その月が空なら、それより古い Entry から。
-    Month(String),
-    /// Library の、Library 相対パスの Entry を中央に含む範囲。
-    Around { library: String, path: String },
-}
-
-/// One location of a reading: a Library with its root or a path in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TimelineLocation {
-    library: String,
-    /// The Library-relative path with its leading `/` and without a trailing one, or `/` for the root.
-    path: String,
-    /// Whether the location is an archive or a path inside one, which reads every row under it.
-    in_archive: bool,
-}
-
-impl TimelineLocation {
-    pub fn new(library: &str, path: &str, in_archive: bool) -> Self {
-        let trimmed = path.trim_matches('/');
-        Self {
-            library: library.to_string(),
-            path: if trimmed.is_empty() { "/".to_string() } else { format!("/{trimmed}") },
-            in_archive,
-        }
-    }
-
-    fn is_root(&self) -> bool {
-        self.path == "/"
-    }
-
-    /// Whether this location is an archive or inside one and `other` is in the same Library at or under its path, so that reading this location with the descendants
-    /// reads every row of `other` too.
-    pub fn reads_every_row_under(&self, other: &Self) -> bool {
-        self.in_archive && self.library == other.library && (other.path == self.path || other.path.starts_with(&format!("{}/", self.path)))
-    }
-}
-
-/// What a reading of the index keeps from the locations' rows: the Scope's locations and choices, and the kinds of the Filter.
-///
-/// A location that is the root of a Library reads the Library's rows, and any other location the rows under its path. Locations are not expected to
-/// overlap, since the caller drops the locations that another location covers; a location given twice is read once.
-#[derive(Debug, Clone)]
-pub struct TimelineReading {
-    locations: Vec<TimelineLocation>,
-    /// Whether the descendants of the locations are read, and not only their direct children.
-    recursive: bool,
-    /// Whether the archives found under the locations are read. A location that is in an archive reads that archive's inside regardless.
-    inside_archives: bool,
-    /// The kinds to keep. None given keeps both images and videos.
-    kinds: Vec<TimelineKind>,
-    /// The exclusion patterns that apply to each Library, whose matches and the rows under an excluded folder are left out.
-    excludes: HashMap<String, ExcludePatterns>,
-}
-
-impl TimelineReading {
-    pub fn new(locations: Vec<TimelineLocation>, recursive: bool, inside_archives: bool, kinds: Vec<TimelineKind>) -> Self {
-        Self {
-            locations,
-            recursive,
-            inside_archives,
-            kinds,
-            excludes: HashMap::new(),
-        }
-    }
-
-    /// The reading that leaves out the rows matched by `excludes` and the rows under a folder they exclude. Their per-month counts are counted from the rows,
-    /// since no count per Library can leave them out.
-    pub fn with_excludes(mut self, excludes: HashMap<String, ExcludePatterns>) -> Self {
-        self.excludes = excludes;
-        self
-    }
-
-    /// The Libraries of the locations, which may repeat.
-    pub fn libraries(&self) -> impl Iterator<Item = &str> {
-        self.locations.iter().map(|location| location.library.as_str())
-    }
-
-    /// Whether every location is the root of a Library, the descendants are read, and no pattern is excluded, so that the counts held per Library can answer.
-    fn is_whole_libraries(&self) -> bool {
-        self.recursive && self.excludes.values().all(ExcludePatterns::is_empty) && self.locations.iter().all(TimelineLocation::is_root)
-    }
-
-    /// The queries that read this: the Library roots together, which the date order serves, and every other location by its path.
-    ///
-    /// A location that is a root reads by the date order only when the descendants are read, since direct children are found by the path.
-    fn sources(&self) -> Result<Vec<TimelineSource>> {
-        if self.locations.is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("at least one location is needed"));
-        }
-        let mut roots = Vec::<String>::new();
-        let mut paths = Vec::<&TimelineLocation>::new();
-        for location in &self.locations {
-            if location.is_root() && self.recursive {
-                if !roots.contains(&location.library) {
-                    roots.push(location.library.clone());
-                }
-            } else if !paths.contains(&location) {
-                paths.push(location);
-            }
-        }
-        let mut sources = Vec::new();
-        if !roots.is_empty() {
-            sources.push(TimelineSource::new(roots, None, self, false));
-        }
-        for location in paths {
-            sources.push(TimelineSource::new(vec![location.library.clone()], Some(&location.path), self, location.in_archive));
-        }
-        Ok(sources)
-    }
-}
-
-/// One query's worth of a reading: the Libraries it reads, the range of paths under a location, and the conditions on the rows.
-struct TimelineSource {
-    libraries: Vec<String>,
-    /// The lower and upper bounds of the paths under the location's path, which the location itself is not among. None for a whole Library.
-    range: Option<(String, String)>,
-    /// With direct children only, the position in a path, counting from 1, where the part after the location's path begins.
-    direct_from: Option<i64>,
-    /// Whether only rows whose path is their local file's are read, which leaves out the insides of archives.
-    outside_only: bool,
-    kinds: Vec<TimelineKind>,
-    /// The exclusion patterns of the Libraries this source reads.
-    excludes: HashMap<String, ExcludePatterns>,
-}
-
-impl TimelineSource {
-    fn new(libraries: Vec<String>, path: Option<&str>, reading: &TimelineReading, in_archive: bool) -> Self {
-        let path = path.map(|path| path.trim_end_matches('/')).filter(|path| !path.is_empty());
-        let mut kinds = reading.kinds.clone();
-        kinds.dedup();
-        let excludes = reading
-            .excludes
-            .iter()
-            .filter(|(library, _)| libraries.contains(library))
-            .map(|(library, patterns)| (library.clone(), patterns.clone()))
-            .collect();
-        Self {
-            libraries,
-            // `/` is followed by `0` in the order of bytes, so the paths under `path` are exactly those from `path/` up to `path0`.
-            range: path.map(|path| (format!("{path}/"), format!("{path}0"))),
-            direct_from: (!reading.recursive).then(|| path.map_or(2, |path| path.chars().count() as i64 + 2)),
-            // A location in an archive reads every row under it, whether or not the Scope reads the insides of archives.
-            outside_only: !reading.inside_archives && !in_archive,
-            kinds: if kinds.len() >= 2 { Vec::new() } else { kinds },
-            excludes,
-        }
-    }
-
-    /// The condition on the rows. The values are bound by `bind`, in the same order.
-    fn condition(&self) -> String {
-        let mut parts = vec![format!("library_id IN ({})", vec!["?"; self.libraries.len()].join(", "))];
-        if self.range.is_some() {
-            parts.push("(path >= ? AND path < ?)".to_string());
-        }
-        if self.direct_from.is_some() {
-            parts.push("instr(substr(path, ?), '/') = 0".to_string());
-        }
-        if self.outside_only {
-            parts.push("path = file_path".to_string());
-        }
-        if let [kind] = self.kinds.as_slice() {
-            parts.push(format!("kind = '{}'", kind.as_str()));
-        }
-        parts.join(" AND ")
-    }
-
-    fn bind<'q>(&'q self, query: SqliteQuery<'q>) -> SqliteQuery<'q> {
-        let mut query = self.libraries.iter().fold(query, |query, id| query.bind(id.as_str()));
-        if let Some((lower, upper)) = &self.range {
-            query = query.bind(lower.as_str()).bind(upper.as_str());
-        }
-        if let Some(from) = self.direct_from {
-            query = query.bind(from);
-        }
-        query
-    }
-
-    /// Whether a row is left out by the patterns of its Library.
-    fn is_excluded(&self, row: &TimelineListedRow) -> bool {
-        self.is_excluded_path(&row.library, &row.row.path)
-    }
-
-    fn is_excluded_path(&self, library: &str, path: &str) -> bool {
-        self.excludes.get(library).is_some_and(|patterns| patterns.is_excluded(path))
-    }
-}
-
-impl TimelineSource {
-    /// The rows older than `cursor`, or the newest rows without one, newest first, at most `limit`.
-    async fn older(&self, db: &SqlitePool, cursor: Option<&TimelineCursor>, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let mut raw_limit = limit;
-        loop {
-            let rows = self.older_raw(db, cursor, raw_limit).await?;
-            let exhausted = rows.len() < raw_limit;
-            let rows = rows.into_iter().filter(|row| !self.is_excluded(row)).take(limit).collect::<Vec<_>>();
-            if rows.len() >= limit || exhausted {
-                return Ok(rows);
-            }
-            raw_limit = raw_limit.saturating_mul(2);
-        }
-    }
-
-    async fn older_raw(&self, db: &SqlitePool, cursor: Option<&TimelineCursor>, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let mut sql = format!("SELECT {} FROM timeline_entries WHERE {}", TimelineIndex::COLUMNS, self.condition());
-        if cursor.is_some() {
-            sql = format!("{sql} AND {}", TimelineIndex::OLDER_THAN_CURSOR);
-        }
-        let mut query = self.bind(sqlx::query(sqlx::AssertSqlSafe(format!("{sql} {} LIMIT ?", TimelineIndex::NEWEST_FIRST))));
-        if let Some(cursor) = cursor {
-            query = TimelineIndex::bind_cursor(query, cursor);
-        }
-        let rows = query.bind(i64::try_from(limit)?).fetch_all(db).await?;
-        rows.iter().map(TimelineListedRow::from_row).collect()
-    }
-
-    /// The rows before `date`, newest first, at most `limit`.
-    async fn older_than_date(&self, db: &SqlitePool, date: &str, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        let mut raw_limit = limit;
-        loop {
-            let rows = self.older_than_date_raw(db, date, raw_limit).await?;
-            let exhausted = rows.len() < raw_limit;
-            let rows = rows.into_iter().filter(|row| !self.is_excluded(row)).take(limit).collect::<Vec<_>>();
-            if rows.len() >= limit || exhausted {
-                return Ok(rows);
-            }
-            raw_limit = raw_limit.saturating_mul(2);
-        }
-    }
-
-    async fn older_than_date_raw(&self, db: &SqlitePool, date: &str, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        let sql = format!(
-            "SELECT {} FROM timeline_entries WHERE {} AND date < ? {} LIMIT ?",
-            TimelineIndex::COLUMNS,
-            self.condition(),
-            TimelineIndex::NEWEST_FIRST
-        );
-        let rows = self
-            .bind(sqlx::query(sqlx::AssertSqlSafe(sql)))
-            .bind(date)
-            .bind(i64::try_from(limit)?)
-            .fetch_all(db)
-            .await?;
-        rows.iter().map(TimelineListedRow::from_row).collect()
-    }
-
-    /// The rows newer than `cursor` that are nearest to it, at most `limit`, newest first.
-    async fn newer(&self, db: &SqlitePool, cursor: &TimelineCursor, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        let mut raw_limit = limit;
-        loop {
-            let rows = self.newer_raw(db, cursor, raw_limit).await?;
-            let exhausted = rows.len() < raw_limit;
-            let mut rows = rows.into_iter().filter(|row| !self.is_excluded(row)).take(limit).collect::<Vec<_>>();
-            if rows.len() >= limit || exhausted {
-                rows.reverse();
-                return Ok(rows);
-            }
-            raw_limit = raw_limit.saturating_mul(2);
-        }
-    }
-
-    async fn newer_raw(&self, db: &SqlitePool, cursor: &TimelineCursor, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let sql = format!(
-            "SELECT {} FROM timeline_entries WHERE {} AND {} {} LIMIT ?",
-            TimelineIndex::COLUMNS,
-            self.condition(),
-            TimelineIndex::NEWER_THAN_CURSOR,
-            TimelineIndex::OLDEST_FIRST
-        );
-        let query = TimelineIndex::bind_cursor(self.bind(sqlx::query(sqlx::AssertSqlSafe(sql))), cursor);
-        let rows = query.bind(i64::try_from(limit)?).fetch_all(db).await?;
-        rows.iter().map(TimelineListedRow::from_row).collect()
-    }
-
-    /// Whether the source has a row on the side of `cursor` that `than_cursor` names.
-    async fn exists(&self, db: &SqlitePool, than_cursor: &str, cursor: &TimelineCursor) -> Result<bool> {
-        let mut raw_limit = 1;
-        loop {
-            let sql = format!(
-                "SELECT {} FROM timeline_entries WHERE {} AND {than_cursor} {} LIMIT ?",
-                TimelineIndex::COLUMNS,
-                self.condition(),
-                TimelineIndex::NEWEST_FIRST
-            );
-            let rows = TimelineIndex::bind_cursor(self.bind(sqlx::query(sqlx::AssertSqlSafe(sql))), cursor)
-                .bind(i64::try_from(raw_limit)?)
-                .fetch_all(db)
-                .await?;
-            let exhausted = rows.len() < raw_limit;
-            for row in &rows {
-                let row = TimelineListedRow::from_row(row)?;
-                if !self.is_excluded(&row) {
-                    return Ok(true);
-                }
-            }
-            if exhausted {
-                return Ok(false);
-            }
-            raw_limit = raw_limit.saturating_mul(2);
-        }
-    }
-
-    /// The row at `path` of `library` when this source reads it.
-    async fn row(&self, db: &SqlitePool, library: &str, path: &str) -> Result<Option<TimelineListedRow>> {
-        let sql = format!(
-            "SELECT {} FROM timeline_entries WHERE {} AND library_id = ? AND path = ?",
-            TimelineIndex::COLUMNS,
-            self.condition()
-        );
-        let row = self.bind(sqlx::query(sqlx::AssertSqlSafe(sql))).bind(library).bind(path).fetch_optional(db).await?;
-        row.as_ref()
-            .map(TimelineListedRow::from_row)
-            .transpose()
-            .map(|row| row.filter(|row| !self.is_excluded(row)))
-    }
-}
-
-/// Library 相対パスとその配下を指す範囲。Library のルートはすべてを指す。
-struct PathRange {
-    exact: String,
-    lower: String,
-    upper: String,
-}
-
-impl PathRange {
-    fn of(path: &str) -> Option<Self> {
-        let path = path.trim_end_matches('/');
-        if path.is_empty() {
-            return None;
-        }
-        // `/` の次の文字は `0` なので、`path/` で始まる文字列はすべて `path/` 以上 `path0` 未満に入る。
-        Some(Self {
-            exact: path.to_string(),
-            lower: format!("{path}/"),
-            upper: format!("{path}0"),
-        })
-    }
-
-    /// `column` が範囲に入る条件。引数は `exact`、`lower`、`upper` の順に bind する。
-    fn condition(column: &str) -> String {
-        format!("({column} = ? OR ({column} >= ? AND {column} < ?))")
-    }
-}
-
-/// タイムラインに並べる Entry、ファイル、月ごとの件数、集計の状態を持つ SQLite の索引。
+/// It decides what a reading of several locations with exclusion patterns comes to, and `TimelineRepo` runs the SQL.
 pub struct TimelineIndex {
-    db: SqlitePool,
+    repo: TimelineRepo,
 }
 
 impl TimelineIndex {
     pub(crate) async fn open(dir: &Path) -> Result<Self> {
-        tokio::fs::create_dir_all(dir).await?;
-        let options = SqliteConnectOptions::new()
-            .filename(dir.join(DATABASE_FILE_NAME))
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(std::time::Duration::from_secs(30));
-        let db = SqlitePool::connect_with(options).await?;
-        Self::migrate(&db).await?;
-        Ok(Self { db })
+        Ok(Self {
+            repo: TimelineRepo::open(dir).await?,
+        })
     }
 
-    async fn migrate(db: &SqlitePool) -> Result<()> {
-        SqliteMigrator::migrate(db, Self::migrations()).await?;
-        for trigger in TRIGGERS {
-            sqlx::query(sqlx::AssertSqlSafe(*trigger)).execute(db).await?;
-        }
-        Ok(())
-    }
+    // ---- State of aggregation ----
 
-    fn migrations() -> Vec<MigrationRequest> {
-        vec![
-            MigrationRequest {
-                name: "2026-10-14_timeline_index".to_string(),
-                queries: r#"
-CREATE TABLE timeline_files (
-    library_id TEXT NOT NULL,
-    path TEXT NOT NULL,
-    size INTEGER,
-    modified_ns INTEGER,
-    archive_identity TEXT,
-    generation INTEGER NOT NULL,
-    PRIMARY KEY (library_id, path)
-) WITHOUT ROWID;
-CREATE TABLE timeline_entries (
-    library_id TEXT NOT NULL,
-    path TEXT NOT NULL,
-    file_path TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('image', 'video')),
-    date TEXT NOT NULL,
-    date_source TEXT NOT NULL,
-    date_instant INTEGER,
-    size INTEGER NOT NULL,
-    modified_ns INTEGER,
-    readonly INTEGER NOT NULL,
-    PRIMARY KEY (library_id, path)
-) WITHOUT ROWID;
-CREATE INDEX timeline_entries_order ON timeline_entries (library_id, date DESC, path);
-CREATE INDEX timeline_entries_file ON timeline_entries (library_id, file_path);
-CREATE TABLE timeline_months (
-    library_id TEXT NOT NULL,
-    month TEXT NOT NULL,
-    count INTEGER NOT NULL,
-    PRIMARY KEY (library_id, month)
-) WITHOUT ROWID;
-CREATE TABLE timeline_scans (
-    library_id TEXT NOT NULL PRIMARY KEY,
-    generation INTEGER NOT NULL,
-    completed_at INTEGER
-) WITHOUT ROWID;
-CREATE TABLE timeline_settings (
-    key TEXT NOT NULL PRIMARY KEY,
-    value TEXT NOT NULL
-) WITHOUT ROWID;
-"#
-                .to_string(),
-            },
-            MigrationRequest {
-                // Library を横断して並びの日時の順に読むので、並びの索引の先頭を日時にする。
-                name: "2026-10-24_timeline_cross_library_order".to_string(),
-                queries: r#"
-DROP INDEX timeline_entries_order;
-CREATE INDEX timeline_entries_date ON timeline_entries (date DESC, library_id, path);
-"#
-                .to_string(),
-            },
-            MigrationRequest {
-                // Hold the per-month counts per kind and whether the Entry is inside an archive, recounted from the rows without
-                // aggregating again. The triggers of the old key are dropped here, including on a new file, which has none yet,
-                // and `TRIGGERS` creates the new ones after the migrations.
-                name: "2026-11-23_timeline_month_counts_by_kind".to_string(),
-                queries: r#"
-DROP TRIGGER IF EXISTS timeline_entries_insert;
-DROP TRIGGER IF EXISTS timeline_entries_delete;
-DROP TRIGGER IF EXISTS timeline_entries_update;
-CREATE TABLE timeline_month_counts (
-    library_id TEXT NOT NULL,
-    month TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    inside_archive INTEGER NOT NULL,
-    count INTEGER NOT NULL,
-    PRIMARY KEY (library_id, month, kind, inside_archive)
-) WITHOUT ROWID;
-INSERT INTO timeline_month_counts (library_id, month, kind, inside_archive, count)
-SELECT library_id, substr(date, 1, 7), kind, path <> file_path, COUNT(*) FROM timeline_entries
-GROUP BY library_id, substr(date, 1, 7), kind, path <> file_path;
-DROP TABLE timeline_months;
-ALTER TABLE timeline_month_counts RENAME TO timeline_months;
-"#
-                .to_string(),
-            },
-        ]
-    }
-
-    /// 書き込みのトランザクションを始める。
-    ///
-    /// 複数の Library の集計が同じ索引へ同時に書くので、始めから書き込みのロックを取る。読み取りから始めると、
-    /// ほかの書き込みの後に書き込みへ移るときに busy の待ちを経ずに `SQLITE_BUSY` で失敗し、その Library の集計が止まる。
-    async fn write(&self) -> Result<Transaction<'static, Sqlite>> {
-        Ok(self.db.begin_with("BEGIN IMMEDIATE").await?)
-    }
-
-    // ---- 集計の状態 ----
-
-    /// 今の世代。全体の集計をまだ始めていなければ 0 である。
+    /// The current generation, which is 0 when no full aggregation has begun.
     pub async fn generation(&self, library: &str) -> Result<i64> {
-        let generation: Option<i64> = sqlx::query_scalar("SELECT generation FROM timeline_scans WHERE library_id = ?")
-            .bind(library)
-            .fetch_optional(&self.db)
-            .await?;
-        Ok(generation.unwrap_or(0))
+        Ok(self.repo.generation(library).await?.unwrap_or(0))
     }
 
-    /// 全体の集計を始め、進めた世代を返す。
+    /// Begins a full aggregation and returns its generation.
     pub(crate) async fn begin_scan(&self, library: &str) -> Result<i64> {
-        let generation: i64 = sqlx::query_scalar(
-            "INSERT INTO timeline_scans (library_id, generation) VALUES (?, 1) ON CONFLICT (library_id) DO UPDATE SET generation = generation + 1 RETURNING generation",
-        )
-        .bind(library)
-        .fetch_one(&self.db)
-        .await?;
-        Ok(generation)
+        self.repo.begin_scan(library).await
     }
 
     pub(crate) async fn complete_scan(&self, library: &str, at: Timestamp) -> Result<()> {
-        sqlx::query("UPDATE timeline_scans SET completed_at = ? WHERE library_id = ?")
-            .bind(i64::try_from(at.as_nanosecond()).ok())
-            .bind(library)
-            .execute(&self.db)
-            .await?;
-        Ok(())
+        self.repo.complete_scan(library, at).await
     }
 
-    /// 最後に全体の集計を終えた時刻。
+    /// When the last full aggregation finished.
     pub async fn completed_at(&self, library: &str) -> Result<Option<Timestamp>> {
-        let completed: Option<Option<i64>> = sqlx::query_scalar("SELECT completed_at FROM timeline_scans WHERE library_id = ?")
-            .bind(library)
-            .fetch_optional(&self.db)
-            .await?;
-        Ok(completed.flatten().and_then(|nanos| Timestamp::from_nanosecond(i128::from(nanos)).ok()))
+        self.repo.completed_at(library).await
     }
 
-    /// ファイルの行を 1 つでも持つか。
+    /// Whether the index holds any file of the Library.
     pub async fn has_files(&self, library: &str) -> Result<bool> {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM timeline_files WHERE library_id = ?)")
-            .bind(library)
-            .fetch_one(&self.db)
-            .await?;
-        Ok(exists)
+        self.repo.has_files(library).await
     }
 
-    // ---- 書き込み ----
+    // ---- Writing ----
 
-    /// ファイルの行の、読み直しを省く判定に使う値。行のないファイルは結果に含めない。
+    /// The versions of the files at `paths` when they were read. A file that the index does not hold is not in the result.
     pub async fn versions(&self, library: &str, paths: &[String]) -> Result<HashMap<String, TimelineFileVersion>> {
-        let mut versions = HashMap::with_capacity(paths.len());
-        for chunk in paths.chunks(CHUNK) {
-            let sql = format!(
-                "SELECT path, size, modified_ns, archive_identity FROM timeline_files WHERE library_id = ? AND path IN ({})",
-                vec!["?"; chunk.len()].join(", ")
-            );
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(library);
-            for path in chunk {
-                query = query.bind(path);
-            }
-            for row in query.fetch_all(&self.db).await? {
-                let path: String = row.try_get("path")?;
-                let identity: Option<String> = row.try_get("archive_identity")?;
-                let size: Option<i64> = row.try_get("size")?;
-                let modified_ns: Option<i64> = row.try_get("modified_ns")?;
-                let version = match (identity, size, modified_ns) {
-                    (Some(identity), _, _) => TimelineFileVersion::Archive(identity),
-                    (None, Some(size), Some(modified_ns)) => TimelineFileVersion::Media {
-                        size: u64::try_from(size)?,
-                        modified_ns,
-                    },
-                    _ => continue,
-                };
-                versions.insert(path, version);
-            }
-        }
-        Ok(versions)
+        self.repo.versions(library, paths).await
     }
 
-    /// 集計の結果を 1 つのトランザクションで書き込む。
-    ///
-    /// 記録する世代は、渡された世代と今の世代の大きい方にする。範囲の集計が古い世代のまま書いても、行の世代が後退せず、
-    /// 全体の集計の掃除で消されない。
+    /// Writes the results of aggregation at once. A generation older than the current one is recorded as the current one.
     pub(crate) async fn apply(&self, library: &str, generation: i64, batch: &TimelineBatch) -> Result<()> {
-        let mut tx = self.write().await?;
-        let current: Option<i64> = sqlx::query_scalar("SELECT generation FROM timeline_scans WHERE library_id = ?")
-            .bind(library)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let generation = generation.max(current.unwrap_or(0));
-        for chunk in batch.touched.chunks(CHUNK) {
-            let sql = format!(
-                "UPDATE timeline_files SET generation = ? WHERE library_id = ? AND path IN ({})",
-                vec!["?"; chunk.len()].join(", ")
-            );
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(generation).bind(library);
-            for path in chunk {
-                query = query.bind(path);
-            }
-            query.execute(&mut *tx).await?;
-        }
-        for path in &batch.replaced {
-            sqlx::query("DELETE FROM timeline_entries WHERE library_id = ? AND file_path = ?")
-                .bind(library)
-                .bind(path)
-                .execute(&mut *tx)
-                .await?;
-        }
-        for (path, version) in &batch.files {
-            let (size, modified_ns, identity) = match version {
-                TimelineFileVersion::Media { size, modified_ns } => (Some(i64::try_from(*size)?), Some(*modified_ns), None),
-                TimelineFileVersion::Archive(identity) => (None, None, Some(identity.as_str())),
-            };
-            sqlx::query(
-                r#"
-INSERT INTO timeline_files (library_id, path, size, modified_ns, archive_identity, generation) VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT (library_id, path) DO UPDATE SET
-    size = excluded.size, modified_ns = excluded.modified_ns, archive_identity = excluded.archive_identity, generation = excluded.generation
-"#,
-            )
-            .bind(library)
-            .bind(path)
-            .bind(size)
-            .bind(modified_ns)
-            .bind(identity)
-            .bind(generation)
-            .execute(&mut *tx)
-            .await?;
-        }
-        for row in &batch.rows {
-            Self::insert_row(&mut tx, library, row).await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        self.repo.apply(library, generation, batch).await
     }
 
-    async fn insert_row(tx: &mut Transaction<'_, Sqlite>, library: &str, row: &TimelineRow) -> Result<()> {
-        sqlx::query(
-            r#"
-INSERT INTO timeline_entries (library_id, path, file_path, kind, date, date_source, date_instant, size, modified_ns, readonly)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (library_id, path) DO UPDATE SET
-    file_path = excluded.file_path, kind = excluded.kind, date = excluded.date, date_source = excluded.date_source,
-    date_instant = excluded.date_instant, size = excluded.size, modified_ns = excluded.modified_ns, readonly = excluded.readonly
-"#,
-        )
-        .bind(library)
-        .bind(&row.path)
-        .bind(&row.file_path)
-        .bind(row.kind.as_str())
-        .bind(row.date.text())
-        .bind(row.date.source.as_str())
-        .bind(row.date.instant_nanos())
-        .bind(i64::try_from(row.size)?)
-        .bind(row.modified.and_then(|time| i64::try_from(time.as_nanosecond()).ok()))
-        .bind(row.readonly)
-        .execute(&mut **tx)
-        .await?;
-        Ok(())
-    }
-
-    /// `path` とその配下のファイルの行と、それらに属する Entry の行を消す。
+    /// Deletes the files at `path` and under it with their Entries.
     pub(crate) async fn remove(&self, library: &str, path: &str) -> Result<()> {
-        let mut tx = self.write().await?;
-        Self::remove_in(&mut tx, library, path).await?;
-        tx.commit().await?;
-        Ok(())
+        self.repo.remove(library, path).await
     }
 
-    async fn remove_in(tx: &mut Transaction<'_, Sqlite>, library: &str, path: &str) -> Result<()> {
-        let Some(range) = PathRange::of(path) else {
-            sqlx::query("DELETE FROM timeline_entries WHERE library_id = ?").bind(library).execute(&mut **tx).await?;
-            sqlx::query("DELETE FROM timeline_files WHERE library_id = ?").bind(library).execute(&mut **tx).await?;
-            return Ok(());
-        };
-        let sql = format!("DELETE FROM timeline_entries WHERE library_id = ? AND {}", PathRange::condition("file_path"));
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(library)
-            .bind(&range.exact)
-            .bind(&range.lower)
-            .bind(&range.upper)
-            .execute(&mut **tx)
-            .await?;
-        let sql = format!("DELETE FROM timeline_files WHERE library_id = ? AND {}", PathRange::condition("path"));
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(library)
-            .bind(&range.exact)
-            .bind(&range.lower)
-            .bind(&range.upper)
-            .execute(&mut **tx)
-            .await?;
-        Ok(())
-    }
-
-    /// `src` とその配下の行の path を `dst` へ付け替え、世代を、付け替えた時点の世代 N を表す `-(N + 1)` にする。`dst` に残っていた行は先に消す。
+    /// Moves the files at `src` and under it, with their Entries, to `dst`, replacing what is there. They are unconfirmed until a range aggregation
+    /// decides again whether the timeline takes them and records a generation, and `sweep` deletes the ones that none confirmed.
     ///
-    /// 世代が負の行は、範囲の集計が対象かを判定し直して世代を記録するまで、未確認として扱う（`sweep`）。
-    ///
-    /// 付け替えた、読み終えた archive のファイルの Library 相対パスを返す。読み終えていない archive（identity が空）は含めず、読み直しの対象のまま残す。`ArchiveIdentity` は path から決まるため、呼び出し側が計算し直す。
+    /// Returns the Library-relative paths of the moved archives that were read to the end. An `ArchiveIdentity` depends on the path, so the caller
+    /// computes it again. An unfinished archive is not among them, and stays to be read again.
     pub(crate) async fn rename(&self, library: &str, src: &str, dst: &str) -> Result<Vec<String>> {
-        let (Some(src_range), Some(dst_range)) = (PathRange::of(src), PathRange::of(dst)) else {
-            return Err(Error::new(ErrorKind::InvalidInput).with_message("cannot rename the library root"));
-        };
-        let mut tx = self.write().await?;
-        Self::remove_in(&mut tx, library, &dst_range.exact).await?;
-
-        let offset = i64::try_from(src_range.exact.chars().count() + 1)?;
-        let sql = format!(
-            "UPDATE timeline_files SET path = ? || substr(path, ?), generation = -(COALESCE((SELECT generation FROM timeline_scans WHERE library_id = ?), 0) + 1) WHERE library_id = ? AND {}",
-            PathRange::condition("path")
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(&dst_range.exact)
-            .bind(offset)
-            .bind(library)
-            .bind(library)
-            .bind(&src_range.exact)
-            .bind(&src_range.lower)
-            .bind(&src_range.upper)
-            .execute(&mut *tx)
-            .await?;
-        let sql = format!(
-            "UPDATE timeline_entries SET path = ? || substr(path, ?), file_path = ? || substr(file_path, ?) WHERE library_id = ? AND {}",
-            PathRange::condition("file_path")
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(&dst_range.exact)
-            .bind(offset)
-            .bind(&dst_range.exact)
-            .bind(offset)
-            .bind(library)
-            .bind(&src_range.exact)
-            .bind(&src_range.lower)
-            .bind(&src_range.upper)
-            .execute(&mut *tx)
-            .await?;
-
-        let sql = format!(
-            "SELECT path FROM timeline_files WHERE library_id = ? AND archive_identity IS NOT NULL AND archive_identity <> '' AND {}",
-            PathRange::condition("path")
-        );
-        let archives: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(library)
-            .bind(&dst_range.exact)
-            .bind(&dst_range.lower)
-            .bind(&dst_range.upper)
-            .fetch_all(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(archives)
+        self.repo.rename(library, src, dst).await
     }
 
+    /// Records the identity of an archive that was read to the end. An unfinished archive stays unfinished.
     pub(crate) async fn set_archive_identity(&self, library: &str, path: &str, identity: &str) -> Result<()> {
-        sqlx::query("UPDATE timeline_files SET archive_identity = ? WHERE library_id = ? AND path = ? AND archive_identity IS NOT NULL AND archive_identity <> ''")
-            .bind(identity)
-            .bind(library)
-            .bind(path)
-            .execute(&self.db)
-            .await?;
-        Ok(())
+        self.repo.set_archive_identity(library, path, identity).await
     }
 
-    /// 走査した範囲のうち、古い世代のファイルの行と、それに属する Entry の行を消す。
-    ///
-    /// 世代が負の行は、名前の変更で付け替えた直後の、まだ判定し直していない行である。付け替えた時点の世代 N を `-(N + 1)` で持つ。
-    /// 全体の集計は、集計を始める前に付け替えた行（N が `generation` より小さい行）だけを消し、集計の最中に付け替えた行を残す。
-    /// 範囲の集計（`scoped`）は、範囲の中の判定し直しを担うので、集計を始めたときまでに付け替えた行（N が `generation` 以下の行）を消す。
+    /// Deletes the files in the scanned range that the aggregation did not see, with their Entries. A full aggregation keeps the files moved while it
+    /// ran, and a range aggregation (`scoped`) deletes the moved files that it did not confirm.
     pub(crate) async fn sweep(&self, library: &str, scope: &str, generation: i64, scoped: bool) -> Result<()> {
-        const STALE: &str = "((generation >= 0 AND generation < ?) OR (generation < 0 AND -generation - 1 < ?))";
-        let pending = if scoped { generation + 1 } else { generation };
-        let mut tx = self.write().await?;
-        match PathRange::of(scope) {
-            None => {
-                let sql = format!("DELETE FROM timeline_entries WHERE library_id = ? AND file_path IN (SELECT path FROM timeline_files WHERE library_id = ? AND {STALE})");
-                sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .bind(library)
-                    .bind(library)
-                    .bind(generation)
-                    .bind(pending)
-                    .execute(&mut *tx)
-                    .await?;
-                let sql = format!("DELETE FROM timeline_files WHERE library_id = ? AND {STALE}");
-                sqlx::query(sqlx::AssertSqlSafe(sql)).bind(library).bind(generation).bind(pending).execute(&mut *tx).await?;
-            }
-            Some(range) => {
-                let stale = format!("SELECT path FROM timeline_files WHERE library_id = ? AND {STALE} AND {}", PathRange::condition("path"));
-                let sql = format!("DELETE FROM timeline_entries WHERE library_id = ? AND file_path IN ({stale})");
-                sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .bind(library)
-                    .bind(library)
-                    .bind(generation)
-                    .bind(pending)
-                    .bind(&range.exact)
-                    .bind(&range.lower)
-                    .bind(&range.upper)
-                    .execute(&mut *tx)
-                    .await?;
-                let sql = format!("DELETE FROM timeline_files WHERE library_id = ? AND {STALE} AND {}", PathRange::condition("path"));
-                sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .bind(library)
-                    .bind(generation)
-                    .bind(pending)
-                    .bind(&range.exact)
-                    .bind(&range.lower)
-                    .bind(&range.upper)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(())
+        self.repo.sweep(library, scope, generation, scoped).await
     }
 
-    // ---- タイムゾーン ----
+    // ---- Date rules and time zone ----
 
     /// When the date detection rules differ from the recorded ones, delete every Library's rows so the next aggregation rereads them.
     ///
     /// A missing record means the rows were indexed by a version without date rules. If rules are configured now,
     /// those rows must be reread even though there is nothing to compare the new list against.
     pub(crate) async fn reset_for_date_rules(&self, rules: &str, has_rules: bool) -> Result<()> {
-        let recorded: Option<String> = sqlx::query_scalar("SELECT value FROM timeline_settings WHERE key = 'date_rules'")
-            .fetch_optional(&self.db)
-            .await?;
+        let recorded = self.repo.date_rules().await?;
         if recorded.as_deref() == Some(rules) {
             return Ok(());
         }
-
-        let mut tx = self.write().await?;
-        if recorded.is_some() || has_rules {
-            sqlx::query("DELETE FROM timeline_entries").execute(&mut *tx).await?;
-            sqlx::query("DELETE FROM timeline_files").execute(&mut *tx).await?;
-            sqlx::query("DELETE FROM timeline_months").execute(&mut *tx).await?;
-            sqlx::query("UPDATE timeline_scans SET completed_at = NULL").execute(&mut *tx).await?;
-        }
-        sqlx::query("INSERT INTO timeline_settings (key, value) VALUES ('date_rules', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
-            .bind(rules)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(())
+        self.repo.set_date_rules(rules, recorded.is_some() || has_rules).await
     }
 
-    /// 並びの日時を直したタイムゾーンが `zone` と違えば、元の瞬間を持つ並びの日時をすべて直し、記録を書き換える。
+    /// When the timeline dates are in another time zone than `zone`, converts every one that has its original instant, and records the zone.
     pub(crate) async fn rezone(&self, zone: &TimelineZone) -> Result<()> {
-        let recorded: Option<String> = sqlx::query_scalar("SELECT value FROM timeline_settings WHERE key = 'time_zone'")
-            .fetch_optional(&self.db)
-            .await?;
+        let recorded = self.repo.time_zone().await?;
         if recorded.as_deref() == Some(zone.name()) {
             return Ok(());
         }
         if recorded.is_some() {
-            let mut last: Option<(String, String)> = None;
-            loop {
-                let rows = match &last {
-                    None => sqlx::query(
-                        "SELECT library_id, path, date, date_source, date_instant FROM timeline_entries WHERE date_instant IS NOT NULL ORDER BY library_id, path LIMIT ?",
-                    )
-                    .bind(CHUNK as i64)
-                    .fetch_all(&self.db)
-                    .await?,
-                    Some((library, path)) => sqlx::query(
-                        "SELECT library_id, path, date, date_source, date_instant FROM timeline_entries WHERE date_instant IS NOT NULL AND (library_id > ?1 OR (library_id = ?1 AND path > ?2)) ORDER BY library_id, path LIMIT ?3",
-                    )
-                    .bind(library)
-                    .bind(path)
-                    .bind(CHUNK as i64)
-                    .fetch_all(&self.db)
-                    .await?,
-                };
-                let Some(tail) = rows.last() else {
-                    break;
-                };
-                last = Some((tail.try_get("library_id")?, tail.try_get("path")?));
-                let mut tx = self.write().await?;
-                for row in &rows {
-                    let library: String = row.try_get("library_id")?;
-                    let path: String = row.try_get("path")?;
-                    let date: String = row.try_get("date")?;
-                    let source: String = row.try_get("date_source")?;
-                    let instant: Option<i64> = row.try_get("date_instant")?;
-                    let rezoned = TimelineDate::parse(&date, &source, instant)?.in_zone(zone).text();
-                    if rezoned != date {
-                        sqlx::query("UPDATE timeline_entries SET date = ? WHERE library_id = ? AND path = ?")
-                            .bind(rezoned)
-                            .bind(library)
-                            .bind(path)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
-                }
-                tx.commit().await?;
-            }
+            self.convert_dates(zone).await?;
         }
-        sqlx::query("INSERT INTO timeline_settings (key, value) VALUES ('time_zone', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
-            .bind(zone.name())
-            .execute(&self.db)
-            .await?;
-        Ok(())
+        self.repo.set_time_zone(zone.name()).await
     }
 
-    // ---- 読み出し ----
+    async fn convert_dates(&self, zone: &TimelineZone) -> Result<()> {
+        let mut last: Option<DatedEntry> = None;
+        loop {
+            let entries = self.repo.dates_with_instant(last.as_ref(), REZONE_BATCH).await?;
+            let Some(tail) = entries.last().cloned() else {
+                return Ok(());
+            };
+            let converted = entries
+                .into_iter()
+                .filter_map(|entry| {
+                    let date = entry.date.in_zone(zone);
+                    (date.text() != entry.date.text()).then_some(DatedEntry { date, ..entry })
+                })
+                .collect::<Vec<_>>();
+            self.repo.update_dates(&converted).await?;
+            last = Some(tail);
+        }
+    }
+
+    // ---- Reading ----
 
     /// The number of rows of `reading` in each month, newest month first, without the months that have none. `reading` has at least one location.
     ///
-    /// When every location is a Library root and the descendants are read, these are the sums of the counts held per Library, month, kind, and
-    /// inside-archive, over the kinds kept and, unless the insides of archives are read, over rows outside archives. Otherwise the rows that
-    /// the same reading returns are counted, which costs the rows under the locations, so the locations must not overlap, since a row two locations read
-    /// would be counted twice.
+    /// For whole Libraries these are the counts that the index holds. Otherwise the rows that the same reading returns are counted, which costs the rows
+    /// under the locations, so the locations must not overlap, since a row two locations read would be counted twice.
     pub async fn count_months(&self, reading: &TimelineReading) -> Result<Vec<(String, u64)>> {
-        let sources = reading.sources()?;
-        let rows = if reading.is_whole_libraries() {
-            let [source] = sources.as_slice() else {
-                return Err(Error::new(ErrorKind::UnexpectedError).with_message("the roots of a reading are one source"));
+        let mut months = BTreeMap::<String, u64>::new();
+        for source in reading.sources()? {
+            let counts = if reading.is_whole_libraries() {
+                self.repo.held_month_counts(&source).await?
+            } else if source.has_excludes() {
+                self.count_included_rows(&source).await?
+            } else {
+                self.repo.counted_month_counts(&source).await?
             };
-            let mut conditions = vec![format!("library_id IN ({})", vec!["?"; source.libraries.len()].join(", ")), "count > 0".to_string()];
-            if let [kind] = source.kinds.as_slice() {
-                conditions.push(format!("kind = '{}'", kind.as_str()));
+            for (month, count) in counts {
+                *months.entry(month).or_default() += count;
             }
-            if source.outside_only {
-                conditions.push("inside_archive = 0".to_string());
-            }
-            let sql = format!("SELECT month, SUM(count) AS count FROM timeline_months WHERE {} GROUP BY month", conditions.join(" AND "));
-            let query = source.libraries.iter().fold(sqlx::query(sqlx::AssertSqlSafe(sql)), |query, id| query.bind(id.as_str()));
-            query.fetch_all(&self.db).await?
-        } else if reading.excludes.values().any(|patterns| !patterns.is_empty()) {
-            let mut months = std::collections::BTreeMap::<String, u64>::new();
-            for source in &sources {
-                let sql = format!("SELECT substr(date, 1, 7) AS month, library_id, path FROM timeline_entries WHERE {}", source.condition());
-                for row in source.bind(sqlx::query(sqlx::AssertSqlSafe(sql))).fetch_all(&self.db).await? {
-                    let library: String = row.try_get("library_id")?;
-                    let path: String = row.try_get("path")?;
-                    if !source.is_excluded_path(&library, &path) {
-                        *months.entry(row.try_get("month")?).or_default() += 1;
-                    }
-                }
-            }
-            return Ok(months.into_iter().rev().collect());
-        } else {
-            let mut rows = Vec::new();
-            for source in &sources {
-                let sql = format!(
-                    "SELECT substr(date, 1, 7) AS month, COUNT(*) AS count FROM timeline_entries WHERE {} GROUP BY substr(date, 1, 7)",
-                    source.condition()
-                );
-                rows.extend(source.bind(sqlx::query(sqlx::AssertSqlSafe(sql))).fetch_all(&self.db).await?);
-            }
-            rows
-        };
-        let mut months = std::collections::BTreeMap::<String, u64>::new();
-        for row in &rows {
-            let count: i64 = row.try_get("count")?;
-            *months.entry(row.try_get("month")?).or_default() += u64::try_from(count)?;
         }
         Ok(months.into_iter().rev().filter(|(_, count)| *count > 0).collect())
     }
 
-    /// The rows of `paths` in `library`, found by the primary key in batches. A path without a row is not in the result.
-    pub async fn rows_of(&self, library: &str, paths: &[String]) -> Result<HashMap<String, TimelineRow>> {
-        let mut rows = HashMap::with_capacity(paths.len());
-        for chunk in paths.chunks(CHUNK) {
-            let sql = format!(
-                "SELECT {} FROM timeline_entries WHERE library_id = ? AND path IN ({})",
-                Self::COLUMNS,
-                vec!["?"; chunk.len()].join(", ")
-            );
-            let query = chunk
-                .iter()
-                .fold(sqlx::query(sqlx::AssertSqlSafe(sql)).bind(library), |query, path| query.bind(path.as_str()));
-            for row in query.fetch_all(&self.db).await? {
-                let row = TimelineRow::from_row(&row)?;
-                rows.insert(row.path.clone(), row);
+    /// Counts the rows that the patterns of `source` do not leave out, by reading the path of every row.
+    async fn count_included_rows(&self, source: &TimelineSource) -> Result<Vec<(String, u64)>> {
+        let mut months = BTreeMap::<String, u64>::new();
+        for (month, library, path) in self.repo.months_of_rows(source).await? {
+            if !source.is_excluded(&library, &path) {
+                *months.entry(month).or_default() += 1;
             }
         }
-        Ok(rows)
+        Ok(months.into_iter().collect())
     }
 
-    const COLUMNS: &'static str = "library_id, path, file_path, kind, date, date_source, date_instant, size, modified_ns, readonly";
-
-    /// 並びの順。索引 `timeline_entries_date` の順と同じにする。
-    const NEWEST_FIRST: &'static str = "ORDER BY date DESC, library_id ASC, path ASC";
-    const OLDEST_FIRST: &'static str = "ORDER BY date ASC, library_id DESC, path DESC";
-
-    /// cursor より古い Entry の条件。引数は日時、日時、Library、Library 相対パスの順に bind する。
-    const OLDER_THAN_CURSOR: &'static str = "(date < ? OR (date = ? AND (library_id, path) > (?, ?)))";
-    /// cursor より新しい Entry の条件。引数は `OLDER_THAN_CURSOR` と同じ順に bind する。
-    const NEWER_THAN_CURSOR: &'static str = "(date > ? OR (date = ? AND (library_id, path) < (?, ?)))";
+    /// The rows of `paths` in `library`, by path. A path without a row is not in the result.
+    pub async fn rows_of(&self, library: &str, paths: &[String]) -> Result<HashMap<String, TimelineRow>> {
+        let rows = self.repo.rows_of(library, paths).await?;
+        Ok(rows.into_iter().map(|row| (row.path.clone(), row)).collect())
+    }
 
     /// The rows of `reading` older than `cursor`, or the newest rows without one, newest first, at most `limit`. `reading` has at least one location.
     pub async fn older_rows(&self, reading: &TimelineReading, cursor: Option<&TimelineCursor>, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        self.older(&reading.sources()?, cursor, limit).await
+        self.nearest_rows(reading, cursor.map_or(RowSide::Newest, RowSide::OlderThan), limit).await
     }
 
     /// The `limit` rows of `reading` newer than `cursor` that are nearest to it, newest first.
     pub async fn newer_rows(&self, reading: &TimelineReading, cursor: &TimelineCursor, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        self.newer(&reading.sources()?, cursor, limit).await
+        self.nearest_rows(reading, RowSide::NewerThan(cursor), limit).await
     }
 
     /// The rows of `reading` dated before `date`, newest first, at most `limit`.
     pub async fn older_than_date_rows(&self, reading: &TimelineReading, date: &str, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        let mut rows = Vec::new();
-        for source in reading.sources()? {
-            rows.extend(source.older_than_date(&self.db, date, limit).await?);
-        }
-        Ok(TimelineListedRow::merge(rows, limit))
+        self.nearest_rows(reading, RowSide::OlderThanDate(date), limit).await
     }
 
     /// The row at `path` of `library` when `reading` reads it.
     pub async fn row_of(&self, reading: &TimelineReading, library: &str, path: &str) -> Result<Option<TimelineListedRow>> {
         for source in reading.sources()? {
-            if let Some(row) = source.row(&self.db, library, path).await? {
+            if let Some(row) = self.repo.row(&source, library, path).await?
+                && !source.is_excluded(library, path)
+            {
                 return Ok(Some(row));
             }
         }
@@ -1206,62 +206,61 @@ ON CONFLICT (library_id, path) DO UPDATE SET
 
     /// Whether `reading` has a row newer than `cursor`.
     pub async fn exists_newer(&self, reading: &TimelineReading, cursor: &TimelineCursor) -> Result<bool> {
-        self.exists(&reading.sources()?, Self::NEWER_THAN_CURSOR, cursor).await
+        self.exists(reading, RowSide::NewerThan(cursor)).await
     }
 
     /// Whether `reading` has a row older than `cursor`.
     pub async fn exists_older(&self, reading: &TimelineReading, cursor: &TimelineCursor) -> Result<bool> {
-        self.exists(&reading.sources()?, Self::OLDER_THAN_CURSOR, cursor).await
+        self.exists(reading, RowSide::OlderThan(cursor)).await
     }
 
-    /// Rows older than `cursor`, or the newest rows without one, merged from every source, newest first.
-    async fn older(&self, sources: &[TimelineSource], cursor: Option<&TimelineCursor>, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        let mut rows = Vec::new();
-        for source in sources {
-            rows.extend(source.older(&self.db, cursor, limit).await?);
-        }
-        Ok(TimelineListedRow::merge(rows, limit))
-    }
-
-    /// The `limit` rows newer than `cursor` that are nearest to it, merged from every source, newest first.
-    async fn newer(&self, sources: &[TimelineSource], cursor: &TimelineCursor, limit: usize) -> Result<Vec<TimelineListedRow>> {
-        let mut rows = Vec::new();
-        for source in sources {
-            rows.extend(source.newer(&self.db, cursor, limit).await?);
-        }
-        let merged = TimelineListedRow::merge(rows, usize::MAX);
-        let skipped = merged.len().saturating_sub(limit);
-        Ok(merged.into_iter().skip(skipped).collect())
-    }
-
-    /// Whether any source has a row on the side of `cursor` that `than_cursor` names.
-    async fn exists(&self, sources: &[TimelineSource], than_cursor: &str, cursor: &TimelineCursor) -> Result<bool> {
-        for source in sources {
-            if source.exists(&self.db, than_cursor, cursor).await? {
+    async fn exists(&self, reading: &TimelineReading, side: RowSide<'_>) -> Result<bool> {
+        for source in reading.sources()? {
+            if !self.included_rows(&source, side, 1).await?.is_empty() {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn bind_cursor<'q>(query: SqliteQuery<'q>, cursor: &'q TimelineCursor) -> SqliteQuery<'q> {
-        query.bind(&cursor.date).bind(&cursor.date).bind(&cursor.library).bind(&cursor.path)
+    /// The `limit` rows on `side` that are nearest to its position, merged from every source of `reading`, newest first.
+    async fn nearest_rows(&self, reading: &TimelineReading, side: RowSide<'_>, limit: usize) -> Result<Vec<TimelineListedRow>> {
+        let mut rows = Vec::new();
+        for source in reading.sources()? {
+            rows.extend(self.included_rows(&source, side, limit).await?);
+        }
+        let mut rows = TimelineListedRow::merge(rows);
+        match side {
+            // The nearest of the newer rows are the oldest of them, which are last.
+            RowSide::NewerThan(_) => {
+                rows.drain(..rows.len().saturating_sub(limit));
+            }
+            RowSide::Newest | RowSide::OlderThan(_) | RowSide::OlderThanDate(_) => rows.truncate(limit),
+        }
+        Ok(rows)
     }
 
-    /// `YYYY-MM` の翌月の 1 日 0 時。その月の Entry はすべてこれより前に並ぶ。
-    pub fn month_end(month: &str) -> Result<String> {
-        let invalid = || Error::new(ErrorKind::InvalidInput).with_message("month must be YYYY-MM");
-        let first = Date::strptime("%Y-%m-%d", format!("{month}-01")).map_err(|_| invalid())?;
-        if month.len() != 7 {
-            return Err(invalid());
+    /// The `limit` rows of `source` on `side` that its patterns do not leave out, nearest first.
+    ///
+    /// The patterns are applied after the rows are read, so when they leave too few, twice as many rows are read until there are enough or no more.
+    async fn included_rows(&self, source: &TimelineSource, side: RowSide<'_>, limit: usize) -> Result<Vec<TimelineListedRow>> {
+        if limit == 0 {
+            return Ok(Vec::new());
         }
-        let next = if first.month() == 12 {
-            Date::new(first.year() + 1, 1, 1).ok()
-        } else {
-            Date::new(first.year(), first.month() + 1, 1).ok()
+        let mut read_limit = limit;
+        loop {
+            let read = self.repo.rows(source, side, read_limit).await?;
+            let is_exhausted = read.len() < read_limit;
+            let included = read
+                .into_iter()
+                .filter(|listed| !source.is_excluded(&listed.library, &listed.row.path))
+                .take(limit)
+                .collect::<Vec<_>>();
+            if included.len() >= limit || is_exhausted {
+                return Ok(included);
+            }
+            read_limit = read_limit.saturating_mul(2);
         }
-        .ok_or_else(invalid)?;
-        Ok(format!("{}T00:00:00", next.strftime("%Y-%m-%d")))
     }
 }
 
@@ -1269,7 +268,10 @@ ON CONFLICT (library_id, path) DO UPDATE SET
 mod tests {
     use testresult::TestResult;
 
-    use crate::service::timeline::TimelineDateSource;
+    use crate::service::{
+        listing::ExcludePatterns,
+        timeline::{TimelineDate, TimelineKind, TimelineLocation},
+    };
 
     use super::*;
 
@@ -1285,279 +287,6 @@ mod tests {
         }
     }
 
-    fn media(size: u64) -> TimelineFileVersion {
-        TimelineFileVersion::Media { size, modified_ns: 1 }
-    }
-
-    async fn index(dir: &tempfile::TempDir) -> Result<TimelineIndex> {
-        TimelineIndex::open(dir.path()).await
-    }
-
-    async fn insert(index: &TimelineIndex, rows: &[TimelineRow]) -> Result<()> {
-        insert_into(index, "lib", rows).await
-    }
-
-    async fn insert_into(index: &TimelineIndex, library: &str, rows: &[TimelineRow]) -> Result<()> {
-        let mut batch = TimelineBatch::default();
-        for row in rows {
-            if !batch.files.iter().any(|(path, _)| path == &row.file_path) {
-                batch.replaced.push(row.file_path.clone());
-                batch.files.push((row.file_path.clone(), media(1)));
-            }
-            batch.rows.push(row.clone());
-        }
-        index.apply(library, 1, &batch).await
-    }
-
-    /// Every row of the Library `lib`, of both kinds, the insides of archives included.
-    fn whole_library() -> TimelineReading {
-        reading(vec![location("lib", "/")], true, true, vec![])
-    }
-
-    async fn rows(index: &TimelineIndex) -> Result<Vec<TimelineListedRow>> {
-        index.older_rows(&whole_library(), None, 100).await
-    }
-
-    async fn paths(index: &TimelineIndex) -> Result<Vec<String>> {
-        Ok(rows(index).await?.into_iter().map(|listed| listed.row.path).collect())
-    }
-
-    async fn month_counts(index: &TimelineIndex) -> Result<Vec<(String, u64)>> {
-        index.count_months(&whole_library()).await
-    }
-
-    #[tokio::test]
-    async fn rename_moves_rows_and_reports_archives() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = index(&dir).await?;
-        insert(
-            &index,
-            &[
-                row("/old/a.jpg", "/old/a.jpg", "2024-01-01T00:00:00"),
-                row("/old/x.zip/b.jpg", "/old/x.zip", "2024-01-02T00:00:00"),
-                row("/older.jpg", "/older.jpg", "2024-01-03T00:00:00"),
-            ],
-        )
-        .await?;
-        let batch = TimelineBatch {
-            replaced: vec!["/old/x.zip".to_string()],
-            files: vec![("/old/x.zip".to_string(), TimelineFileVersion::Archive("id".to_string()))],
-            rows: vec![row("/old/x.zip/b.jpg", "/old/x.zip", "2024-01-02T00:00:00")],
-            ..Default::default()
-        };
-        index.apply("lib", 1, &batch).await?;
-
-        let archives = index.rename("lib", "/old", "/new").await?;
-        assert_eq!(archives, ["/new/x.zip"]);
-        let rows = rows(&index).await?;
-        assert_eq!(paths(&index).await?, ["/older.jpg", "/new/x.zip/b.jpg", "/new/a.jpg"], "`/older` is outside the range");
-        assert_eq!(rows[1].row.file_path, "/new/x.zip");
-        assert_eq!(rows[1].row.date.source, TimelineDateSource::Exif, "the date is not read again");
-
-        // A moved row is unconfirmed, so the sweep removes it unless the range aggregation touches it.
-        let batch = TimelineBatch {
-            touched: vec!["/new/a.jpg".to_string()],
-            ..Default::default()
-        };
-        index.apply("lib", 5, &batch).await?;
-        index.sweep("lib", "/new", 5, true).await?;
-        assert_eq!(paths(&index).await?, ["/older.jpg", "/new/a.jpg"]);
-        assert_eq!(month_counts(&index).await?, [("2024-01".to_string(), 2)]);
-        Ok(())
-    }
-
-    /// Concurrency: a range aggregation that started earlier must not make a row look unseen by a later full one.
-    #[tokio::test]
-    async fn a_stale_generation_does_not_make_rows_sweepable() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = index(&dir).await?;
-        let first = index.begin_scan("lib").await?;
-        assert_eq!(first, 1);
-        // A range aggregation that still has generation 0 writes after a full one started, and the row gets the current generation.
-        insert(&index, &[row("/late.jpg", "/late.jpg", "2024-01-01T00:00:00")]).await?;
-        let second = index.begin_scan("lib").await?;
-        let batch = TimelineBatch {
-            files: vec![("/late.jpg".to_string(), media(1))],
-            rows: vec![row("/late.jpg", "/late.jpg", "2024-01-01T00:00:00")],
-            replaced: vec!["/late.jpg".to_string()],
-            ..Default::default()
-        };
-        index.apply("lib", first, &batch).await?;
-        index.sweep("lib", "/", second, false).await?;
-        assert_eq!(paths(&index).await?, ["/late.jpg"]);
-        Ok(())
-    }
-
-    /// Concurrency: a move during a full aggregation must not lose the row.
-    #[tokio::test]
-    async fn renamed_rows_survive_a_full_sweep_started_before_and_die_in_the_scoped_one() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = index(&dir).await?;
-        insert(&index, &[row("/a.jpg", "/a.jpg", "2024-01-01T00:00:00")]).await?;
-        let scan = index.begin_scan("lib").await?;
-        // The move comes after the full aggregation has read the destination.
-        index.rename("lib", "/a.jpg", "/b.jpg").await?;
-        index.sweep("lib", "/", scan, false).await?;
-        assert_eq!(paths(&index).await?, ["/b.jpg"], "the full sweep keeps a row moved during the aggregation");
-        assert_eq!(month_counts(&index).await?, [("2024-01".to_string(), 1)]);
-
-        // A row that the range aggregation did not touch goes, because its new name is not one the timeline takes.
-        index.sweep("lib", "/b.jpg", scan, true).await?;
-        assert!(paths(&index).await?.is_empty());
-
-        // The next full aggregation removes a row that was moved before it and never confirmed.
-        insert(&index, &[row("/c.jpg", "/c.jpg", "2024-01-01T00:00:00")]).await?;
-        index.rename("lib", "/c.jpg", "/d.jpg").await?;
-        let next = index.begin_scan("lib").await?;
-        index.sweep("lib", "/", next, false).await?;
-        assert!(paths(&index).await?.is_empty());
-        Ok(())
-    }
-
-    /// Data loss: an interrupted read of an archive must not pass as a finished one.
-    #[tokio::test]
-    async fn a_partly_published_archive_is_swept_and_read_again() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = index(&dir).await?;
-        let first = index.begin_scan("lib").await?;
-        // The rows of an archive are published before it is read to the end, and its file row holds an empty value that matches no identity.
-        let partial = TimelineBatch {
-            replaced: vec!["/x.zip".to_string()],
-            files: vec![("/x.zip".to_string(), TimelineFileVersion::Archive(String::new()))],
-            rows: vec![row("/x.zip/1.jpg", "/x.zip", "2024-01-01T00:00:00")],
-            ..Default::default()
-        };
-        index.apply("lib", first, &partial).await?;
-        let versions = index.versions("lib", &["/x.zip".to_string()]).await?;
-        assert_ne!(versions.get("/x.zip"), Some(&TimelineFileVersion::Archive("real".to_string())), "the archive is read again");
-
-        // If the archive is gone after the interruption, the sweep of the next full aggregation removes its Entries and their count in the month.
-        let next = index.begin_scan("lib").await?;
-        index.sweep("lib", "/", next, false).await?;
-        assert!(paths(&index).await?.is_empty());
-        assert!(month_counts(&index).await?.is_empty());
-        Ok(())
-    }
-
-    /// Data loss: a rename must not turn an interrupted read into a finished one, or the rest of the archive never appears.
-    #[tokio::test]
-    async fn renaming_a_partly_published_archive_keeps_it_unfinished() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = index(&dir).await?;
-        let scan = index.begin_scan("lib").await?;
-        let partial = TimelineBatch {
-            replaced: vec!["/x.zip".to_string()],
-            files: vec![("/x.zip".to_string(), TimelineFileVersion::Archive(String::new()))],
-            rows: vec![row("/x.zip/1.jpg", "/x.zip", "2024-01-01T00:00:00")],
-            ..Default::default()
-        };
-        index.apply("lib", scan, &partial).await?;
-        let finished = TimelineBatch {
-            replaced: vec!["/y.zip".to_string()],
-            files: vec![("/y.zip".to_string(), TimelineFileVersion::Archive("done".to_string()))],
-            rows: vec![row("/y.zip/1.jpg", "/y.zip", "2024-01-01T00:00:00")],
-            ..Default::default()
-        };
-        index.apply("lib", scan, &finished).await?;
-
-        // An archive not read to the end gets no new identity, so it stays empty and is read again.
-        assert!(index.rename("lib", "/x.zip", "/x2.zip").await?.is_empty());
-        index.set_archive_identity("lib", "/x2.zip", "new").await?;
-        let versions = index.versions("lib", &["/x2.zip".to_string()]).await?;
-        assert_eq!(versions.get("/x2.zip"), Some(&TimelineFileVersion::Archive(String::new())));
-        // An archive read to the end gets the identity of its new path.
-        assert_eq!(index.rename("lib", "/y.zip", "/y2.zip").await?, ["/y2.zip"]);
-        Ok(())
-    }
-
-    /// Compatibility: an index written before date rules has no record of them. The test removes the record to make one.
-    #[tokio::test]
-    async fn reset_for_date_rules_clears_rows_when_the_record_is_missing() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = index(&dir).await?;
-        insert(&index, &[row("/a.jpg", "/a.jpg", "2024-01-01T00:00:00")]).await?;
-
-        index.reset_for_date_rules("[]", false).await?;
-        assert_eq!(paths(&index).await?, ["/a.jpg"], "no rules and no record keeps the rows");
-
-        // An index written before date rules existed has no record at all.
-        sqlx::query("DELETE FROM timeline_settings WHERE key = 'date_rules'").execute(&index.db).await?;
-        index.reset_for_date_rules(r#"[{"path":"**"}]"#, true).await?;
-        assert!(paths(&index).await?.is_empty());
-        assert!(month_counts(&index).await?.is_empty());
-        Ok(())
-    }
-
-    /// The triggers of the counts as they were before the counts were held per kind and inside-archive.
-    const OLD_TRIGGERS: &[&str] = &[
-        r#"
-CREATE TRIGGER timeline_entries_insert AFTER INSERT ON timeline_entries BEGIN
-    INSERT OR IGNORE INTO timeline_months (library_id, month, count) VALUES (NEW.library_id, substr(NEW.date, 1, 7), 0);
-    UPDATE timeline_months SET count = count + 1 WHERE library_id = NEW.library_id AND month = substr(NEW.date, 1, 7);
-END
-"#,
-        r#"
-CREATE TRIGGER timeline_entries_delete AFTER DELETE ON timeline_entries BEGIN
-    UPDATE timeline_months SET count = count - 1 WHERE library_id = OLD.library_id AND month = substr(OLD.date, 1, 7);
-    DELETE FROM timeline_months WHERE library_id = OLD.library_id AND month = substr(OLD.date, 1, 7) AND count <= 0;
-END
-"#,
-        r#"
-CREATE TRIGGER timeline_entries_update AFTER UPDATE OF library_id, date ON timeline_entries
-WHEN OLD.library_id <> NEW.library_id OR substr(OLD.date, 1, 7) <> substr(NEW.date, 1, 7) BEGIN
-    UPDATE timeline_months SET count = count - 1 WHERE library_id = OLD.library_id AND month = substr(OLD.date, 1, 7);
-    DELETE FROM timeline_months WHERE library_id = OLD.library_id AND month = substr(OLD.date, 1, 7) AND count <= 0;
-    INSERT OR IGNORE INTO timeline_months (library_id, month, count) VALUES (NEW.library_id, substr(NEW.date, 1, 7), 0);
-    UPDATE timeline_months SET count = count + 1 WHERE library_id = NEW.library_id AND month = substr(NEW.date, 1, 7);
-END
-"#,
-    ];
-
-    type MonthCount = (String, String, String, i64, i64);
-
-    /// The counts the index holds, as (library, month, kind, inside-archive, count).
-    async fn held_counts(index: &TimelineIndex) -> Result<Vec<MonthCount>> {
-        let rows = sqlx::query("SELECT library_id, month, kind, inside_archive, count FROM timeline_months ORDER BY library_id, month, kind, inside_archive")
-            .fetch_all(&index.db)
-            .await?;
-        rows.iter()
-            .map(|row| {
-                Ok((
-                    row.try_get("library_id")?,
-                    row.try_get("month")?,
-                    row.try_get("kind")?,
-                    row.try_get("inside_archive")?,
-                    row.try_get("count")?,
-                ))
-            })
-            .collect()
-    }
-
-    /// The rows counted by Library, month, kind, and whether their path differs from their local file's.
-    async fn counted_counts(index: &TimelineIndex) -> Result<Vec<MonthCount>> {
-        let rows = sqlx::query(
-            "SELECT library_id, substr(date, 1, 7) AS month, kind, path <> file_path AS inside_archive, COUNT(*) AS count FROM timeline_entries GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4",
-        )
-        .fetch_all(&index.db)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok((
-                    row.try_get("library_id")?,
-                    row.try_get("month")?,
-                    row.try_get("kind")?,
-                    row.try_get("inside_archive")?,
-                    row.try_get("count")?,
-                ))
-            })
-            .collect()
-    }
-
-    async fn assert_counts_equal_rows(index: &TimelineIndex) -> Result<()> {
-        assert_eq!(held_counts(index).await?, counted_counts(index).await?);
-        Ok(())
-    }
-
     fn video(path: &str, file_path: &str, date: &str) -> TimelineRow {
         TimelineRow {
             kind: TimelineKind::Video,
@@ -1565,136 +294,20 @@ END
         }
     }
 
-    /// Writes one row of Library `lib` as the upsert of aggregation does, without deleting the rows of its local file first.
-    async fn upsert(index: &TimelineIndex, row: TimelineRow) -> Result<()> {
-        let mut tx = index.write().await?;
-        TimelineIndex::insert_row(&mut tx, "lib", &row).await?;
-        tx.commit().await?;
-        Ok(())
+    async fn index(dir: &tempfile::TempDir) -> Result<TimelineIndex> {
+        TimelineIndex::open(dir.path()).await
     }
 
-    fn mixed_rows() -> Vec<TimelineRow> {
-        vec![
-            row("/a.jpg", "/a.jpg", "2024-01-01T00:00:00"),
-            row("/b.jpg", "/b.jpg", "2024-01-02T00:00:00"),
-            video("/c.mp4", "/c.mp4", "2024-01-03T00:00:00"),
-            row("/x.zip/1.jpg", "/x.zip", "2024-01-04T00:00:00"),
-            video("/x.zip/2.mp4", "/x.zip", "2024-02-05T00:00:00"),
-            row("/x.zip/3.jpg", "/x.zip", "2024-02-06T00:00:00"),
-            row("/d.jpg", "/d.jpg", "2024-02-07T00:00:00"),
-        ]
-    }
-
-    /// Compatibility: an index written with the old counts is migrated. The test builds that index with SQL.
-    #[tokio::test]
-    async fn an_index_with_the_old_counts_is_migrated_to_counts_equal_to_the_rows() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        // An index created by the code before the counts held the kind and inside-archive: the first two migrations and the old triggers.
-        let options = SqliteConnectOptions::new()
-            .filename(dir.path().join(DATABASE_FILE_NAME))
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal);
-        let old = SqlitePool::connect_with(options).await?;
-        SqliteMigrator::migrate(&old, TimelineIndex::migrations().into_iter().take(2).collect()).await?;
-        for trigger in OLD_TRIGGERS {
-            sqlx::query(sqlx::AssertSqlSafe(*trigger)).execute(&old).await?;
+    async fn insert_into(index: &TimelineIndex, library: &str, rows: &[TimelineRow]) -> Result<()> {
+        let mut batch = TimelineBatch::default();
+        for row in rows {
+            if !batch.files.iter().any(|(path, _)| path == &row.file_path) {
+                batch.replaced.push(row.file_path.clone());
+                batch.files.push((row.file_path.clone(), TimelineFileVersion::Media { size: 1, modified_ns: 1 }));
+            }
+            batch.rows.push(row.clone());
         }
-        for (library, row) in [("a", mixed_rows()), ("b", vec![row("/e.jpg", "/e.jpg", "2024-02-08T00:00:00")])]
-            .into_iter()
-            .flat_map(|(library, rows)| rows.into_iter().map(move |row| (library, row)))
-        {
-            sqlx::query("INSERT INTO timeline_entries (library_id, path, file_path, kind, date, date_source, size, readonly) VALUES (?, ?, ?, ?, ?, 'exif', 1, 0)")
-                .bind(library)
-                .bind(&row.path)
-                .bind(&row.file_path)
-                .bind(row.kind.as_str())
-                .bind(row.date.text())
-                .execute(&old)
-                .await?;
-        }
-        let before: Vec<(String, i64)> = sqlx::query_as("SELECT month, SUM(count) FROM timeline_months GROUP BY month ORDER BY month DESC")
-            .fetch_all(&old)
-            .await?;
-        assert_eq!(before, [("2024-02".to_string(), 4), ("2024-01".to_string(), 4)]);
-        old.close().await;
-
-        let index = TimelineIndex::open(dir.path()).await?;
-        assert_counts_equal_rows(&index).await?;
-        assert_eq!(held_counts(&index).await?.len(), 7, "per Library, month, kind, and inside-archive");
-        assert_eq!(
-            index.count_months(&reading(vec![location("a", "/"), location("b", "/")], true, true, vec![])).await?,
-            [("2024-02".to_string(), 4), ("2024-01".to_string(), 4)],
-            "the months of whole Libraries are what they were before the migration"
-        );
-        assert_eq!(
-            index.count_months(&reading(vec![location("a", "/")], true, true, vec![])).await?,
-            [("2024-02".to_string(), 3), ("2024-01".to_string(), 4)]
-        );
-
-        // The new triggers replaced the old ones and keep the counts afterwards.
-        insert_into(&index, "a", &[video("/y.zip/1.mp4", "/y.zip", "2024-03-01T00:00:00")]).await?;
-        index.remove("a", "/x.zip").await?;
-        assert_counts_equal_rows(&index).await?;
-        let triggers: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
-            .fetch_all(&index.db)
-            .await?;
-        assert_eq!(triggers, ["timeline_entries_delete", "timeline_entries_insert", "timeline_entries_update"]);
-
-        // Opening it again does not migrate again.
-        drop(index);
-        let index = TimelineIndex::open(dir.path()).await?;
-        assert_counts_equal_rows(&index).await?;
-        Ok(())
-    }
-
-    /// Data loss: the stored counts must not drift from the rows. The test reads and writes both with SQL.
-    #[tokio::test]
-    async fn counts_follow_deletes_redating_and_upserts() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let index = index(&dir).await?;
-        insert(&index, &mixed_rows()).await?;
-
-        // Re-dating moves a count to another month, whose count may exist already.
-        upsert(&index, row("/a.jpg", "/a.jpg", "2024-02-20T00:00:00")).await?;
-        assert_counts_equal_rows(&index).await?;
-        // An upsert that changes only the kind moves a count to the other kind.
-        upsert(&index, video("/b.jpg", "/b.jpg", "2024-01-02T00:00:00")).await?;
-        assert_counts_equal_rows(&index).await?;
-        // An upsert that changes only the local file moves a count between outside and inside an archive, in both directions.
-        upsert(&index, row("/d.jpg", "/d.zip", "2024-02-07T00:00:00")).await?;
-        assert_counts_equal_rows(&index).await?;
-        upsert(&index, row("/x.zip/1.jpg", "/x.zip/1.jpg", "2024-01-04T00:00:00")).await?;
-        assert_counts_equal_rows(&index).await?;
-        // Changing the date, kind, and local file at once, and changing nothing, both keep the counts.
-        upsert(&index, video("/c.mp4", "/c.zip", "2023-12-31T23:59:59")).await?;
-        upsert(&index, row("/x.zip/3.jpg", "/x.zip", "2024-02-06T00:00:00")).await?;
-        assert_counts_equal_rows(&index).await?;
-        // Rows that a re-read replaces through the batch are counted too.
-        insert(&index, &[row("/a.jpg", "/a.jpg", "2024-01-20T00:00:00"), video("/b.jpg", "/b.jpg", "2024-03-02T00:00:00")]).await?;
-        assert_counts_equal_rows(&index).await?;
-
-        // A rename keeps the Library, month, kind, and inside-archive of every row, and a Library change moves its rows.
-        index.rename("lib", "/x.zip", "/z.zip").await?;
-        assert_counts_equal_rows(&index).await?;
-        sqlx::query("UPDATE timeline_entries SET library_id = 'other' WHERE path = '/e.jpg' OR path = '/a.jpg'")
-            .execute(&index.db)
-            .await?;
-        assert_counts_equal_rows(&index).await?;
-
-        // A replaced archive and removed paths take their counts away, and a count that reaches 0 leaves no row.
-        let batch = TimelineBatch {
-            replaced: vec!["/z.zip".to_string()],
-            files: vec![("/z.zip".to_string(), TimelineFileVersion::Archive("id".to_string()))],
-            rows: vec![video("/z.zip/9.mp4", "/z.zip", "2022-05-05T00:00:00")],
-            ..Default::default()
-        };
-        index.apply("lib", 1, &batch).await?;
-        index.remove("lib", "/b.jpg").await?;
-        assert_counts_equal_rows(&index).await?;
-        assert!(held_counts(&index).await?.iter().all(|count| count.4 > 0));
-        index.remove("lib", "/").await?;
-        assert_counts_equal_rows(&index).await?;
-        Ok(())
+        index.apply(library, 1, &batch).await
     }
 
     fn location(library: &str, path: &str) -> TimelineLocation {
@@ -1754,6 +367,22 @@ END
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    /// Compatibility: an index written before date rules has no record of them, as a new one has none.
+    #[tokio::test]
+    async fn reset_for_date_rules_clears_rows_when_the_record_is_missing() -> TestResult {
+        for (rules, has_rules, kept) in [("[]", false, 1), (r#"[{"path":"**"}]"#, true, 0)] {
+            let dir = tempfile::tempdir()?;
+            let index = index(&dir).await?;
+            insert_into(&index, "lib", &[row("/a.jpg", "/a.jpg", "2024-01-01T00:00:00")]).await?;
+
+            index.reset_for_date_rules(rules, has_rules).await?;
+            let whole = reading(vec![location("lib", "/")], true, true, vec![]);
+            assert_eq!(read_all(&index, &whole).await?.len(), kept, "{rules}");
+            assert_eq!(index.count_months(&whole).await?.len(), kept, "{rules}");
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -1829,9 +458,9 @@ END
                 row(&path, &path, &format!("2024-01-0{day}T00:00:00"))
             })
             .collect::<Vec<_>>();
-        insert(&index, &rows).await?;
+        insert_into(&index, "lib", &rows).await?;
         let excludes = HashMap::from([("lib".to_string(), ExcludePatterns::parse(&["skip".to_string()])?)]);
-        let reading = whole_library().with_excludes(excludes);
+        let reading = reading(vec![location("lib", "/")], true, true, vec![]).with_excludes(excludes);
         let oldest = TimelineCursor {
             date: "2024-01-01T00:00:00".to_string(),
             library: "lib".to_string(),

@@ -20,28 +20,34 @@ use crate::{
     service::listing::{ListOptions, ListingSnapshot, NameIndex, SnapshotTimeline},
 };
 
+mod cursor;
 mod date;
 mod index;
+mod reading;
+mod row;
 mod rules;
 mod scanner;
 mod scope;
 
+pub use cursor::*;
 pub use date::*;
 pub use index::*;
+pub use reading::*;
+pub use row::*;
 pub use rules::*;
 pub use scanner::*;
 pub use scope::*;
 
-/// 定期の集計の時機を確かめる間隔。
+/// How often it is checked whether a periodic aggregation is due.
 const SCHEDULE_TICK: Duration = Duration::from_secs(60);
 
-/// タイムラインのタイムゾーン、集計の間隔と同時実行数。
+/// The time zone of the timeline, the interval of aggregation, and how much of it runs at once.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TimelineConfig {
-    /// 更新日時と `creation_time` を直す先の IANA の名前。省略時は `TZ` か OS の設定、どちらもなければ UTC にする。
+    /// The IANA name of the time zone that modification times and `creation_time` are converted to. By default it is that of `TZ` or the OS, or UTC without either.
     pub time_zone: Option<String>,
-    /// 最後に全体の集計を終えてから次の集計までの秒数。0 なら定期の集計を持たない。
+    /// How many seconds after a full aggregation finished the next one begins. With 0 there is no periodic aggregation.
     pub scan_interval_secs: u64,
     pub max_concurrent_extractions: usize,
     pub max_concurrent_probes: usize,
@@ -73,7 +79,7 @@ impl TimelineConfig {
     }
 }
 
-/// Library の集計の状態。
+/// The state of aggregation of a Library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineStatus {
     pub library_id: String,
@@ -89,7 +95,7 @@ pub struct ScanHandle {
     pub finished: tokio::sync::watch::Receiver<Option<std::result::Result<(), ErrorKind>>>,
 }
 
-/// Library ごとのタイムラインの索引を集計し、Library を横断したページと月ごとの件数、Library ごとの状態を返す。
+/// Aggregates the timeline index of each Library, and returns the pages and the counts per month across Libraries, and the state of each Library.
 pub struct TimelineService {
     libraries: Vec<LibraryConfig>,
     index: Arc<TimelineIndex>,
@@ -97,7 +103,7 @@ pub struct TimelineService {
     scanner: Arc<TimelineScanner>,
     interval: Option<Duration>,
     clock: Arc<dyn Clock + Send + Sync>,
-    /// 全体の集計を実行中の Library と、その処理したファイルの数。
+    /// The Libraries whose full aggregation is running, with the number of files each has processed.
     running: Mutex<HashMap<String, ScanHandle>>,
 }
 
@@ -137,9 +143,9 @@ impl TimelineService {
         }))
     }
 
-    /// 起動時の集計と、定期の集計を始める task を作る。
+    /// Starts the task that runs the aggregation at startup and the periodic one.
     ///
-    /// 起動時は、索引にファイルの行を持たない Library と、名前の索引が使えない Library を集計する。以後は、最後に集計を終えてから間隔が過ぎた Library を集計する。
+    /// At startup it aggregates the Libraries that have no file in the index and those whose name index is not usable, and after that those whose interval has passed since their last aggregation finished.
     pub fn start(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -185,7 +191,7 @@ impl TimelineService {
         })
     }
 
-    /// 全体の集計を始める。同じ Library の全体の集計が実行中なら、それを返す。
+    /// Starts a full aggregation, or returns the one of the same Library that is running.
     fn start_scan(self: &Arc<Self>, library: &LibraryConfig) -> ScanHandle {
         let (handle, finished) = {
             let mut running = self.running.lock();
@@ -232,7 +238,7 @@ impl TimelineService {
         Ok(())
     }
 
-    /// 要求を受けて全体の集計を始め、実行中の集計を返す。実行中の集計があれば、それに加わる。
+    /// Starts a full aggregation on request and returns it, or joins the one that is running.
     pub fn scan(self: &Arc<Self>, library_id: &str) -> Result<ScanHandle> {
         let library = self.library(library_id)?.clone();
         Ok(self.start_scan(&library))
@@ -262,7 +268,7 @@ impl TimelineService {
         snapshot.timeline(library_id, options, &self.index).await
     }
 
-    /// `library_ids` の Library をすべて返す。1 つでもなければ `NotFound` にする。
+    /// All the Libraries of `library_ids`. If one does not exist, it is `NotFound`.
     pub fn libraries(&self, library_ids: &[String]) -> Result<Vec<&LibraryConfig>> {
         library_ids.iter().map(|library_id| self.library(library_id)).collect()
     }
@@ -274,7 +280,7 @@ impl TimelineService {
             .ok_or_else(|| Error::new(ErrorKind::NotFound).with_message("library not found"))
     }
 
-    // ---- daemon 自身の変更 ----
+    // ---- The daemon's own changes ----
 
     /// Removes the rows of the Entry at `path` and everything under it, from the timeline and the name index, as a deletion arrives.
     /// It does not check whether the path exists, so a later Entry at the same path is never taken for the deleted one.
@@ -314,7 +320,7 @@ impl TimelineService {
         });
     }
 
-    /// 同じ Library の中の名前の変更と移動を、行の付け替えで反映する。並びの日時は読み直さない。
+    /// Applies a rename or a move within one Library by moving the rows. The timeline dates are not read again.
     pub(crate) async fn renamed(&self, library_id: &str, src: &str, dst: &str) -> Result<()> {
         let library = self.library(library_id)?;
         let lock = self.scanner.lock(&library.id);
@@ -346,7 +352,7 @@ impl TimelineService {
         self.scanner.scan(&target).await
     }
 
-    /// ほかの path の配下にある path を除く。
+    /// Leaves out the paths that are under another one.
     fn outermost(paths: &[String]) -> Vec<String> {
         let mut sorted = paths.to_vec();
         sorted.sort();
