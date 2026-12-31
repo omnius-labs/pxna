@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use omnius_core_base::clock::{Clock, FakeClockUtc};
 
 use crate::{
-    core::work::WorkBudget,
+    core::work::IoPools,
     model::{EntryForm, EntryMetadata},
 };
 
@@ -114,7 +114,7 @@ pub fn clock() -> Arc<FakeClockUtc> {
 /// Snapshots over a state directory of their own, which lives as long as the first value.
 pub async fn snapshots(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>) -> (tempfile::TempDir, Arc<ListingSnapshots>) {
     let dir = tempfile::tempdir().unwrap();
-    let snapshots = ListingSnapshots::open(config, clock, dir.path(), Arc::new(WorkBudget::default())).await;
+    let snapshots = ListingSnapshots::open(config, clock, dir.path(), Arc::new(IoPools::default())).await;
     (dir, snapshots)
 }
 

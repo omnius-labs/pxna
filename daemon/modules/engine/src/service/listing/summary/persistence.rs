@@ -15,7 +15,7 @@ use tracing::Instrument as _;
 use omnius_core_base::clock::Clock;
 
 use crate::{
-    core::work::{WorkBudget, WorkClass},
+    core::work::{IoPools, IoScope, WorkClass},
     perf_span,
     prelude::*,
     service::listing::{ListingConfig, ListingInvalidation},
@@ -54,7 +54,7 @@ enum PendingWrite {
 }
 
 struct PersistenceState {
-    budget: Arc<WorkBudget>,
+    io_pools: Arc<IoPools>,
     repo: SummaryRepo,
     usable: AtomicBool,
     config: ListingConfig,
@@ -71,7 +71,7 @@ pub(super) struct SummaryPersistence {
 }
 
 impl SummaryPersistence {
-    pub async fn open(dir: &Path, config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, epochs: Arc<SummaryEpochs>, budget: Arc<WorkBudget>) -> Option<Self> {
+    pub async fn open(dir: &Path, config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, epochs: Arc<SummaryEpochs>, io_pools: Arc<IoPools>) -> Option<Self> {
         let repo = match SummaryRepo::open(dir.join("summary.db")).await {
             Ok(repo) => repo,
             Err(error) => {
@@ -80,7 +80,7 @@ impl SummaryPersistence {
             }
         };
         let state = Arc::new(PersistenceState {
-            budget,
+            io_pools,
             repo,
             usable: AtomicBool::new(true),
             config,
@@ -185,10 +185,9 @@ impl PersistenceState {
         let expected_key = key.clone();
         let capacity = self.config.snapshot_capacity_entries;
         let snapshot = self
-            .budget
-            .io()
-            .ticket(WorkClass::Foreground)
-            .acquire()
+            .io_pools
+            .files()
+            .acquire(IoScope::detached(WorkClass::Foreground))
             .await?
             .run_blocking(move || -> Result<SummarySnapshot> {
                 if hex::encode(digest(&SHA256, &payload).as_ref()) != checksum {
@@ -231,7 +230,7 @@ impl PersistenceState {
             return Ok(());
         };
 
-        let _background = self.budget.io().ticket(WorkClass::Background).acquire().await?;
+        let _background = self.io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await?;
         let _gate = self.gate.lock().await;
         // The encoding and the waits take time, so what was checked before them is checked again.
         let now = self.clock.now();
@@ -263,7 +262,7 @@ impl PersistenceState {
             return Ok(());
         };
 
-        let _background = self.budget.io().ticket(WorkClass::Background).acquire().await?;
+        let _background = self.io_pools.files().acquire(IoScope::detached(WorkClass::Background)).await?;
         let _gate = self.gate.lock().await;
         if !self.is_current(key, epoch) {
             return Ok(());
@@ -274,10 +273,9 @@ impl PersistenceState {
     /// The JSON of the snapshot, or `None` when it is over the limit.
     async fn encode(&self, snapshot: Arc<SummarySnapshot>) -> Result<Option<Vec<u8>>> {
         let limit = self.config.summary_index_capacity_bytes.min(MAX_PAYLOAD as u64) as usize;
-        self.budget
-            .io()
-            .ticket(WorkClass::Background)
-            .acquire()
+        self.io_pools
+            .files()
+            .acquire(IoScope::detached(WorkClass::Background))
             .await?
             .run_blocking(move || {
                 let mut output = PayloadWriter {
@@ -345,11 +343,11 @@ mod tests {
         }
 
         async fn open(&self, config: ListingConfig) -> Option<SummaryPersistence> {
-            SummaryPersistence::open(self.dir.path(), config, self.clock.clone(), self.epochs.clone(), Arc::new(WorkBudget::default())).await
+            SummaryPersistence::open(self.dir.path(), config, self.clock.clone(), self.epochs.clone(), Arc::new(IoPools::default())).await
         }
 
         async fn index(&self) -> Arc<SummaryIndex> {
-            SummaryIndex::open(Default::default(), self.clock.clone(), self.dir.path(), Arc::new(WorkBudget::default())).await
+            SummaryIndex::open(Default::default(), self.clock.clone(), self.dir.path(), Arc::new(IoPools::default())).await
         }
 
         fn file(&self) -> PathBuf {

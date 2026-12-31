@@ -103,15 +103,15 @@ sequenceDiagram
     participant F as FileStorageArchive::open
     participant A as Archive driver
 
-    S->>L: materialize_file("/data/outer.zip", class)
+    S->>L: materialize_file("/data/outer.zip", io)
     L-->>S: MaterializedFile
-    S->>F: open(source, name, identity, class)
+    S->>F: open(source, name, identity, io)
     F-->>S: outer archive driver
-    S->>A: materialize_file("inner.7z", class)
+    S->>A: materialize_file("inner.7z", io)
     A-->>S: leased cached file
-    S->>F: open(source, name, identity, class)
+    S->>F: open(source, name, identity, io)
     F-->>S: inner archive driver
-    S->>A: final operation("image.jpg", class)
+    S->>A: final operation("image.jpg", io)
 ```
 
 The next driver holds the intermediate archive's `MaterializedFile`, so entries being resolved or in use are not deleted by LRU eviction.
@@ -230,8 +230,8 @@ Whether it can actually be opened is decided when it is opened (§6.1).
 | `open_file` | Common default implementation | Common default implementation |
 | `read_file` | Common default implementation | Common default implementation |
 
-`find_entries(path, false, class)` returns only direct children, and `find_entries(path, true, class)` returns all descendants.
-Every read operation takes the class the work runs as (§9.1), after its path arguments.
+`find_entries(path, false, io)` returns only direct children, and `find_entries(path, true, io)` returns all descendants.
+Every read operation takes an `IoScope`, which carries the class the work runs as (§9.1), after its path arguments. The stream borrows that scope until it is dropped.
 Order is not part of the contract, and sorting is done by the display layer above the service.
 
 `exists_file` and `exists_dir` return `false` only for non-existence, kind mismatch, and special entries.
@@ -239,7 +239,7 @@ Permission errors, I/O errors, archive anomalies, and source changes are returne
 
 ### 5.2 Default Implementations Centered on materialize
 
-The central operation a driver implements is `materialize_file(&str, WorkClass) -> MaterializedFile`.
+The central operation a driver implements is `materialize_file(&str, IoScope<'_>) -> Result<MaterializedFile>`.
 The trait's `open_file` opens the physical file after materialization to make an `OpenedFile`, and `read_file` seeks the `OpenedFile` and reads in pieces.
 
 `read_file` exists for small reads inside the engine.
@@ -361,7 +361,7 @@ The hint is a clue for display, not a contract.
 
 ### 6.2 The Eager Archive Driver
 
-`FileStorageArchive::open(source, name, identity, runtime, class)` looks up `ArchiveRuntime`'s index cache by identity, and merges the inspect on a cache miss and concurrent requests into a single-flight.
+`FileStorageArchive::open(source, name, identity, runtime, io)` looks up `ArchiveRuntime`'s index cache by identity, and merges the inspect on a cache miss and concurrent requests into a single-flight.
 The driver it returns holds the validated `ArchiveIndex` and the source lease.
 `name` is the logical path used to check the extension and signature, and for an inner archive, the inner path is passed, not the extensionless file in the extraction cache.
 
@@ -863,7 +863,7 @@ A method that creates tasks for all Entries first. It increases unfinished work 
 
 **Decision**
 Work belongs to one of three classes: Interactive (the one item the user waits for now, such as the display image shown in the viewer), Foreground (listings, search, and grid thumbnails), and Background (the timeline and child probes).
-The class is passed explicitly by the caller: the scheduler keeps no task-local state. Every storage read that takes a slot, and every external process call, takes the class it runs as, and a stream keeps the class it was created with.
+The class is passed explicitly by the caller: the scheduler keeps no task-local state. Every storage read takes an `IoScope`, which carries the class it runs as, every external process call takes the class itself, and a stream keeps the scope it was created with.
 Each resource is one pool of a single scheduler. A pool has shared slots for Interactive and Foreground, slots only Interactive uses, and slots only Background uses.
 Foreground does not start while Interactive runs or waits in the same pool. Background does not start while Interactive or Foreground runs or waits in any pool. Work that started is not stopped, and within a class work starts in arrival order.
 Interactive and Foreground never wait for a Background slot, so Background work that holds one pool while it waits for another does not stall them.
@@ -876,6 +876,11 @@ The background slot is also shared with the timeline's local enumeration, fetchi
 The maximum of 4 items of a detail batch is the number of items admitted including boundary resolution, and is not a slot that adds 4 more workers for listings. Resolution processing that took an item slot acquires a slot for the read of one entry only for the leaf's processing.
 Every `get_entry` on the local filesystem, whichever `SymlinkPolicy` it takes, uses a pool of its own with 4 shared slots and 1 Background slot. A batch of a listing holds its slot for up to 64 reads, and one entry that waited behind such batches would take as long as they do on slow storage.
 A batch is at most 64 Entries, the stream admission slots are reserved as 12 shared and 4 Background for a total of 16, and each stream's prefetch is at most 128 items. Background admission waits do not fill the shared stream slots. Background processing yields at the boundary of a batch or of one file or one block.
+Conversion slots (`WorkPools`) and I/O slots (`IoPools`) nest in one order: work that holds a conversion slot may take I/O slots, and work that holds an I/O slot never waits for a conversion slot. Two pieces of work that nested them in opposite orders could wait for each other forever.
+The compiler checks the order. Taking a conversion slot borrows a `WorkScope` mutably, and an I/O slot or a listing stream borrows the same scope through an `IoScope` until it is dropped, so the reverse order is a borrow error.
+Work that takes no conversion slot, and a shared task that outlives its caller, uses `IoScope::detached`, which cannot give a conversion slot.
+The compiler cannot see a second `WorkScope`, or a detached slot, that the same work holds. `daemon/clippy.toml` therefore disallows `WorkScope::new`, and each place in production code that allows it states why no I/O slot is held there.
+Passing only the class and stating the order in a comment was dropped, because reads inside conversions are expected to grow and a reversed order would show only as a rare hang.
 The background acquisition order is the shared background slot, then the processing's existing probe, extraction, and DB-write exclusion. It does not hold in the reverse order and wait for the background slot. Before moving to the next processing unit, both are returned, and the same background slot is not reacquired internally while held.
 Probing for whether there are children tries the background slot and the background stream slot only when neither the normal background workers nor streams have waiters, and returns unconfirmed if it cannot get them.
 
@@ -955,16 +960,16 @@ When memory pressure on the daemon from the number of active archives is observe
 
 ### 10.1 Current Code
 
-[DaemonState](../../daemon/entrypoints/daemon/src/state.rs) creates one `WorkScheduler` for both `WorkBudget` and `WorkPools` so that priority decisions cover I/O, CPU work, and external processes.
-The local driver, archive runtime, library browser, listing snapshots, timeline scanner, and media information service all receive the same `Arc<WorkBudget>` at construction.
-`StorageService` resolves paths and delegates operations to drivers. Callers that schedule their own work receive the budget independently of the storage driver.
+[DaemonState](../../daemon/entrypoints/daemon/src/state.rs) creates one `WorkScheduler` for both `IoPools` and `WorkPools` so that priority decisions cover I/O, CPU work, and external processes.
+The local driver, archive runtime, library browser, listing snapshots, timeline scanner, and media information service all receive the same `Arc<IoPools>` at construction.
+`StorageService` resolves paths and delegates operations to drivers. Callers that schedule their own work receive the I/O pools independently of the storage driver.
 `ThumbnailGenerator` receives the shared media information service and `WorkPools`.
 `Publish` in [rename.rs](../../daemon/modules/engine/src/core/nfs/rename.rs) reports the actual destination and whether `Overwrite` replaced an entry.
 `StorageService` stages a copy with `stage_copy` and a cross-filesystem move with `stage_move`, whose commit returns the publication with the result of removing the source. `copy_file` and `move_file` compose them for callers that need no separate commit, and `is_cross_device` identifies a rename that must fall back to a staged move.
 
 [core/work.rs](../../daemon/modules/engine/src/core/work.rs) defines the priority rules and [service/work.rs](../../daemon/modules/engine/src/service/work.rs) exports the scheduling types.
-The caller passes the class of a read or an external process explicitly. `ticket(class)` queues the work, `counted(kind)` attaches the kind, and `acquire()` waits for a slot.
-`WorkBudget` holds the I/O pool with 3 shared slots and 1 Background slot, the pool for the reads of one entry with 4 shared slots and 1 Background slot, and the stream pool with 12 shared slots and 4 Background slots.
+The caller passes the scope of a read and the class of an external process explicitly. For a conversion, `ticket(class)` queues the work and `acquire(&mut scope)` waits for a slot. For a read, `acquire(io)` does both.
+`IoPools` holds the file pool with 3 shared slots and 1 Background slot, the pool for the reads of one entry with 4 shared slots and 1 Background slot, and the stream pool with 12 shared slots and 4 Background slots.
 Name enumeration and attribute fetching acquire slots 64 items at a time and hold them until the blocking worker actually finishes. Child probes try both slots only when neither the normal background workers nor streams have waiters.
 
 The driver contract has the shape of §5.

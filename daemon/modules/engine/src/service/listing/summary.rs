@@ -19,7 +19,7 @@ use omnius_core_base::clock::Clock;
 use crate::model::{EntrySummary, EntryType};
 use crate::service::listing::{ListRequest, PageKind};
 use crate::{
-    core::work::{WorkBudget, WorkClass},
+    core::work::{IoPools, IoScope, WorkClass},
     perf_span,
     service::storage::ResolvedStoragePath,
 };
@@ -169,13 +169,13 @@ pub struct SummaryData {
 }
 
 impl SummaryData {
-    pub async fn scan(folder: &ResolvedStoragePath, root: &Path, include_hidden: bool, budget: &WorkBudget) -> Result<Self> {
+    pub async fn scan(folder: &ResolvedStoragePath, root: &Path, include_hidden: bool, io_pools: &IoPools) -> Result<Self> {
         let span = perf_span!("summary_scan", entry_count = Empty);
-        Self::scan_traced(folder, root, include_hidden, budget).instrument(span).await
+        Self::scan_traced(folder, root, include_hidden, io_pools).instrument(span).await
     }
 
-    async fn scan_traced(folder: &ResolvedStoragePath, root: &Path, include_hidden: bool, budget: &WorkBudget) -> Result<Self> {
-        let mut stream = folder.find_entry_summaries(WorkClass::Foreground).await?;
+    async fn scan_traced(folder: &ResolvedStoragePath, root: &Path, include_hidden: bool, io_pools: &IoPools) -> Result<Self> {
+        let mut stream = folder.find_entry_summaries(IoScope::detached(WorkClass::Foreground)).await?;
         let converter = EntryConverter::new(root);
         let mut entries = Vec::new();
         while let Some(entry) = stream.next().await {
@@ -188,10 +188,9 @@ impl SummaryData {
                 entry,
             });
         }
-        let data = budget
-            .io()
-            .ticket(WorkClass::Foreground)
-            .acquire()
+        let data = io_pools
+            .files()
+            .acquire(IoScope::detached(WorkClass::Foreground))
             .await?
             .run_blocking(move || Self::new(entries))
             .await
@@ -427,9 +426,9 @@ pub struct SummaryIndex {
 }
 
 impl SummaryIndex {
-    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &Path, budget: Arc<WorkBudget>) -> Arc<Self> {
+    pub async fn open(config: ListingConfig, clock: Arc<dyn Clock + Send + Sync>, dir: &Path, io_pools: Arc<IoPools>) -> Arc<Self> {
         let epochs = Arc::new(SummaryEpochs::default());
-        let persistence = SummaryPersistence::open(dir, config.clone(), clock.clone(), epochs.clone(), budget).await;
+        let persistence = SummaryPersistence::open(dir, config.clone(), clock.clone(), epochs.clone(), io_pools).await;
         Self::from_parts(config, clock, persistence, epochs)
     }
 

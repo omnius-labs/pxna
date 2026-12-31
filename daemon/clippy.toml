@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "omnius_pxna_engine::core::work::WorkScope::new", reason = "work that holds an I/O slot must not start a scope that takes a conversion slot; allow it only where no I/O slot is held" },
+]

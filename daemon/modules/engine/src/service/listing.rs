@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use tracing::{Instrument as _, Span, field::Empty};
 use unicode_normalization::UnicodeNormalization as _;
 
-use crate::core::work::WorkClass;
+use crate::core::work::{IoScope, WorkClass};
 use crate::model::{Entry, EntryType};
 use crate::{
     core::media::MediaKind,
@@ -524,7 +524,7 @@ impl ArchiveWalk {
         }
         let mut path = entry.path.to_nested_path_buf();
         path.push_archive_root().ok()?;
-        match storage.resolve_entry(&path, WorkClass::Foreground).await {
+        match storage.resolve_entry(&path, IoScope::detached(WorkClass::Foreground)).await {
             Ok(root) => Some(root),
             Err(error) => {
                 debug!(path = %entry.path, ?error, "listing walk: skipped an archive that cannot be opened");
@@ -591,7 +591,7 @@ impl ListingEntries {
         }];
         let read_archives = recursive && archives.reads_archives();
         while let Some(WalkFolder { folder, found_archive }) = folders.pop() {
-            let mut stream = match folder.find_entries(false, WorkClass::Foreground).await {
+            let mut stream = match folder.find_entries(false, IoScope::detached(WorkClass::Foreground)).await {
                 Ok(stream) => stream,
                 Err(error) if found_archive => {
                     debug!(path = %folder.path(), ?error, "listing walk: skipped an archive that cannot be read");
@@ -800,7 +800,7 @@ mod tests {
                 archive::{ArchiveOptions, ArchiveRuntime},
                 local::FileStorageLocal,
             },
-            work::WorkBudget,
+            work::IoPools,
         },
         service::storage::StorageService,
     };
@@ -949,9 +949,9 @@ mod tests {
 
     async fn storage(root: &Path, options: ArchiveOptions) -> Result<Arc<StorageService>> {
         let provider = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(1), 16)));
-        let budget = Arc::new(WorkBudget::default());
-        let runtime = Arc::new(ArchiveRuntime::open(options, &root.join("cache"), budget.clone()).await?);
-        Ok(Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(provider, budget)), runtime)))
+        let io_pools = Arc::new(IoPools::default());
+        let runtime = Arc::new(ArchiveRuntime::open(options, &root.join("cache"), io_pools.clone()).await?);
+        Ok(Arc::new(StorageService::new(Arc::new(FileStorageLocal::new(provider, io_pools)), runtime)))
     }
 
     /// Walks the archive `pack.7z` of `root/library` as an archive location is walked, and returns every path it lists and whether it read archives like folders.
@@ -964,7 +964,7 @@ mod tests {
         let library_root = root.join("library");
         let mut nested = crate::model::NestedPathBuf::try_from(library_root.join("pack.7z").as_path()).map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
         nested.push_archive_root().map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
-        let folder = storage.resolve_entry(&nested, WorkClass::Foreground).await?;
+        let folder = storage.resolve_entry(&nested, IoScope::detached(WorkClass::Foreground)).await?;
         let walk = if descend {
             ArchiveWalk::Descend { storage, max_nested_depth }
         } else {
@@ -1027,7 +1027,10 @@ mod tests {
     async fn walk_library(root: &Path, include_hidden: bool, limit: usize) -> Result<(Vec<String>, bool)> {
         let library_root = root.join("library");
         let nested = crate::model::NestedPathBuf::try_from(library_root.as_path()).map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
-        let folder = storage(root, ArchiveOptions::default()).await?.resolve_entry(&nested, WorkClass::Foreground).await?;
+        let folder = storage(root, ArchiveOptions::default())
+            .await?
+            .resolve_entry(&nested, IoScope::detached(WorkClass::Foreground))
+            .await?;
         let scanned = ListingEntries::scan(&folder, &library_root, true, include_hidden, limit, &ArchiveWalk::Skip, &ExcludePatterns::default()).await?;
         let mut paths = scanned.entries.iter().map(|listed| listed.entry.path.clone()).collect::<Vec<_>>();
         paths.sort();

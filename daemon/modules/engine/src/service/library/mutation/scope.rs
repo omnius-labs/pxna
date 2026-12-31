@@ -9,7 +9,7 @@ use crate::model::Entry;
 use crate::{
     core::{
         nfs::{ConflictPolicy, StagingFile, SymlinkPolicy},
-        work::WorkClass,
+        work::{IoScope, WorkClass},
     },
     model::{FsEntryDetail, NestedPath, NestedPathBuf},
     service::storage::{ResolvedStoragePath, StorageService},
@@ -161,14 +161,14 @@ impl LibraryMutationService {
             }
             self.destination(id, path).await?;
         }
-        let entry = resolved.get_entry(SymlinkPolicy::Follow, WorkClass::Foreground).await?;
+        let entry = resolved.get_entry(SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?;
         if folder && matches!(entry.detail, FsEntryDetail::File { archive: true }) {
             if writable {
                 return Err(Error::new(ErrorKind::ReadOnly).with_message("archive is readonly"));
             }
             let mut nested = resolved.path().to_nested_path_buf();
             nested.push_archive_root().map_err(|error| Error::from_error(error, ErrorKind::InvalidInput))?;
-            resolved = self.shared.storage.resolve_entry(&nested, WorkClass::Foreground).await?;
+            resolved = self.shared.storage.resolve_entry(&nested, IoScope::detached(WorkClass::Foreground)).await?;
         } else if folder != matches!(entry.detail, FsEntryDetail::Dir { .. }) {
             return Err(Error::new(ErrorKind::InvalidInput).with_message("unexpected entry type"));
         }
@@ -177,7 +177,7 @@ impl LibraryMutationService {
 
     pub async fn entry(&self, id: &str, path: &NestedPathBuf) -> Result<Entry> {
         let library = self.library(id, false)?;
-        EntryConverter::new(&library.path).convert(&self.shared.storage.get_entry(path, SymlinkPolicy::Follow, WorkClass::Foreground).await?)
+        EntryConverter::new(&library.path).convert(&self.shared.storage.get_entry(path, SymlinkPolicy::Follow, IoScope::detached(WorkClass::Foreground)).await?)
     }
 
     pub fn relative(&self, id: &str, path: &NestedPathBuf) -> Result<String> {
@@ -301,7 +301,7 @@ mod tests {
                 ConflictPolicy, Publish,
                 driver::{archive::ArchiveRuntime, local::FileStorageLocal},
             },
-            work::WorkBudget,
+            work::IoPools,
         },
         service::storage::StorageService,
     };
@@ -359,10 +359,10 @@ mod tests {
             let root = dir.path().join("library");
             std::fs::create_dir(&root)?;
             let tsid: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-            let budget = Arc::new(WorkBudget::default());
+            let io_pools = Arc::new(IoPools::default());
             let storage = Arc::new(StorageService::new(
-                Arc::new(FileStorageLocal::new(tsid, budget.clone())),
-                Arc::new(ArchiveRuntime::new(Default::default(), budget)?),
+                Arc::new(FileStorageLocal::new(tsid, io_pools.clone())),
+                Arc::new(ArchiveRuntime::new(Default::default(), io_pools)?),
             ));
             let library = LibraryConfig {
                 id: LIBRARY.to_string(),

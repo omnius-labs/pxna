@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     core::{
         nfs::{ConflictPolicy, Publish, SymlinkPolicy},
-        work::WorkClass,
+        work::{IoScope, WorkClass},
     },
     model::{Entry, EntryView, FsEntryDetail},
     prelude::*,
@@ -213,7 +213,7 @@ impl WalkSource {
     }
 
     async fn detail(&self) -> Result<FsEntryDetail> {
-        Ok(self.storage.get_entry(self.symlink, WorkClass::Foreground).await?.detail)
+        Ok(self.storage.get_entry(self.symlink, IoScope::detached(WorkClass::Foreground)).await?.detail)
     }
 }
 
@@ -296,7 +296,7 @@ impl TreeWalker {
             let folder = Self::is_folder(target.view);
             let source = self.mutation.source(&library, &target.path, folder, true).await?;
             // A folder that is not empty needs `recursive`, which is checked before anything is deleted.
-            if folder && !recursive && source.find_entries(false, WorkClass::Foreground).await?.next().await.is_some() {
+            if folder && !recursive && source.find_entries(false, IoScope::detached(WorkClass::Foreground)).await?.next().await.is_some() {
                 return Err(Error::new(ErrorKind::InvalidInput).with_message("folder is not empty; recursive=true is required"));
             }
             targets.push((target.path.clone(), folder));
@@ -567,7 +567,7 @@ impl TreeWalker {
                 }
                 if transfer.moving {
                     // skip や個別失敗で残ったソースは保持する。
-                    let mut remaining = source.storage.find_entries(false, WorkClass::Foreground).await?;
+                    let mut remaining = source.storage.find_entries(false, IoScope::detached(WorkClass::Foreground)).await?;
                     if remaining.next().await.is_none() {
                         scope
                             .leave_folder(
@@ -654,7 +654,7 @@ impl TreeWalker {
                 children.push((relative, result));
             }
         } else {
-            let mut entries = source.find_entries(false, WorkClass::Foreground).await?;
+            let mut entries = source.find_entries(false, IoScope::detached(WorkClass::Foreground)).await?;
             while let Some(entry) = entries.next().await {
                 let entry = entry?;
                 let name = entry.path.file_name().ok_or_else(|| Error::new(ErrorKind::InvalidInput))?;
@@ -724,7 +724,7 @@ mod tests {
     use crate::{
         core::{
             nfs::driver::{archive::ArchiveRuntime, local::FileStorageLocal},
-            work::WorkBudget,
+            work::IoPools,
         },
         service::{
             library::{LibraryConfig, mutation::LibraryChangeDispatcher},
@@ -752,10 +752,10 @@ mod tests {
             std::fs::write(dir.path().join("outside/secret"), b"secret")?;
 
             let tsid: Arc<Mutex<dyn TsidProvider + Send + Sync>> = Arc::new(Mutex::new(TsidProviderImpl::new(ClockUtc, ChaCha20Rng::seed_from_u64(0), 16)));
-            let budget = Arc::new(WorkBudget::default());
+            let io_pools = Arc::new(IoPools::default());
             let storage = Arc::new(StorageService::new(
-                Arc::new(FileStorageLocal::new(tsid, budget.clone())),
-                Arc::new(ArchiveRuntime::new(Default::default(), budget)?),
+                Arc::new(FileStorageLocal::new(tsid, io_pools.clone())),
+                Arc::new(ArchiveRuntime::new(Default::default(), io_pools)?),
             ));
             let libraries = ["src", "dst"].map(|id| LibraryConfig {
                 id: id.to_string(),

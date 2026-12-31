@@ -5,7 +5,7 @@ use http::Method;
 
 use omnius_pxna_engine::service::{
     media::MediaKind,
-    work::{WorkClass, WorkPools, WorkPriorityPool},
+    work::{IoScope, WorkClass, WorkPools, WorkPriorityPool},
 };
 use omnius_pxna_interface::{apis, models, types::ByteArray};
 
@@ -40,7 +40,7 @@ impl apis::media::Media for ApiServer {
         let _waiting = media_info_pool(&self.state.pools, &query_params.path).occupy(WorkClass::Interactive);
         let result = async {
             let source = self.state.mutation.source(&path_params.library_id, &query_params.path, false, false).await?;
-            Ok::<_, Error>(MediaInfoModel::from(self.state.media_info.probe(&source, WorkClass::Foreground).await?))
+            Ok::<_, Error>(MediaInfoModel::from(self.state.media_info.probe(&source, IoScope::detached(WorkClass::Foreground)).await?))
         }
         .await;
         Ok(match result {

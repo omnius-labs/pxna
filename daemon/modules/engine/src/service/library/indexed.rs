@@ -3,7 +3,7 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use tokio::sync::Semaphore;
 
-use crate::core::work::WorkClass;
+use crate::core::work::{IoScope, WorkClass};
 use crate::model::Entry;
 use crate::{
     prelude::*,
@@ -156,7 +156,7 @@ impl IndexedListing {
         let relative = LibraryRelativePath::parse(&hit.path).ok()?;
         let result = async {
             let resolved = self.resolver.resolve_entry(&library.path, &relative, SymlinkPolicy::NoFollow).await?;
-            let entry = resolved.get_entry(SymlinkPolicy::NoFollow, WorkClass::Foreground).await?;
+            let entry = resolved.get_entry(SymlinkPolicy::NoFollow, IoScope::detached(WorkClass::Foreground)).await?;
             EntryConverter::new(&library.path).convert(&entry)
         }
         .await;

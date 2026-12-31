@@ -115,7 +115,7 @@ Run the same checks by hand:
 
 ```sh
 (cd daemon && cargo make lint)
-(cd daemon && cargo nextest run --all-features)
+(cd daemon && cargo make test)
 (cd ui-web && npm ci && npm run lint && npm run typecheck && npm test && npm run build)
 (cd ui-web && npm run gen:api && npm run gen:image-socket && test -z "$(git status --porcelain -- src/api)")
 bash daemon/entrypoints/gen-interface.sh && test -z "$(git status --porcelain -- daemon/entrypoints/interface)"

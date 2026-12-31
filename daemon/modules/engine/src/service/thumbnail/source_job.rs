@@ -313,7 +313,7 @@ where
 mod tests {
     use std::time::Duration;
 
-    use crate::core::work::{WorkPermit, WorkPoolLimits, WorkPriorityPool, WorkScheduler};
+    use crate::core::work::{WorkPermit, WorkPoolLimits, WorkPriorityPool, WorkScheduler, WorkScope};
 
     use super::*;
 
@@ -393,14 +393,20 @@ mod tests {
         assert_eq!(items, Some(vec![99]), "only the item that made the next job is in it");
     }
 
+    /// A scope that a permit can borrow for the rest of the test. It has no size, so nothing is leaked.
+    #[allow(clippy::disallowed_methods)]
+    fn scope() -> &'static mut WorkScope {
+        Box::leak(Box::new(WorkScope::new()))
+    }
+
     /// A pool whose only shared slot is taken, so that a ticket queued in it waits.
-    async fn full_pool() -> (WorkPriorityPool, WorkPermit) {
+    async fn full_pool() -> (WorkPriorityPool, WorkPermit<'static>) {
         let pool = Arc::new(WorkScheduler::default()).pool(WorkPoolLimits {
             shared: 1,
             interactive: 0,
             background: 1,
         });
-        let held = pool.ticket(WorkClass::Foreground).acquire().await.expect("the test pool is empty");
+        let held = pool.ticket(WorkClass::Foreground).acquire(scope()).await.expect("the test pool is empty");
         (pool, held)
     }
 
@@ -420,7 +426,7 @@ mod tests {
         let _third = jobs.place(&1, &30, 30, WorkClass::Foreground);
         assert_eq!(jobs.class_of(&1, created.id), Some(WorkClass::Interactive));
         drop(held);
-        let permit = ends(ticket.acquire()).await.expect("the slot is free");
+        let permit = ends(ticket.acquire(scope())).await.expect("the slot is free");
         assert_eq!(permit.class(), WorkClass::Interactive, "the queued ticket is raised with its job");
     }
 
@@ -437,7 +443,7 @@ mod tests {
         assert_eq!(class, WorkClass::Interactive);
         ticket.handle().raise(class);
         drop(held);
-        assert_eq!(ends(ticket.acquire()).await.expect("the slot is free").class(), WorkClass::Interactive);
+        assert_eq!(ends(ticket.acquire(scope())).await.expect("the slot is free").class(), WorkClass::Interactive);
     }
 
     #[tokio::test]
@@ -449,7 +455,7 @@ mod tests {
         let second = jobs.place(&1, &20, 20, WorkClass::Foreground);
         let ticket = pool.ticket(WorkClass::Foreground);
         assert!(jobs.attach(&1, id, ticket.handle()).is_some());
-        let mut waiting = std::pin::pin!(ticket.acquire());
+        let mut waiting = std::pin::pin!(ticket.acquire(scope()));
 
         drop(first);
         assert_eq!(jobs.class_of(&1, id), Some(WorkClass::Foreground), "one item is still waiting");
@@ -459,7 +465,7 @@ mod tests {
         let error = ends(waiting).await.err().expect("a discarded ticket gets no slot");
         assert_eq!(error.kind(), &ErrorKind::Cancelled);
         drop(held);
-        assert!(pool.try_acquire(WorkClass::Background).is_some(), "the discarded ticket holds back no lower class");
+        assert!(pool.try_acquire(scope(), WorkClass::Background).is_some(), "the discarded ticket holds back no lower class");
         assert_eq!(jobs.start(&1, id, |_| (keys(&[]), ())), None, "a discarded job does not start");
         assert!(is_idle(&jobs));
     }
