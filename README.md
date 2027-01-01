@@ -142,15 +142,15 @@ cp config.toml.example config.toml
 ./pxna.sh start
 ```
 
-`pxna.sh` runs `docker compose` in its own directory, and each subcommand names an action: `start`, `update`, `restart`, `stop`, `logs` to follow the daemon's log, and `build`.
+`pxna.sh` runs `docker compose` in its own directory, and each subcommand names an action: `start`, `update`, `restart`, `stop`, and `logs` to follow the daemon's log.
 Run it without arguments for the list. Arguments after a subcommand are passed to its `docker compose` command.
 
-In a clone, use the same two copy commands before running `./pxna.sh start` or `./pxna.sh build`.
+In a clone, use the same two copy commands before running `./pxna.sh start`, with or without `--build`.
 Compose reads host settings from `.env` and mounts `config.toml` read-only at `/config/config.toml`.
 The [configuration example](config.toml.example) lists the available settings.
 Library paths in `config.toml` refer to paths inside the container.
 The daemon reads the file only at startup, so run `./pxna.sh restart` after editing it.
-Without `config.toml`, `start`, `update`, `restart`, and `build` print the copy command and stop.
+Without `config.toml`, `start`, `update`, and `restart` print the copy command and stop.
 You can still use `stop` and `logs`.
 
 **Upgrading from a bundle that used `.pxna/config/pxna.toml`**
@@ -198,14 +198,14 @@ cp compose.override.yaml.example compose.override.yaml
 
 ### Building from Source
 
-In a clone of the repository, `./pxna.sh build` initializes the submodules, builds the image from the `Dockerfile` as `pxna:local`, and starts it with the same settings, ignoring `PXNA_VERSION`.
+In a clone of the repository, `./pxna.sh start --build` initializes the submodules, builds the image from the `Dockerfile` as `pxna:local`, and starts it with the same settings, ignoring `PXNA_VERSION`.
 `./pxna.sh stop` stops it as well, and `./pxna.sh start` or `./pxna.sh update` returns to the published image:
 
 ```sh
-./pxna.sh build
+./pxna.sh start --build
 ```
 
-The image build fails with a message if the submodules are empty, for example when you build with `compose.build.yaml` directly without `./pxna.sh build`.
+The image build fails with a message if the submodules are empty, for example when you build with `compose.build.yaml` directly without `./pxna.sh start --build`.
 
 ## Running on Windows
 

@@ -909,7 +909,7 @@ A verification tag such as `v0.0.1-verify.1` is removed after its checks, since 
 A verification that fails after the push by digest leaves an untagged version; `gh api /orgs/omnius-labs/packages/container/pxna/versions --jq '.[] | select(.metadata.container.tags == []) | .id'` lists them, and those that no tagged manifest list references are deleted the same way.
 
 The package is public, and `compose.yaml` runs the published image, `latest` unless `PXNA_VERSION` names a version, so an operator neither builds Rust nor logs in to run Pxna.
-Building from source is a separate compose override, which `pxna.sh build` uses in a clone.
+Building from source is a separate compose override, which `pxna.sh start --build` uses in a clone.
 
 The image includes ffmpeg, so operators do not need to install ffmpeg separately.
 When using a hardware encoder, the operator passes the device to the container and changes the encoder setting in `[video]` ([Video Playback Design §5.3](./design/video.md#53-output)).
@@ -1764,7 +1764,7 @@ It would miss the contents of the static ffmpeg build, as the reason above says,
 **Decision**
 `compose.yaml` runs `ghcr.io/omnius-labs/pxna`, at `latest` unless `PXNA_VERSION` names a version.
 The package is public, so the image is pulled without logging in.
-`pxna.sh start` pulls it when it is missing and starts it without the submodules, and building from source is a separate compose override that `pxna.sh build` uses.
+`pxna.sh start` pulls it when it is missing and starts it without the submodules, and building from source is a separate compose override that `pxna.sh start --build` uses.
 
 **Reason**
 An operator on a NAS should not have to build Rust to run Pxna.
@@ -1789,8 +1789,9 @@ Every operator would need a GitHub account and a token with read access to the p
 **Decision**
 The compose bundle holds `pxna.sh`, a POSIX shell script with one subcommand per action of the operator (§9.3).
 `start` starts the containers, `update` pulls the image that `PXNA_VERSION` names and recreates them on it, `restart` restarts the daemon so that it reads `config.toml` again, `stop` removes the containers and keeps `.pxna`, and `logs` follows the daemon's log.
-In a clone, `build` builds the image from source with `compose.build.yaml` and starts it; `restart` keeps that image, and `start` or `update` returns to the published image.
-Before invoking Git or Compose, `start`, `update`, `restart`, and `build` require a regular `config.toml` file and print the copy command if it is missing.
+In a clone, `start --build` builds the image from source with `compose.build.yaml` and starts it; `restart` keeps that image, and `start` without `--build` or `update` returns to the published image.
+The script recognizes `--build` at any position among the arguments of `start` and passes the others to Compose.
+Before invoking Git or Compose, `start`, `update`, and `restart` require a regular `config.toml` file and print the copy command if it is missing.
 Without a subcommand, or with one it does not know, it prints its usage and runs nothing.
 
 **Reason**
@@ -1798,7 +1799,9 @@ The operator should not have to remember which compose subcommands, flags, and s
 `docker compose up -d` leaves a running container as it is while its image and the compose files are unchanged, and the daemon reads `config.toml` only when it starts, so applying an edit needs its own action.
 `update` is then the one command that the notice of §9.5 names.
 The script stores no state between invocations.
-The script checks for the configuration and initializes submodules for `build`, leaving container management to Compose.
+Building from source is another way to start, so it is an option of `start`, given each time.
+Passing `--build` on to Compose with `compose.yaml` alone would start the published image without building, so the script handles it itself.
+The script checks for the configuration and initializes submodules for `start --build`, leaving container management to Compose.
 A NAS may have no Python, so the script is POSIX shell.
 
 **Rejected alternative 1**
@@ -1812,6 +1815,10 @@ Each name had to be remembered on its own, and none of them restarted the daemon
 **Rejected alternative 3**
 A setting in `.env` that makes `start` and `update` build from source.
 It would remember the choice, but which image runs would depend on a setting the operator may have forgotten, so we rejected it.
+
+**Rejected alternative 4**
+A separate `build` subcommand that builds from source and starts the image, as `pxna.sh` had.
+Its name did not say that it also starts Pxna, and keeping it beside `start --build` would leave two commands for one action, so we rejected it.
 
 #### Write the Release Scripts in Python Without Dependencies
 
@@ -2385,7 +2392,7 @@ Uploads check the chunk offset and the final size, and Operations hold individua
 The implementation status of the storage layer, listing and search, thumbnails, video playback, the client, the timeline, and ratings and tags is authoritative in [Storage Layer Design §10](./design/storage.md#10-current-state-and-remaining-work), [Listing and Search Design §9](./design/listing.md#9-current-state-and-remaining-work), [Thumbnail Design §11](./design/thumbnail.md#11-current-state-and-remaining-work), [Video Playback Design §8](./design/video.md#8-current-state-and-remaining-work), [Client Design §6](./design/client.md#6-current-state-and-remaining-work), [Timeline Design §10](./design/timeline.md#10-current-state-and-remaining-work), and [Rating and Tag Design §9](./design/rating-tags.md#9-current-state-and-remaining-work) respectively, and is not restated in this section.
 
 The `release` workflow packs the compose bundle, builds the image for amd64 and arm64, and packs the Windows package with `vpk`, and runs `scripts/smoke_test.py` against each, the image from that bundle with `pxna.sh`; on a pushed version tag it publishes them with the compose bundle and attests them.
-`pxna.sh` starts, updates, restarts, and stops the published image with `compose.yaml`, and `pxna.sh build` builds it from source in a clone.
+`pxna.sh` starts, updates, restarts, and stops the published image with `compose.yaml`, and `pxna.sh start --build` builds it from source in a clone.
 The compose bundle supplies both examples, so the operator can configure and run the image without a clone.
 `v0.1.0`, the only release, predates the compose bundle and the image's `pxna-init`, which the `init` service runs, so the steps of README need the next release.
 The Windows installer installs the tray, which starts the daemon without a console window, keeps the configuration, state, and logs in `%LOCALAPPDATA%\Pxna`, and applies an update from the tray; the package is packed as `OmniusLabs.Pxna` with `vpk`, and each Release carries the installer, the full package, and `releases.win.json`.
