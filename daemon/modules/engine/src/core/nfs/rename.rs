@@ -347,7 +347,9 @@ mod tests {
     /// Data loss: neither the primitive of the OS nor the fallback may replace a file.
     #[test]
     fn an_existing_destination_is_reported_and_left_alone() -> TestResult {
-        let renames: [(&str, fn(&Path, &Path) -> Result<RenameOutcome>); 2] = [("primitive", rename_no_replace), ("fallback", rename_no_replace_fallback)];
+        type Rename = fn(&Path, &Path) -> Result<RenameOutcome>;
+
+        let renames: [(&str, Rename); 2] = [("primitive", rename_no_replace), ("fallback", rename_no_replace_fallback)];
         for (name, rename) in renames {
             let dir = tempfile::tempdir()?;
             let src = dir.path().join("src");

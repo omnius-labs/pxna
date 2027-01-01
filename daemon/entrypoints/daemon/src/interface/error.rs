@@ -187,7 +187,7 @@ mod tests {
             ),
         ];
         for (engine_kind, status, api_kind) in cases {
-            let error: Error = omnius_pxna_engine::Error::new(engine_kind.clone()).with_public_message("detail").into();
+            let error = omnius_pxna_engine::Error::new(engine_kind.clone()).with_public_message("detail");
             let api = ApiError::from(error);
             assert_eq!(api.status, status, "{engine_kind:?}");
             assert_eq!(api.body.code, api_kind, "{engine_kind:?}");
@@ -198,9 +198,7 @@ mod tests {
 
     #[test]
     fn an_internal_error_does_not_show_its_message() {
-        let error: Error = omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::IoError)
-            .with_public_message("/host/secret/path")
-            .into();
+        let error = omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::IoError).with_public_message("/host/secret/path");
         let api = ApiError::from(error);
         assert_eq!(api.status, ApiStatus::InternalServerError);
         assert_eq!(api.body.detail, None);

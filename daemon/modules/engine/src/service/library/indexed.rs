@@ -477,6 +477,9 @@ mod tests {
 
     #[tokio::test]
     async fn rating_and_tag_conditions_match_a_walk_and_follow_writes() -> TestResult {
+        /// The name query, the rating, the tags, and the paths that match all of them.
+        type Case = (Option<&'static str>, Option<&'static str>, &'static [&'static str], &'static [&'static str]);
+
         let (_dir, state) = state().await?;
         let root = root(&state);
         write(&root, "a.png", b"1")?;
@@ -489,7 +492,7 @@ mod tests {
         state.rating_tags.set_entry_tags(USER, LIBRARY, "/sub/d.png", &["trip".to_string()]).await?;
         state.rating_tags.set_entry_tags(USER, LIBRARY, "/a.png", &["trip".to_string(), "cat".to_string()]).await?;
 
-        let cases: [(Option<&str>, Option<&str>, &[&str], &[&str]); 11] = [
+        let cases: [Case; 11] = [
             (None, Some("good"), &[], &["/a.png"]),
             (None, Some("bad"), &[], &["/b.png"]),
             (None, Some("none"), &[], &["/c.png", "/sub/d.png"]),

@@ -782,7 +782,7 @@ mod tests {
 
     #[test]
     fn timeout_maps_to_gateway_timeout_responses() {
-        let timeout = || ApiError::from(Error::from(omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::Timeout)));
+        let timeout = || ApiError::from(omnius_pxna_engine::Error::new(omnius_pxna_engine::ErrorKind::Timeout));
         assert!(matches!(
             apis::entries::GetEntryMetadataResponse::from(timeout()),
             apis::entries::GetEntryMetadataResponse::Status504_ExtractionOrThumbnailGenerationTimedOut(_)

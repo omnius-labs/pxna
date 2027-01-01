@@ -52,6 +52,16 @@ impl From<ApiError> for apis::meta::GetSetupStatusResponse {
     }
 }
 
+impl From<Distribution> for models::Distribution {
+    fn from(value: Distribution) -> Self {
+        match value {
+            Distribution::Docker => Self::Docker,
+            Distribution::Windows => Self::Windows,
+            Distribution::Source => Self::Source,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use http::StatusCode;
@@ -137,15 +147,5 @@ mod tests {
         assert!(response.body.get("latest").is_none());
         api.stop();
         Ok(())
-    }
-}
-
-impl From<Distribution> for models::Distribution {
-    fn from(value: Distribution) -> Self {
-        match value {
-            Distribution::Docker => Self::Docker,
-            Distribution::Windows => Self::Windows,
-            Distribution::Source => Self::Source,
-        }
     }
 }

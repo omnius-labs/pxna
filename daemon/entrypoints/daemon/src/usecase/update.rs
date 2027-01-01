@@ -293,6 +293,9 @@ pub(crate) mod fake_api {
 
     use super::*;
 
+    /// The recorded request headers, and the status and body to answer with.
+    type FakeState = (Arc<Mutex<Vec<HeaderMap>>>, StatusCode, Arc<serde_json::Value>);
+
     /// A release API that answers with `body`, records the headers of every request, and can be stopped.
     pub(crate) struct FakeApi {
         pub(crate) base: String,
@@ -308,8 +311,7 @@ pub(crate) mod fake_api {
                 .route(
                     LATEST_RELEASE_PATH,
                     get(
-                        |axum::extract::State((requests, status, body)): axum::extract::State<(Arc<Mutex<Vec<HeaderMap>>>, StatusCode, Arc<serde_json::Value>)>,
-                         headers: HeaderMap| async move {
+                        |axum::extract::State((requests, status, body)): axum::extract::State<FakeState>, headers: HeaderMap| async move {
                             requests.lock().push(headers);
                             (status, Json(body.as_ref().clone()))
                         },

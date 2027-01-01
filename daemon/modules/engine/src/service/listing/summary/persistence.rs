@@ -588,9 +588,11 @@ mod tests {
     /// Data corruption: a payload can be valid JSON and still name positions or paths outside its folder.
     #[test]
     fn stored_data_with_an_invalid_position_or_path_is_invalid() {
+        type Corrupt = fn(&mut SummaryData);
+
         assert!(data("/").valid_for(&key("/")));
         assert!(!data("/").valid_for(&key("/elsewhere")), "another folder");
-        let cases: [(&str, fn(&mut SummaryData)); 3] = [
+        let cases: [(&str, Corrupt); 3] = [
             ("position", |data| data.name_order[0] = usize::MAX),
             ("path", |data| data.entries[0].entry.path = "/../escape".into()),
             ("normalized name", |data| data.entries[0].normalized = "different".into()),
