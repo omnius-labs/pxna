@@ -1,5 +1,7 @@
 //! Fixtures and HTTP helpers shared by the tests of the interface and its handlers.
 
+pub(crate) use support::*;
+
 #[cfg(test)]
 mod support {
 
@@ -323,5 +325,3 @@ mod support {
         Host::from(http::uri::Authority::from_static("localhost"))
     }
 }
-
-pub(crate) use support::*;

@@ -654,8 +654,8 @@ mod tests {
         let mut y = nested(&archive);
         y.push_str("y.png")?;
         let key_x = service.entry_cache_key(&x).await?.ok_or("x")?;
-        assert_eq!(service.entry_cache_key(&x).await?, Some(key_x.clone()), "the same entry");
-        assert_ne!(service.entry_cache_key(&y).await?, Some(key_x.clone()), "another inner path");
+        assert_eq!(service.entry_cache_key(&x).await?, Some(key_x), "the same entry");
+        assert_ne!(service.entry_cache_key(&y).await?, Some(key_x), "another inner path");
 
         // The size of the outermost file is part of the key.
         write_7z(&archive, &[("x.png", b"one and more"), ("y.png", b"two")])?;

@@ -1005,7 +1005,7 @@ mod tests {
 
         index.forget_archive(LIB, "/a.zip").await;
         assert_eq!(index.archive_identity(LIB, "/a.zip").await, None);
-        assert_eq!(held(&index, LIB).await?.contains("/a.zip/x.txt:1"), true, "forgetting leaves the rows");
+        assert!(held(&index, LIB).await?.contains("/a.zip/x.txt:1"), "forgetting leaves the rows");
         Ok(())
     }
 
