@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "pxna.sh"
-SUBCOMMANDS = ["start", "update", "restart", "stop", "logs", "build"]
+SUBCOMMANDS = ["start", "update", "restart", "stop", "logs"]
 
 # Records the working directory and the arguments of each call, and fails when FAIL_ON matches the arguments.
 FAKE_COMMAND = """#!/bin/sh
@@ -60,12 +60,13 @@ class PxnaShTest(unittest.TestCase):
         return {line.split("|", 1)[0] for line in self.calls.read_text().splitlines()}
 
     def test_usage_without_a_subcommand_or_with_an_unknown_one(self) -> None:
-        for args in [[], ["frobnicate"]]:
+        for args in [[], ["frobnicate"], ["build"]]:
             with self.subTest(args=args):
                 result = self.run_script(*args)
                 self.assertEqual(result.returncode, 2)
                 for subcommand in SUBCOMMANDS:
                     self.assertRegex(result.stderr, rf"(?m)^  {subcommand} ")
+                self.assertIn("--build", result.stderr)
                 self.assertEqual(self.recorded(), [])
         self.assertIn("unknown command: frobnicate", self.run_script("frobnicate").stderr)
 
@@ -95,9 +96,9 @@ class PxnaShTest(unittest.TestCase):
         (self.elsewhere / "config.toml").touch()
         (self.bundle / "Dockerfile").touch()
         (self.bundle / "compose.build.yaml").touch()
-        for command in ["start", "restart", "update", "build"]:
-            with self.subTest(command=command):
-                result = self.run_script(command)
+        for args in [["start"], ["start", "--build"], ["restart"], ["update"]]:
+            with self.subTest(args=args):
+                result = self.run_script(*args)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("cp config.toml.example config.toml", result.stderr)
                 self.assertEqual(self.recorded(), [])
@@ -111,17 +112,17 @@ class PxnaShTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.recorded(), ["docker compose pull"])
 
-    def test_build_needs_a_clone(self) -> None:
-        result = self.run_script("build")
+    def test_start_build_needs_a_clone(self) -> None:
+        result = self.run_script("start", "--build")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("build needs a clone of the repository", result.stderr)
+        self.assertIn("start --build needs a clone of the repository", result.stderr)
         self.assertEqual(self.recorded(), [])
 
-    def test_build_initializes_the_submodules_and_builds_with_the_override_when_it_exists(self) -> None:
+    def test_start_build_initializes_the_submodules_and_builds_with_the_override_when_it_exists(self) -> None:
         (self.bundle / "Dockerfile").touch()
         (self.bundle / "compose.build.yaml").touch()
         files = "-f compose.yaml -f compose.build.yaml"
-        result = self.run_script("build")
+        result = self.run_script("start", "--build")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.recorded(),
@@ -130,7 +131,7 @@ class PxnaShTest(unittest.TestCase):
 
         self.calls.unlink()
         (self.bundle / "compose.override.yaml").touch()
-        result = self.run_script("build", "--wait")
+        result = self.run_script("start", "--build", "--wait")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.recorded(),
@@ -141,10 +142,30 @@ class PxnaShTest(unittest.TestCase):
         )
         self.assertEqual(self.recorded_directories(), {str(self.bundle)})
 
-    def test_build_stops_when_the_submodules_fail(self) -> None:
+    def test_start_takes_build_at_any_position_and_keeps_the_other_arguments(self) -> None:
         (self.bundle / "Dockerfile").touch()
         (self.bundle / "compose.build.yaml").touch()
-        result = self.run_script("build", fail_on="submodule")
+        for args in [
+            ["--build", "--wait", "--wait-timeout", "5"],
+            ["--wait", "--build", "--wait-timeout", "5"],
+            ["--wait", "--wait-timeout", "5", "--build"],
+        ]:
+            with self.subTest(args=args):
+                self.calls.unlink(missing_ok=True)
+                result = self.run_script("start", *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    self.recorded(),
+                    [
+                        "git submodule update --init --recursive",
+                        "docker compose -f compose.yaml -f compose.build.yaml up --build -d --wait --wait-timeout 5",
+                    ],
+                )
+
+    def test_start_build_stops_when_the_submodules_fail(self) -> None:
+        (self.bundle / "Dockerfile").touch()
+        (self.bundle / "compose.build.yaml").touch()
+        result = self.run_script("start", "--build", fail_on="submodule")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.recorded(), ["git submodule update --init --recursive"])
 
